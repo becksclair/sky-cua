@@ -12,6 +12,9 @@
 //! device: the acquire holds the device's fence, which configuring,
 //! submitting and presenting all wait for. [`AcquireWorker::settle`] says
 //! whether that is the case.
+//!
+//! The worker hands the surfaces back with each result, so the host's thread
+//! releases the last reference to a surface it replaced during an acquire.
 
 use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -21,30 +24,25 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 
-use super::wgpu::{AcquireTarget, AcquiredFrame, acquire_frames};
-
-/// How long dropping the worker waits for an acquire still running, so the
-/// surfaces it holds are released before the host releases their windows.
-const DRAIN_ON_DROP: Duration = Duration::from_secs(2);
+use super::wgpu::{AcquireTarget, Acquisition, acquire_frames};
 
 struct Job {
     device: ::wgpu::Device,
     targets: Vec<AcquireTarget>,
 }
 
-type JobResult = Result<Vec<AcquiredFrame>>;
+type JobResult = (Acquisition, Vec<AcquireTarget>);
 
 #[derive(Debug)]
 pub struct AcquireWorker {
-    jobs: Option<Sender<Job>>,
+    jobs: Sender<Job>,
     results: Receiver<JobResult>,
     in_flight: bool,
 }
 
 /// What [`AcquireWorker::acquire`] produced within its wait.
 pub enum Acquired {
-    /// The acquire finished: the frames it got, possibly none.
-    Frames(Vec<AcquiredFrame>),
+    Done(Acquisition),
     /// The acquire is still running and the frame is skipped.
     Pending,
 }
@@ -57,18 +55,18 @@ impl AcquireWorker {
             .name("sky-cua-overlay-acquire".to_string())
             .spawn(move || {
                 while let Ok(Job { device, targets }) = job_rx.recv() {
-                    let result = with_autorelease_pool(|| acquire_frames(&device, &targets));
-                    // Release the surfaces before reporting, so a host that
-                    // has seen the result can let their windows go.
-                    drop(targets);
-                    if result_tx.send(result).is_err() {
+                    let acquisition = with_autorelease_pool(|| acquire_frames(&device, &targets));
+                    if let Err(mpsc::SendError(unsent)) = result_tx.send((acquisition, targets)) {
+                        // The host is gone and the process is exiting. Keep
+                        // surface teardown off this thread.
+                        std::mem::forget(unsent);
                         break;
                     }
                 }
             })
             .context("failed to start the overlay frame-acquire thread")?;
         Ok(Self {
-            jobs: Some(jobs),
+            jobs,
             results,
             in_flight: false,
         })
@@ -76,7 +74,8 @@ impl AcquireWorker {
 
     /// Whether an earlier acquire is still running, so no wgpu call may be
     /// made on the device. A result that arrived after its frame gave up on
-    /// it is discarded: the frame it was for has passed.
+    /// it is discarded: the frame it was for has passed. Only Metal returns a
+    /// dropped frame to its layer, so only Metal platforms use the worker.
     pub fn settle(&mut self) -> bool {
         if self.in_flight {
             match self.results.try_recv() {
@@ -97,20 +96,17 @@ impl AcquireWorker {
         wait: Duration,
     ) -> Result<Acquired> {
         debug_assert!(!self.in_flight, "an acquire is already running");
-        let jobs = self
-            .jobs
-            .as_ref()
-            .ok_or_else(|| anyhow!("the overlay frame-acquire thread has stopped"))?;
-        jobs.send(Job {
-            device: device.clone(),
-            targets,
-        })
-        .map_err(|_| anyhow!("the overlay frame-acquire thread has stopped"))?;
+        self.jobs
+            .send(Job {
+                device: device.clone(),
+                targets,
+            })
+            .map_err(|_| anyhow!("the overlay frame-acquire thread has stopped"))?;
         self.in_flight = true;
         match self.results.recv_timeout(wait) {
-            Ok(result) => {
+            Ok((acquisition, _targets)) => {
                 self.in_flight = false;
-                result.map(Acquired::Frames)
+                Ok(Acquired::Done(acquisition))
             }
             Err(RecvTimeoutError::Timeout) => Ok(Acquired::Pending),
             Err(RecvTimeoutError::Disconnected) => {
@@ -118,31 +114,6 @@ impl AcquireWorker {
                 Err(anyhow!("the overlay frame-acquire thread has stopped"))
             }
         }
-    }
-
-    /// Waits up to `timeout` for a running acquire to finish and discards its
-    /// result. Returns whether the worker is idle.
-    pub fn wait_idle(&mut self, timeout: Duration) -> bool {
-        if self.in_flight {
-            match self.results.recv_timeout(timeout) {
-                Ok(_) | Err(RecvTimeoutError::Disconnected) => self.in_flight = false,
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-        }
-        !self.in_flight
-    }
-}
-
-impl Drop for AcquireWorker {
-    fn drop(&mut self) {
-        if !self.wait_idle(DRAIN_ON_DROP) {
-            eprintln!(
-                "sky-cua overlay: a frame acquire was still running at shutdown; its surfaces may outlive their windows"
-            );
-        }
-        // Closing the job channel ends the thread. It is not joined: a stuck
-        // acquire must not hold up the host's exit.
-        self.jobs = None;
     }
 }
 

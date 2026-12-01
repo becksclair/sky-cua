@@ -132,7 +132,9 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// whose windowing system can hold a frame acquire for a long time opts
     /// in, so the host's thread keeps serving requests meanwhile; a frame
     /// whose acquire is still running is skipped, and the motion driver is
-    /// not advanced for it.
+    /// not advanced for it. Its frames are dropped unpresented when they
+    /// arrive, which only a backend that returns dropped frames tolerates
+    /// (Metal does; Vulkan does not).
     fn acquires_frames_off_thread(&self) -> bool {
         false
     }

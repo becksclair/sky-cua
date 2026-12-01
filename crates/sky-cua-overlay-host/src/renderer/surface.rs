@@ -4,8 +4,10 @@
 //! the Wayland display and `wl_surface` alive while the guard exists, and the
 //! guard's drop ensures the wgpu surface is released before those native
 //! objects. A frame acquire on another thread holds a clone of the surface
-//! for the length of the acquire only; the host waits for it to finish before
-//! it lets the native objects go.
+//! for the length of the acquire and hands it back with the result, so the
+//! last reference is always released on the host's thread. The native window
+//! may go first: the Metal layer is retained, `CALayer.delegate` is weak, and
+//! raw-window-metal's observer holds the root layer weakly.
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};

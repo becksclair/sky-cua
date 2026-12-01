@@ -163,10 +163,16 @@ driver ported from the Android companion.
   `configure`, `queue.submit` and surface present all take for writing, so
   any of them would block the main thread for the rest of the stall.
   `AcquireWorker::settle` is the gate; check it before touching the
-  renderer or the wgpu surfaces. The worker holds clones of the wgpu
-  surfaces only during an acquire, and the host waits for it before a
-  surface replacement or shutdown lets the panels go. wgpu-hal's occlusion
-  check reads the `NSWindow` from that thread.
+  renderer or the wgpu surfaces. The worker hands the surfaces back with
+  each result, so the last reference to a replaced surface is released on
+  the main thread. Releasing a panel while an acquire on it still runs is
+  safe: the wgpu surface retains its Metal layer, `CALayer.delegate` is
+  weak, and raw-window-metal's observer holds the root layer weakly.
+  wgpu-hal's occlusion check reads the `NSWindow` from the worker thread.
+- `acquire_frames` stops at the first failing surface and returns the
+  frames it already acquired with the error. Present them before returning
+  the error: on Vulkan a frame that is acquired and then dropped is not
+  returned to the swapchain.
 - The panels are non-shareable on purpose (`NSWindow.sharingType = none`;
   see "Capture exclusion" in `docs/features/agent-cursor-overlay.md`), so
   on macOS 27 and later `screencapture` and ScreenCaptureKit do not show the

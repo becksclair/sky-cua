@@ -241,8 +241,9 @@ impl WgpuOverlayRenderer {
         requests: &[SurfaceDrawRequest],
     ) -> Result<usize> {
         let targets = self.prepare_acquire(surfaces, requests)?;
-        let frames = acquire_frames(&self.device, &targets)?;
-        self.present(frames, requests)
+        let Acquisition { frames, failure } = acquire_frames(&self.device, &targets);
+        let presented = self.present(frames, requests)?;
+        failure.map_or(Ok(presented), Err)
     }
 
     /// Configures every requested surface for its physical size and returns
@@ -395,27 +396,40 @@ pub struct AcquiredFrame {
     format: ::wgpu::TextureFormat,
 }
 
-/// Acquires the next frame of every target. A surface the windowing system is
-/// not showing yields no frame. Safe to run on a thread other than the one
-/// that draws, as long as that thread makes no wgpu call meanwhile (see
-/// [`WgpuOverlayRenderer::prepare_acquire`]).
-pub fn acquire_frames(
-    device: &::wgpu::Device,
-    targets: &[AcquireTarget],
-) -> Result<Vec<AcquiredFrame>> {
-    let mut frames = Vec::with_capacity(targets.len());
+/// What acquiring a frame's surfaces produced: a frame for every surface that
+/// took one, and the error that stopped acquisition, if one did. The frames
+/// acquired before an error are still presented: on Vulkan a frame that is
+/// acquired and then dropped is not returned to the swapchain.
+#[derive(Debug, Default)]
+pub struct Acquisition {
+    pub frames: Vec<AcquiredFrame>,
+    pub failure: Option<anyhow::Error>,
+}
+
+/// Acquires the next frame of every target, stopping at the first error. A
+/// surface the windowing system is not showing yields no frame. Safe to run
+/// on a thread other than the one that draws, as long as that thread makes no
+/// wgpu call meanwhile (see [`WgpuOverlayRenderer::prepare_acquire`]).
+pub fn acquire_frames(device: &::wgpu::Device, targets: &[AcquireTarget]) -> Acquisition {
+    let mut acquisition = Acquisition {
+        frames: Vec::with_capacity(targets.len()),
+        failure: None,
+    };
     for target in targets {
-        if let Some(texture) =
-            acquire_surface_frame(&target.surface, device, &target.config, target.index)?
-        {
-            frames.push(AcquiredFrame {
+        match acquire_surface_frame(&target.surface, device, &target.config, target.index) {
+            Ok(Some(texture)) => acquisition.frames.push(AcquiredFrame {
                 index: target.index,
                 texture,
                 format: target.config.format,
-            });
+            }),
+            Ok(None) => {}
+            Err(error) => {
+                acquisition.failure = Some(error);
+                break;
+            }
         }
     }
-    Ok(frames)
+    acquisition
 }
 
 /// The surface size in physical pixels for a draw request.

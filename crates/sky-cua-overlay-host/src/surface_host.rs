@@ -26,7 +26,7 @@ use crate::{
     diagnostic,
     motion::MotionPoint,
     renderer::{
-        AcquireWorker, Acquired, AcquiredFrame, CursorImage, SurfaceDrawRequest, SurfaceDrawSpec,
+        AcquireWorker, Acquired, Acquisition, CursorImage, SurfaceDrawRequest, SurfaceDrawSpec,
         SurfaceGuard, WgpuOverlayInstance, acquire_frames,
     },
 };
@@ -59,13 +59,8 @@ const PRESENT_POLL: Duration = Duration::from_millis(1);
 /// skipped. Only the first frame of a stalled acquire pays it.
 const ACQUIRE_WAIT: Duration = Duration::from_millis(50);
 
-/// How long a surface replacement waits for an acquire still running on the
-/// old surfaces, whose windows the platform is about to release.
-const ACQUIRE_DRAIN: Duration = Duration::from_secs(2);
-
-// Field order is drop order: the acquire worker drains first, then the
-// renderer and the wgpu surfaces go before the instance, and all of them
-// before the platform's native surfaces.
+// Field order is drop order: the renderer and the wgpu surfaces go before the
+// instance, and all of them before the platform's native surfaces.
 #[derive(Debug)]
 pub struct OverlaySurfaceHost<P: SurfacePlatform> {
     /// Acquires frames off this thread, when the platform asks for it.
@@ -523,15 +518,6 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
             }
             SurfaceChange::Replaced => {
-                // An acquire still running holds the old wgpu surfaces, whose
-                // windows the platform releases at its next frame.
-                if let Some(worker) = self.acquire_worker.as_mut()
-                    && !worker.wait_idle(ACQUIRE_DRAIN)
-                {
-                    eprintln!(
-                        "sky-cua overlay: a frame acquire on the replaced surfaces is still running"
-                    );
-                }
                 // Assigning drops the old wgpu surfaces only after the new
                 // ones exist; the platform keeps the replaced native surfaces
                 // alive until its next change.
@@ -629,19 +615,26 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .map(|index| self.platform.slot(index))
             .collect::<Vec<_>>();
         let mut requests = Vec::new();
-        let mut frames = Vec::new();
+        let mut acquisition = Acquisition::default();
         let frame_started = Instant::now();
         if presenting && !acquire_running {
             requests = self.base_requests(&slots);
             // Frames are acquired before the motion driver is advanced, so a
             // frame that no surface takes never moves it.
-            frames = self.acquire_frames(&requests)?;
+            acquisition = self.acquire_frames(&requests)?;
         }
-        if visible && frames.is_empty() {
-            // Every surface skipped the frame: occluded, or its acquire is
-            // still running on the worker.
-            self.platform.finish_frame()?;
-            return Ok(FrameOutcome::AwaitingSurfaces);
+        let Acquisition { frames, failure } = acquisition;
+        if frames.is_empty() {
+            if let Some(error) = failure {
+                self.platform.finish_frame()?;
+                return Err(error);
+            }
+            if visible {
+                // Every surface skipped the frame: occluded, or its acquire is
+                // still running on the worker.
+                self.platform.finish_frame()?;
+                return Ok(FrameOutcome::AwaitingSurfaces);
+            }
         }
 
         let bounds_space = self
@@ -687,7 +680,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
 
         // Frames come only from the wgpu renderer, and every acquired frame
-        // is presented.
+        // is presented, including those acquired before a failure.
         let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
             bail!("acquired overlay frames without a wgpu renderer");
         };
@@ -696,7 +689,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         self.frames_submitted = self.frames_submitted.saturating_add(1);
 
         self.platform.finish_frame()?;
-        Ok(FrameOutcome::Presented)
+        failure.map_or(Ok(FrameOutcome::Presented), Err)
     }
 
     /// One draw request per surface with its size and density, and the
@@ -739,20 +732,18 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     /// Acquires a frame for every requested surface: on the worker when the
     /// platform asks for it, waiting at most `ACQUIRE_WAIT`, otherwise here.
     /// No frames when none can take one, or the acquire is still running.
-    fn acquire_frames(&mut self, requests: &[SurfaceDrawRequest]) -> Result<Vec<AcquiredFrame>> {
+    fn acquire_frames(&mut self, requests: &[SurfaceDrawRequest]) -> Result<Acquisition> {
         let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
-            return Ok(Vec::new());
+            return Ok(Acquisition::default());
         };
         let targets = renderer.prepare_acquire(&mut self.surface_guards, requests)?;
-        match self.acquire_worker.as_mut() {
-            Some(worker) => Ok(
-                match worker.acquire(renderer.device(), targets, ACQUIRE_WAIT)? {
-                    Acquired::Frames(frames) => frames,
-                    Acquired::Pending => Vec::new(),
-                },
-            ),
+        Ok(match self.acquire_worker.as_mut() {
+            Some(worker) => match worker.acquire(renderer.device(), targets, ACQUIRE_WAIT)? {
+                Acquired::Done(acquisition) => acquisition,
+                Acquired::Pending => Acquisition::default(),
+            },
             None => acquire_frames(renderer.device(), &targets),
-        }
+        })
     }
 
     fn should_animate(&self) -> bool {

@@ -34,4 +34,4 @@ pub use acquire_worker::{AcquireWorker, Acquired};
 pub use cursor_texture::draw_cursor_asset;
 pub use scene::{CursorPoint, EffectScene, SurfaceDrawRequest, SurfaceDrawSpec};
 pub use surface::SurfaceGuard;
-pub use wgpu::{AcquiredFrame, WgpuOverlayInstance, WgpuOverlayRenderer, acquire_frames};
+pub use wgpu::{Acquisition, WgpuOverlayInstance, WgpuOverlayRenderer, acquire_frames};

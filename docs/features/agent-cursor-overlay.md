@@ -793,7 +793,7 @@ macOS verification:
     then 11 ms, a gesture 1872 then 922 ms, a new cursor target 1002 then
     930 ms. The pose held during the stall in both; the gesture's arrival
     wait ended `unavailable` at once in both. A shutdown replied in 1 ms
-    and the process exited 0.9 s later, once the acquire had ended.
+    and the process exited 7 ms later.
   - Optimized builds without covers: first show 106 to 118 ms (previous
     117 to 153 ms); 60 hide and show pairs per run, two runs, no failure;
     about 118 frames per second against the display's 120; about 1 ms of
@@ -808,6 +808,10 @@ macOS verification:
     in all, the first show took 1.3 s and the motion echo stayed empty for
     about 25 s, which suggests nothing was drawn. It did not recur and its
     cause is unknown.
+  - KDE layer-shell smokes on an Ubuntu 26.04 ARM64 Parallels guest
+    (Plasma 6.6.6, Wayland, llvmpipe) at the first version of this change:
+    `layer-shell-motion-glide`, `layer-shell-hide-for-capture` and
+    `layer-shell-debug-visible` passed.
   - Tried and dropped on the way: a 200 ms stable-visibility hold after an
     observed occlusion (6 of 8 covers still blocked, and every uncover
     resumed 250 ms later) and a third drawable (6 of 8 blocked).
@@ -893,8 +897,7 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
   frame starts, so checking occlusion first cannot prevent it (issue #36).
   The acquire runs on a worker thread, so the host keeps answering, but a
   request that waits for a frame to land (a show or new cursor target, a
-  gesture) still waits up to its 1 s present wait, and a shutdown in that
-  second exits only once the acquire has ended.
+  gesture) still waits up to its 1 s present wait.
 - **macOS: frames are timer-paced, not display-linked.** Presents are
   unsynchronized and paced by a deadline timer at the refresh rate, as on
   Linux, so an occasional frame can land one refresh late.
