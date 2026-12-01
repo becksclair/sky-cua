@@ -27,11 +27,13 @@ pub mod surface;
 pub(crate) mod test_support;
 pub mod wgpu;
 
+pub use acquire_worker::{AcquireWorker, Acquired};
 pub use cursor_texture::CursorImage;
 // Test-only CPU blit fallback; re-exported only where a test consumes it.
-pub use acquire_worker::{AcquireWorker, Acquired};
 #[cfg(test)]
 pub use cursor_texture::draw_cursor_asset;
-pub use scene::{CursorPoint, EffectScene, SurfaceDrawRequest, SurfaceDrawSpec};
+#[cfg(target_os = "linux")]
+pub use scene::SurfaceDrawRequest;
+pub use scene::{CursorPoint, EffectScene, SurfaceDrawSpec};
 pub use surface::SurfaceGuard;
-pub use wgpu::{Acquisition, WgpuOverlayInstance, WgpuOverlayRenderer, acquire_frames};
+pub use wgpu::{WgpuOverlayInstance, WgpuOverlayRenderer, acquire_frame};

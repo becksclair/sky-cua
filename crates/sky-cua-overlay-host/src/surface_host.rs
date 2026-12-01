@@ -7,9 +7,9 @@
 //! creation, the frame hand-off, the capture barrier mechanism, system-cursor
 //! and pointer-telemetry adapters) sits behind [`SurfacePlatform`].
 //!
-//! The motion driver steps exactly once per rendered frame at the top of
-//! [`OverlaySurfaceHost::draw`]. Every render path funnels through `draw`, so
-//! stepping it anywhere else would double-integrate.
+//! Every render path funnels through [`OverlaySurfaceHost::draw`]. It steps
+//! the motion driver once after the first successful acquire, or when the
+//! overlay is hidden.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,8 +26,8 @@ use crate::{
     diagnostic,
     motion::MotionPoint,
     renderer::{
-        AcquireWorker, Acquired, Acquisition, CursorImage, SurfaceDrawRequest, SurfaceDrawSpec,
-        SurfaceGuard, WgpuOverlayInstance, acquire_frames,
+        AcquireWorker, Acquired, CursorImage, SurfaceDrawSpec, SurfaceGuard, WgpuOverlayInstance,
+        acquire_frame,
     },
 };
 
@@ -570,19 +570,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             self.ensure_wgpu_output_coverage()
                 .context("wgpu output coverage changed before rendering")?;
         }
-        // The single motion-stepping site: every render path (tick timer,
-        // message replies, pointer follow) funnels through draw(), so the
-        // driver integrates exactly once per rendered frame.
         let visible = self.state.as_ref().is_some_and(|state| state.visible);
-        let target = self
-            .state
-            .as_ref()
-            .filter(|state| state.visible)
-            .and_then(|state| {
-                let point = state.native_point.as_ref().or(state.model_point.as_ref())?;
-                let (x, y) = cursor_point(state)?;
-                Some((x, y, point.coordinate_space.clone()))
-            });
         // A renderer that failed closed presents nothing, so the platform is
         // not asked to bring its surfaces on screen for it.
         if let SelectedRenderer::Unsupported { reason } = &self.renderer {
@@ -600,149 +588,121 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .acquire_worker
             .as_mut()
             .is_some_and(AcquireWorker::settle);
-        if visible && (!presenting || acquire_running || self.active_surface_count() == 0) {
-            // No surface can take this frame: the platform is still bringing
-            // its surfaces on screen, every one of them is covered, none is
-            // drawable, or an acquire is stuck. The motion driver is not
-            // advanced for a frame nobody can see: otherwise a cold show would
-            // snap, and a gesture would start its feedback, before the cursor
-            // exists, and the service would release input on that.
-            self.platform.finish_frame()?;
-            return Ok(FrameOutcome::AwaitingSurfaces);
-        }
-        let surface_count = self.platform.surface_count();
-        let slots = (0..surface_count)
-            .map(|index| self.platform.slot(index))
-            .collect::<Vec<_>>();
-        let mut requests = Vec::new();
-        let mut acquisition = Acquisition::default();
         let frame_started = Instant::now();
-        if presenting && !acquire_running {
-            requests = self.base_requests(&slots);
-            // Frames are acquired before the motion driver is advanced, so a
-            // frame that no surface takes never moves it.
-            acquisition = self.acquire_frames(&requests)?;
-        }
-        let Acquisition { frames, failure } = acquisition;
-        if frames.is_empty() {
-            if let Some(error) = failure {
-                self.platform.finish_frame()?;
-                return Err(error);
-            }
-            if visible {
-                // Every surface skipped the frame: occluded, or its acquire is
-                // still running on the worker.
-                self.platform.finish_frame()?;
-                return Ok(FrameOutcome::AwaitingSurfaces);
-            }
-        }
-
-        let bounds_space = self
-            .motion
-            .upcoming_space(target.as_ref().map(|(_, _, space)| space.clone()));
-        let bounds = self.motion_bounds(bounds_space.as_ref());
-        let motion_frame = self.motion.step(MotionStepInput {
-            now: Instant::now(),
-            now_ms,
-            visible,
-            target,
-            bounds,
-        });
-        // The mover pose and the gesture scene are each in global
-        // desktop-logical space; map them into EVERY output they reach (the
-        // adapter translates unclipped and the shader clips per-pixel), so a
-        // glide or a boundary-spanning ripple/trail renders continuously
-        // across the monitor arrangement rather than popping at an edge.
-        let cursor_pos = motion_frame.pos.filter(|_| visible);
-        // Frame-constant agent-in-control lease (see `Self::glow_active`): gates
-        // the ambient edge glow / inward waves on every surface, distinct from
-        // per-surface cursor presence.
-        let glow_active = self.glow_active();
-        for (index, request) in requests.iter_mut().enumerate() {
-            let Some(spec) = request.as_mut() else {
-                continue;
-            };
-            spec.cursor = cursor_pos
-                .and_then(|pos| self.cursor_for_surface(index, pos, motion_frame.space.as_ref()));
-            spec.effect = self.feedback_scene_for_surface(index, &motion_frame);
-            spec.glow_active = glow_active;
-            spec.cursor_rotation_deg = motion_frame.rotation_deg;
-            spec.cursor_cloud_alpha = motion_frame.cloud_alpha;
-        }
-        self.last_motion = Some(motion_frame);
-
-        if frames.is_empty() {
-            // The overlay is hidden and there is nothing to present: the
-            // platform has its surfaces off screen, or covered ones skipped
-            // their transparent frame. It still gets its end-of-frame turn.
-            self.platform.finish_frame()?;
-            return Ok(FrameOutcome::NothingToShow);
-        }
-
-        // Frames come only from the wgpu renderer, and every acquired frame
-        // is presented, including those acquired before a failure.
-        let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
-            bail!("acquired overlay frames without a wgpu renderer");
+        let mut motion_frame = None;
+        let draw_result = if presenting && !acquire_running {
+            self.draw_surfaces(now_ms, visible, &mut motion_frame)
+        } else {
+            Ok(())
         };
-        renderer.present(frames, &requests)?;
-        self.last_frame_submission_us = Some(frame_started.elapsed().as_micros());
-        self.frames_submitted = self.frames_submitted.saturating_add(1);
+        let outcome = if let Some(frame) = motion_frame {
+            self.last_motion = Some(frame);
+            self.last_frame_submission_us = Some(frame_started.elapsed().as_micros());
+            self.frames_submitted = self.frames_submitted.saturating_add(1);
+            FrameOutcome::Presented
+        } else if !visible && draw_result.is_ok() {
+            self.last_motion = Some(self.step_motion(now_ms, visible));
+            FrameOutcome::NothingToShow
+        } else {
+            FrameOutcome::AwaitingSurfaces
+        };
 
-        self.platform.finish_frame()?;
-        failure.map_or(Ok(FrameOutcome::Presented), Err)
+        let finish_result = self.platform.finish_frame();
+        draw_result?;
+        finish_result?;
+        Ok(outcome)
     }
 
-    /// One draw request per surface with its size and density, and the
-    /// platform's per-surface hand-off done. The scene fields are filled in
-    /// once the motion driver has stepped.
-    fn base_requests(&mut self, slots: &[SurfaceSlot]) -> Vec<SurfaceDrawRequest> {
-        let mut requests = Vec::with_capacity(slots.len());
-        for (index, slot) in slots.iter().enumerate() {
+    fn draw_surfaces(
+        &mut self,
+        now_ms: u64,
+        visible: bool,
+        motion_frame: &mut Option<MotionFrame>,
+    ) -> Result<()> {
+        let glow_active = self.glow_active();
+        for index in 0..self.platform.surface_count() {
+            let slot = self.platform.slot(index);
             if !slot.active() {
-                requests.push(None);
                 continue;
             }
+            let Some(guard) = self.surface_guards[index].as_mut() else {
+                continue;
+            };
             let width = slot.width.max(1);
             let height = slot.height.max(1);
-            // Per-output buffer scale: render at physical resolution so the
-            // cursor and effects stay crisp on hidpi / fractionally-scaled
-            // outputs.
+            // Per-output buffer scale keeps the overlay sharp on HiDPI outputs.
             let render_scale = slot.geometry.map_or(1.0, |geometry| geometry.render_scale);
             self.platform
                 .prepare_surface(index, width, height, render_scale);
-            requests.push(Some(SurfaceDrawSpec {
+            let mut spec = SurfaceDrawSpec {
                 width,
                 height,
                 cursor: None,
                 effect: None,
-                glow_active: false,
-                // Per-output physical density so the edge glow sizes its rim
-                // and containment band in millimetres regardless of DPI.
+                glow_active,
                 px_per_mm: slot
                     .geometry
                     .map_or(FALLBACK_PX_PER_MM, |geometry| geometry.px_per_mm),
                 render_scale,
                 cursor_rotation_deg: 0.0,
                 cursor_cloud_alpha: 0.0,
-            }));
+            };
+
+            let SelectedRenderer::Wgpu(renderer, _) = &self.renderer else {
+                unreachable!("draw checks that the renderer is active");
+            };
+            let target = renderer.prepare_acquire(index, guard, &spec);
+            let frame = match self.acquire_worker.as_mut() {
+                Some(worker) => match worker.acquire(renderer.device(), target, ACQUIRE_WAIT)? {
+                    Acquired::Done(frame) => frame,
+                    // The worker still holds the device fence.
+                    Acquired::Pending => break,
+                },
+                None => acquire_frame(renderer.device(), &target)?,
+            };
+            let Some(frame) = frame else {
+                continue;
+            };
+
+            // Use one desktop-logical motion step for all surfaces that take
+            // this frame, including a cursor or gesture that spans displays.
+            let motion = motion_frame.get_or_insert_with(|| self.step_motion(now_ms, visible));
+            spec.cursor = motion
+                .pos
+                .filter(|_| visible)
+                .and_then(|pos| self.cursor_for_surface(index, pos, motion.space.as_ref()));
+            spec.effect = self.feedback_scene_for_surface(index, motion);
+            spec.cursor_rotation_deg = motion.rotation_deg;
+            spec.cursor_cloud_alpha = motion.cloud_alpha;
+
+            let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
+                unreachable!("the renderer just acquired a frame");
+            };
+            renderer.present(frame, &spec);
         }
-        requests
+        Ok(())
     }
 
-    /// Acquires a frame for every requested surface: on the worker when the
-    /// platform asks for it, waiting at most `ACQUIRE_WAIT`, otherwise here.
-    /// No frames when none can take one, or the acquire is still running.
-    fn acquire_frames(&mut self, requests: &[SurfaceDrawRequest]) -> Result<Acquisition> {
-        let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
-            return Ok(Acquisition::default());
-        };
-        let targets = renderer.prepare_acquire(&mut self.surface_guards, requests)?;
-        Ok(match self.acquire_worker.as_mut() {
-            Some(worker) => match worker.acquire(renderer.device(), targets, ACQUIRE_WAIT)? {
-                Acquired::Done(acquisition) => acquisition,
-                Acquired::Pending => Acquisition::default(),
-            },
-            None => acquire_frames(renderer.device(), &targets),
+    fn step_motion(&mut self, now_ms: u64, visible: bool) -> MotionFrame {
+        let target = self
+            .state
+            .as_ref()
+            .filter(|state| state.visible)
+            .and_then(|state| {
+                let point = state.native_point.as_ref().or(state.model_point.as_ref())?;
+                let (x, y) = cursor_point(state)?;
+                Some((x, y, point.coordinate_space.clone()))
+            });
+        let bounds_space = self
+            .motion
+            .upcoming_space(target.as_ref().map(|(_, _, space)| space.clone()));
+        let bounds = self.motion_bounds(bounds_space.as_ref());
+        self.motion.step(MotionStepInput {
+            now: Instant::now(),
+            now_ms,
+            visible,
+            target,
+            bounds,
         })
     }
 

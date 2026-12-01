@@ -5,15 +5,15 @@
 //! AppKit reports it occluded, as when an opaque cover appears. The host runs
 //! its socket and run loop on the main thread, so it acquires here instead
 //! and waits only a bounded time for the result. A frame whose acquire is
-//! still running is skipped; the host does not advance its motion driver for
-//! it.
+//! still running ends drawing for that tick. The host steps motion only if
+//! it has a frame to show, or if the overlay is hidden.
 //!
 //! While an acquire runs, the thread that draws must make no wgpu call on the
 //! device: the acquire holds the device's fence, which configuring,
 //! submitting and presenting all wait for. [`AcquireWorker::settle`] says
 //! whether that is the case.
 //!
-//! The worker hands the surfaces back with each result, so the host's thread
+//! The worker hands the surface back with each result, so the host's thread
 //! releases the last reference to a surface it replaced during an acquire.
 
 use std::{
@@ -24,14 +24,14 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 
-use super::wgpu::{AcquireTarget, Acquisition, acquire_frames};
+use super::wgpu::{AcquireTarget, AcquiredFrame, acquire_frame};
 
 struct Job {
     device: ::wgpu::Device,
-    targets: Vec<AcquireTarget>,
+    target: AcquireTarget,
 }
 
-type JobResult = (Acquisition, Vec<AcquireTarget>);
+type JobResult = (Result<Option<AcquiredFrame>>, AcquireTarget);
 
 #[derive(Debug)]
 pub struct AcquireWorker {
@@ -42,8 +42,8 @@ pub struct AcquireWorker {
 
 /// What [`AcquireWorker::acquire`] produced within its wait.
 pub enum Acquired {
-    Done(Acquisition),
-    /// The acquire is still running and the frame is skipped.
+    Done(Option<AcquiredFrame>),
+    /// The acquire is still running. No more surfaces can draw this tick.
     Pending,
 }
 
@@ -54,9 +54,9 @@ impl AcquireWorker {
         thread::Builder::new()
             .name("sky-cua-overlay-acquire".to_string())
             .spawn(move || {
-                while let Ok(Job { device, targets }) = job_rx.recv() {
-                    let acquisition = with_autorelease_pool(|| acquire_frames(&device, &targets));
-                    if let Err(mpsc::SendError(unsent)) = result_tx.send((acquisition, targets)) {
+                while let Ok(Job { device, target }) = job_rx.recv() {
+                    let frame = with_autorelease_pool(|| acquire_frame(&device, &target));
+                    if let Err(mpsc::SendError(unsent)) = result_tx.send((frame, target)) {
                         // The host is gone and the process is exiting. Keep
                         // surface teardown off this thread.
                         std::mem::forget(unsent);
@@ -87,26 +87,26 @@ impl AcquireWorker {
         self.in_flight
     }
 
-    /// Acquires the targets' frames on the worker, waiting at most `wait`.
+    /// Acquires the target's next frame on the worker, waiting at most `wait`.
     /// Call only after [`Self::settle`] returned `false`.
     pub fn acquire(
         &mut self,
         device: &::wgpu::Device,
-        targets: Vec<AcquireTarget>,
+        target: AcquireTarget,
         wait: Duration,
     ) -> Result<Acquired> {
         debug_assert!(!self.in_flight, "an acquire is already running");
         self.jobs
             .send(Job {
                 device: device.clone(),
-                targets,
+                target,
             })
             .map_err(|_| anyhow!("the overlay frame-acquire thread has stopped"))?;
         self.in_flight = true;
         match self.results.recv_timeout(wait) {
-            Ok((acquisition, _targets)) => {
+            Ok((frame, _target)) => {
                 self.in_flight = false;
-                Ok(Acquired::Done(acquisition))
+                frame.map(Acquired::Done)
             }
             Err(RecvTimeoutError::Timeout) => Ok(Acquired::Pending),
             Err(RecvTimeoutError::Disconnected) => {

@@ -29,10 +29,10 @@ driver ported from the Android companion.
 - `src/surface_host.rs` — `OverlaySurfaceHost<P: SurfacePlatform>`, the
   visible-overlay backend shared by every platform: message handling, the
   arrival wait, tick, render/reply, and the draw loop. The motion driver steps
-  exactly once per rendered frame in `draw()`, after the frame's surfaces
-  have been acquired, so a frame no surface takes never moves it; do not step
-  it anywhere else (every render path funnels through `draw`, so a second
-  site double-integrates). Nothing here may name a windowing system. Submodules:
+  once after the first successful acquire, before that surface presents.
+  All surfaces use that motion step. If no surface takes the frame, motion
+  steps only when the overlay is hidden. Every render path funnels through
+  `draw()`. Nothing here may name a windowing system. Submodules:
   - `surface_host/platform.rs` — the `SurfacePlatform` trait: native
     surfaces as `SurfaceSlot`s, raw handles, the per-frame hand-off
     (`begin_frame`/`prepare_surface`/`finish_frame`), the capture barrier
@@ -89,9 +89,9 @@ driver ported from the Android companion.
 - `src/renderer/` — wgpu renderer: `buffers.rs` (uniform ABI; 288 bytes,
   lane map documented per field), `shaders.rs` (all WGSL; effects are
   composited functions, not passes), `cursor_texture.rs` (SDF glyph bake),
-  `scene.rs`, `surface.rs`, `wgpu.rs` (draw split into `prepare_acquire`,
-  `acquire_frames` and `present`), `acquire_worker.rs` (frame acquisition on
-  a thread of its own, for platforms that opt in), plus test-only
+  `scene.rs`, `surface.rs`, `wgpu.rs` (per-surface `prepare_acquire`,
+  `acquire_frame`, and `present`), `acquire_worker.rs` (one surface acquire
+  per worker job, for platforms that opt in), plus test-only
   `test_support.rs` (shared offscreen helpers) and `motion_capture.rs`
   (dense-frame dump).
 - `src/playground.rs` — interactive live testbed; runs its own
@@ -133,18 +133,11 @@ driver ported from the Android companion.
   thread for a second. `PanelPresence` plus the unsynchronized present mode
   (`PRESENT_WITHOUT_DISPLAY_SYNC` in `renderer/surface.rs`) are what prevent
   it; keep both.
-- The motion driver must not advance for a visible frame no surface can
-  take. The host cannot learn that from the renderer in time (it steps motion
-  before the renderer acquires frames), so it is ruled out beforehand: the
-  host skips the frame when no surface is drawable, and
-  `MacosPanelPlatform::begin_frame` skips it when every panel is occluded,
-  by reading `NSWindow.occlusionState` itself. wgpu's Metal backend skips a
-  surface on that same property and is the only backend that reports
-  `Occluded` (the Metal surface code in the wgpu-hal crate, wgpu 29);
-  re-check that on a wgpu upgrade. If a backend ever skips frames for a reason its platform
-  cannot read beforehand, split the renderer's draw into acquire and present
-  and step motion between them. Note that on Vulkan a frame that is acquired
-  and then dropped is not returned to the swapchain.
+- `MacosPanelPlatform::begin_frame` skips drawing if AppKit reports every
+  panel occluded. wgpu's Metal backend checks each panel again at acquire
+  time and may return `Occluded`. The host steps visible motion only after
+  a successful acquire, so an occlusion at either point leaves the pose
+  unchanged. Recheck Metal's occlusion behavior when upgrading wgpu.
 - A sleeping display does not occlude the panels (frames keep landing); an
   opaque window above them does. When such a cover appears over visible
   panels, the window server can stop compositing them before AppKit reports
@@ -155,24 +148,23 @@ driver ported from the Android companion.
   tried and made no difference, and neither did a third drawable (issue
   #36). wgpu sets `allowsNextDrawableTimeout = false`, so the second ends
   when the window server releases a drawable.
-- The macOS platform therefore acquires frames on `AcquireWorker`
+- The macOS platform acquires frames on `AcquireWorker`
   (`SurfacePlatform::acquires_frames_off_thread`) and waits at most
-  `ACQUIRE_WAIT` for them; a frame whose acquire is still running is
-  skipped. While an acquire is in flight the main thread must make no wgpu
-  call on the device: the acquire holds the device's fence, which
+  `ACQUIRE_WAIT` per acquire. If the acquire is still running, the host
+  stops drawing for that tick. While an acquire is in flight the main
+  thread must make no wgpu call on the device. The acquire holds the fence that
   `configure`, `queue.submit` and surface present all take for writing, so
   any of them would block the main thread for the rest of the stall.
   `AcquireWorker::settle` is the gate; check it before touching the
-  renderer or the wgpu surfaces. The worker hands the surfaces back with
+  renderer or the wgpu surfaces. The worker hands the surface back with
   each result, so the last reference to a replaced surface is released on
   the main thread. Releasing a panel while an acquire on it still runs is
   safe: the wgpu surface retains its Metal layer, `CALayer.delegate` is
   weak, and raw-window-metal's observer holds the root layer weakly.
   wgpu-hal's occlusion check reads the `NSWindow` from the worker thread.
-- `acquire_frames` stops at the first failing surface and returns the
-  frames it already acquired with the error. Present them before returning
-  the error: on Vulkan a frame that is acquired and then dropped is not
-  returned to the swapchain.
+- Present each acquired frame before acquiring the next surface. A slower
+  display can otherwise delay presentation on faster displays. On Vulkan,
+  dropping an acquired frame also prevents its return to the swapchain.
 - The panels are non-shareable on purpose (`NSWindow.sharingType = none`;
   see "Capture exclusion" in `docs/features/agent-cursor-overlay.md`), so
   on macOS 27 and later `screencapture` and ScreenCaptureKit do not show the

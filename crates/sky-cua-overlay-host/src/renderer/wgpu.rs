@@ -230,9 +230,8 @@ impl WgpuOverlayRenderer {
     /// took it. An occluded surface is skipped and not counted.
     ///
     /// `surfaces` and `requests` must have the same length; indices correspond
-    /// to the host's layer ordering. This is [`Self::prepare_acquire`],
-    /// [`acquire_frames`] and [`Self::present`] in one call, for callers that
-    /// acquire on the thread that draws and need nothing between the steps.
+    /// to the host's layer ordering. Each frame is presented before acquiring
+    /// the next surface's frame.
     // Only the Linux playground draws in one call.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn draw(
@@ -240,23 +239,6 @@ impl WgpuOverlayRenderer {
         surfaces: &mut [Option<SurfaceGuard>],
         requests: &[SurfaceDrawRequest],
     ) -> Result<usize> {
-        let targets = self.prepare_acquire(surfaces, requests)?;
-        let Acquisition { frames, failure } = acquire_frames(&self.device, &targets);
-        let presented = self.present(frames, requests)?;
-        failure.map_or(Ok(presented), Err)
-    }
-
-    /// Configures every requested surface for its physical size and returns
-    /// what the next frame acquires.
-    ///
-    /// No wgpu call may run on the device while an acquire of an earlier frame
-    /// is still in progress on another thread: the acquire holds the device's
-    /// fence, which configuring, submitting and presenting all wait for.
-    pub fn prepare_acquire(
-        &mut self,
-        surfaces: &mut [Option<SurfaceGuard>],
-        requests: &[SurfaceDrawRequest],
-    ) -> Result<Vec<AcquireTarget>> {
         if requests.len() != surfaces.len() {
             bail!(
                 "draw request count ({}) does not match surface count ({})",
@@ -264,107 +246,106 @@ impl WgpuOverlayRenderer {
                 surfaces.len()
             );
         }
-        let mut targets = Vec::with_capacity(requests.len());
-        for (index, request) in requests.iter().enumerate() {
-            let Some(spec) = request else {
+
+        let mut presented = 0;
+        for (index, (surface, request)) in surfaces.iter_mut().zip(requests).enumerate() {
+            let (Some(guard), Some(spec)) = (surface, request) else {
                 continue;
             };
-            let Some(guard) = surfaces[index].as_mut() else {
-                continue;
-            };
-            let (phys_width, phys_height) = physical_size(spec);
-            let config =
-                guard.ensure_configured(&self.device, &self.adapter, phys_width, phys_height);
-            targets.push(AcquireTarget {
-                index,
-                surface: guard.shared_surface(),
-                config,
-            });
+            let target = self.prepare_acquire(index, guard, spec);
+            if let Some(frame) = acquire_frame(&self.device, &target)? {
+                self.present(frame, spec);
+                presented += 1;
+            }
         }
-        Ok(targets)
+        Ok(presented)
     }
 
-    /// The device an acquire on another thread passes to [`acquire_frames`].
+    /// Configures a surface for its physical size and returns its acquire target.
+    ///
+    /// No wgpu call may run on the device while an acquire of an earlier frame
+    /// is still in progress on another thread: the acquire holds the device's
+    /// fence, which configuring, submitting and presenting all wait for.
+    pub fn prepare_acquire(
+        &self,
+        index: usize,
+        guard: &mut SurfaceGuard,
+        spec: &SurfaceDrawSpec,
+    ) -> AcquireTarget {
+        let (phys_width, phys_height) = physical_size(spec);
+        let config = guard.ensure_configured(&self.device, &self.adapter, phys_width, phys_height);
+        AcquireTarget {
+            index,
+            surface: guard.shared_surface(),
+            config,
+        }
+    }
+
+    /// The device an acquire on another thread passes to [`acquire_frame`].
     pub(crate) fn device(&self) -> &::wgpu::Device {
         &self.device
     }
 
-    /// Draws each acquired frame from its request and presents it, and returns
-    /// how many were presented. Every acquired frame is presented: on Vulkan a
-    /// frame that is acquired and then dropped is not returned to the
-    /// swapchain.
+    /// Draws and presents a frame before the next acquire. Vulkan does not
+    /// return dropped frames to the swapchain.
     pub fn present(
         &mut self,
-        frames: Vec<AcquiredFrame>,
-        requests: &[SurfaceDrawRequest],
-    ) -> Result<usize> {
-        let mut presented = 0;
-        for AcquiredFrame {
-            index,
-            texture,
-            format,
-        } in frames
+        AcquiredFrame { texture, format }: AcquiredFrame,
+        spec: &SurfaceDrawSpec,
+    ) {
+        // Render at physical buffer resolution (logical * integer buffer
+        // scale) so the compositor downsamples a sharp buffer instead of
+        // upscaling a soft logical one on hidpi / fractionally-scaled outputs.
+        let render_scale = spec.render_scale.max(1.0);
+        let view = texture
+            .texture
+            .create_view(&::wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&::wgpu::CommandEncoderDescriptor {
+                label: Some("sky-cua overlay cursor encoder"),
+            });
         {
-            let Some(spec) = requests.get(index).and_then(Option::as_ref) else {
-                bail!("acquired a frame for surface {index}, which has no draw request");
-            };
-            // Render at physical buffer resolution (logical * integer buffer
-            // scale) so the compositor downsamples a sharp buffer instead of
-            // upscaling a soft logical one on hidpi / fractionally-scaled outputs.
-            let render_scale = spec.render_scale.max(1.0);
-            let view = texture
-                .texture
-                .create_view(&::wgpu::TextureViewDescriptor::default());
-            let mut encoder =
-                self.device
-                    .create_command_encoder(&::wgpu::CommandEncoderDescriptor {
-                        label: Some("sky-cua overlay cursor encoder"),
-                    });
-            {
-                let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
-                    label: Some("sky-cua overlay effect pass"),
-                    color_attachments: &[Some(::wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: ::wgpu::Operations {
-                            load: ::wgpu::LoadOp::Clear(self.clear_color),
-                            store: ::wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+            let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
+                label: Some("sky-cua overlay effect pass"),
+                color_attachments: &[Some(::wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: ::wgpu::Operations {
+                        load: ::wgpu::LoadOp::Clear(self.clear_color),
+                        store: ::wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
-                self.ensure_pipeline(format);
-                let (uniform, points) = build_effect_uniform(super::buffers::EffectUniformInput {
-                    width: spec.width.max(1),
-                    height: spec.height.max(1),
-                    now_ms: self.clock.now_ms(),
-                    cursor: spec.cursor,
-                    effect: spec.effect.as_ref(),
-                    glow_active: spec.glow_active,
-                    px_per_mm: spec.px_per_mm,
-                    render_scale,
-                    cursor_rotation_deg: spec.cursor_rotation_deg,
-                    cursor_cloud_alpha: spec.cursor_cloud_alpha,
-                });
-                self.queue
-                    .write_buffer(&self.uniform_buffer, 0, effect_uniform_as_bytes(&uniform));
-                self.queue
-                    .write_buffer(&self.point_buffer, 0, effect_points_as_bytes(&points));
-                pass.set_pipeline(self.pipeline.as_ref().expect("pipeline initialized"));
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            self.queue.submit(Some(encoder.finish()));
-            texture.present();
-            presented += 1;
+            self.ensure_pipeline(format);
+            let (uniform, points) = build_effect_uniform(super::buffers::EffectUniformInput {
+                width: spec.width.max(1),
+                height: spec.height.max(1),
+                now_ms: self.clock.now_ms(),
+                cursor: spec.cursor,
+                effect: spec.effect.as_ref(),
+                glow_active: spec.glow_active,
+                px_per_mm: spec.px_per_mm,
+                render_scale,
+                cursor_rotation_deg: spec.cursor_rotation_deg,
+                cursor_cloud_alpha: spec.cursor_cloud_alpha,
+            });
+            self.queue
+                .write_buffer(&self.uniform_buffer, 0, effect_uniform_as_bytes(&uniform));
+            self.queue
+                .write_buffer(&self.point_buffer, 0, effect_points_as_bytes(&points));
+            pass.set_pipeline(self.pipeline.as_ref().expect("pipeline initialized"));
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
         }
-
-        Ok(presented)
+        self.queue.submit(Some(encoder.finish()));
+        texture.present();
     }
 
     fn ensure_pipeline(&mut self, format: ::wgpu::TextureFormat) {
@@ -391,45 +372,21 @@ pub struct AcquireTarget {
 /// A frame acquired for one surface, to be drawn and presented.
 #[derive(Debug)]
 pub struct AcquiredFrame {
-    index: usize,
     texture: ::wgpu::SurfaceTexture,
     format: ::wgpu::TextureFormat,
 }
 
-/// What acquiring a frame's surfaces produced: a frame for every surface that
-/// took one, and the error that stopped acquisition, if one did. The frames
-/// acquired before an error are still presented: on Vulkan a frame that is
-/// acquired and then dropped is not returned to the swapchain.
-#[derive(Debug, Default)]
-pub struct Acquisition {
-    pub frames: Vec<AcquiredFrame>,
-    pub failure: Option<anyhow::Error>,
-}
-
-/// Acquires the next frame of every target, stopping at the first error. A
-/// surface the windowing system is not showing yields no frame. Safe to run
-/// on a thread other than the one that draws, as long as that thread makes no
-/// wgpu call meanwhile (see [`WgpuOverlayRenderer::prepare_acquire`]).
-pub fn acquire_frames(device: &::wgpu::Device, targets: &[AcquireTarget]) -> Acquisition {
-    let mut acquisition = Acquisition {
-        frames: Vec::with_capacity(targets.len()),
-        failure: None,
-    };
-    for target in targets {
-        match acquire_surface_frame(&target.surface, device, &target.config, target.index) {
-            Ok(Some(texture)) => acquisition.frames.push(AcquiredFrame {
-                index: target.index,
-                texture,
-                format: target.config.format,
-            }),
-            Ok(None) => {}
-            Err(error) => {
-                acquisition.failure = Some(error);
-                break;
-            }
-        }
-    }
-    acquisition
+/// Acquires one surface's next frame. An occluded surface yields no frame.
+/// A worker may acquire while the drawing thread makes no wgpu calls.
+pub fn acquire_frame(
+    device: &::wgpu::Device,
+    target: &AcquireTarget,
+) -> Result<Option<AcquiredFrame>> {
+    let texture = acquire_surface_frame(&target.surface, device, &target.config, target.index)?;
+    Ok(texture.map(|texture| AcquiredFrame {
+        texture,
+        format: target.config.format,
+    }))
 }
 
 /// The surface size in physical pixels for a draw request.

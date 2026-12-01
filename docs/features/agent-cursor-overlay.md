@@ -459,11 +459,13 @@ on the main thread except frame acquisition. The socket loop waits in the
 main run loop: a `CFFileDescriptor` source wakes it when a client connects,
 and the wait's timeout is the frame timer. Frames are paced by deadline at
 the fastest screen's refresh rate while the overlay is visible, and the loop
-idles at 100 ms otherwise. Each frame acquires its drawables on a worker
-thread and waits at most 50 ms for them, before the motion driver is
-stepped. An acquire can block for about a second while a cover comes up
-(see Known limitations); the frame is then skipped, and no frame is drawn
-until that acquire ends, so the main thread keeps serving requests.
+idles at 100 ms otherwise. The host acquires one panel's drawable on a
+worker thread and presents it before acquiring the next panel's drawable.
+It steps the motion driver once after the first successful acquire and
+uses that pose for all panels. A visible tick with no drawable leaves
+motion unchanged. If an acquire takes more than 50 ms, the host ends the
+tick with any earlier presentations intact. It skips drawing until the
+acquire ends so the main thread can keep serving requests.
 
 **Showing and hiding.** A hidden overlay has its panels ordered out, so it
 costs no rendering and no compositing. Showing orders the panels in and skips
@@ -786,8 +788,9 @@ macOS verification:
     five covers, the occlusion state changed once each way, with no flicker.
   - Pinging every 2 ms across eight covers, debug builds: the previous
     build blocked for about 1 s in 8 of 8 (5 of 8 in an earlier run without
-    the checking window); with the acquire on a worker none blocked, the slowest reply was the 50 ms acquire wait, and frames
-    resumed after uncovering at the same time as before.
+    the checking window). With the acquire on a worker, the slowest reply
+    took about 50 ms, and frames resumed after uncovering at the same time as
+    before.
   - Requests sent 0.25 s into a cover, debug builds, previous build then
     worker build: a plain hide 562 then 1 ms, a sequence-bearing hide 516
     then 11 ms, a gesture 1872 then 922 ms, a new cursor target 1002 then
@@ -815,6 +818,12 @@ macOS verification:
   - Tried and dropped on the way: a 200 ms stable-visibility hold after an
     observed occlusion (6 of 8 covers still blocked, and every uncover
     resumed 250 ms later) and a third drawable (6 of 8 blocked).
+  - On a 180 Hz external display and a 120 Hz built-in display, the first
+    worker build acquired both drawables before presenting either. The
+    built-in display's drawable wait delayed the external display. Across
+    three trials per debug build, the external panel's median Metal
+    presentation rate dropped from 132.1 to 118.7 fps. The host now presents
+    each panel before acquiring the next drawable.
 
 ## Pointer playground
 
@@ -884,11 +893,11 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
   macOS 27 the overlay blinks off for each capture, as on Linux, and that
   path is not exercised live.
   `SKY_CUA_OVERLAY_HIDE_FOR_CAPTURE=always` forces the hide on any version.
-- **macOS: not exercised live.** More than one display, mixed scale factors,
-  a real display hot-plug (the replacement path was forced, not triggered by
-  hardware), the real lock screen (covering was exercised with an opaque
-  window above the screen-saver level), other Spaces and full-screen
-  applications, and a session without a window server.
+- **macOS: not exercised live.** Cursor motion across a display boundary,
+  mixed scale factors, a physical display hot-plug, the real lock screen,
+  other Spaces and full-screen applications, and a session without a
+  window server. The tests forced panel replacement and used an opaque
+  window above the screen-saver level to test covering.
 - **macOS: frames stop for about a second when visible panels become
   covered.** The window server can stop compositing the panels before AppKit
   reports the occlusion, and a frame acquired in that gap waits in
