@@ -63,7 +63,7 @@ mod presence;
 pub mod run_loop;
 
 use display::ScreenInfo;
-use presence::{FrameStart, PanelPresence};
+use presence::{FrameEnd, FrameStart, PanelPresence};
 
 /// How long a capture hide waits for the window server to report the panels
 /// off screen.
@@ -114,16 +114,16 @@ pub struct MacosPanelPlatform {
     mtm: MainThreadMarker,
     app: Retained<NSApplication>,
     panels: Vec<OverlayPanel>,
-    /// Panels a screen change replaced. They are already off screen and are
-    /// kept only until the host has dropped the wgpu surfaces made from them.
+    /// Ordered-out panels kept alive until the host drops their wgpu surfaces.
     retired: Vec<OverlayPanel>,
+    panels_replaced: bool,
     presence: PanelPresence,
     /// Whether the panels are non-shareable, and so left out of captures.
     capture_excluded: bool,
     /// The visibility the current frame was begun with.
     frame_visible: bool,
-    /// Set by the screen-parameters observer; consumed by the next frame.
-    screens_changed: Rc<Cell<bool>>,
+    /// Set after a screen change or when panel creation needs a retry.
+    panels_need_rebuild: Rc<Cell<bool>>,
     screens_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     system_cursor: SystemCursorAdapter,
     /// The window the panels are stacked directly above, or `None` for the
@@ -184,17 +184,18 @@ impl MacosPanelPlatform {
                 .majorVersion,
         );
         let panels = create_panels(mtm, capture_excluded)?;
-        let screens_changed = Rc::new(Cell::new(false));
-        let screens_observer = observe_screen_changes(Rc::clone(&screens_changed));
+        let panels_need_rebuild = Rc::new(Cell::new(false));
+        let screens_observer = observe_screen_changes(Rc::clone(&panels_need_rebuild));
         Ok(Self {
             mtm,
             app,
             panels,
             retired: Vec::new(),
+            panels_replaced: false,
             presence: PanelPresence::OrderedOut,
             capture_excluded,
             frame_visible: false,
-            screens_changed,
+            panels_need_rebuild,
             screens_observer,
             system_cursor: SystemCursorAdapter::unsupported_with_backend(
                 AgentCursorSystemCursorBackendKind::MacosNative,
@@ -276,12 +277,10 @@ impl MacosPanelPlatform {
             .collect()
     }
 
-    /// Replaces every panel after the screen arrangement changed. Keeps the
-    /// existing panels when no screen is attached, and retries on a later
-    /// frame.
-    fn rebuild_panels(&mut self) -> bool {
+    fn rebuild_panels(&mut self) {
+        self.panels_need_rebuild.set(true);
         let Ok(panels) = create_panels(self.mtm, self.capture_excluded) else {
-            return false;
+            return;
         };
         let level = self.panel_level();
         for entry in &panels {
@@ -289,10 +288,13 @@ impl MacosPanelPlatform {
         }
         // Ordering the old panels out also ends an acquire blocked on them
         // within about 10 ms.
-        self.order_out();
+        if self.presence != PanelPresence::OrderedOut {
+            self.order_out();
+        }
         let replaced = std::mem::replace(&mut self.panels, panels);
         self.retired.extend(replaced);
-        true
+        self.panels_replaced = true;
+        self.panels_need_rebuild.set(false);
     }
 }
 
@@ -369,16 +371,23 @@ impl SurfacePlatform for MacosPanelPlatform {
         Ok(())
     }
 
-    fn take_surface_change(&mut self) -> SurfaceChange {
-        if self.screens_changed.get() && self.rebuild_panels() {
-            self.screens_changed.set(false);
-            return SurfaceChange::Replaced;
+    fn take_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) -> SurfaceChange {
+        if self.panels_need_rebuild.get() {
+            self.rebuild_panels();
         }
-        SurfaceChange::None
+        if can_rebuild_wgpu_surfaces && std::mem::take(&mut self.panels_replaced) {
+            SurfaceChange::Replaced
+        } else {
+            SurfaceChange::None
+        }
     }
 
     fn begin_frame(&mut self, visible: bool) -> bool {
         self.frame_visible = visible;
+        if self.presence == PanelPresence::OrderedOut && self.panels_need_rebuild.get() {
+            return false;
+        }
+
         let (presence, start) = self.presence.begin_frame(
             visible,
             // The renderer skips a window AppKit reports as occluded (wgpu's
@@ -435,7 +444,9 @@ impl SurfacePlatform for MacosPanelPlatform {
     }
 
     fn release_replaced_surfaces(&mut self) {
-        self.retired.clear();
+        if !self.panels_replaced {
+            self.retired.clear();
+        }
     }
 
     fn acquires_frames_off_thread(&self) -> bool {
@@ -447,9 +458,14 @@ impl SurfacePlatform for MacosPanelPlatform {
 
     fn prepare_surface(&mut self, _index: usize, _width: u32, _height: u32, _render_scale: f32) {}
 
-    fn finish_frame(&mut self) -> Result<()> {
-        if self.presence.orders_out_after_frame(self.frame_visible) {
-            self.order_out();
+    fn finish_frame(&mut self, presented: bool) -> Result<()> {
+        match self.presence.finish_frame(self.frame_visible, presented) {
+            FrameEnd::Keep => {}
+            FrameEnd::OrderOut => self.order_out(),
+            FrameEnd::OrderOutAndReplace => {
+                self.order_out();
+                self.rebuild_panels();
+            }
         }
         Ok(())
     }
@@ -470,7 +486,12 @@ impl SurfacePlatform for MacosPanelPlatform {
     /// ordering to the window server when the run loop turns, so the wait
     /// runs the run loop instead of sleeping.
     fn wait_for_capture_barrier(&mut self) -> Result<()> {
-        let window_ids = self.window_ids();
+        let window_ids: Vec<_> = self
+            .panels
+            .iter()
+            .chain(&self.retired)
+            .filter_map(|entry| entry.window_id)
+            .collect();
         let deadline = Instant::now() + BARRIER_TIMEOUT;
         loop {
             run_loop::run_main_loop_for(BARRIER_POLL_INTERVAL);

@@ -508,7 +508,12 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     }
 
     fn render_current(&mut self) -> Result<FrameOutcome> {
-        self.apply_surface_change();
+        let acquire_running = self
+            .acquire_worker
+            .as_mut()
+            .is_some_and(AcquireWorker::settle);
+        self.apply_surface_change(!acquire_running);
+
         if self.open_surface_count() == 0 {
             bail!("overlay surfaces are closed");
         }
@@ -518,7 +523,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .system_cursor_mut()
             .set_hidden(should_hide_system_cursor)
             .context("failed to update the system cursor adapter")?;
-        let outcome = self.draw()?;
+        let outcome = self.draw(acquire_running)?;
         self.presentation.record(outcome, Instant::now());
         if outcome == FrameOutcome::AwaitingSurfaces {
             // The time until a surface takes a frame again is time nobody
@@ -528,9 +533,11 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         if self.presentation.surfaces_gone() {
             self.abandon_gestures();
         }
-        // A hot-plug the platform saw while committing takes effect now, so
-        // the reply for this frame already reports it.
-        self.apply_surface_change();
+        // Synchronous platforms process output events while committing.
+        // Report those changes in this frame's reply.
+        if self.acquire_worker.is_none() {
+            self.apply_surface_change(true);
+        }
         Ok(outcome)
     }
 
@@ -545,16 +552,15 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
     }
 
-    fn apply_surface_change(&mut self) {
-        match self.platform.take_surface_change() {
+    fn apply_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) {
+        match self.platform.take_surface_change(can_rebuild_wgpu_surfaces) {
             SurfaceChange::None => {}
             SurfaceChange::CoverageLost => {
                 self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
             }
             SurfaceChange::Replaced => {
-                // Assigning drops the old wgpu surfaces only after the new
-                // ones exist; the platform keeps the replaced native surfaces
-                // alive until its next change.
+                // The platform keeps the retired native surfaces alive until
+                // their wgpu surfaces and any acquire on them are dropped.
                 self.surface_guards = create_surface_guards(&self.platform, &self.instance);
             }
         }
@@ -598,9 +604,9 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
     }
 
-    fn draw(&mut self) -> Result<FrameOutcome> {
+    fn draw(&mut self, acquire_running: bool) -> Result<FrameOutcome> {
         let now_ms = current_epoch_ms();
-        if matches!(self.renderer, SelectedRenderer::Wgpu(..)) {
+        if !acquire_running && matches!(self.renderer, SelectedRenderer::Wgpu(..)) {
             self.ensure_wgpu_output_coverage()
                 .context("wgpu output coverage changed before rendering")?;
         }
@@ -616,12 +622,6 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             );
         }
         let presenting = self.platform.begin_frame(visible);
-        // An acquire still running from an earlier frame holds the device, so
-        // no wgpu call may be made until it ends and this frame is skipped.
-        let acquire_running = self
-            .acquire_worker
-            .as_mut()
-            .is_some_and(AcquireWorker::settle);
         if !acquire_running {
             self.platform.release_replaced_surfaces();
         }
@@ -631,7 +631,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .and_then(AcquireWorker::late_failure)
         {
             let error = anyhow!("{error:#}");
-            self.platform.finish_frame()?;
+            self.platform.finish_frame(false)?;
             return Err(error);
         }
         let frame_started = Instant::now();
@@ -653,7 +653,9 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             FrameOutcome::AwaitingSurfaces
         };
 
-        let finish_result = self.platform.finish_frame();
+        let finish_result = self
+            .platform
+            .finish_frame(outcome == FrameOutcome::Presented);
         draw_result?;
         finish_result?;
         Ok(outcome)

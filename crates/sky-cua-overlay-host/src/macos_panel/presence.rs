@@ -17,9 +17,8 @@
 //! not occlude them; frames keep landing on it.
 //!
 //! Hidden panels are ordered out, so a hidden overlay costs neither GPU work
-//! nor window-server compositing. The frame that hides is still drawn,
-//! transparent, before the panels are ordered out, so they hold no stale
-//! image when they come back.
+//! nor window-server compositing. If a hide cannot present its transparent
+//! frame, panels that could have held a visible frame are replaced.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PanelPresence {
@@ -39,6 +38,13 @@ pub(super) enum FrameStart {
     Skip,
     /// Order the panels in, and render from a later frame on.
     OrderIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrameEnd {
+    Keep,
+    OrderOut,
+    OrderOutAndReplace,
 }
 
 impl PanelPresence {
@@ -70,16 +76,18 @@ impl PanelPresence {
         }
     }
 
-    /// Whether the end of a frame that wanted the overlay `visible` orders the
-    /// panels out.
-    pub(super) fn orders_out_after_frame(self, visible: bool) -> bool {
-        !visible && self != Self::OrderedOut
+    pub(super) fn finish_frame(self, visible: bool, presented: bool) -> FrameEnd {
+        match (self, visible, presented) {
+            (_, true, _) | (Self::OrderedOut, _, _) => FrameEnd::Keep,
+            (Self::OnScreen, false, false) => FrameEnd::OrderOutAndReplace,
+            _ => FrameEnd::OrderOut,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameStart, PanelPresence};
+    use super::{FrameEnd, FrameStart, PanelPresence};
 
     fn never_asked() -> bool {
         panic!("this frame must not consult the windowing system")
@@ -93,7 +101,7 @@ mod tests {
             (presence, start),
             (PanelPresence::OrderingIn, FrameStart::OrderIn)
         );
-        assert!(!presence.orders_out_after_frame(true));
+        assert_eq!(presence.finish_frame(true, false), FrameEnd::Keep);
 
         // Still occluded: no present, the window list is not queried, and
         // the panels stay ordered in.
@@ -102,7 +110,7 @@ mod tests {
             (presence, start),
             (PanelPresence::OrderingIn, FrameStart::Skip)
         );
-        assert!(!presence.orders_out_after_frame(true));
+        assert_eq!(presence.finish_frame(true, false), FrameEnd::Keep);
 
         // Unoccluded but not listed yet: still no present.
         let (presence, start) = presence.begin_frame(true, || true, || false);
@@ -132,7 +140,7 @@ mod tests {
             (presence, start),
             (PanelPresence::OnScreen, FrameStart::Skip)
         );
-        assert!(!presence.orders_out_after_frame(true));
+        assert_eq!(presence.finish_frame(true, false), FrameEnd::Keep);
 
         // A panel is uncovered: frames resume without ordering in again.
         let (presence, start) = presence.begin_frame(true, || true, never_asked);
@@ -152,7 +160,15 @@ mod tests {
             (presence, start),
             (PanelPresence::OnScreen, FrameStart::Draw)
         );
-        assert!(presence.orders_out_after_frame(false));
+        assert_eq!(presence.finish_frame(false, true), FrameEnd::OrderOut);
+    }
+
+    #[test]
+    fn hiding_without_a_transparent_present_replaces_the_ordered_out_panels() {
+        assert_eq!(
+            PanelPresence::OnScreen.finish_frame(false, false),
+            FrameEnd::OrderOutAndReplace
+        );
     }
 
     #[test]
@@ -164,7 +180,7 @@ mod tests {
             (presence, start),
             (PanelPresence::OrderingIn, FrameStart::Skip)
         );
-        assert!(presence.orders_out_after_frame(false));
+        assert_eq!(presence.finish_frame(false, false), FrameEnd::OrderOut);
     }
 
     #[test]
@@ -175,6 +191,6 @@ mod tests {
             (presence, start),
             (PanelPresence::OrderedOut, FrameStart::Skip)
         );
-        assert!(!presence.orders_out_after_frame(false));
+        assert_eq!(presence.finish_frame(false, false), FrameEnd::Keep);
     }
 }

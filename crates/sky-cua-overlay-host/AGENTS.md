@@ -74,7 +74,8 @@ driver ported from the Android companion.
 - `src/macos_panel.rs` — the macOS platform (`MacosPanelPlatform`): the
   application that can never be activated, one click-through `NSPanel` per
   screen, stacking the panels above the cursor state's window, the
-  window-list capture barrier, and panel replacement on a screen change.
+  window-list capture barrier, and panel replacement after a screen change
+  or a hide that could not present.
   Main thread only; public AppKit/CoreGraphics/CoreFoundation interfaces
   only. Submodules:
   - `macos_panel/presence.rs` — the pure show/hide state machine. A Metal
@@ -160,15 +161,20 @@ driver ported from the Android companion.
   each result, so the last reference to a replaced surface is released on
   the main thread. wgpu-hal's occlusion check reads the `NSWindow` from the
   worker thread, and nothing keeps that window alive for it, so the host
-  releases replaced panels (`SurfacePlatform::release_replaced_surfaces`)
-  only while no acquire is running, from each frame and from each tick, so
-  they are released while the overlay is hidden or the renderer has failed
-  closed too. Replacement orders the old panels out first, which ends an
-  acquire blocked on them within about 10 ms. An acquire error that
+  releases retired panels (`SurfacePlatform::release_replaced_surfaces`)
+  only after dropping their wgpu surfaces and while no acquire is running.
+  Replacement orders the old panels out first, which ends an acquire
+  blocked on them within about 10 ms. An acquire error that
   arrives after its frame stopped waiting stays in the worker
   (`AcquireWorker::late_failure`) until the renderer fails closed: a frame
   returns it, and since ticks drop render errors, the tick fails the
   renderer closed itself when it finds one, before and after rendering.
+- If an on-screen hide submits no transparent frame, order the panels out
+  and replace them through `rebuild_panels`. Ordering out leaves the last
+  frame in the old Metal layer. The next render rebuilds the wgpu surfaces
+  for the fresh panels once the worker is idle. A capture barrier also
+  checks the retired panels' window IDs because AppKit commits the order-out
+  on a later run loop turn.
 - Present each acquired frame before acquiring the next surface. A slower
   display can otherwise delay presentation on faster displays. On Vulkan,
   dropping an acquired frame also prevents its return to the swapchain.
