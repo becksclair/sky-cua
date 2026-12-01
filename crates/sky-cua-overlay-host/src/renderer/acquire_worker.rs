@@ -97,13 +97,15 @@ impl AcquireWorker {
     }
 
     /// An acquire error that [`Self::settle`] collected after its frame had
-    /// stopped waiting. The host fails it closed like an inline error.
-    pub fn take_late_failure(&mut self) -> Option<anyhow::Error> {
-        self.late_failure.take()
+    /// stopped waiting. It stays until the host fails the renderer closed
+    /// and takes it with [`Self::take_late_failure`], so no caller that
+    /// drops errors can lose it.
+    pub fn late_failure(&self) -> Option<&anyhow::Error> {
+        self.late_failure.as_ref()
     }
 
-    pub fn has_late_failure(&self) -> bool {
-        self.late_failure.is_some()
+    pub fn take_late_failure(&mut self) -> Option<anyhow::Error> {
+        self.late_failure.take()
     }
 
     /// Acquires the target's next frame on the worker, waiting at most `wait`.

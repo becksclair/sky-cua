@@ -165,10 +165,10 @@ driver ported from the Android companion.
   they are released while the overlay is hidden or the renderer has failed
   closed too. Replacement orders the old panels out first, which ends an
   acquire blocked on them within about 10 ms. An acquire error that
-  arrives after its frame stopped waiting is kept for the next request,
-  which fails the renderer closed (`AcquireWorker::take_late_failure`). A
-  tick that finds one pending does not render, because ticks drop render
-  errors.
+  arrives after its frame stopped waiting stays in the worker
+  (`AcquireWorker::late_failure`) until the renderer fails closed: a frame
+  returns it, and since ticks drop render errors, the tick fails the
+  renderer closed itself when it finds one, before and after rendering.
 - Present each acquired frame before acquiring the next surface. A slower
   display can otherwise delay presentation on faster displays. On Vulkan,
   dropping an acquired frame also prevents its return to the swapchain.

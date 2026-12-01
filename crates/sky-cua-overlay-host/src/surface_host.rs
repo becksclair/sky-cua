@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use sky_cua_platform::model::{AgentCursorState, AgentOverlayHostLifecycleState, DiagnosticEntry};
 
 use crate::{
@@ -382,16 +382,48 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             if !worker.settle() {
                 self.platform.release_replaced_surfaces();
             }
-            // A tick drops render errors. A late acquire error waits for the
-            // next request, which fails the renderer closed and reports it.
-            if worker.has_late_failure() {
-                return;
-            }
+        }
+        if self.fail_closed_on_late_failure() {
+            return;
         }
         let _ = self.follow_tracked_pointer();
         if self.should_animate() {
             let _ = self.render_current();
         }
+        // An error can arrive while this tick renders.
+        self.fail_closed_on_late_failure();
+    }
+
+    /// Ticks drop render errors, so a late acquire error fails the renderer
+    /// closed here, as a request would. Returns whether one did.
+    fn fail_closed_on_late_failure(&mut self) -> bool {
+        let Some(error) = self
+            .acquire_worker
+            .as_mut()
+            .and_then(AcquireWorker::take_late_failure)
+        else {
+            return false;
+        };
+        self.fail_closed(&format!("{error:#}"));
+        true
+    }
+
+    /// Fails the renderer closed: nothing is presented again, the panels go
+    /// off screen, and every later reply reports the reason. Repeating it is
+    /// harmless.
+    fn fail_closed(&mut self, detail: &str) {
+        self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
+        // A renderer that already failed closed keeps its reason: from then on
+        // `detail` is that same reason coming back out of `draw`, and wrapping
+        // it again on every request would grow the reason, and each reply
+        // carrying it, without bound.
+        if !matches!(self.renderer, SelectedRenderer::Unsupported { .. }) {
+            self.renderer = SelectedRenderer::Unsupported {
+                reason: Some(format!("overlay render failed closed: {detail}")),
+            };
+        }
+        let _ = self.platform.system_cursor_mut().set_hidden(false);
+        self.platform.fail_closed();
     }
 
     /// Tick cadence matched to the fastest connected display while visible or
@@ -446,18 +478,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             Ok(()) => self.reply(true, diagnostics),
             Err(error) => {
                 let detail = error.to_string();
-                self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
-                // A renderer that already failed closed keeps its reason:
-                // from then on `detail` is that same reason coming back out
-                // of `draw`, and wrapping it again on every request would
-                // grow the reason, and each reply carrying it, without bound.
-                if !matches!(self.renderer, SelectedRenderer::Unsupported { .. }) {
-                    self.renderer = SelectedRenderer::Unsupported {
-                        reason: Some(format!("overlay render failed closed: {detail}")),
-                    };
-                }
-                let _ = self.platform.system_cursor_mut().set_hidden(false);
-                self.platform.fail_closed();
+                self.fail_closed(&detail);
                 diagnostics.push(diagnostic(
                     "OverlayRenderFailed",
                     "Overlay host failed to render the agent cursor.",
@@ -606,9 +627,10 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
         if let Some(error) = self
             .acquire_worker
-            .as_mut()
-            .and_then(AcquireWorker::take_late_failure)
+            .as_ref()
+            .and_then(AcquireWorker::late_failure)
         {
+            let error = anyhow!("{error:#}");
             self.platform.finish_frame()?;
             return Err(error);
         }
