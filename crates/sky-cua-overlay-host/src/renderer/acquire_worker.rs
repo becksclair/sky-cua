@@ -38,6 +38,8 @@ pub struct AcquireWorker {
     jobs: Sender<Job>,
     results: Receiver<JobResult>,
     in_flight: bool,
+    /// An acquire error that arrived after its frame stopped waiting.
+    late_failure: Option<anyhow::Error>,
 }
 
 /// What [`AcquireWorker::acquire`] produced within its wait.
@@ -69,22 +71,35 @@ impl AcquireWorker {
             jobs,
             results,
             in_flight: false,
+            late_failure: None,
         })
     }
 
     /// Whether an earlier acquire is still running, so no wgpu call may be
-    /// made on the device. A result that arrived after its frame gave up on
-    /// it is discarded: the frame it was for has passed. Only Metal returns a
-    /// dropped frame to its layer, so only Metal platforms use the worker.
+    /// made on the device. A frame that arrived after its frame time gave up
+    /// on it is discarded; only Metal returns a dropped frame to its layer,
+    /// so only Metal platforms use the worker. An error is kept for
+    /// [`Self::take_late_failure`].
     pub fn settle(&mut self) -> bool {
         if self.in_flight {
             match self.results.try_recv() {
-                Ok(_late) => self.in_flight = false,
+                Ok((late, _target)) => {
+                    self.in_flight = false;
+                    if let Err(error) = late {
+                        self.late_failure = Some(error);
+                    }
+                }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => self.in_flight = false,
             }
         }
         self.in_flight
+    }
+
+    /// An acquire error that [`Self::settle`] collected after its frame had
+    /// stopped waiting. The host fails it closed like an inline error.
+    pub fn take_late_failure(&mut self) -> Option<anyhow::Error> {
+        self.late_failure.take()
     }
 
     /// Acquires the target's next frame on the worker, waiting at most `wait`.

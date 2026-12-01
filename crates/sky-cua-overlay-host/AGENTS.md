@@ -158,10 +158,13 @@ driver ported from the Android companion.
   `AcquireWorker::settle` is the gate; check it before touching the
   renderer or the wgpu surfaces. The worker hands the surface back with
   each result, so the last reference to a replaced surface is released on
-  the main thread. Releasing a panel while an acquire on it still runs is
-  safe: the wgpu surface retains its Metal layer, `CALayer.delegate` is
-  weak, and raw-window-metal's observer holds the root layer weakly.
-  wgpu-hal's occlusion check reads the `NSWindow` from the worker thread.
+  the main thread. wgpu-hal's occlusion check reads the `NSWindow` from the
+  worker thread, and nothing keeps that window alive for it, so the host
+  releases replaced panels (`SurfacePlatform::release_replaced_surfaces`)
+  only while no acquire is running. Replacement orders the old panels out
+  first, which ends an acquire blocked on them within about 10 ms. An
+  acquire error that arrives after its frame stopped waiting fails the
+  renderer closed on the next frame (`AcquireWorker::take_late_failure`).
 - Present each acquired frame before acquiring the next surface. A slower
   display can otherwise delay presentation on faster displays. On Vulkan,
   dropping an acquired frame also prevents its return to the swapchain.

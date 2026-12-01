@@ -287,8 +287,11 @@ impl MacosPanelPlatform {
         for entry in &panels {
             entry.panel.setLevel(level);
         }
+        // Ordering the old panels out also ends an acquire blocked on them
+        // within about 10 ms.
         self.order_out();
-        self.retired = std::mem::replace(&mut self.panels, panels);
+        let replaced = std::mem::replace(&mut self.panels, panels);
+        self.retired.extend(replaced);
         true
     }
 }
@@ -375,8 +378,6 @@ impl SurfacePlatform for MacosPanelPlatform {
     }
 
     fn begin_frame(&mut self, visible: bool) -> bool {
-        // The host has replaced its wgpu surfaces by the time it draws.
-        self.retired.clear();
         self.frame_visible = visible;
         let (presence, start) = self.presence.begin_frame(
             visible,
@@ -431,6 +432,10 @@ impl SurfacePlatform for MacosPanelPlatform {
         if self.presence != PanelPresence::OrderedOut {
             self.order_in();
         }
+    }
+
+    fn release_replaced_surfaces(&mut self) {
+        self.retired.clear();
     }
 
     fn acquires_frames_off_thread(&self) -> bool {

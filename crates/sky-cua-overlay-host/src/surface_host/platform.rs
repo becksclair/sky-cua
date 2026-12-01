@@ -146,6 +146,12 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// frame to the windowing system and process its events.
     fn finish_frame(&mut self) -> Result<()>;
 
+    /// Releases native surfaces the platform replaced. The host calls it once
+    /// it has rebuilt its wgpu surfaces and while no frame acquire is running
+    /// on another thread, because such an acquire may still read a replaced
+    /// surface's window.
+    fn release_replaced_surfaces(&mut self) {}
+
     /// Whether the windowing system keeps these surfaces out of screen
     /// captures while they stay on screen. When it does, the service does not
     /// hide the overlay around a capture.

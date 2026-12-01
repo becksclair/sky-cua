@@ -6,8 +6,8 @@
 //! objects. A frame acquire on another thread holds a clone of the surface
 //! for the length of the acquire and hands it back with the result, so the
 //! last reference is always released on the host's thread. The native window
-//! may go first: the Metal layer is retained, `CALayer.delegate` is weak, and
-//! raw-window-metal's observer holds the root layer weakly.
+//! must outlive any acquire that is still running: wgpu-hal's occlusion check
+//! reads it, so the host releases replaced windows only while no acquire runs.
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};

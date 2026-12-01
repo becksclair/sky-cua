@@ -588,6 +588,17 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .acquire_worker
             .as_mut()
             .is_some_and(AcquireWorker::settle);
+        if !acquire_running {
+            self.platform.release_replaced_surfaces();
+        }
+        if let Some(error) = self
+            .acquire_worker
+            .as_mut()
+            .and_then(AcquireWorker::take_late_failure)
+        {
+            self.platform.finish_frame()?;
+            return Err(error);
+        }
         let frame_started = Instant::now();
         let mut motion_frame = None;
         let draw_result = if presenting && !acquire_running {
