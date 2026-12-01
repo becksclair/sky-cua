@@ -455,11 +455,15 @@ some earlier versions, so the host claims `capture_exclusion` only on macOS
 hiding the overlay around its captures.
 
 **Threading and pacing.** AppKit is main-thread only, so the whole host runs
-on the main thread. The socket loop waits in the main run loop: a
-`CFFileDescriptor` source wakes it when a client connects, and the wait's
-timeout is the frame timer. Frames are paced by deadline at the fastest
-screen's refresh rate while the overlay is visible, and the loop idles at
-100 ms otherwise.
+on the main thread except frame acquisition. The socket loop waits in the
+main run loop: a `CFFileDescriptor` source wakes it when a client connects,
+and the wait's timeout is the frame timer. Frames are paced by deadline at
+the fastest screen's refresh rate while the overlay is visible, and the loop
+idles at 100 ms otherwise. Each frame acquires its drawables on a worker
+thread and waits at most 50 ms for them, before the motion driver is
+stepped. An acquire can block for about a second while a cover comes up
+(see Known limitations); the frame is then skipped, and no frame is drawn
+until that acquire ends, so the main thread keeps serving requests.
 
 **Showing and hiding.** A hidden overlay has its panels ordered out, so it
 costs no rendering and no compositing. Showing orders the panels in and skips
@@ -757,6 +761,9 @@ macOS verification:
     occlusion state flipped between covered and shown for about 350 ms
     before settling. In two of the five, a frame started in a shown interval
     blocked the host for 1 s; the build before this change did the same.
+    The flicker was inferred from the host's motion echo while screen
+    capture was running; read directly on 2026-12-01 it did not reproduce,
+    and the block has a different cause (see that record).
   - Display sleep (`pmset displaysleepnow`, display confirmed asleep): a
     new target replied in 0.4 ms, and the pose advanced and settled while
     the display slept, so the panels were still taking frames.
@@ -769,6 +776,41 @@ macOS verification:
     level, then the TextEdit window.
   - Raising the TextEdit window through Accessibility put it in front of the
     panel; 450 ms later the panel was directly above it again.
+- Live proof of frame acquisition off the main thread, 2026-12-01, macOS
+  27.2.1, one built-in display, screen capture paused, host alone. Each
+  cover was an opaque window above the screen-saver level, checked by a
+  separate window whose occlusion state AppKit reported as covered.
+  - Cause: a `sample` during a stall showed the main thread in
+    `CAMetalLayer nextDrawable`, waiting on a semaphore. Stalls began 110 to
+    160 ms after the cover process was launched. Read every 10 ms across
+    five covers, the occlusion state changed once each way, with no flicker.
+  - Pinging every 2 ms across eight covers, debug builds: the previous
+    build blocked for about 1 s in 8 of 8 (5 of 8 in an earlier run without
+    the checking window); with the acquire on a worker none blocked, the slowest reply was the 50 ms acquire wait, and frames
+    resumed after uncovering at the same time as before.
+  - Requests sent 0.25 s into a cover, debug builds, previous build then
+    worker build: a plain hide 562 then 1 ms, a sequence-bearing hide 516
+    then 11 ms, a gesture 1872 then 922 ms, a new cursor target 1002 then
+    930 ms. The pose held during the stall in both; the gesture's arrival
+    wait ended `unavailable` at once in both. A shutdown replied in 1 ms
+    and the process exited 0.9 s later, once the acquire had ended.
+  - Optimized builds without covers: first show 106 to 118 ms (previous
+    117 to 153 ms); 60 hide and show pairs per run, two runs, no failure;
+    about 118 frames per second against the display's 120; about 1 ms of
+    CPU per frame, within this machine's noise of the previous build;
+    hidden cost unchanged. A frame takes about 7 ms median including its
+    acquire on both builds, most of it waiting for a free drawable.
+  - Over 10 s visible, a debug build presented a frame on all 1,249 ticks;
+    no acquire hit the 50 ms wait (slowest 19 ms).
+  - Fresh starts without covers, debug builds: 30 per build, first show
+    301 ms median and 343 ms slowest (previous 320 and 361), every one
+    drawing. In one earlier run of the worker build, out of about 45 starts
+    in all, the first show took 1.3 s and the motion echo stayed empty for
+    about 25 s, which suggests nothing was drawn. It did not recur and its
+    cause is unknown.
+  - Tried and dropped on the way: a 200 ms stable-visibility hold after an
+    observed occlusion (6 of 8 covers still blocked, and every uncover
+    resumed 250 ms later) and a third drawable (6 of 8 blocked).
 
 ## Pointer playground
 
@@ -843,11 +885,16 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
   hardware), the real lock screen (covering was exercised with an opaque
   window above the screen-saver level), other Spaces and full-screen
   applications, and a session without a window server.
-- **macOS: the host can block for a second when its visible panels become
-  covered.** While a cover comes up, AppKit's occlusion state can flip back
-  to visible for a few tens of milliseconds although the window server is no
-  longer compositing the panels, and a frame started then waits for a
-  drawable. A request that arrives in that second is answered late.
+- **macOS: frames stop for about a second when visible panels become
+  covered.** The window server can stop compositing the panels before AppKit
+  reports the occlusion, and a frame acquired in that gap waits in
+  `CAMetalLayer nextDrawable` until the window server releases a drawable,
+  about a second later. AppKit still reports the panels visible when the
+  frame starts, so checking occlusion first cannot prevent it (issue #36).
+  The acquire runs on a worker thread, so the host keeps answering, but a
+  request that waits for a frame to land (a show or new cursor target, a
+  gesture) still waits up to its 1 s present wait, and a shutdown in that
+  second exits only once the acquire has ended.
 - **macOS: frames are timer-paced, not display-linked.** Presents are
   unsynchronized and paced by a deadline timer at the refresh rate, as on
   Linux, so an occasional frame can land one refresh late.

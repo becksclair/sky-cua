@@ -128,6 +128,15 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// stack its surfaces with application windows ignores it.
     fn set_stacking_target(&mut self, _window_handle: Option<&str>) {}
 
+    /// Whether the host acquires frames on a thread of its own. A platform
+    /// whose windowing system can hold a frame acquire for a long time opts
+    /// in, so the host's thread keeps serving requests meanwhile; a frame
+    /// whose acquire is still running is skipped, and the motion driver is
+    /// not advanced for it.
+    fn acquires_frames_off_thread(&self) -> bool {
+        false
+    }
+
     /// Per-surface hand-off before the renderer draws into it.
     fn prepare_surface(&mut self, index: usize, width: u32, height: u32, render_scale: f32);
 

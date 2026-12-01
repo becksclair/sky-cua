@@ -26,7 +26,8 @@ use crate::{
     diagnostic,
     motion::MotionPoint,
     renderer::{
-        CursorImage, SurfaceDrawRequest, SurfaceDrawSpec, SurfaceGuard, WgpuOverlayInstance,
+        AcquireWorker, Acquired, AcquiredFrame, CursorImage, SurfaceDrawRequest, SurfaceDrawSpec,
+        SurfaceGuard, WgpuOverlayInstance, acquire_frames,
     },
 };
 
@@ -54,10 +55,21 @@ const MAX_ARRIVAL_WAIT_MS: u64 = 8_000;
 /// How often a request that waits for a surface to take its frame looks again.
 const PRESENT_POLL: Duration = Duration::from_millis(1);
 
-// Field order is drop order: the renderer and the wgpu surfaces go before the
-// instance, and all of them before the platform's native surfaces.
+/// How long a frame waits for its acquire on the worker thread before it is
+/// skipped. Only the first frame of a stalled acquire pays it.
+const ACQUIRE_WAIT: Duration = Duration::from_millis(50);
+
+/// How long a surface replacement waits for an acquire still running on the
+/// old surfaces, whose windows the platform is about to release.
+const ACQUIRE_DRAIN: Duration = Duration::from_secs(2);
+
+// Field order is drop order: the acquire worker drains first, then the
+// renderer and the wgpu surfaces go before the instance, and all of them
+// before the platform's native surfaces.
 #[derive(Debug)]
 pub struct OverlaySurfaceHost<P: SurfacePlatform> {
+    /// Acquires frames off this thread, when the platform asks for it.
+    acquire_worker: Option<AcquireWorker>,
     renderer: SelectedRenderer,
     /// wgpu surfaces, index-aligned with the platform's surfaces.
     surface_guards: Vec<Option<SurfaceGuard>>,
@@ -89,7 +101,13 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         let cursor = CursorImage::load()?;
         let instance = WgpuOverlayInstance::new();
         let surface_guards = create_surface_guards(&platform, &instance);
+        let acquire_worker = if platform.acquires_frames_off_thread() {
+            Some(AcquireWorker::spawn()?)
+        } else {
+            None
+        };
         let mut host = Self {
+            acquire_worker,
             renderer: SelectedRenderer::Unsupported {
                 reason: Some("overlay renderer has not been selected yet".to_string()),
             },
@@ -505,6 +523,15 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
             }
             SurfaceChange::Replaced => {
+                // An acquire still running holds the old wgpu surfaces, whose
+                // windows the platform releases at its next frame.
+                if let Some(worker) = self.acquire_worker.as_mut()
+                    && !worker.wait_idle(ACQUIRE_DRAIN)
+                {
+                    eprintln!(
+                        "sky-cua overlay: a frame acquire on the replaced surfaces is still running"
+                    );
+                }
                 // Assigning drops the old wgpu surfaces only after the new
                 // ones exist; the platform keeps the replaced native surfaces
                 // alive until its next change.
@@ -581,16 +608,42 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             );
         }
         let presenting = self.platform.begin_frame(visible);
-        if visible && (!presenting || self.active_surface_count() == 0) {
+        // An acquire still running from an earlier frame holds the device, so
+        // no wgpu call may be made until it ends and this frame is skipped.
+        let acquire_running = self
+            .acquire_worker
+            .as_mut()
+            .is_some_and(AcquireWorker::settle);
+        if visible && (!presenting || acquire_running || self.active_surface_count() == 0) {
             // No surface can take this frame: the platform is still bringing
-            // its surfaces on screen, every one of them is covered, or none
-            // is drawable. The motion driver is not advanced for a frame
-            // nobody can see: otherwise a cold show would snap, and a gesture
-            // would start its feedback, before the cursor exists, and the
-            // service would release input on that.
+            // its surfaces on screen, every one of them is covered, none is
+            // drawable, or an acquire is stuck. The motion driver is not
+            // advanced for a frame nobody can see: otherwise a cold show would
+            // snap, and a gesture would start its feedback, before the cursor
+            // exists, and the service would release input on that.
             self.platform.finish_frame()?;
             return Ok(FrameOutcome::AwaitingSurfaces);
         }
+        let surface_count = self.platform.surface_count();
+        let slots = (0..surface_count)
+            .map(|index| self.platform.slot(index))
+            .collect::<Vec<_>>();
+        let mut requests = Vec::new();
+        let mut frames = Vec::new();
+        let frame_started = Instant::now();
+        if presenting && !acquire_running {
+            requests = self.base_requests(&slots);
+            // Frames are acquired before the motion driver is advanced, so a
+            // frame that no surface takes never moves it.
+            frames = self.acquire_frames(&requests)?;
+        }
+        if visible && frames.is_empty() {
+            // Every surface skipped the frame: occluded, or its acquire is
+            // still running on the worker.
+            self.platform.finish_frame()?;
+            return Ok(FrameOutcome::AwaitingSurfaces);
+        }
+
         let bounds_space = self
             .motion
             .upcoming_space(target.as_ref().map(|(_, _, space)| space.clone()));
@@ -602,43 +655,55 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             target,
             bounds,
         });
-        let surface_count = self.platform.surface_count();
-        let slots = (0..surface_count)
-            .map(|index| self.platform.slot(index))
-            .collect::<Vec<_>>();
         // The mover pose and the gesture scene are each in global
         // desktop-logical space; map them into EVERY output they reach (the
         // adapter translates unclipped and the shader clips per-pixel), so a
         // glide or a boundary-spanning ripple/trail renders continuously
         // across the monitor arrangement rather than popping at an edge.
         let cursor_pos = motion_frame.pos.filter(|_| visible);
-        let cursors = (0..surface_count)
-            .map(|index| {
-                cursor_pos.and_then(|pos| {
-                    self.cursor_for_surface(index, pos, motion_frame.space.as_ref())
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut effects = (0..surface_count)
-            .map(|index| self.feedback_scene_for_surface(index, &motion_frame))
-            .collect::<Vec<_>>();
-        let cursor_rotation_deg = motion_frame.rotation_deg;
-        let cursor_cloud_alpha = motion_frame.cloud_alpha;
-        self.last_motion = Some(motion_frame);
         // Frame-constant agent-in-control lease (see `Self::glow_active`): gates
         // the ambient edge glow / inward waves on every surface, distinct from
         // per-surface cursor presence.
         let glow_active = self.glow_active();
+        for (index, request) in requests.iter_mut().enumerate() {
+            let Some(spec) = request.as_mut() else {
+                continue;
+            };
+            spec.cursor = cursor_pos
+                .and_then(|pos| self.cursor_for_surface(index, pos, motion_frame.space.as_ref()));
+            spec.effect = self.feedback_scene_for_surface(index, &motion_frame);
+            spec.glow_active = glow_active;
+            spec.cursor_rotation_deg = motion_frame.rotation_deg;
+            spec.cursor_cloud_alpha = motion_frame.cloud_alpha;
+        }
+        self.last_motion = Some(motion_frame);
 
-        if !presenting {
-            // The overlay is hidden and the platform has its surfaces off
-            // screen; there is nothing to present, but it still gets its
-            // end-of-frame turn.
+        if frames.is_empty() {
+            // The overlay is hidden and there is nothing to present: the
+            // platform has its surfaces off screen, or covered ones skipped
+            // their transparent frame. It still gets its end-of-frame turn.
             self.platform.finish_frame()?;
             return Ok(FrameOutcome::NothingToShow);
         }
 
-        let mut requests: Vec<SurfaceDrawRequest> = Vec::with_capacity(surface_count);
+        // Frames come only from the wgpu renderer, and every acquired frame
+        // is presented.
+        let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
+            bail!("acquired overlay frames without a wgpu renderer");
+        };
+        renderer.present(frames, &requests)?;
+        self.last_frame_submission_us = Some(frame_started.elapsed().as_micros());
+        self.frames_submitted = self.frames_submitted.saturating_add(1);
+
+        self.platform.finish_frame()?;
+        Ok(FrameOutcome::Presented)
+    }
+
+    /// One draw request per surface with its size and density, and the
+    /// platform's per-surface hand-off done. The scene fields are filled in
+    /// once the motion driver has stepped.
+    fn base_requests(&mut self, slots: &[SurfaceSlot]) -> Vec<SurfaceDrawRequest> {
+        let mut requests = Vec::with_capacity(slots.len());
         for (index, slot) in slots.iter().enumerate() {
             if !slot.active() {
                 requests.push(None);
@@ -655,46 +720,39 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             requests.push(Some(SurfaceDrawSpec {
                 width,
                 height,
-                cursor: cursors[index],
-                // `effects` is dead after this loop; move the scene out
-                // instead of cloning its trail-points Vec every frame.
-                effect: effects[index].take(),
-                glow_active,
+                cursor: None,
+                effect: None,
+                glow_active: false,
                 // Per-output physical density so the edge glow sizes its rim
                 // and containment band in millimetres regardless of DPI.
                 px_per_mm: slot
                     .geometry
                     .map_or(FALLBACK_PX_PER_MM, |geometry| geometry.px_per_mm),
                 render_scale,
-                cursor_rotation_deg,
-                cursor_cloud_alpha,
+                cursor_rotation_deg: 0.0,
+                cursor_cloud_alpha: 0.0,
             }));
         }
+        requests
+    }
 
-        let frame_started = Instant::now();
-        let presented = match &mut self.renderer {
-            SelectedRenderer::Wgpu(renderer, _) => {
-                renderer.draw(&mut self.surface_guards, &requests)?
-            }
-            SelectedRenderer::Unsupported { .. } => 0,
+    /// Acquires a frame for every requested surface: on the worker when the
+    /// platform asks for it, waiting at most `ACQUIRE_WAIT`, otherwise here.
+    /// No frames when none can take one, or the acquire is still running.
+    fn acquire_frames(&mut self, requests: &[SurfaceDrawRequest]) -> Result<Vec<AcquiredFrame>> {
+        let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
+            return Ok(Vec::new());
         };
-        if presented > 0 {
-            self.last_frame_submission_us = Some(frame_started.elapsed().as_micros());
-            self.frames_submitted = self.frames_submitted.saturating_add(1);
+        let targets = renderer.prepare_acquire(&mut self.surface_guards, requests)?;
+        match self.acquire_worker.as_mut() {
+            Some(worker) => Ok(
+                match worker.acquire(renderer.device(), targets, ACQUIRE_WAIT)? {
+                    Acquired::Frames(frames) => frames,
+                    Acquired::Pending => Vec::new(),
+                },
+            ),
+            None => acquire_frames(renderer.device(), &targets),
         }
-
-        self.platform.finish_frame()?;
-        Ok(if presented > 0 {
-            FrameOutcome::Presented
-        } else if visible {
-            // Every surface skipped the frame (occluded) although the
-            // platform expected one to take it, so motion has already
-            // advanced for it. `SurfacePlatform::begin_frame` is meant to
-            // rule this out; reporting the frame as unshown is the backstop.
-            FrameOutcome::AwaitingSurfaces
-        } else {
-            FrameOutcome::NothingToShow
-        })
     }
 
     fn should_animate(&self) -> bool {

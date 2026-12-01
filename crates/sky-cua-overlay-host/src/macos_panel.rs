@@ -433,6 +433,13 @@ impl SurfacePlatform for MacosPanelPlatform {
         }
     }
 
+    fn acquires_frames_off_thread(&self) -> bool {
+        // `CAMetalLayer nextDrawable` blocks for about a second when the
+        // window server stops compositing a panel before AppKit reports it
+        // occluded, as when an opaque cover appears (issue #36).
+        true
+    }
+
     fn prepare_surface(&mut self, _index: usize, _width: u32, _height: u32, _render_scale: f32) {}
 
     fn finish_frame(&mut self) -> Result<()> {

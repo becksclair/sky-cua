@@ -1,5 +1,7 @@
 //! WGPU renderer implementation for the GPU-driven agent cursor/effect scene.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 
 use crate::renderer::{
@@ -9,9 +11,11 @@ use crate::renderer::{
         AgentEffectPoint, AgentEffectUniform, MAX_EFFECT_POINTS, build_effect_uniform,
         effect_points_as_bytes, effect_uniform_as_bytes,
     },
-    scene::SurfaceDrawRequest,
+    scene::{SurfaceDrawRequest, SurfaceDrawSpec},
     shaders::{create_effect_bind_group_layout, create_effect_pipeline},
-    surface::{SurfaceGuard, choose_surface_format, supports_transparent_alpha_mode},
+    surface::{
+        SurfaceGuard, acquire_surface_frame, choose_surface_format, supports_transparent_alpha_mode,
+    },
 };
 
 /// The wgpu backends the overlay host renders with on this OS. The renderer
@@ -226,12 +230,32 @@ impl WgpuOverlayRenderer {
     /// took it. An occluded surface is skipped and not counted.
     ///
     /// `surfaces` and `requests` must have the same length; indices correspond
-    /// to the host's layer ordering.
+    /// to the host's layer ordering. This is [`Self::prepare_acquire`],
+    /// [`acquire_frames`] and [`Self::present`] in one call, for callers that
+    /// acquire on the thread that draws and need nothing between the steps.
+    // Only the Linux playground draws in one call.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn draw(
         &mut self,
         surfaces: &mut [Option<SurfaceGuard>],
         requests: &[SurfaceDrawRequest],
     ) -> Result<usize> {
+        let targets = self.prepare_acquire(surfaces, requests)?;
+        let frames = acquire_frames(&self.device, &targets)?;
+        self.present(frames, requests)
+    }
+
+    /// Configures every requested surface for its physical size and returns
+    /// what the next frame acquires.
+    ///
+    /// No wgpu call may run on the device while an acquire of an earlier frame
+    /// is still in progress on another thread: the acquire holds the device's
+    /// fence, which configuring, submitting and presenting all wait for.
+    pub fn prepare_acquire(
+        &mut self,
+        surfaces: &mut [Option<SurfaceGuard>],
+        requests: &[SurfaceDrawRequest],
+    ) -> Result<Vec<AcquireTarget>> {
         if requests.len() != surfaces.len() {
             bail!(
                 "draw request count ({}) does not match surface count ({})",
@@ -239,8 +263,7 @@ impl WgpuOverlayRenderer {
                 surfaces.len()
             );
         }
-
-        let mut presented = 0;
+        let mut targets = Vec::with_capacity(requests.len());
         for (index, request) in requests.iter().enumerate() {
             let Some(spec) = request else {
                 continue;
@@ -248,52 +271,47 @@ impl WgpuOverlayRenderer {
             let Some(guard) = surfaces[index].as_mut() else {
                 continue;
             };
+            let (phys_width, phys_height) = physical_size(spec);
+            let config =
+                guard.ensure_configured(&self.device, &self.adapter, phys_width, phys_height);
+            targets.push(AcquireTarget {
+                index,
+                surface: guard.shared_surface(),
+                config,
+            });
+        }
+        Ok(targets)
+    }
 
-            let width = spec.width.max(1);
-            let height = spec.height.max(1);
+    /// The device an acquire on another thread passes to [`acquire_frames`].
+    pub(crate) fn device(&self) -> &::wgpu::Device {
+        &self.device
+    }
+
+    /// Draws each acquired frame from its request and presents it, and returns
+    /// how many were presented. Every acquired frame is presented: on Vulkan a
+    /// frame that is acquired and then dropped is not returned to the
+    /// swapchain.
+    pub fn present(
+        &mut self,
+        frames: Vec<AcquiredFrame>,
+        requests: &[SurfaceDrawRequest],
+    ) -> Result<usize> {
+        let mut presented = 0;
+        for AcquiredFrame {
+            index,
+            texture,
+            format,
+        } in frames
+        {
+            let Some(spec) = requests.get(index).and_then(Option::as_ref) else {
+                bail!("acquired a frame for surface {index}, which has no draw request");
+            };
             // Render at physical buffer resolution (logical * integer buffer
             // scale) so the compositor downsamples a sharp buffer instead of
             // upscaling a soft logical one on hidpi / fractionally-scaled outputs.
             let render_scale = spec.render_scale.max(1.0);
-            let phys_width = ((width as f32) * render_scale).round().max(1.0) as u32;
-            let phys_height = ((height as f32) * render_scale).round().max(1.0) as u32;
-            let config =
-                guard.ensure_configured(&self.device, &self.adapter, phys_width, phys_height);
-
-            // Transient surface states (lost/outdated after a resize or output
-            // change, a momentary timeout/occlusion) are recoverable: the first
-            // `acquire_frame` reconfigures the surface, so retry once before
-            // failing. Bailing on the first transient would let a routine,
-            // self-healing event permanently fail the renderer closed when the
-            // draw runs on the message path (`render_reply_with_diagnostics`
-            // marks the renderer `Unsupported` on any `Err`).
-            let mut attempt = 0;
-            let frame = loop {
-                match guard.acquire_frame(&self.device) {
-                    super::surface::SurfaceAcquisitionResult::Success(frame) => break Some(frame),
-                    // An occluded surface is skipped for this frame and drawn
-                    // again once the windowing system shows it. Treating it
-                    // as an error would fail the renderer closed for good the
-                    // first time its window was covered.
-                    super::surface::SurfaceAcquisitionResult::Occluded => break None,
-                    super::surface::SurfaceAcquisitionResult::Validation => {
-                        bail!(
-                            "wgpu validation error while acquiring overlay frame for surface {index}"
-                        );
-                    }
-                    super::surface::SurfaceAcquisitionResult::Retry(reason) => {
-                        attempt += 1;
-                        if attempt >= 2 {
-                            bail!("wgpu surface {index} frame unavailable: {reason}");
-                        }
-                    }
-                }
-            };
-            let Some(frame) = frame else {
-                continue;
-            };
-
-            let view = frame
+            let view = texture
                 .texture
                 .create_view(&::wgpu::TextureViewDescriptor::default());
             let mut encoder =
@@ -319,10 +337,10 @@ impl WgpuOverlayRenderer {
                     multiview_mask: None,
                 });
 
-                self.ensure_pipeline(config.format);
+                self.ensure_pipeline(format);
                 let (uniform, points) = build_effect_uniform(super::buffers::EffectUniformInput {
-                    width,
-                    height,
+                    width: spec.width.max(1),
+                    height: spec.height.max(1),
                     now_ms: self.clock.now_ms(),
                     cursor: spec.cursor,
                     effect: spec.effect.as_ref(),
@@ -341,7 +359,7 @@ impl WgpuOverlayRenderer {
                 pass.draw(0..3, 0..1);
             }
             self.queue.submit(Some(encoder.finish()));
-            frame.present();
+            texture.present();
             presented += 1;
         }
 
@@ -359,6 +377,52 @@ impl WgpuOverlayRenderer {
         ));
         self.pipeline_format = Some(format);
     }
+}
+
+/// One surface the next frame is drawn into, configured for its size.
+#[derive(Debug)]
+pub struct AcquireTarget {
+    index: usize,
+    surface: Arc<::wgpu::Surface<'static>>,
+    config: ::wgpu::SurfaceConfiguration,
+}
+
+/// A frame acquired for one surface, to be drawn and presented.
+#[derive(Debug)]
+pub struct AcquiredFrame {
+    index: usize,
+    texture: ::wgpu::SurfaceTexture,
+    format: ::wgpu::TextureFormat,
+}
+
+/// Acquires the next frame of every target. A surface the windowing system is
+/// not showing yields no frame. Safe to run on a thread other than the one
+/// that draws, as long as that thread makes no wgpu call meanwhile (see
+/// [`WgpuOverlayRenderer::prepare_acquire`]).
+pub fn acquire_frames(
+    device: &::wgpu::Device,
+    targets: &[AcquireTarget],
+) -> Result<Vec<AcquiredFrame>> {
+    let mut frames = Vec::with_capacity(targets.len());
+    for target in targets {
+        if let Some(texture) =
+            acquire_surface_frame(&target.surface, device, &target.config, target.index)?
+        {
+            frames.push(AcquiredFrame {
+                index: target.index,
+                texture,
+                format: target.config.format,
+            });
+        }
+    }
+    Ok(frames)
+}
+
+/// The surface size in physical pixels for a draw request.
+fn physical_size(spec: &SurfaceDrawSpec) -> (u32, u32) {
+    let render_scale = spec.render_scale.max(1.0);
+    let scale = |logical: u32| ((logical.max(1) as f32) * render_scale).round().max(1.0) as u32;
+    (scale(spec.width), scale(spec.height))
 }
 
 fn create_effect_bind_group(

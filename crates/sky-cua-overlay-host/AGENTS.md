@@ -29,9 +29,10 @@ driver ported from the Android companion.
 - `src/surface_host.rs` — `OverlaySurfaceHost<P: SurfacePlatform>`, the
   visible-overlay backend shared by every platform: message handling, the
   arrival wait, tick, render/reply, and the draw loop. The motion driver steps
-  exactly once per rendered frame at the top of `draw()`; do not step it
-  anywhere else (every render path funnels through `draw`, so a second site
-  double-integrates). Nothing here may name a windowing system. Submodules:
+  exactly once per rendered frame in `draw()`, after the frame's surfaces
+  have been acquired, so a frame no surface takes never moves it; do not step
+  it anywhere else (every render path funnels through `draw`, so a second
+  site double-integrates). Nothing here may name a windowing system. Submodules:
   - `surface_host/platform.rs` — the `SurfacePlatform` trait: native
     surfaces as `SurfaceSlot`s, raw handles, the per-frame hand-off
     (`begin_frame`/`prepare_surface`/`finish_frame`), the capture barrier
@@ -88,8 +89,11 @@ driver ported from the Android companion.
 - `src/renderer/` — wgpu renderer: `buffers.rs` (uniform ABI; 288 bytes,
   lane map documented per field), `shaders.rs` (all WGSL; effects are
   composited functions, not passes), `cursor_texture.rs` (SDF glyph bake),
-  `scene.rs`, `surface.rs`, `wgpu.rs`, plus test-only `test_support.rs`
-  (shared offscreen helpers) and `motion_capture.rs` (dense-frame dump).
+  `scene.rs`, `surface.rs`, `wgpu.rs` (draw split into `prepare_acquire`,
+  `acquire_frames` and `present`), `acquire_worker.rs` (frame acquisition on
+  a thread of its own, for platforms that opt in), plus test-only
+  `test_support.rs` (shared offscreen helpers) and `motion_capture.rs`
+  (dense-frame dump).
 - `src/playground.rs` — interactive live testbed; runs its own
   `CursorMotionDriver` so motion reads exactly as production.
 
@@ -142,13 +146,27 @@ driver ported from the Android companion.
   and step motion between them. Note that on Vulkan a frame that is acquired
   and then dropped is not returned to the swapchain.
 - A sleeping display does not occlude the panels (frames keep landing); an
-  opaque window above them does. While such a cover comes up, the occlusion
-  state flips between covered and visible for a few hundred milliseconds,
-  and a frame started in a visible interval can block the main thread for a
-  second waiting for a drawable (seen in about one cover in three). Not
-  drawing again until the panels have stayed unoccluded for a short time
-  would likely avoid it; that is untested, and it must not delay a cold
-  show.
+  opaque window above them does. When such a cover appears over visible
+  panels, the window server can stop compositing them before AppKit reports
+  the occlusion. A frame acquired in that gap blocks in `CAMetalLayer
+  nextDrawable` for about a second. wgpu checks `occlusionState` right
+  before that call and still sees visible, so no gate on that property can
+  prevent it: a 200 ms stable-visibility hold after observed occlusion was
+  tried and made no difference, and neither did a third drawable (issue
+  #36). wgpu sets `allowsNextDrawableTimeout = false`, so the second ends
+  when the window server releases a drawable.
+- The macOS platform therefore acquires frames on `AcquireWorker`
+  (`SurfacePlatform::acquires_frames_off_thread`) and waits at most
+  `ACQUIRE_WAIT` for them; a frame whose acquire is still running is
+  skipped. While an acquire is in flight the main thread must make no wgpu
+  call on the device: the acquire holds the device's fence, which
+  `configure`, `queue.submit` and surface present all take for writing, so
+  any of them would block the main thread for the rest of the stall.
+  `AcquireWorker::settle` is the gate; check it before touching the
+  renderer or the wgpu surfaces. The worker holds clones of the wgpu
+  surfaces only during an acquire, and the host waits for it before a
+  surface replacement or shutdown lets the panels go. wgpu-hal's occlusion
+  check reads the `NSWindow` from that thread.
 - The panels are non-shareable on purpose (`NSWindow.sharingType = none`;
   see "Capture exclusion" in `docs/features/agent-cursor-overlay.md`), so
   on macOS 27 and later `screencapture` and ScreenCaptureKit do not show the
