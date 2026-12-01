@@ -242,8 +242,10 @@ impl MacosPanelPlatform {
             return;
         };
         // Ordered-out panels stay out; they are ordered in at their place by
-        // the next show.
-        if self.presence != PanelPresence::OnScreen {
+        // the next show. Panels still ordering in are repaired too: a target
+        // raised over them before their first frame can cover them entirely,
+        // and covered panels never leave `OrderingIn` on their own.
+        if self.presence == PanelPresence::OrderedOut {
             return;
         }
         if self
