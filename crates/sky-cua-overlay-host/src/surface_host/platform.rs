@@ -93,8 +93,7 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// Raw handles for one surface's wgpu surface.
     ///
     /// The platform keeps the native objects behind them alive until the host
-    /// has dropped the wgpu surfaces, which the host does before it drops or
-    /// replaces the platform's surfaces.
+    /// drops their wgpu surfaces, including after a native replacement.
     fn raw_handles(
         &self,
         index: usize,
@@ -106,7 +105,9 @@ pub trait SurfacePlatform: std::fmt::Debug {
     fn prime(&mut self) -> Result<()>;
 
     /// Reports and clears any surface-set change since the last call.
-    fn take_surface_change(&mut self) -> SurfaceChange;
+    /// Defer reporting a replacement while the host cannot rebuild its
+    /// wgpu surfaces. The platform may still replace its native surfaces.
+    fn take_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) -> SurfaceChange;
 
     /// Called once per frame before any surface is prepared. `visible` is
     /// whether the overlay holds a visible state. Returns whether the host
@@ -142,9 +143,9 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// Per-surface hand-off before the renderer draws into it.
     fn prepare_surface(&mut self, index: usize, width: u32, height: u32, render_scale: f32);
 
-    /// Called after the renderer has presented every surface: commit the
-    /// frame to the windowing system and process its events.
-    fn finish_frame(&mut self) -> Result<()>;
+    /// Commits the frame to the windowing system and processes its events.
+    /// `presented` means at least one surface took the frame.
+    fn finish_frame(&mut self, presented: bool) -> Result<()>;
 
     /// Releases native surfaces the platform replaced. The host calls it once
     /// it has rebuilt its wgpu surfaces and while no frame acquire is running

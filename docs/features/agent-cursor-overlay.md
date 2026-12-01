@@ -481,9 +481,15 @@ the motion echo reports neither a settled pose nor started feedback, so the
 service never releases physical input on a cursor that is not on screen. If
 the surfaces stay unable to take a frame, the wait runs out once, the arrival
 wait ends as `unavailable`, and input proceeds with that diagnostic; later
-requests do not wait again until a frame lands. The frame that hides is drawn
-transparent before the panels are ordered out, so they hold no stale image
-when they return.
+requests do not wait again until a frame lands.
+
+A hide attempts to present a transparent frame, then orders the panels out.
+If an on-screen hide presents nothing, the host orders the panels out and
+replaces them. The next show begins with blank panels while the host waits
+for a drawable. The host replaces the wgpu surfaces once the acquire worker
+is idle and retains the old panels until their wgpu surfaces are released.
+A capture hide also waits for the window server to remove any retired
+panels from the on-screen list.
 
 **Covered panels.** Panels that are on screen stop taking frames when an
 opaque window covers every one of them, as the lock screen does. The host
@@ -818,6 +824,14 @@ macOS verification:
   - Tried and dropped on the way: a 200 ms stable-visibility hold after an
     observed occlusion (6 of 8 covers still blocked, and every uncover
     resumed 250 ms later) and a third drawable (6 of 8 blocked).
+- Live proof for [issue #48](https://github.com/becksclair/sky-cua/issues/48),
+  2026-12-01, macOS 27.2.1, debug builds. An opaque window covered both
+  displays. On the external 180 Hz display, full-display capture sampled
+  stale cursor and glow on main after an occluded hide and after a hide
+  during an in-flight acquire. The fix showed no stale samples across five
+  skipped hides covering both paths. Six uncovered hides kept their panels
+  and showed no stale samples. In four sentinel-confirmed covers, the
+  slowest ping was 54 ms.
   - On a 180 Hz external display and a 120 Hz built-in display, the first
     worker build acquired both drawables before presenting either. The
     built-in display's drawable wait delayed the external display. Across

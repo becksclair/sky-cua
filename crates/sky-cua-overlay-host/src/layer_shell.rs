@@ -230,7 +230,7 @@ impl SurfacePlatform for LayerShellPlatform {
         Ok(())
     }
 
-    fn take_surface_change(&mut self) -> SurfaceChange {
+    fn take_surface_change(&mut self, _can_rebuild_wgpu_surfaces: bool) -> SurfaceChange {
         if std::mem::take(&mut self.state.output_added) {
             SurfaceChange::CoverageLost
         } else {
@@ -258,7 +258,7 @@ impl SurfacePlatform for LayerShellPlatform {
         surface.frame(&qh, surface.clone());
     }
 
-    fn finish_frame(&mut self) -> Result<()> {
+    fn finish_frame(&mut self, _presented: bool) -> Result<()> {
         for entry in &self.state.layers {
             if entry.closed || !entry.configured {
                 continue;
