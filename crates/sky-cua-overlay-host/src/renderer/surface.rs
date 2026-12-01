@@ -3,15 +3,21 @@
 //! The unsafe raw-handle lifetime is the host's responsibility: the host keeps
 //! the Wayland display and `wl_surface` alive while the guard exists, and the
 //! guard's drop ensures the wgpu surface is released before those native
-//! objects.
-use anyhow::{Context, Result};
+//! objects. A frame acquire on another thread holds a clone of the surface
+//! for the length of the acquire and hands it back with the result, so the
+//! last reference is always released on the host's thread. The native window
+//! must outlive any acquire that is still running: wgpu-hal's occlusion check
+//! reads it, so the host releases replaced windows only while no acquire runs.
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
 
 use crate::renderer::wgpu::WgpuOverlayInstance;
 
 /// A configured (or configurable) wgpu surface plus its current config.
 #[derive(Debug)]
 pub struct SurfaceGuard {
-    surface: ::wgpu::Surface<'static>,
+    surface: Arc<::wgpu::Surface<'static>>,
     config: Option<::wgpu::SurfaceConfiguration>,
 }
 
@@ -36,7 +42,7 @@ impl SurfaceGuard {
         }
         .context("failed to create wgpu surface from raw handles")?;
         Ok(Self {
-            surface,
+            surface: Arc::new(surface),
             config: None,
         })
     }
@@ -92,44 +98,56 @@ impl SurfaceGuard {
         self.configure(device, adapter, width, height)
     }
 
-    /// Acquire the next frame, handling transient surface states internally.
-    pub fn acquire_frame(&mut self, device: &::wgpu::Device) -> SurfaceAcquisitionResult {
-        match self.surface.get_current_texture() {
-            ::wgpu::CurrentSurfaceTexture::Success(frame)
-            | ::wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                SurfaceAcquisitionResult::Success(frame)
-            }
-            ::wgpu::CurrentSurfaceTexture::Lost | ::wgpu::CurrentSurfaceTexture::Outdated => {
-                if let Some(config) = self.config.as_ref() {
-                    self.surface.configure(device, config);
-                }
-                SurfaceAcquisitionResult::Retry("surface lost or outdated")
-            }
-            ::wgpu::CurrentSurfaceTexture::Timeout => {
-                SurfaceAcquisitionResult::Retry("surface timed out")
-            }
-            ::wgpu::CurrentSurfaceTexture::Occluded => SurfaceAcquisitionResult::Occluded,
-            ::wgpu::CurrentSurfaceTexture::Validation => SurfaceAcquisitionResult::Validation,
-        }
-    }
-
     /// Borrows the underlying wgpu surface.
     pub fn surface(&self) -> &::wgpu::Surface<'static> {
         &self.surface
     }
+
+    /// A handle to the surface for an acquire on another thread.
+    pub(crate) fn shared_surface(&self) -> Arc<::wgpu::Surface<'static>> {
+        Arc::clone(&self.surface)
+    }
 }
 
-/// Result of [`SurfaceGuard::acquire_frame`].
-#[derive(Debug)]
-pub enum SurfaceAcquisitionResult {
-    Success(::wgpu::SurfaceTexture),
-    Retry(&'static str),
-    /// The windowing system is not showing the surface (a window that has
-    /// just been ordered in, or one covered by an opaque window such as the
-    /// lock screen). There is nothing to present to; the frame is skipped,
-    /// not failed. Only the Metal backend reports it.
-    Occluded,
-    Validation,
+/// Acquires the next frame of `surface`, or `None` when the windowing system
+/// is not showing it.
+///
+/// Transient surface states (lost or outdated after a resize or output
+/// change, a momentary timeout) are recoverable: the surface is reconfigured
+/// with `config` and the acquire retried once before it fails. Bailing on the
+/// first transient would let a routine, self-healing event fail the renderer
+/// closed for good, because the host marks it unsupported on any error.
+pub(crate) fn acquire_surface_frame(
+    surface: &::wgpu::Surface<'static>,
+    device: &::wgpu::Device,
+    config: &::wgpu::SurfaceConfiguration,
+    index: usize,
+) -> Result<Option<::wgpu::SurfaceTexture>> {
+    let mut attempt = 0;
+    loop {
+        let retry_reason = match surface.get_current_texture() {
+            ::wgpu::CurrentSurfaceTexture::Success(frame)
+            | ::wgpu::CurrentSurfaceTexture::Suboptimal(frame) => return Ok(Some(frame)),
+            // The windowing system is not showing the surface (a window just
+            // ordered in, or one covered by an opaque window such as the lock
+            // screen); only the Metal backend reports it. The frame is
+            // skipped, not failed: treating it as an error would fail the
+            // renderer closed for good the first time its window was covered.
+            ::wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+            ::wgpu::CurrentSurfaceTexture::Validation => {
+                bail!("wgpu validation error while acquiring overlay frame for surface {index}")
+            }
+            ::wgpu::CurrentSurfaceTexture::Lost | ::wgpu::CurrentSurfaceTexture::Outdated => {
+                surface.configure(device, config);
+                "surface lost or outdated"
+            }
+            ::wgpu::CurrentSurfaceTexture::Timeout => "surface timed out",
+        };
+        attempt += 1;
+        if attempt >= 2 {
+            bail!("wgpu surface {index} frame unavailable: {retry_reason}");
+        }
+    }
 }
 
 pub(crate) fn choose_surface_format(

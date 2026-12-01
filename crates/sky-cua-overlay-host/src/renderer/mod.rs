@@ -14,6 +14,7 @@
 //! tested-but-otherwise-unused geometry helpers); `cursor_texture` overrides it
 //! back to `warn` so its own dead code surfaces.
 
+pub mod acquire_worker;
 pub mod animation;
 pub mod buffers;
 mod cursor_texture;
@@ -26,10 +27,13 @@ pub mod surface;
 pub(crate) mod test_support;
 pub mod wgpu;
 
+pub use acquire_worker::{AcquireWorker, Acquired};
 pub use cursor_texture::CursorImage;
 // Test-only CPU blit fallback; re-exported only where a test consumes it.
 #[cfg(test)]
 pub use cursor_texture::draw_cursor_asset;
-pub use scene::{CursorPoint, EffectScene, SurfaceDrawRequest, SurfaceDrawSpec};
+#[cfg(target_os = "linux")]
+pub use scene::SurfaceDrawRequest;
+pub use scene::{CursorPoint, EffectScene, SurfaceDrawSpec};
 pub use surface::SurfaceGuard;
-pub use wgpu::{WgpuOverlayInstance, WgpuOverlayRenderer};
+pub use wgpu::{WgpuOverlayInstance, WgpuOverlayRenderer, acquire_frame};

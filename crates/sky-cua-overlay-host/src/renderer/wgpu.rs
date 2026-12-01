@@ -1,5 +1,7 @@
 //! WGPU renderer implementation for the GPU-driven agent cursor/effect scene.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 
 use crate::renderer::{
@@ -9,9 +11,11 @@ use crate::renderer::{
         AgentEffectPoint, AgentEffectUniform, MAX_EFFECT_POINTS, build_effect_uniform,
         effect_points_as_bytes, effect_uniform_as_bytes,
     },
-    scene::SurfaceDrawRequest,
+    scene::{SurfaceDrawRequest, SurfaceDrawSpec},
     shaders::{create_effect_bind_group_layout, create_effect_pipeline},
-    surface::{SurfaceGuard, choose_surface_format, supports_transparent_alpha_mode},
+    surface::{
+        SurfaceGuard, acquire_surface_frame, choose_surface_format, supports_transparent_alpha_mode,
+    },
 };
 
 /// The wgpu backends the overlay host renders with on this OS. The renderer
@@ -226,7 +230,10 @@ impl WgpuOverlayRenderer {
     /// took it. An occluded surface is skipped and not counted.
     ///
     /// `surfaces` and `requests` must have the same length; indices correspond
-    /// to the host's layer ordering.
+    /// to the host's layer ordering. Each frame is presented before acquiring
+    /// the next surface's frame.
+    // Only the Linux playground draws in one call.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn draw(
         &mut self,
         surfaces: &mut [Option<SurfaceGuard>],
@@ -241,111 +248,104 @@ impl WgpuOverlayRenderer {
         }
 
         let mut presented = 0;
-        for (index, request) in requests.iter().enumerate() {
-            let Some(spec) = request else {
+        for (index, (surface, request)) in surfaces.iter_mut().zip(requests).enumerate() {
+            let (Some(guard), Some(spec)) = (surface, request) else {
                 continue;
             };
-            let Some(guard) = surfaces[index].as_mut() else {
-                continue;
-            };
-
-            let width = spec.width.max(1);
-            let height = spec.height.max(1);
-            // Render at physical buffer resolution (logical * integer buffer
-            // scale) so the compositor downsamples a sharp buffer instead of
-            // upscaling a soft logical one on hidpi / fractionally-scaled outputs.
-            let render_scale = spec.render_scale.max(1.0);
-            let phys_width = ((width as f32) * render_scale).round().max(1.0) as u32;
-            let phys_height = ((height as f32) * render_scale).round().max(1.0) as u32;
-            let config =
-                guard.ensure_configured(&self.device, &self.adapter, phys_width, phys_height);
-
-            // Transient surface states (lost/outdated after a resize or output
-            // change, a momentary timeout/occlusion) are recoverable: the first
-            // `acquire_frame` reconfigures the surface, so retry once before
-            // failing. Bailing on the first transient would let a routine,
-            // self-healing event permanently fail the renderer closed when the
-            // draw runs on the message path (`render_reply_with_diagnostics`
-            // marks the renderer `Unsupported` on any `Err`).
-            let mut attempt = 0;
-            let frame = loop {
-                match guard.acquire_frame(&self.device) {
-                    super::surface::SurfaceAcquisitionResult::Success(frame) => break Some(frame),
-                    // An occluded surface is skipped for this frame and drawn
-                    // again once the windowing system shows it. Treating it
-                    // as an error would fail the renderer closed for good the
-                    // first time its window was covered.
-                    super::surface::SurfaceAcquisitionResult::Occluded => break None,
-                    super::surface::SurfaceAcquisitionResult::Validation => {
-                        bail!(
-                            "wgpu validation error while acquiring overlay frame for surface {index}"
-                        );
-                    }
-                    super::surface::SurfaceAcquisitionResult::Retry(reason) => {
-                        attempt += 1;
-                        if attempt >= 2 {
-                            bail!("wgpu surface {index} frame unavailable: {reason}");
-                        }
-                    }
-                }
-            };
-            let Some(frame) = frame else {
-                continue;
-            };
-
-            let view = frame
-                .texture
-                .create_view(&::wgpu::TextureViewDescriptor::default());
-            let mut encoder =
-                self.device
-                    .create_command_encoder(&::wgpu::CommandEncoderDescriptor {
-                        label: Some("sky-cua overlay cursor encoder"),
-                    });
-            {
-                let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
-                    label: Some("sky-cua overlay effect pass"),
-                    color_attachments: &[Some(::wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: ::wgpu::Operations {
-                            load: ::wgpu::LoadOp::Clear(self.clear_color),
-                            store: ::wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-
-                self.ensure_pipeline(config.format);
-                let (uniform, points) = build_effect_uniform(super::buffers::EffectUniformInput {
-                    width,
-                    height,
-                    now_ms: self.clock.now_ms(),
-                    cursor: spec.cursor,
-                    effect: spec.effect.as_ref(),
-                    glow_active: spec.glow_active,
-                    px_per_mm: spec.px_per_mm,
-                    render_scale,
-                    cursor_rotation_deg: spec.cursor_rotation_deg,
-                    cursor_cloud_alpha: spec.cursor_cloud_alpha,
-                });
-                self.queue
-                    .write_buffer(&self.uniform_buffer, 0, effect_uniform_as_bytes(&uniform));
-                self.queue
-                    .write_buffer(&self.point_buffer, 0, effect_points_as_bytes(&points));
-                pass.set_pipeline(self.pipeline.as_ref().expect("pipeline initialized"));
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.draw(0..3, 0..1);
+            let target = self.prepare_acquire(index, guard, spec);
+            if let Some(frame) = acquire_frame(&self.device, &target)? {
+                self.present(frame, spec);
+                presented += 1;
             }
-            self.queue.submit(Some(encoder.finish()));
-            frame.present();
-            presented += 1;
         }
-
         Ok(presented)
+    }
+
+    /// Configures a surface for its physical size and returns its acquire target.
+    ///
+    /// No wgpu call may run on the device while an acquire of an earlier frame
+    /// is still in progress on another thread: the acquire holds the device's
+    /// fence, which configuring, submitting and presenting all wait for.
+    pub fn prepare_acquire(
+        &self,
+        index: usize,
+        guard: &mut SurfaceGuard,
+        spec: &SurfaceDrawSpec,
+    ) -> AcquireTarget {
+        let (phys_width, phys_height) = physical_size(spec);
+        let config = guard.ensure_configured(&self.device, &self.adapter, phys_width, phys_height);
+        AcquireTarget {
+            index,
+            surface: guard.shared_surface(),
+            config,
+        }
+    }
+
+    /// The device an acquire on another thread passes to [`acquire_frame`].
+    pub(crate) fn device(&self) -> &::wgpu::Device {
+        &self.device
+    }
+
+    /// Draws and presents a frame before the next acquire. Vulkan does not
+    /// return dropped frames to the swapchain.
+    pub fn present(
+        &mut self,
+        AcquiredFrame { texture, format }: AcquiredFrame,
+        spec: &SurfaceDrawSpec,
+    ) {
+        // Render at physical buffer resolution (logical * integer buffer
+        // scale) so the compositor downsamples a sharp buffer instead of
+        // upscaling a soft logical one on hidpi / fractionally-scaled outputs.
+        let render_scale = spec.render_scale.max(1.0);
+        let view = texture
+            .texture
+            .create_view(&::wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&::wgpu::CommandEncoderDescriptor {
+                label: Some("sky-cua overlay cursor encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
+                label: Some("sky-cua overlay effect pass"),
+                color_attachments: &[Some(::wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: ::wgpu::Operations {
+                        load: ::wgpu::LoadOp::Clear(self.clear_color),
+                        store: ::wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            self.ensure_pipeline(format);
+            let (uniform, points) = build_effect_uniform(super::buffers::EffectUniformInput {
+                width: spec.width.max(1),
+                height: spec.height.max(1),
+                now_ms: self.clock.now_ms(),
+                cursor: spec.cursor,
+                effect: spec.effect.as_ref(),
+                glow_active: spec.glow_active,
+                px_per_mm: spec.px_per_mm,
+                render_scale,
+                cursor_rotation_deg: spec.cursor_rotation_deg,
+                cursor_cloud_alpha: spec.cursor_cloud_alpha,
+            });
+            self.queue
+                .write_buffer(&self.uniform_buffer, 0, effect_uniform_as_bytes(&uniform));
+            self.queue
+                .write_buffer(&self.point_buffer, 0, effect_points_as_bytes(&points));
+            pass.set_pipeline(self.pipeline.as_ref().expect("pipeline initialized"));
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(encoder.finish()));
+        texture.present();
     }
 
     fn ensure_pipeline(&mut self, format: ::wgpu::TextureFormat) {
@@ -359,6 +359,41 @@ impl WgpuOverlayRenderer {
         ));
         self.pipeline_format = Some(format);
     }
+}
+
+/// One surface the next frame is drawn into, configured for its size.
+#[derive(Debug)]
+pub struct AcquireTarget {
+    index: usize,
+    surface: Arc<::wgpu::Surface<'static>>,
+    config: ::wgpu::SurfaceConfiguration,
+}
+
+/// A frame acquired for one surface, to be drawn and presented.
+#[derive(Debug)]
+pub struct AcquiredFrame {
+    texture: ::wgpu::SurfaceTexture,
+    format: ::wgpu::TextureFormat,
+}
+
+/// Acquires one surface's next frame. An occluded surface yields no frame.
+/// A worker may acquire while the drawing thread makes no wgpu calls.
+pub fn acquire_frame(
+    device: &::wgpu::Device,
+    target: &AcquireTarget,
+) -> Result<Option<AcquiredFrame>> {
+    let texture = acquire_surface_frame(&target.surface, device, &target.config, target.index)?;
+    Ok(texture.map(|texture| AcquiredFrame {
+        texture,
+        format: target.config.format,
+    }))
+}
+
+/// The surface size in physical pixels for a draw request.
+fn physical_size(spec: &SurfaceDrawSpec) -> (u32, u32) {
+    let render_scale = spec.render_scale.max(1.0);
+    let scale = |logical: u32| ((logical.max(1) as f32) * render_scale).round().max(1.0) as u32;
+    (scale(spec.width), scale(spec.height))
 }
 
 fn create_effect_bind_group(

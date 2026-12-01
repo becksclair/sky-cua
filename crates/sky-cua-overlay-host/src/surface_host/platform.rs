@@ -128,12 +128,29 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// stack its surfaces with application windows ignores it.
     fn set_stacking_target(&mut self, _window_handle: Option<&str>) {}
 
+    /// Whether the host acquires frames on a thread of its own. A platform
+    /// whose windowing system can hold a frame acquire for a long time opts
+    /// in, so the host's thread keeps serving requests meanwhile; a frame
+    /// whose acquire is still running is skipped, and the motion driver is
+    /// not advanced for it. Its frames are dropped unpresented when they
+    /// arrive, which only a backend that returns dropped frames tolerates
+    /// (Metal does; Vulkan does not).
+    fn acquires_frames_off_thread(&self) -> bool {
+        false
+    }
+
     /// Per-surface hand-off before the renderer draws into it.
     fn prepare_surface(&mut self, index: usize, width: u32, height: u32, render_scale: f32);
 
     /// Called after the renderer has presented every surface: commit the
     /// frame to the windowing system and process its events.
     fn finish_frame(&mut self) -> Result<()>;
+
+    /// Releases native surfaces the platform replaced. The host calls it once
+    /// it has rebuilt its wgpu surfaces and while no frame acquire is running
+    /// on another thread, because such an acquire may still read a replaced
+    /// surface's window.
+    fn release_replaced_surfaces(&mut self) {}
 
     /// Whether the windowing system keeps these surfaces out of screen
     /// captures while they stay on screen. When it does, the service does not
