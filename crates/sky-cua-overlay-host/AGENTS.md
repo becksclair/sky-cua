@@ -161,10 +161,14 @@ driver ported from the Android companion.
   the main thread. wgpu-hal's occlusion check reads the `NSWindow` from the
   worker thread, and nothing keeps that window alive for it, so the host
   releases replaced panels (`SurfacePlatform::release_replaced_surfaces`)
-  only while no acquire is running. Replacement orders the old panels out
-  first, which ends an acquire blocked on them within about 10 ms. An
-  acquire error that arrives after its frame stopped waiting fails the
-  renderer closed on the next frame (`AcquireWorker::take_late_failure`).
+  only while no acquire is running, from each frame and from each tick, so
+  they are released while the overlay is hidden or the renderer has failed
+  closed too. Replacement orders the old panels out first, which ends an
+  acquire blocked on them within about 10 ms. An acquire error that
+  arrives after its frame stopped waiting is kept for the next request,
+  which fails the renderer closed (`AcquireWorker::take_late_failure`). A
+  tick that finds one pending does not render, because ticks drop render
+  errors.
 - Present each acquired frame before acquiring the next surface. A slower
   display can otherwise delay presentation on faster displays. On Vulkan,
   dropping an acquired frame also prevents its return to the swapchain.

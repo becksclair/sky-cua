@@ -375,6 +375,19 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     }
 
     pub(crate) fn tick(&mut self) {
+        if let Some(worker) = self.acquire_worker.as_mut() {
+            // Ticks run while the overlay is hidden and after the renderer
+            // failed closed, when nothing draws, so replaced panels are
+            // released here too.
+            if !worker.settle() {
+                self.platform.release_replaced_surfaces();
+            }
+            // A tick drops render errors. A late acquire error waits for the
+            // next request, which fails the renderer closed and reports it.
+            if worker.has_late_failure() {
+                return;
+            }
+        }
         let _ = self.follow_tracked_pointer();
         if self.should_animate() {
             let _ = self.render_current();

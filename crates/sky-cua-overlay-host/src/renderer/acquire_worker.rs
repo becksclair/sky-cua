@@ -102,6 +102,10 @@ impl AcquireWorker {
         self.late_failure.take()
     }
 
+    pub fn has_late_failure(&self) -> bool {
+        self.late_failure.is_some()
+    }
+
     /// Acquires the target's next frame on the worker, waiting at most `wait`.
     /// Call only after [`Self::settle`] returned `false`.
     pub fn acquire(
