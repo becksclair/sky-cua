@@ -29,5 +29,5 @@ zbus.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-serial_test = "3.2.0"
+serial_test.workspace = true
 sky-cua-platform = { path = "../sky-cua-platform", features = ["test-support"] }

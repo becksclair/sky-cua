@@ -2,11 +2,32 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _iter_manifest_dependency_tables(
+    manifest: dict[str, Any],
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        table = manifest.get(section)
+        if isinstance(table, dict):
+            yield section, table
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for target_cfg, target_table in targets.items():
+            if not isinstance(target_table, dict):
+                continue
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                table = target_table.get(section)
+                if isinstance(table, dict):
+                    yield f"target.{target_cfg}.{section}", table
 
 
 def test_atspi_excludes_unused_unbounded_p2p_initialization() -> None:
@@ -40,3 +61,57 @@ def test_resolved_atspi_connection_graph_excludes_p2p() -> None:
 
     assert 'atspi-connection feature "default"' not in result.stdout
     assert 'atspi-connection feature "p2p"' not in result.stdout
+
+
+def test_crate_external_dependencies_are_workspace_managed() -> None:
+    violations: list[str] = []
+    for manifest_path in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        rel = manifest_path.relative_to(REPO_ROOT)
+        for section, table in _iter_manifest_dependency_tables(manifest):
+            for name, spec in sorted(table.items()):
+                if isinstance(spec, dict) and (spec.get("workspace") is True or "path" in spec):
+                    continue
+                violations.append(f"{rel} [{section}] {name} = {spec!r}")
+    assert not violations, (
+        "External crate dependencies must be declared in root Cargo.toml [workspace.dependencies] "
+        "and referenced via `{name}.workspace = true`:\n" + "\n".join(violations)
+    )
+
+
+def test_workspace_dependencies_are_referenced_by_member_crates() -> None:
+    root = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    declared = set(root["workspace"]["dependencies"].keys())
+    referenced: set[str] = set()
+    for manifest_path in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        for _, table in _iter_manifest_dependency_tables(manifest):
+            for name, spec in table.items():
+                if isinstance(spec, dict) and spec.get("workspace") is True:
+                    referenced.add(name)
+    unused = sorted(declared - referenced)
+    assert not unused, (
+        "Root Cargo.toml [workspace.dependencies] entries are not used by any member crate; "
+        f"remove them: {unused}"
+    )
+
+
+def test_crate_dependencies_are_referenced_in_crate_source() -> None:
+    unused: list[str] = []
+    for manifest_path in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
+        crate_dir = manifest_path.parent
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        rel = manifest_path.relative_to(REPO_ROOT)
+        source_text = "\n".join(
+            rs_file.read_text(encoding="utf-8", errors="ignore")
+            for rs_file in crate_dir.rglob("*.rs")
+        )
+        for section, table in _iter_manifest_dependency_tables(manifest):
+            for name in sorted(table):
+                ident = name.replace("-", "_")
+                if not re.search(rf"\b{re.escape(ident)}\b", source_text):
+                    unused.append(f"{rel} [{section}] {name}")
+    assert not unused, (
+        "Crate manifest dependencies have no source reference in their crate; "
+        "remove unused entries from Cargo.toml:\n" + "\n".join(unused)
+    )

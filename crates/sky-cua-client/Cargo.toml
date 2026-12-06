@@ -17,7 +17,6 @@ sky-cua-platform = { path = "../sky-cua-platform" }
 sky-cua-model-client = { path = "../sky-cua-model-client" }
 tokio = { workspace = true, features = ["io-std"] }
 tracing.workspace = true
-tracing-log.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 url.workspace = true

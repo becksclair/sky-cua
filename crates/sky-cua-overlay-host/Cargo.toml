@@ -17,7 +17,6 @@ wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 calloop.workspace = true
-calloop-wayland-source.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 zbus.workspace = true
