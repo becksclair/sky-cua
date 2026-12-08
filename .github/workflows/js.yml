@@ -26,7 +26,8 @@ permissions:
 
 jobs:
   js:
-    runs-on: ubuntu-slim
+    # The runtime suite has timing-sensitive process and kernel assertions.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
