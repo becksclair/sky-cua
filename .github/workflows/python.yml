@@ -60,13 +60,13 @@ jobs:
             pyproject.toml
             uv.lock
 
-      # A restored uv cache can still be missing a compatible built wheel.
-      - name: Sync Python without rebuilding cached dependencies
+      # The cached source distributions can also have locally built wheels.
+      - name: Sync Python from cache
         id: cached-sync
         if: steps.uv.outputs.cache-hit == 'true'
         continue-on-error: true
         run: |
-          uv sync --dev --no-build
+          uv sync --dev --offline
           uv run --no-sync python -c 'import cairo; from gi.repository import GLib'
 
       # pygobject and pycairo (pulled in by the pygobject-stubs dev
