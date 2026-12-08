@@ -5,8 +5,22 @@ name: rust
 on:
   push:
     branches: [main]
+    paths: &paths
+      - 'crates/**'
+      - 'resources/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.config/nextest.toml'
+      - 'justfile'
+      - '.github/workflows/rust.yml'
   pull_request:
+    paths: *paths
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -17,6 +31,9 @@ jobs:
     env:
       NEXTEST_PROFILE: ci
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
 
@@ -25,13 +42,18 @@ jobs:
       # isolated-X11 tests need so they run instead of skipping vacuously.
       # kcalc is the leak test's primary app (the KDBusService repro); its
       # xmessage fallback cannot pass because xmessage sets no _NET_WM_PID.
-      - name: Install system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            libxkbcommon-dev libwayland-dev \
+      - name: Identify the runner image for the APT cache
+        run: echo "APT_CACHE_VERSION=${ImageOS}-${ImageVersion}" >> "$GITHUB_ENV"
+
+      - name: Install cached system packages
+        uses: awalsh128/cache-apt-pkgs-action@v1.6.0
+        with:
+          version: ${{ env.APT_CACHE_VERSION }}
+          execute_install_scripts: true
+          packages: >-
+            pkg-config
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libxkbcommon-dev libwayland-dev
             xvfb x11-utils xdotool kcalc
 
       # rust-toolchain.toml pins the channel; install exactly that.
@@ -39,6 +61,8 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: taiki-e/install-action@v2
         with:
