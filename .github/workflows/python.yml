@@ -5,8 +5,40 @@ name: python
 on:
   push:
     branches: [main]
+    paths: &paths
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'install.py'
+      - 'justfile'
+      - 'packages/**'
+      - 'runtime/**'
+      - 'skills/**'
+      - 'resources/**'
+      - 'assets/**'
+      - 'bin/**'
+      - 'android/**'
+      - 'docs/**'
+      - 'plans/**'
+      - '.agents/**'
+      - '.config/**'
+      - '.github/**'
+      - '.mcp.json'
+      - '.codex-plugin/**'
+      - '.claude-plugin/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'crates/**'
+      - '*.md'
+      - '**/AGENTS.md'
   pull_request:
+    paths: *paths
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -14,12 +46,33 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    env:
+      UV_LOCKED: '1'
     steps:
       - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        id: uv
+        with:
+          version: 0.13.13
+          cache-suffix: build-wheels-v2
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+
+      # The cached source distributions can also have locally built wheels.
+      - name: Sync Python from cache
+        id: cached-sync
+        if: steps.uv.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: |
+          uv sync --dev --offline
+          uv run --no-sync python -c 'import cairo; from gi.repository import GLib'
 
       # pygobject and pycairo (pulled in by the pygobject-stubs dev
       # dependency) ship only sdists on Linux and build against these.
       - name: Install system packages
+        if: steps.cached-sync.outcome != 'success'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -28,8 +81,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-
-      - uses: astral-sh/setup-uv@v10.3.3
 
       - uses: extractions/setup-just@v4
 
@@ -40,7 +91,8 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
-      - name: Sync Python environment
+      - name: Sync Python with system build dependencies
+        if: steps.cached-sync.outcome != 'success'
         run: uv sync --dev
 
       - name: Verify Python
