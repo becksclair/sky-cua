@@ -31,7 +31,7 @@ def test_runtime_binary_names_match_host_platform() -> None:
         f"sky-cua-service{suffix}",
         f"sky-cua-overlay-host{suffix}",
     ]
-    if suffix == "":
+    if plugin_bundle.current_runtime_platform().startswith("linux-"):
         expected.append("sky-cua-cosmic-helper")
         expected.append("sky-cua-chrome-host")
         expected.append("sky-cua-input-helper")
@@ -39,7 +39,7 @@ def test_runtime_binary_names_match_host_platform() -> None:
     assert runtime_binary_names() == expected
 
 
-def test_all_runtime_binary_names_include_linux_and_windows_binaries() -> None:
+def test_all_runtime_binary_names_include_all_supported_platforms() -> None:
     assert all_runtime_binary_names() == [
         "runtimes/linux-x64/sky-cua-client",
         "runtimes/linux-x64/sky-cua-service",
@@ -56,6 +56,9 @@ def test_all_runtime_binary_names_include_linux_and_windows_binaries() -> None:
         "sky-cua-client.exe",
         "sky-cua-service.exe",
         "sky-cua-overlay-host.exe",
+        "runtimes/darwin-arm64/sky-cua-client",
+        "runtimes/darwin-arm64/sky-cua-service",
+        "runtimes/darwin-arm64/sky-cua-overlay-host",
     ]
 
 
@@ -105,7 +108,7 @@ def test_merge_runtime_artifacts_requires_all_platforms(tmp_path: Path) -> None:
     merge_runtime_artifacts(bundle_root, artifacts_root)
 
     for relative_path in all_runtime_binary_paths():
-        assert (bundle_root / relative_path).exists()
+        assert (bundle_root / relative_path).exists() == ("darwin-arm64" not in relative_path.parts)
     linux_x64_host_path = plugin_bundle.chrome_extension_host_path("linux-x64")
     linux_arm64_host_path = plugin_bundle.chrome_extension_host_path("linux-arm64")
     assert linux_x64_host_path is not None

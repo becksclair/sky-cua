@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import _session_accessibility_env
 import _standalone_codex
 import _standalone_release_command
 from _codex_app_server import CodexAppServerClient
+from _plugin_bundle import DARWIN_ARM64, RUNTIME_BINARY_BASE_NAMES, UNIX_RUNTIME_ENTRYPOINT_PATHS
 from _skill_projection import apply_skill_link_plan, plan_skill_links
 from _standalone_hosts import (
     _configure_openclaw_no_prompt_permissions as _configure_openclaw_no_prompt_permissions,
@@ -64,10 +66,8 @@ from _standalone_topology import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TARGET = "linux-x64-glibc"
+LINUX_TARGET = "linux-x64-glibc"
 PRODUCT_VERSION = "0.12.10"
-ARCHIVE_NAME = f"sky-cua-{TARGET}.tar.gz"
-PAYLOAD_DIR_NAME = f"sky-cua-{TARGET}"
 SURFACE_SKILL_MAP = {
     "desktop": "computer-use",
     "browser": "browser-use",
@@ -80,9 +80,7 @@ NATIVE_BROWSER_PLUGIN_ROOT = _standalone_codex._native_browser_projection_module
     REPO_ROOT
 ).NATIVE_BROWSER_PLUGIN_ROOT
 LAUNCHER_NAMES = (
-    "sky-cua-client",
-    "sky-cua-service",
-    "sky-cua-overlay-host",
+    *RUNTIME_BINARY_BASE_NAMES,
     "sky-cua-cosmic-helper",
     "sky-cua-input-helper",
     "node_repl",
@@ -125,12 +123,68 @@ def _single_extension_root(core_root: Path) -> Path:
     return candidates[0]
 
 
-def _write_release_manifest(payload_root: Path) -> None:
-    value = {
+def standalone_target() -> str:
+    platform_id = _plugin_bundle.current_runtime_platform()
+    if platform_id == _plugin_bundle.LINUX_X64:
+        return LINUX_TARGET
+    if platform_id == DARWIN_ARM64:
+        return DARWIN_ARM64
+    raise RuntimeError(f"unsupported sky-cua standalone target: {platform_id}")
+
+
+INSTALL_SCRIPTS = (
+    "standalone_release.py",
+    "_standalone_release_command.py",
+    "_codex_app_server.py",
+    "_standalone_codex.py",
+    "_standalone_hosts.py",
+    "_opencode_config.py",
+    "_hermes_config.py",
+    "_claude_config.py",
+    "_plugin_bundle.py",
+    "_portal_desktop_entry.py",
+    "_session_accessibility_env.py",
+    "_skill_projection.py",
+    "_standalone_topology.py",
+)
+
+
+DARWIN_EXECUTABLES = (
+    *UNIX_RUNTIME_ENTRYPOINT_PATHS,
+    *_plugin_bundle.platform_runtime_binary_paths(DARWIN_ARM64),
+)
+
+
+def _desktop_manifest(root: Path) -> dict[str, object]:
+    _plugin_bundle.validate_darwin_runtime(root / "bin/runtimes" / DARWIN_ARM64)
+    hashes = {}
+    for relative in DARWIN_EXECUTABLES:
+        path = root / relative
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"missing or non-executable desktop runtime: {path}")
+        with path.open("rb") as binary:
+            hashes[relative.as_posix()] = hashlib.file_digest(binary, "sha256").hexdigest()
+    return {
         "schema_version": 1,
         "product": "sky-cua",
         "version": PRODUCT_VERSION,
-        "target": TARGET,
+        "target": DARWIN_ARM64,
+        "paths": {
+            "computer_use": "bin/sky-cua-client",
+            "service": "bin/sky-cua-service",
+            "overlay_host": "bin/sky-cua-overlay-host",
+            "skills": "skills",
+        },
+        "sha256": hashes,
+    }
+
+
+def _linux_manifest() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "product": "sky-cua",
+        "version": PRODUCT_VERSION,
+        "target": LINUX_TARGET,
         "paths": {
             "computer_use": "bin/sky-cua-client",
             "service": "bin/sky-cua-service",
@@ -145,14 +199,48 @@ def _write_release_manifest(payload_root: Path) -> None:
             "documentation": "docs",
         },
     }
+
+
+def _stage_installer(payload_root: Path) -> None:
+    _copy_file(REPO_ROOT / "install.py", payload_root / "install.py", executable=True)
+    resource = "resources/_native_browser_projection.py"
+    _copy_file(REPO_ROOT / resource, payload_root / resource)
+    for name in INSTALL_SCRIPTS:
+        source = Path(__file__) if name == "standalone_release.py" else REPO_ROOT / "scripts" / name
+        _copy_file(
+            source, payload_root / "scripts" / name, executable=name == "standalone_release.py"
+        )
+    value = (
+        _desktop_manifest(payload_root)
+        if standalone_target() == DARWIN_ARM64
+        else _linux_manifest()
+    )
     (payload_root / "RELEASE.json").write_text(
         json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
 
-def assemble_payload(payload_root: Path, *, core_root: Path, cua_node_root: Path) -> None:
-    """Flatten the already-built core and Node runtime into one install tree."""
+def assemble_payload(
+    payload_root: Path, *, core_root: Path, cua_node_root: Path | None = None
+) -> None:
+    """Stage the native desktop core and any platform-specific integrations."""
+    target = standalone_target()
+    if target == LINUX_TARGET and cua_node_root is None:
+        raise ValueError("the Linux standalone build requires cua-node")
     _remove_path(payload_root)
+    if target == DARWIN_ARM64:
+        for relative in DARWIN_EXECUTABLES:
+            _copy_file(core_root / relative, payload_root / relative, executable=True)
+        for directory in ("resources/app-instructions", "skills/computer-use"):
+            _copy_tree(core_root / directory, payload_root / directory)
+    else:
+        assert cua_node_root is not None
+        _assemble_linux(payload_root, core_root, cua_node_root)
+    _stage_installer(payload_root)
+    validate_payload(payload_root)
+
+
+def _assemble_linux(payload_root: Path, core_root: Path, cua_node_root: Path) -> None:
     _copy_tree(core_root, payload_root)
     _remove_path(payload_root / "docs")
     _remove_path(payload_root / "resources/release")
@@ -171,8 +259,6 @@ def assemble_payload(payload_root: Path, *, core_root: Path, cua_node_root: Path
     _copy_file(
         browser_build / "sky-enhancements.mjs", payload_root / "browser/sky-enhancements.mjs"
     )
-    for resource in ("_native_browser_projection.py",):
-        _copy_file(REPO_ROOT / "resources" / resource, payload_root / "resources" / resource)
     _copy_tree(
         REPO_ROOT / "resources/sky-browser-enhancements",
         payload_root / "resources/sky-browser-enhancements",
@@ -196,46 +282,29 @@ def assemble_payload(payload_root: Path, *, core_root: Path, cua_node_root: Path
         )
     _copy_tree(REPO_ROOT / "out/components/model-documentation", payload_root / "docs")
 
-    artifact_scripts = payload_root / "scripts"
-    artifact_scripts.mkdir(parents=True, exist_ok=True)
-    _copy_file(REPO_ROOT / "install.py", payload_root / "install.py", executable=True)
-    _copy_file(Path(__file__), artifact_scripts / "standalone_release.py", executable=True)
-    _copy_file(
-        REPO_ROOT / "scripts/_standalone_release_command.py",
-        artifact_scripts / "_standalone_release_command.py",
-    )
-    _copy_file(
-        REPO_ROOT / "scripts/_codex_app_server.py", artifact_scripts / "_codex_app_server.py"
-    )
-    for helper in ("_standalone_codex.py", "_standalone_hosts.py"):
-        _copy_file(REPO_ROOT / "scripts" / helper, artifact_scripts / helper)
-    _copy_file(REPO_ROOT / "scripts/_opencode_config.py", artifact_scripts / "_opencode_config.py")
-    _copy_file(REPO_ROOT / "scripts/_hermes_config.py", artifact_scripts / "_hermes_config.py")
-    _copy_file(REPO_ROOT / "scripts/_claude_config.py", artifact_scripts / "_claude_config.py")
-    _copy_file(REPO_ROOT / "scripts/_plugin_bundle.py", artifact_scripts / "_plugin_bundle.py")
-    _copy_file(
-        REPO_ROOT / "scripts/_portal_desktop_entry.py",
-        artifact_scripts / "_portal_desktop_entry.py",
-    )
-    _copy_file(
-        REPO_ROOT / "scripts/_session_accessibility_env.py",
-        artifact_scripts / "_session_accessibility_env.py",
-    )
-    _copy_file(
-        REPO_ROOT / "scripts/_skill_projection.py", artifact_scripts / "_skill_projection.py"
-    )
-    _copy_file(
-        REPO_ROOT / "scripts/_standalone_topology.py", artifact_scripts / "_standalone_topology.py"
-    )
-    _write_release_manifest(payload_root)
-    validate_payload(payload_root)
-
 
 def validate_payload(payload_root: Path) -> None:
     manifest = json.loads((payload_root / "RELEASE.json").read_text(encoding="utf-8"))
-    if manifest.get("schema_version") != 1 or manifest.get("target") != TARGET:
-        raise ValueError("standalone RELEASE.json is incompatible")
+    target = standalone_target()
+    if manifest.get("schema_version") != 1 or manifest.get("target") != target:
+        raise ValueError(
+            f"standalone RELEASE.json is incompatible: expected {target}, got {manifest.get('target')}"
+        )
+    common = (
+        "install.py",
+        *(f"scripts/{name}" for name in INSTALL_SCRIPTS),
+        "resources/_native_browser_projection.py",
+        "skills/computer-use/SKILL.md",
+    )
+    if target == DARWIN_ARM64:
+        if manifest != _desktop_manifest(payload_root):
+            raise ValueError("darwin-arm64 desktop payload does not match RELEASE.json")
+        for relative in (*common, "resources/app-instructions/index.json"):
+            if not (payload_root / relative).is_file():
+                raise FileNotFoundError(f"standalone payload is incomplete: {relative}")
+        return
     required = (
+        *common,
         "bin/sky-cua-client",
         "bin/sky-cua-service",
         "bin/sky-cua-overlay-host",
@@ -245,7 +314,6 @@ def validate_payload(payload_root: Path) -> None:
         "bin/node_repl",
         "browser/browser-client.mjs",
         "browser/sky-enhancements.mjs",
-        "resources/_native_browser_projection.py",
         "resources/sky-browser-enhancements/SKILL.md",
         "browser/extension/manifest.json",
         "browser/native-host/sky-cua-chrome-host",
@@ -259,7 +327,6 @@ def validate_payload(payload_root: Path) -> None:
         "codex/openai-bundled/plugins/browser/.mcp.json",
         "codex/openai-bundled/plugins/browser/scripts/browser-client.mjs",
         "codex/openai-bundled/plugins/browser/skills/control-in-app-browser/SKILL.md",
-        "skills/computer-use/SKILL.md",
         "skills/browser-use/SKILL.md",
         "skills/phone-use/SKILL.md",
         "resources/pi/sky-cua-image-capability.ts",
@@ -268,20 +335,6 @@ def validate_payload(payload_root: Path) -> None:
         "docs/inventories/capability-inventory.json",
         "docs/inventories/example-inventory.json",
         "docs/inventories/routing-inventory.json",
-        "install.py",
-        "scripts/standalone_release.py",
-        "scripts/_standalone_release_command.py",
-        "scripts/_opencode_config.py",
-        "scripts/_hermes_config.py",
-        "scripts/_claude_config.py",
-        "scripts/_codex_app_server.py",
-        "scripts/_standalone_codex.py",
-        "scripts/_standalone_hosts.py",
-        "scripts/_plugin_bundle.py",
-        "scripts/_portal_desktop_entry.py",
-        "scripts/_session_accessibility_env.py",
-        "scripts/_skill_projection.py",
-        "scripts/_standalone_topology.py",
     )
     required += tuple(
         f"codex/openai-bundled/plugins/computer-use/skills/{name}/SKILL.md" for name in SKILL_NAMES
@@ -372,7 +425,7 @@ def _archive_payload(payload_root: Path, archive_path: Path) -> None:
     temporary = archive_path.with_name(f".{archive_path.name}.tmp-{os.getpid()}")
     _remove_path(temporary)
     with tarfile.open(temporary, "w:gz", format=tarfile.PAX_FORMAT) as archive:
-        archive.add(payload_root, arcname=PAYLOAD_DIR_NAME, recursive=True)
+        archive.add(payload_root, arcname=payload_root.name, recursive=True)
     os.replace(temporary, archive_path)
 
 
@@ -394,38 +447,41 @@ def build_payload(
     """Own every generated input, assemble one payload, and optionally archive it."""
     output_root = output_root.expanduser().resolve()
     output_root.mkdir(parents=True, exist_ok=True)
-    cua_node = REPO_ROOT / "out/components/cua-node-linux-x64-glibc"
+    target = standalone_target()
     core = output_root / "plugin/sky-cua"
-    for workspace in ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js"):
+    cua_node = None
+    if target == LINUX_TARGET:
+        cua_node = REPO_ROOT / "out/components/cua-node-linux-x64-glibc"
+        for workspace in ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js"):
+            runner(
+                (
+                    "bun",
+                    "install",
+                    "--frozen-lockfile",
+                    f"--cwd={REPO_ROOT / workspace}",
+                )
+            )
         runner(
             (
-                "bun",
-                "install",
-                "--frozen-lockfile",
-                f"--cwd={REPO_ROOT / workspace}",
+                sys.executable,
+                str(REPO_ROOT / "scripts/build_model_documentation.py"),
+                "--output",
+                str(REPO_ROOT / "out/components/model-documentation"),
             )
         )
-    runner(
-        (
-            sys.executable,
-            str(REPO_ROOT / "scripts/build_model_documentation.py"),
-            "--output",
-            str(REPO_ROOT / "out/components/model-documentation"),
+        runner(
+            (
+                sys.executable,
+                str(REPO_ROOT / "scripts/assemble_cua_node.py"),
+                "--output-root",
+                str(cua_node),
+                "--allow-development-dirty",
+                "--json",
+            )
         )
-    )
-    runner(
-        (
-            sys.executable,
-            str(REPO_ROOT / "scripts/assemble_cua_node.py"),
-            "--output-root",
-            str(cua_node),
-            "--allow-development-dirty",
-            "--json",
-        )
-    )
-    # build_plugin.py bundles whatever companion APK is staged; rebuild it first
-    # when its sources are newer so a release never ships a stale APK.
-    stage_companion()
+        # build_plugin.py bundles whatever companion APK is staged; rebuild it first
+        # when its sources are newer so a release never ships a stale APK.
+        stage_companion()
     build_plugin_command = [
         sys.executable,
         str(REPO_ROOT / "scripts/build_plugin.py"),
@@ -434,12 +490,12 @@ def build_payload(
         "--dist-root",
         str(core),
     ]
-    if portable_x86_64_v3:
+    if portable_x86_64_v3 and target == LINUX_TARGET:
         build_plugin_command.append("--portable-x86-64-v3")
     runner(tuple(build_plugin_command))
-    payload = output_root / "standalone" / PAYLOAD_DIR_NAME
+    payload = output_root / "standalone" / f"sky-cua-{target}"
     assemble_payload(payload, core_root=core, cua_node_root=cua_node)
-    archive = output_root / ARCHIVE_NAME if create_archive else None
+    archive = output_root / f"{payload.name}.tar.gz" if create_archive else None
     if archive is not None:
         _archive_payload(payload, archive)
     return payload, archive
@@ -467,7 +523,8 @@ def _install_launchers(
 ) -> tuple[Path, ...]:
     bin_root = home / ".local/bin"
     legacy_node = bin_root / "node"
-    if legacy_node.is_symlink():
+    desktop_only = standalone_target() == DARWIN_ARM64
+    if not desktop_only and legacy_node.is_symlink():
         try:
             legacy_target = legacy_node.resolve(strict=False)
             managed_roots = tuple(
@@ -489,12 +546,13 @@ def _install_launchers(
         "node_repl": install_root / "bin/node_repl",
         "sky-cua-chrome-host": install_root / "browser/native-host/sky-cua-chrome-host",
     }
-    for name in LAUNCHER_NAMES:
+    names = RUNTIME_BINARY_BASE_NAMES if desktop_only else LAUNCHER_NAMES
+    for name in names:
         target = targets[name]
         if not target.is_file():
             raise FileNotFoundError(f"launcher target is missing: {target}")
         _replace_symlink(target, bin_root / name)
-    return tuple(bin_root / name for name in LAUNCHER_NAMES)
+    return tuple(bin_root / name for name in names)
 
 
 def _install_native_manifests(home: Path, launcher: Path) -> tuple[Path, ...]:
@@ -653,11 +711,14 @@ def install_payload(
     install_home = (home or Path(active_env.get("HOME", str(Path.home())))).expanduser().resolve()
     install_root = (_data_root(active_env, install_home).absolute() / "sky-cua").absolute()
     public_root = stable_public_root(install_home).absolute()
+    target = standalone_target()
+    desktop_only = target == DARWIN_ARM64
+    skills_to_manage = ("computer-use",) if desktop_only else SKILL_NAMES
     topology = prepare_install_roots(
         install_root,
         public_root,
-        target=TARGET,
-        skill_names=SKILL_NAMES,
+        target=target,
+        skill_names=skills_to_manage,
     )
     durable_skill_names = _durable_skill_names(install_home, active_env)
     managed_skill_roots = (
@@ -671,8 +732,8 @@ def install_payload(
             env=active_env,
             configure_hosts=configure_hosts,
         ),
-        SKILL_NAMES,
-        durable_skill_names,
+        skills_to_manage,
+        tuple(name for name in durable_skill_names if name in skills_to_manage),
         managed_source_roots=managed_skill_roots,
         validation_source_root=payload_root / "skills",
     )
@@ -680,10 +741,13 @@ def install_payload(
     # Retire processes executing from the fixed root before replacing it. MCP
     # hosts respawn their stdio clients lazily, and the next client starts the
     # shared daemon with the newly projected desktop environment.
-    _plugin_bundle.stop_unix_runtime_processes(list(topology.stop_roots))
+    if not desktop_only:
+        _plugin_bundle.stop_unix_runtime_processes(list(topology.stop_roots))
     _remove_path(install_root)
     shutil.copytree(payload_root, install_root, symlinks=False)
     validate_payload(install_root)
+    if desktop_only:
+        _plugin_bundle.mark_darwin_service_installed(install_root / "bin/runtimes" / target)
     for obsolete_root in topology.obsolete_payload_roots:
         _remove_path(obsolete_root)
     converge_public_root(install_root, public_root)
@@ -694,6 +758,13 @@ def install_payload(
         install_home,
         managed_install_roots=topology.stop_roots,
     )
+    if desktop_only:
+        return {
+            "install_root": str(install_root),
+            "public_root": str(public_root),
+            "launchers": [str(path) for path in launchers],
+            "skills": [str(path) for path in skills],
+        }
     manifests = _install_native_manifests(
         install_home, install_home / ".local/bin/sky-cua-chrome-host"
     )
@@ -811,7 +882,7 @@ def build_command() -> int:
     assert archive is not None
     print(
         json.dumps(
-            {"archive": str(archive), "payload": str(payload), "target": TARGET},
+            {"archive": str(archive), "payload": str(payload), "target": standalone_target()},
             sort_keys=True,
         )
     )

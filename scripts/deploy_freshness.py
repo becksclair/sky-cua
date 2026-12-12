@@ -23,13 +23,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import platform
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from _plugin_bundle import current_runtime_platform
 
 #: Client binary basename the smoke gate guards (the sky-cua runtime).
 CLIENT_BINARY_NAME = "sky-cua-client"
@@ -161,16 +162,6 @@ def read_build_stamp(client_path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
-def _runtime_platform() -> str | None:
-    match platform.machine().lower():
-        case "x86_64" | "amd64":
-            return "linux-x64"
-        case "aarch64" | "arm64":
-            return "linux-arm64"
-        case _:
-            return None
-
-
 def resolve_client_path_for_freshness(client_path: Path, repo_root: Path = REPO_ROOT) -> Path:
     """Resolve the repo wrapper to the runtime binary it will actually exec."""
     try:
@@ -178,8 +169,10 @@ def resolve_client_path_for_freshness(client_path: Path, repo_root: Path = REPO_
         candidate_path = client_path.resolve(strict=False)
     except OSError:
         return client_path
-    if runtime_platform := _runtime_platform():
-        bundled_runtime = client_path.parent / "runtimes" / runtime_platform / CLIENT_BINARY_NAME
+    if (candidate_path.parent / "runtimes").is_dir():
+        bundled_runtime = (
+            candidate_path.parent / "runtimes" / current_runtime_platform() / CLIENT_BINARY_NAME
+        )
         # Packaged plugin entrypoints are shell wrappers around the bundled
         # runtime. Standalone MCP installs put the ELF directly at the
         # entrypoint and may retain an older bundled tree from a prior plugin
@@ -189,7 +182,7 @@ def resolve_client_path_for_freshness(client_path: Path, repo_root: Path = REPO_
                 is_wrapper = binary.read(2) == b"#!"
         except OSError:
             is_wrapper = False
-        if is_wrapper and bundled_runtime.exists():
+        if is_wrapper:
             return bundled_runtime
 
     if candidate_path != wrapper_path:

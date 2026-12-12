@@ -40,7 +40,7 @@ def main() -> int:
     parser.add_argument(
         "--platform",
         default=current_runtime_platform(),
-        help="Runtime platform id: linux-x64, linux-arm64, or windows-x64.",
+        help="Runtime platform id: linux-x64, linux-arm64, darwin-arm64, or windows-x64.",
     )
     args = parser.parse_args()
     build_runtime_packages(args.platform)

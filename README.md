@@ -62,8 +62,9 @@ packaged adapter around that runtime, not the runtime boundary itself.
 - macOS desktop control through `sky-cua-macos`: Accessibility trees and
   semantic actions on non-blocking per-application worker lanes,
   ScreenCaptureKit screenshots, CGEvent input, and System Settings
-  permission guidance (the overlay, browser-use, and installer are not yet
-  ported; see `docs/features/macos-desktop-backend.md`)
+  permission guidance. The Apple Silicon installer includes the desktop client,
+  service and overlay host. Browser integration is pending.
+  See `docs/features/macos-desktop-backend.md`.
 - Linux window targeting through a registry of KWin, X11, GNOME, COSMIC,
   Hyprland, and i3 backends, with terminal metadata selectors where available
 - Linux compositor cursor overlay and hide/show support through X11/XFixes,
@@ -89,7 +90,16 @@ python3 install.py build
 python3 install.py install
 ```
 
-The build owns its generated inputs and keeps them in durable checkout paths so
+On Apple Silicon, the build produces `dist/sky-cua-darwin-arm64.tar.gz`.
+The extracted installer verifies the three native executables and their wrappers,
+then installs launchers under `~/.local/bin` and links the desktop skill under
+`~/.agents/skills`. The client starts the adjacent service on demand.
+Run `just verify-macos-smokes packaging` to test
+installation and reinstallation in a disposable Sky Box guest. The Mac package
+omits host registration, Node and the browser native host pending Darwin payloads.
+It does not manage macOS permissions.
+
+On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,
 `out/components/cua-node-linux-x64-glibc`, and
 `dist/standalone/sky-cua-linux-x64-glibc`. It emits the checkout-free archive
@@ -273,7 +283,7 @@ skills behind `~/.local/share/sky-cua/skills` and leaves the portable
 `~/.agents/skills` links stable. Direct links from the shared catalog to a
 checkout require the explicit `--checkout-links` development opt-in.
 
-`python3 install.py build` emits one complete standalone payload and
+On Linux x64, `python3 install.py build` emits one complete standalone payload and
 `dist/sky-cua-linux-x64-glibc.tar.gz`. `python3 install.py install` replaces
 the fixed install root and is idempotent when repeated. `release` accepts
 `--patch`, `--minor`, `--major`, or an explicit stable `--version X.Y.Z`; it

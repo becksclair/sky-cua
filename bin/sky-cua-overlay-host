@@ -1,15 +1,14 @@
 #!/bin/sh
 set -eu
 
-case "$(uname -m)" in
-  x86_64|amd64)
-    sky_cua_platform="linux-x64"
-    ;;
-  aarch64|arm64)
-    sky_cua_platform="linux-arm64"
-    ;;
+system=$(uname -s)
+machine=$(uname -m)
+case "$system/$machine" in
+  Linux/x86_64|Linux/amd64) sky_cua_platform=linux-x64 ;;
+  Linux/aarch64|Linux/arm64) sky_cua_platform=linux-arm64 ;;
+  Darwin/arm64|Darwin/aarch64) sky_cua_platform=darwin-arm64 ;;
   *)
-    echo "sky-cua-overlay-host: unsupported Linux architecture: $(uname -m)" >&2
+    echo "$0: unsupported sky-cua runtime platform: $system/$machine" >&2
     exit 127
     ;;
 esac
@@ -30,5 +29,10 @@ if [ -x "$bundled_runtime" ]; then
   exec "$bundled_runtime" "$@"
 fi
 
+# Only a source checkout may use Cargo output.
+if [ -d "$script_dir/runtimes" ] || [ ! -f "$script_dir/../Cargo.toml" ]; then
+  echo "$0: missing or non-executable runtime: $bundled_runtime" >&2
+  exit 127
+fi
 source_runtime="$script_dir/../target/release/sky-cua-overlay-host"
 exec "$source_runtime" "$@"

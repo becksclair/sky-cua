@@ -39,7 +39,10 @@ def _stub_current_unix_user(monkeypatch: pytest.MonkeyPatch, user: str) -> None:
     )
 
 
-def test_install_bundle_uses_runtime_binary_paths(tmp_path: Path) -> None:
+def test_install_bundle_uses_runtime_binary_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     source = tmp_path / "source"
     destination = tmp_path / "installed"
     write_minimal_bundle(source, binaries=runtime_binary_names())
@@ -84,6 +87,7 @@ def test_generic_mcp_install_copies_all_current_platform_binaries(
     release_root = repo_root / "target" / "release"
     release_root.mkdir(parents=True)
     target_dir = tmp_path / "installed"
+    monkeypatch.setattr(sys, "platform", "linux")
     platform_id = install_mcp_server.current_platform()
 
     for binary_name in install_mcp_server.platform_runtime_binary_base_names(platform_id):
@@ -116,6 +120,7 @@ def test_generic_mcp_install_copies_client_build_stamp(
     release_root = repo_root / "target" / "release"
     release_root.mkdir(parents=True)
     target_dir = tmp_path / "installed"
+    monkeypatch.setattr(sys, "platform", "linux")
     platform_id = install_mcp_server.current_platform()
 
     for binary_name in install_mcp_server.platform_runtime_binary_base_names(platform_id):
@@ -145,6 +150,7 @@ def test_generic_mcp_install_removes_stale_client_build_stamp(
     release_root = repo_root / "target" / "release"
     release_root.mkdir(parents=True)
     target_dir = tmp_path / "installed"
+    monkeypatch.setattr(sys, "platform", "linux")
     platform_id = install_mcp_server.current_platform()
     stale_client = target_dir / install_mcp_server.entrypoint_path(platform_id, "sky-cua-client")
     stale_client.parent.mkdir(parents=True, exist_ok=True)
@@ -202,6 +208,7 @@ def test_bundle_binary_install_copies_from_bundle_not_release_build(
     release_root.mkdir(parents=True)
     bundle_root = tmp_path / "bundle"
     target_dir = tmp_path / "installed"
+    monkeypatch.setattr(sys, "platform", "linux")
     platform_id = install_mcp_server.current_platform()
 
     for binary_name in install_mcp_server.platform_runtime_binary_base_names(platform_id):

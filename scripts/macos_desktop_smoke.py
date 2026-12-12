@@ -27,12 +27,26 @@ def main() -> None:
     parser.add_argument(
         "suite",
         nargs="?",
-        choices=("preflight", "probes", "native", "engines", "chromium", "electron", "all"),
+        choices=(
+            "packaging",
+            "preflight",
+            "probes",
+            "native",
+            "engines",
+            "chromium",
+            "electron",
+            "all",
+        ),
         default="all",
     )
     suite = parser.parse_args().suite
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
+    if suite == "packaging":
+        from macos_qa.packaging import verify_package
+
+        verify_package()
+        return
     report = Results()
     output = probe("status_reads_without_prompting")
     status = dict(re.findall(r"(accessibility|screen_capture|post_event): (true|false)", output))

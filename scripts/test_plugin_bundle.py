@@ -466,7 +466,7 @@ def test_copy_tracked_bundle_sources_rejects_unexpected_missing_files(
     monkeypatch.setattr(
         build_plugin,
         "tracked_bundle_files",
-        lambda: [
+        lambda _paths: [
             Path("README.md"),
             Path("skills/computer-use-workflows/SKILL.md"),
         ],
@@ -486,7 +486,7 @@ def test_copy_tracked_bundle_sources_allows_retired_skill_paths(
     monkeypatch.setattr(
         build_plugin,
         "tracked_bundle_files",
-        lambda: [
+        lambda _paths: [
             Path("skills/computer-use-workflows/SKILL.md"),
             Path("skills/sky-cua-isolated-daemon/SKILL.md"),
             Path("skills/sky-cua-plugin-release/SKILL.md"),
@@ -595,6 +595,7 @@ def test_stage_bundle_preserves_existing_other_platform_binaries(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     bundle_root = tmp_path / "dist" / "plugin" / "sky-cua"
     current_binaries = runtime_binary_names()
@@ -695,6 +696,7 @@ def test_stage_bundle_uses_repo_bins_for_other_platform_on_clean_bundle(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     bundle_root = tmp_path / "dist" / "plugin" / "sky-cua"
     current_binaries = runtime_binary_names()
@@ -1570,6 +1572,7 @@ def test_build_release_binaries_retries_windows_sccache_shim_failure(
         return subprocess.CompletedProcess(_command, 0, stdout="built\n", stderr="")
 
     monkeypatch.setattr(build_plugin.sys, "platform", "win32")
+    monkeypatch.setattr(plugin_bundle.platform, "machine", lambda: "AMD64")
     monkeypatch.setenv("RUSTC_WRAPPER", "sccache")
     monkeypatch.setattr(build_plugin.subprocess, "run", fake_run)
     monkeypatch.setattr(build_plugin, "write_build_stamp", lambda path: stamps.append(path))

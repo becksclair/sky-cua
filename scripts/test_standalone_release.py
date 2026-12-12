@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -17,16 +18,20 @@ import _opencode_config
 import standalone_release
 from _skill_projection import PUBLIC_SKILLS_ROOT_MARKER, PUBLIC_SKILLS_ROOT_MARKER_CONTENT
 from standalone_release import (
-    ARCHIVE_NAME,
-    PAYLOAD_DIR_NAME,
     assemble_payload,
     build_payload,
     install_payload,
 )
 
+PAYLOAD_DIR_NAME = "sky-cua-linux-x64-glibc"
+ARCHIVE_NAME = f"{PAYLOAD_DIR_NAME}.tar.gz"
+
 
 @pytest.fixture(autouse=True)
 def isolate_native_browser_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        standalone_release._plugin_bundle, "current_runtime_platform", lambda: "linux-x64"
+    )
     monkeypatch.setattr(
         standalone_release,
         "NATIVE_BROWSER_PLUGIN_ROOT",
@@ -758,6 +763,11 @@ def test_extracted_payload_install_imports_hermes_adapter(
         text=True,
     )
 
+    if sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"):
+        assert result.returncode != 0
+        assert "incompatible" in result.stderr or "unsupported" in result.stderr
+        assert not home.exists()
+        return
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["hermes_config"]["status"] == "no_global_config"

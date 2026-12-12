@@ -15,8 +15,10 @@ import tarfile
 from pathlib import Path
 
 from _plugin_bundle import (
+    DARWIN_ARM64,
     DIST_PLUGIN_ROOT,
     REPO_ROOT,
+    UNIX_RUNTIME_ENTRYPOINT_PATHS,
     all_runtime_binary_paths,
     bundle_entrypoint_paths,
     chrome_extension_host_arch,
@@ -42,6 +44,16 @@ BUNDLE_SOURCE_PATHS = [
     Path("skills"),
     Path("docs"),
     Path("README.md"),
+]
+
+DARWIN_BUNDLE_SOURCES = [
+    Path(".claude-plugin"),
+    Path(".codex-plugin"),
+    Path(".mcp.json"),
+    Path("assets"),
+    Path("resources/app-instructions"),
+    Path("skills/computer-use"),
+    *UNIX_RUNTIME_ENTRYPOINT_PATHS,
 ]
 
 OPENAI_BUNDLED_PLUGIN_NAMES = ("browser-use", "chrome")
@@ -90,13 +102,7 @@ COMPANION_APK_DIR = Path("resources") / "android"
 COMPANION_APK_FILE = COMPANION_APK_DIR / "phone-companion.apk"
 COMPANION_APK_METADATA_FILE = COMPANION_APK_DIR / "phone-companion.json"
 
-CARGO_BUILD_PACKAGES = [
-    "sky-cua-client",
-    "sky-cua-service",
-    "sky-cua-overlay-host",
-    "sky-cua-chrome-host",
-    *([] if sys.platform == "win32" else ["sky-cua-cosmic-helper", "sky-cua-input-helper"]),
-]
+CARGO_BUILD_PACKAGES = platform_runtime_binary_base_names(current_runtime_platform())
 
 CARGO_BUILD_COMMAND = [
     "cargo",
@@ -296,8 +302,8 @@ def worktree_bundle_files(source_paths: list[Path]) -> list[Path]:
     return sorted(files)
 
 
-def copy_tracked_bundle_sources(temp_root: Path) -> None:
-    for relative_path in tracked_bundle_files():
+def copy_tracked_bundle_sources(temp_root: Path, source_paths: list[Path] | None = None) -> None:
+    for relative_path in tracked_bundle_files(source_paths):
         source = REPO_ROOT / relative_path
         if not source.exists():
             if any(
@@ -965,23 +971,25 @@ def stage_bundle(
     release_core_commit: str | None = None,
     browser_runtime_mode: str = "development",
 ) -> None:
+    platform_id = current_runtime_platform()
     temp_root = bundle_root.parent / f".{bundle_root.name}.tmp"
     remove_path(temp_root)
     temp_root.mkdir(parents=True, exist_ok=True)
 
-    if release_core_commit is None:
-        copy_tracked_bundle_sources(temp_root)
+    desktop_only = platform_id == DARWIN_ARM64
+    sources = DARWIN_BUNDLE_SOURCES if desktop_only else None
+    if release_core_commit is not None:
+        copy_commit_bundle_sources(temp_root, release_core_commit, source_paths=sources)
+    else:
+        copy_tracked_bundle_sources(temp_root, sources)
+
+    if release_core_commit is None and not desktop_only:
         copy_worktree_bundle_files(temp_root)
         copy_worktree_bundle_dirs(temp_root)
         copy_companion_apk_if_present(temp_root)
         stage_openai_bundled_plugins(temp_root, browser_runtime_mode=browser_runtime_mode)
         shutil.copy2(mcp_config_source(), temp_root / ".mcp.json")
-    else:
-        copy_commit_bundle_sources(temp_root, release_core_commit)
 
-    bin_dir = temp_root / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    if release_core_commit is None:
         for entrypoint_path in bundle_entrypoint_paths():
             source = REPO_ROOT / entrypoint_path
             if source.exists():
@@ -990,7 +998,6 @@ def stage_bundle(
                 shutil.copy2(source, destination)
                 ensure_executable(destination)
 
-    platform_id = current_runtime_platform()
     for binary_name in platform_runtime_binary_base_names(platform_id):
         source = (
             cargo_target_root() / "release" / runtime_binary_source_name(platform_id, binary_name)
@@ -1000,7 +1007,7 @@ def stage_bundle(
         shutil.copy2(source, destination)
         ensure_executable(destination)
         copy_build_stamp_sidecar(source, destination)
-    if release_core_commit is None:
+    if release_core_commit is None and not desktop_only:
         for relative_path in all_runtime_binary_paths():
             destination = temp_root / relative_path
             if destination.exists():

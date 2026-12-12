@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
+import _plugin_bundle
 import deploy_freshness as df
 
 
@@ -130,7 +132,8 @@ def test_repo_wrapper_freshness_uses_runtime_binary_mtime(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    ("machine", "platform"), [("x86_64", "linux-x64"), ("aarch64", "linux-arm64")]
+    ("machine", "platform"),
+    [("x86_64", "linux-x64"), ("aarch64", "linux-arm64"), ("arm64", "darwin-arm64")],
 )
 def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(
     tmp_path: Path,
@@ -138,7 +141,8 @@ def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(
     machine: str,
     platform: str,
 ) -> None:
-    monkeypatch.setattr(df.platform, "machine", lambda: machine)
+    monkeypatch.setattr(sys, "platform", platform.split("-")[0])
+    monkeypatch.setattr(_plugin_bundle.platform, "machine", lambda: machine)
     repo = _make_repo(tmp_path / "r")
     wrapper = tmp_path / "install" / "bin" / "sky-cua-client"
     runtime = wrapper.parent / "runtimes" / platform / "sky-cua-client"
@@ -166,7 +170,8 @@ def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(
 
 
 @pytest.mark.parametrize(
-    ("machine", "platform"), [("x86_64", "linux-x64"), ("aarch64", "linux-arm64")]
+    ("machine", "platform"),
+    [("x86_64", "linux-x64"), ("aarch64", "linux-arm64"), ("arm64", "darwin-arm64")],
 )
 def test_installed_binary_freshness_ignores_stale_bundled_sibling(
     tmp_path: Path,
@@ -174,7 +179,8 @@ def test_installed_binary_freshness_ignores_stale_bundled_sibling(
     machine: str,
     platform: str,
 ) -> None:
-    monkeypatch.setattr(df.platform, "machine", lambda: machine)
+    monkeypatch.setattr(sys, "platform", platform.split("-")[0])
+    monkeypatch.setattr(_plugin_bundle.platform, "machine", lambda: machine)
     repo = _make_repo(tmp_path / "r")
     client = tmp_path / "install" / "bin" / "sky-cua-client"
     stale_runtime = client.parent / "runtimes" / platform / "sky-cua-client"

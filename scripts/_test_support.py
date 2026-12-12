@@ -76,7 +76,7 @@ def write_minimal_bundle_sources(root: Path) -> None:
     )
 
 
-def tracked_minimal_bundle_files() -> list[Path]:
+def tracked_minimal_bundle_files(_paths: list[Path] | None = None) -> list[Path]:
     return [
         Path(".claude-plugin/plugin.json"),
         Path(".claude-plugin/marketplace.json"),
