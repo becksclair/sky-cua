@@ -75,7 +75,9 @@ impl ServiceDaemon {
             },
             ServiceRequest::Doctor => {
                 match self.with_desktop_deadline(self.backend.doctor()).await {
-                    Ok(mut report) => {
+                    Ok(report) => {
+                        #[cfg(unix)]
+                        let mut report = report;
                         #[cfg(unix)]
                         if matches!(
                             self.browser_control_mode,
