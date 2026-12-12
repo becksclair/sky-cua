@@ -30,10 +30,19 @@ class Fixture(BaseHTTPRequestHandler):
     marked: ClassVar[set[str]] = set()
     brave_pages: ClassVar[list[str]] = []
     clicks = 0
+    locator_hits: ClassVar[list[str]] = []
     visible = 0
     lost = False
 
     def do_GET(self) -> None:
+        if self.path.startswith("/hit/"):
+            Fixture.locator_hits.append(self.path)
+        if self.path == "/hits":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(Fixture.locator_hits).encode())
+            return
         if self.path == "/click":
             Fixture.clicks += 1
         if self.path == "/visible":
@@ -70,6 +79,18 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path == "/foreground":
             self.wfile.write(b"""<title>Sky foreground</title><h1>Foreground</h1>
               <script>setInterval(()=>fetch(document.hidden?'/hidden':'/visible'),200)</script>""")
+        if self.path == "/locators":
+            self.wfile.write(b"""<title>Locator fixture</title>
+              <section id="scope">
+                <button data-testid="save" onclick="fetch('/hit/save')">Save</button>
+                <button hidden data-testid="save" onclick="fetch('/hit/hidden')">Omitted</button>
+              </section>
+              <button onclick="fetch('/hit/other')">Save</button>
+              <button id="changing" onclick="fetch('/hit/changing')">Changing</button>
+              <button onclick="this.after(changing.cloneNode(true))">Duplicate</button>
+              <button ondblclick="fetch('/hit/double')">Twice</button>
+              <label>City<input placeholder="Town"></label>
+              <iframe srcdoc="<button onclick=&quot;fetch('/hit/frame')&quot;>Save</button>"></iframe>""")
         if self.path == "/counter":
             self.wfile.write(b"""<title>Sky counter</title><h1 id="output">Counter 0</h1>
               <button onclick="output.innerText='Counter '+(++window.count);fetch('/click')">Increment</button>
@@ -360,6 +381,7 @@ def verify_browse() -> None:
         before = Fixture.visible
         with desktop() as (first_pid, _):
             subprocess.run([*js, "create"], cwd=root, env=env, check=True, timeout=90)
+            assert Fixture.locator_hits == ["/hit/save", "/hit/double"]
             assert Fixture.clicks == 1 and Fixture.visible > before and not Fixture.lost
             print("PASS one server-side counter increment and foreground retained", flush=True)
         (target,) = relay_status()["tabs"]

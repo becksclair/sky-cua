@@ -152,6 +152,36 @@ impl Session {
     }
 }
 
+fn click_options(command: &str, params: &Value, args: &mut Value) -> Result<()> {
+    if let Some(keys) = params.get("keypress").or_else(|| params.get("modifiers")) {
+        ensure!(
+            keys.as_array()
+                .is_some_and(|keys| keys.iter().all(|key| matches!(
+                    key.as_str(),
+                    Some("Alt" | "Shift" | "Control" | "ControlOrMeta" | "Meta")
+                ))),
+            "Unsupported Browse click modifiers"
+        );
+        args["modifiers"] = keys.clone();
+    }
+    args["clickCount"] = json!(if matches!(
+        command,
+        "cua_double_click" | "dom_cua_double_click" | "playwright_locator_dblclick"
+    ) {
+        2
+    } else {
+        1
+    });
+    args["button"] = json!(match params.get("button") {
+        None => "left",
+        Some(v) if *v == "left" || *v == 1 => "left",
+        Some(v) if *v == "right" || *v == 3 => "right",
+        Some(v) if *v == "middle" || *v == 2 => "middle",
+        _ => bail!("Unsupported click button"),
+    });
+    Ok(())
+}
+
 impl Adapter {
     // The creation receipt gives the chosen id and number. Pin the target
     // from status before the list read, which may lose its reply.
@@ -259,10 +289,13 @@ impl Adapter {
         }
         let tabs = self.inventory(session).await?;
         let bindings = self.bindings.lock().await;
+        let owns = |binding: &Binding, tab: &Tab| {
+            binding.group == *group && binding.target.as_ref() == Some(&tab.target)
+        };
         let owned = |tab: &Tab| {
-            bindings.get(&tab.id).is_some_and(|binding| {
-                binding.group == *group && binding.target.as_ref() == Some(&tab.target)
-            })
+            bindings
+                .get(&tab.id)
+                .is_some_and(|binding| owns(binding, tab))
         };
         match command {
             "browser_user_open_tabs" | "list_tabs" => {
@@ -315,6 +348,7 @@ impl Adapter {
         ensure!(owned(tab), "Browse tab ownership or target changed");
         drop(bindings);
         match command {
+            "playwright_locator_count" => return locator::count(session, tab, params).await,
             "tab_id" => return Ok(json!(id)),
             "close_tab" => {
                 session.close(tab).await?;
@@ -341,6 +375,39 @@ impl Adapter {
         }
         ensure!(!tab.read_only, "Read-only Browse tab");
         let mut args = json!({"tab":tab.handle()});
+        if matches!(
+            command,
+            "playwright_locator_click" | "playwright_locator_dblclick"
+        ) {
+            locator::click_args(params, &mut args)?;
+            click_options(command, params, &mut args)?;
+
+            // Consume refs before dispatch, including cancellation or a lost reply.
+            // Only a confirmed refusal can preserve the original observation.
+            let (created, previous) = {
+                let mut bindings = self.bindings.lock().await;
+                let binding = bindings
+                    .get_mut(id)
+                    .filter(|b| owns(b, tab))
+                    .context("Browse tab released")?;
+                (binding.created, binding.observation.take())
+            };
+            let result = session.client.call("click", args, true).await;
+            if !session.client.sent_mutation
+                && let Some(previous) = previous
+                && let Some(binding) = self.bindings.lock().await.get_mut(id)
+                && binding.created == created
+                && owns(binding, tab)
+                && binding.observation.is_none()
+            {
+                binding.observation = Some(previous);
+            }
+            ensure!(
+                result?["clicked"].is_string(),
+                "Browse did not confirm locator click"
+            );
+            return Ok(Value::Null);
+        }
         let previous = self
             .bindings
             .lock()
@@ -391,25 +458,7 @@ impl Adapter {
                 } else {
                     ensure!(args["ref"].is_string(), "Browse click needs a ref");
                 }
-                if let Some(keys) = params.get("keypress").or_else(|| params.get("modifiers")) {
-                    ensure!(
-                        keys.as_array()
-                            .is_some_and(|keys| keys.iter().all(|key| matches!(
-                                key.as_str(),
-                                Some("Alt" | "Shift" | "Control" | "ControlOrMeta" | "Meta")
-                            ))),
-                        "Unsupported Browse click modifiers"
-                    );
-                    args["modifiers"] = keys.clone();
-                }
-                args["clickCount"] = json!(if command.contains("double") { 2 } else { 1 });
-                args["button"] = json!(match params.get("button") {
-                    None => "left",
-                    Some(v) if *v == "left" || *v == 1 => "left",
-                    Some(v) if *v == "right" || *v == 3 => "right",
-                    Some(v) if *v == "middle" || *v == 2 => "middle",
-                    _ => bail!("Unsupported click button"),
-                });
+                click_options(command, params, &mut args)?;
                 "click"
             }
             "dom_cua_type" | "cua_type" => {

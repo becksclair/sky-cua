@@ -1,4 +1,5 @@
 import { API_MANIFEST, API_SURFACE, DOCUMENT_NAMES, readDocument, renderApiReference } from "./api.ts";
+import { browseLocatorTypes } from "./browse.ts";
 import type { BrowserCommand } from "./commands.ts";
 import { trustedNodeRepl, type BrowserGlobals } from "./globals.ts";
 import { BrowserBackend, BrowserBackendRegistry, type BrowserInfo } from "./transport.ts";
@@ -45,7 +46,10 @@ class Documentation {
 
 class BrowserDocumentation {
   constructor(private readonly info: BrowserInfo) {}
-  async api(): Promise<string> { return renderApiReference(this.info.type, this.info.apiSupportOverrides); }
+  async api(): Promise<string> {
+    const types = this.info.transport === "opencode_browse" ? browseLocatorTypes : undefined;
+    return renderApiReference(this.info.type, this.info.apiSupportOverrides, types);
+  }
   async get(name: string): Promise<string> { return readDocument(name); }
   async guidance(): Promise<unknown> { return DOCUMENT_NAMES; }
   lookupCatalog(): string { return DOCUMENT_NAMES.join("\n"); }
@@ -194,7 +198,7 @@ class Tab {
   }
 
   command(type: BrowserCommand, params: Params = {}): Promise<unknown> {
-    return this.browser.command(type, { tab_id: this.id, ...params });
+    return this.browser.command(type, { ...params, tab_id: this.id });
   }
   async back(): Promise<void> { await this.command("navigate_tab_back"); }
   async close(): Promise<void> { await this.command("close_tab"); }
@@ -289,7 +293,7 @@ class PlaywrightLocator {
     return new PlaywrightLocator(this.tab, { kind, args, parent: this.descriptor });
   }
   private call(command: BrowserCommand, params: Params = {}): Promise<unknown> {
-    return this.tab.command(command, { locator: this.descriptor, ...params });
+    return this.tab.command(command, { ...params, locator: this.descriptor });
   }
   async all(): Promise<PlaywrightLocator[]> {
     const result = asArray(await this.call("playwright_locator_read_all"));
@@ -353,7 +357,9 @@ class PlaywrightFrameLocator {
   getByRole(role: string, options: Params = {}): PlaywrightLocator { return this.locatorFor("getByRole", role, options); }
   getByTestId(testId: string): PlaywrightLocator { return this.locatorFor("getByTestId", testId); }
   getByText(text: unknown, options: Params = {}): PlaywrightLocator { return this.locatorFor("getByText", text, options); }
-  locator(selector: string): PlaywrightLocator { return this.locatorFor("locator", selector); }
+  locator(selector: string, options: Params = {}): PlaywrightLocator {
+    return this.locatorFor("locator", selector, normalizeLocatorOptions(options));
+  }
 }
 
 class PlaywrightDownload {

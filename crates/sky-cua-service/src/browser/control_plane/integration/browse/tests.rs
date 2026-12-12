@@ -521,15 +521,170 @@ async fn browse_expiry_releases_lent_tab() {
 }
 
 #[tokio::test]
-async fn browse_partial_snapshot_cannot_prove_role_uniqueness() {
+async fn browse_locators_resolve_live_without_snapshots_or_preflight_counts() {
     let f = Fixture::new();
     let mut a = f.connect("a");
     let id = a.open().await;
-    for command in ["playwright_locator_count", "playwright_locator_click"] {
-        let result = a.call("browseCommand", json!({"type":command, "tab_id":id, "locator":{"kind":"getByRole","args":["button",{"name":"Increment"}]}})).await;
-        assert!(result["error"].is_object(), "{result}");
+    let locator = json!({"kind":"getByRole","args":["button",{"name":"Increment","exact":true}],
+        "parent":{"kind":"locator","args":["#scope",{}]}});
+    let count = json!({"type":"playwright_locator_count","tab_id":id,"locator":locator});
+    let click = json!({"type":"playwright_locator_click","tab_id":id,"locator":locator});
+    let mut state = f.state();
+    state["selector"] = json!(r##"css=#scope >> internal:role=button[name="Increment"s]"##);
+    for matches in [0, 1, 2001] {
+        state["matches"] = json!(matches);
+        f.save(state.clone());
+        let reply = a.call("browseCommand", count.clone()).await;
+        assert_eq!(reply["result"], matches, "{reply}");
+        let reply = a.call("browseCommand", click.clone()).await;
+        if matches == 1 {
+            assert!(reply["error"].is_null(), "{reply}");
+        } else {
+            let error = reply["error"].to_string();
+            assert!(
+                error.contains(if matches == 0 {
+                    "zero matches"
+                } else {
+                    "multiple matches"
+                }),
+                "{reply}"
+            );
+            assert!(!error.contains("PRIVATE") && !error.contains("outcome unknown"));
+        }
+    }
+    assert_eq!(f.calls("execute"), 3);
+    assert_eq!(f.calls("click"), 3);
+    assert_eq!(f.calls("snapshot"), 0);
+
+    for invalid in ["tab: 2\n\n1", "tab: 1\n\n-1", "tab: 1\n\nunknown\n\n1"] {
+        state["count_reply"] = json!(invalid);
+        f.save(state.clone());
+        let reply = a.call("browseCommand", count.clone()).await;
+        assert!(reply["error"].is_object(), "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn browse_locator_click_only_consumes_refs_after_possible_input() {
+    let f = Fixture::new();
+    let mut a = f.connect("a");
+    let id = a.open().await;
+    let click = json!({"type":"playwright_locator_click","tab_id":id,
+        "locator":{"kind":"locator","args":["button"]}});
+    let mut state = f.state();
+    state["selector"] = json!("css=button");
+    let mut invalid = click.clone();
+    invalid["button"] = json!("unsupported");
+    let node = a.observe(&id).await;
+    assert!(a.call("browseCommand", invalid).await["error"].is_object());
+    for matches in [0, 2] {
+        state["matches"] = json!(matches);
+        f.save(state.clone());
+        assert!(a.call("browseCommand", click.clone()).await["error"].is_object());
+    }
+    let by_ref = |node: Value| json!({"type":"dom_cua_click","tab_id":id,"node_id":node});
+    let reply = a.call("browseCommand", by_ref(node)).await;
+    assert!(reply["error"].is_null(), "{reply}");
+
+    for disconnect in [false, true] {
+        let node = a.observe(&id).await;
+        state["matches"] = json!(1);
+        state["disconnect"] = json!(disconnect);
+        f.save(state.clone());
+        let reply = a.call("browseCommand", click.clone()).await;
+        assert_eq!(reply["error"].is_object(), disconnect, "{reply}");
+        if disconnect {
+            assert!(reply.to_string().contains("unknown"), "{reply}");
+        }
+        let reply = a.call("browseCommand", by_ref(node)).await;
+        assert!(reply["error"].is_object(), "{reply}");
+    }
+    assert_eq!(f.calls("click"), 5);
+}
+
+#[tokio::test]
+async fn browse_locator_discovery_requires_live_inputs_and_never_advertises_scripts() {
+    let f = Fixture::new();
+    let mut a = f.connect("a");
+    let id = a.open().await;
+    for (missing, count, click) in [
+        ("code", false, true),
+        ("selector", true, false),
+        ("tab", false, false),
+        ("", true, true),
+    ] {
+        let mut state = f.state();
+        state["missing"] = json!(missing);
+        f.save(state);
+        let info = a.call("getInfo", json!({})).await;
+        let commands = info["result"]["commands"].as_array().unwrap();
+        assert_eq!(commands.contains(&json!("playwright_locator_count")), count);
+        assert_eq!(commands.contains(&json!("playwright_locator_click")), click);
+        assert!(commands.contains(&json!("cua_click")));
+        for (command, enabled) in [
+            ("playwright_locator_count", count),
+            ("playwright_locator_click", click),
+        ] {
+            if !enabled {
+                let request = json!({"type":command, "tab_id":id, "locator":{"kind":"locator","args":["button"]}});
+                assert!(a.call("browseCommand", request).await["error"].is_object());
+            }
+        }
+        for command in ["execute", "eval", "playwright_evaluate", "tab_cdp_call"] {
+            assert!(!commands.contains(&json!(command)));
+            let reply = a
+                .call("browseCommand", json!({"type":command,"tab_id":id}))
+                .await;
+            assert!(reply["error"].is_object(), "{reply}");
+        }
+    }
+    assert_eq!(f.calls("execute"), 0);
+    assert_eq!(f.calls("click"), 0);
+}
+
+#[tokio::test]
+async fn browse_locator_dispatch_refuses_unsupported_queries_and_wrong_owners() {
+    let f = Fixture::new();
+    let mut a = f.connect("a");
+    let mut b = f.connect("b");
+    let id = a.open().await;
+    let click = json!({"type":"playwright_locator_click","tab_id":id,"locator":{"kind":"getByText","args":["Save"]}});
+    let mut count = click.clone();
+    count["type"] = json!("playwright_locator_count");
+    for invalid in [
+        json!({"kind":"first","args":[]}),
+        json!({"kind":"locator","args":["button >> nth=0"]}),
+        json!({"kind":"getByText","args":[{}]}),
+        json!({"kind":"getByRole","args":["button",{"name":{} }]}),
+        json!({"kind":"getByRole","args":["button",{"unknown":true}]}),
+        json!({"kind":"getByText","args":["Save"],"parent":{"kind":"filter","args":[{}]}}),
+    ] {
+        let mut request = click.clone();
+        request["locator"] = invalid;
+        let reply = a.call("browseCommand", request).await;
+        assert!(reply["error"].is_object(), "{reply}");
+    }
+    for mut request in [click.clone(), count.clone()] {
+        assert!(b.call("browseCommand", request.clone()).await["error"].is_object());
+        request["code"] = json!("ignored");
+        assert!(a.call("browseCommand", request).await["error"].is_object());
+    }
+    let initial = f.state();
+    for key in ["busy", "handoff", "readOnly", "targetId"] {
+        let mut state = initial.clone();
+        state["tabs"][0][key] = if key == "targetId" {
+            json!("replacement")
+        } else {
+            json!(true)
+        };
+        f.save(state);
+        assert!(a.call("browseCommand", click.clone()).await["error"].is_object());
+        if key != "readOnly" {
+            assert!(a.call("browseCommand", count.clone()).await["error"].is_object());
+        }
     }
     assert_eq!(f.calls("click"), 0);
+    assert_eq!(f.calls("execute"), 0);
 }
 
 #[tokio::test]

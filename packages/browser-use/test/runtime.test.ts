@@ -88,6 +88,7 @@ class FakeConnection implements NativePipeConnection {
       },
       ...this.browserInfo,
     };
+    else if (request.method === "browseCommand" && type === "playwright_locator_count") result = 0;
     else if (request.method === "createTab") result = { id: "tab-1", title: "Fixture", url: "about:blank" };
     else if (request.method === "claimUserTab") {
       const claimError = this.state.claimErrors.shift();
@@ -1022,6 +1023,54 @@ test("Browse exposes effective commands only and uses the service without CDP or
   await assert.rejects(() => tab.command("tab_cdp_call"), /unavailable/u);
   assert.deepEqual(peer.requests.map(r => r.method), ["getInfo", "createTab", "browseCommand"]);
   assert.deepEqual(state.attempted, [path]);
+});
+
+test("Browse discovers live count and strict click independently of snapshot support", async () => {
+  for (const command of ["playwright_locator_count", "playwright_locator_click"]) {
+    const path = "/run/sky-cua/browser.sock";
+    const peer = new FakeConnection({
+      id: "browse:b1", type: "extension", capabilities: {},
+      metadata: { provider: "browse", skyCuaBridgeTransport: "opencode_browse" },
+      commands: ["create_tab", command],
+    });
+    const state = routingFixture({ entries: [], explicit: path, peers: new Map([[path, peer]]) });
+    await setupBrowserRuntime({ globals: state.globals });
+    const browser = await (state.globals.agent as any).browsers.get("browse:b1");
+    const tab = await browser.tabs.new();
+    const locator = tab.playwright.locator("#form").getByRole("button", { name: "Save", exact: true });
+    assert.equal(tab.playwright.domSnapshot, undefined);
+    assert.equal(locator.first, undefined);
+    assert.equal(locator.evaluate, undefined);
+    const docs = await browser.documentation();
+    assert.match(docs, /getByRole/u);
+    assert.match(docs, /type TextMatcher = string;/u);
+    assert.doesNotMatch(docs, /evaluate<|first\(\)/u);
+    if (command === "playwright_locator_count") {
+      assert.equal(locator.click, undefined);
+      assert.equal(await locator.count(), 0);
+    } else {
+      assert.equal(locator.count, undefined);
+      await locator.click({ timeoutMs: 500, tab_id: "other", locator: { kind: "first" } });
+    }
+    assert.deepEqual(peer.requests.map(r => r.method), ["getInfo", "createTab", "browseCommand"]);
+    const params = peer.requests.at(-1)!.params as Record<string, unknown>;
+    assert.equal(params.type, command);
+    assert.equal(params.tab_id, "tab-1");
+    assert.deepEqual(params.locator, {
+      kind: "getByRole", args: ["button", { name: "Save", exact: true }],
+      parent: { kind: "locator", args: ["#form", {}] },
+    });
+
+    // The service must see unsupported filters so it can refuse the query.
+    const filtered = tab.playwright.frameLocator("iframe").locator("button", { hasText: "Save" });
+    if (command === "playwright_locator_count") await filtered.count();
+    else await filtered.click();
+    const frameParams = peer.requests.at(-1)!.params as Record<string, unknown>;
+    assert.deepEqual(frameParams.locator, {
+      kind: "locator", args: ["button", { hasText: "Save" }],
+      parent: { kind: "frameLocator", args: ["iframe"] },
+    });
+  }
 });
 
 test("Browse capability matrix covers the full command contract", async () => {

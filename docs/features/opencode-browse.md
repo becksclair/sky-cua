@@ -3,8 +3,8 @@
 The Apple Silicon archive includes the Sky service, browser-use skill and
 `browser/browser-client.mjs`. The external browser needs an existing
 [OpenCode Browse](https://github.com/anomalyco/browse/tree/v0.4.0) installation
-and a paired Chromium extension. The supported interface is
-`browse mcp --tools plain` over standard input and output. Sky starts a client
+and a paired Chromium extension. Sky uses
+`browse mcp --tools all` over standard input and output. Sky starts a client
 for each scheduled operation and leaves the shared relay and pairing intact.
 The Darwin archive ships no Chrome native host, native-messaging manifest
 or ChatGPT extension. It includes a native `cua_node` runtime. An existing
@@ -96,10 +96,43 @@ selection gets a separate `sky-cua.toml.browse-override-<id>.json` before its fi
 mutation. Discovery never opens a setup tab or writes a binding. Keep
 these files private. Never share pairing output or copy it into config.
 
+## Live JS locators
+
+Check `info.commands` and `await browser.documentation()` for the connected
+profile. The JS client exposes `count()`, `click()` and `dblclick()` independently
+of compact snapshots. For example, on a page with two forms:
+
+```js
+const save = tab.playwright.locator("#billing").getByRole("button", {
+  name: "Save",
+  exact: true,
+})
+await save.click()
+console.log(await tab.playwright.getByText("Saved", { exact: true }).count())
+```
+
+Use CSS in `locator()` and `frameLocator()`. Chain descendant queries with
+`locator()`, `getByRole()`, `getByText()`, `getByLabel()`, `getByPlaceholder()`
+or `getByTestId()`. Use literal strings. Text and role names use Browse's
+case-insensitive substring matching by default. Pass `exact: true` for an
+exact match. Test ids always match exactly. Each frame selector must resolve
+to one frame. Browse does not support RegExp matcher arguments, locator
+filters, positional locator methods, embedded `>>` chains or control characters.
+
+The matrix's `locator.count` requires Browse's script tool with a tab, code
+and timeout. Sky supplies a fixed call to `page.locator(...).count()`, with
+the validated selector JSON-encoded as a string. Only the matching tab's
+numeric result is accepted. A zero is a valid result. No caller can submit a
+program. The `click.selector` requirement checks Browse's selector-capable
+click tool. Each action sends the same selector directly to Browse for strict
+resolution, including when a previous count was one. Zero or multiple matches
+refuse input. Click options include button, modifiers, force and `timeoutMs`
+from 0 to 10000. Use a fresh observation to verify the result.
+
 ## Boundaries and recovery
 
 - A missing executable needs an absolute `browse_binary` or a corrected
-  service PATH. Browse 0.4.x must offer `status` and `tabs` in plain mode.
+  service PATH. Browse 0.4.x must offer `status` and `tabs` over stdio.
   On protocol mismatch, update the CLI and extension together. For an
   offline or ambiguous selection, open the intended profile and check its
   Browse options and pairing. Reconnect the original profile before retrying.
@@ -135,15 +168,15 @@ these files private. Never share pairing output or copy it into config.
   Sky never repeats the open or close operation.
 - The [capability matrix](../../packages/browser-use/fixtures/browse.json)
   classifies all 72 JS commands, public MCP branches and corresponding
-  service operations. Each entry lists the upstream tools it needs. Direct
+  service operations. Each entry lists the tools or locator capabilities it needs. Direct
   commands use the named operation. Composed commands add Sky-side selection,
   observation or projection. Discovery intersects these entries with the live
   tool list. Check `info.commands`, `info.mcp` and `await browser.documentation()`.
   The MCP catalog omits eval, ranking and mouse movement in Browse mode.
   Status gives the currently usable subset of the remaining operations.
 - Browse returns a compact snapshot that can omit matching elements. Sky
-  reports partial semantic coverage and disables strict locators and counts.
-  Input uses fresh refs or CSS viewport points. Only MCP supports viewport scroll deltas.
+  reports partial semantic coverage. Never infer a live count from it.
+  MCP input uses fresh refs or CSS viewport points. Only MCP supports viewport scroll deltas.
   Browse cannot honor JS scroll coordinates. Snapshots expose semantics for referenced nodes,
   without inferred bounds. Files, dialogs, downloads, logs, clipboard,
   arbitrary evaluation, CDP and browser-specific commands outside the

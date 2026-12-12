@@ -15,6 +15,7 @@ use std::{
 use uuid::Uuid;
 
 mod high_level;
+mod locator;
 mod mcp;
 mod page;
 mod profile;
@@ -94,7 +95,7 @@ fn available(client: &Client, spec: &Value) -> bool {
         && spec["tools"].as_array().is_some_and(|tools| {
             tools
                 .iter()
-                .all(|tool| client.tools.contains(tool.as_str().unwrap()))
+                .all(|tool| client.supports(tool.as_str().unwrap()))
         })
 }
 

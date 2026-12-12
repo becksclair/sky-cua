@@ -19,6 +19,11 @@ export function browseRequest(command: CommandEnvelope, commands: readonly strin
   return { method: methods[command.type] ?? "browseCommand", params };
 }
 
+export const browseLocatorTypes = {
+  TextMatcher: "type TextMatcher = string; // Literal text only. Browse reserves >> for chaining.",
+  LocatorLocatorOptions: "type LocatorLocatorOptions = Record<string, never>; // CSS only, without filters.",
+};
+
 // The proxy and await browser.documentation() share the same allowlist.
 export function browseSupport(commands: readonly string[]) {
   const members: Record<string, BrowserCommand | true> = {
@@ -35,6 +40,24 @@ export function browseSupport(commands: readonly string[]) {
     "DomCUAAPI.double_click": "dom_cua_double_click", "DomCUAAPI.type": "dom_cua_type",
     "DomCUAAPI.keypress": "dom_cua_keypress", "PlaywrightAPI.domSnapshot": "playwright_dom_snapshot",
   };
+  const actions = {
+    count: "playwright_locator_count",
+    click: "playwright_locator_click",
+    dblclick: "playwright_locator_dblclick",
+  } satisfies Record<string, BrowserCommand>;
+  for (const [member, command] of Object.entries(actions)) {
+    members[`PlaywrightLocator.${member}`] = command;
+  }
+  if (Object.values(actions).some(command => commands.includes(command))) {
+    members["Tab.playwright"] = true;
+    members["PlaywrightAPI.frameLocator"] = members["PlaywrightFrameLocator.frameLocator"] = true;
+    for (const scope of ["PlaywrightAPI", "PlaywrightLocator", "PlaywrightFrameLocator"]) {
+      for (const builder of ["locator", "getByRole", "getByText", "getByTestId", "getByLabel", "getByPlaceholder"]) {
+        members[`${scope}.${builder}`] = true;
+      }
+    }
+  }
+
   const overrides: Record<string, boolean> = {};
   for (const [name, keys] of Object.entries(API_SURFACE)) {
     if (["Agent", "Browsers", "BrowserDocumentation", "Documentation"].includes(name)) continue;

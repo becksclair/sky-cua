@@ -17,6 +17,8 @@ pub(super) struct Client {
     output: BufReader<ChildStdout>,
     sequence: u64,
     pub tools: HashSet<String>,
+    locator_count: bool,
+    selector_click: bool,
     pub sent_mutation: bool,
     pub version: String,
 }
@@ -24,7 +26,7 @@ pub(super) struct Client {
 impl Client {
     pub async fn connect(binary: &str) -> Result<Self> {
         let mut child = Command::new(binary)
-            .args(["mcp", "--tools", "plain"])
+            .args(["mcp", "--tools", "all"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .kill_on_drop(true).spawn()
             .context("Cannot start Browse. Install OpenCode Browse or set [browser_control].browse_binary to its absolute path")?;
@@ -34,6 +36,8 @@ impl Client {
             _child: child,
             sequence: 0,
             tools: HashSet::new(),
+            locator_count: false,
+            selector_click: false,
             sent_mutation: false,
             version: String::new(),
         };
@@ -50,23 +54,55 @@ impl Client {
         client.version = server["version"].as_str().unwrap_or_default().into();
         ensure!(
             server["name"] == "browse" && client.version.starts_with("0.4."),
-            "Expected Browse 0.4.x with plain MCP tools"
+            "Expected Browse 0.4.x with MCP tools"
         );
         client
             .send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
             .await?;
         let list = client.request("tools/list", json!({})).await?;
-        client.tools = list["tools"]
+        for tool in list["tools"]
             .as_array()
             .context("Malformed Browse tools/list")?
-            .iter()
-            .filter_map(|tool| tool["name"].as_str().map(String::from))
-            .collect();
+        {
+            let Some(name) = tool["name"].as_str() else {
+                continue;
+            };
+            let inputs = &tool["inputSchema"]["properties"];
+            let has = |keys: &[&str]| keys.iter().all(|key| inputs[*key].is_object());
+            match name {
+                "execute" => {
+                    client.locator_count =
+                        inputs["code"]["type"] == "string" && has(&["tab", "timeoutMs"])
+                }
+                "click" => {
+                    client.selector_click = inputs["selector"]["type"] == "string"
+                        && has(&[
+                            "tab",
+                            "clickCount",
+                            "button",
+                            "modifiers",
+                            "force",
+                            "timeout",
+                        ])
+                }
+                _ => {}
+            }
+            client.tools.insert(name.to_owned());
+        }
         ensure!(
             client.tools.contains("tabs") && client.tools.contains("status"),
             "Browse plain tools unavailable. Check tools/list for status and tabs"
         );
         Ok(client)
+    }
+
+    // Derived capabilities are never callable tools on Sky's public surface.
+    pub fn supports(&self, requirement: &str) -> bool {
+        match requirement {
+            "locator.count" => self.locator_count,
+            "click.selector" => self.selector_click,
+            name => self.tools.contains(name),
+        }
     }
 
     async fn send(&mut self, message: Value) -> Result<()> {
@@ -106,6 +142,7 @@ impl Client {
 
     pub async fn call(&mut self, name: &str, args: Value, mutation: bool) -> Result<Value> {
         ensure!(self.tools.contains(name), "Browse tool unavailable: {name}");
+        let strict_click = name == "click" && args["selector"].is_string();
         let previous_mutation = self.sent_mutation;
         self.sent_mutation |= mutation;
         let result = tokio::time::timeout(
@@ -118,6 +155,25 @@ impl Client {
             // A relay failure after dispatch is still ambiguous. Only recognize
             // confirmed refusals and terminal handoff outcomes.
             let text = result["content"][0]["text"].as_str().unwrap_or_default();
+            if strict_click {
+                // Browse 0.4 target::wait_query fails before input. Never echo
+                // the selector or the page previews attached to its error.
+                let reason = if text.starts_with("No element matches selector ") {
+                    Some("zero matches")
+                } else if text.starts_with("Selector ")
+                    && text.contains(" elements; it must match one.")
+                {
+                    Some("multiple matches")
+                } else if text.starts_with("Invalid selector ") {
+                    Some("invalid selector")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    self.sent_mutation = previous_mutation;
+                    bail!("Strict Browse locator requires exactly one match: {reason}")
+                }
+            }
             if name == "handoff"
                 && let Some(reply) = result
                     .get("structuredContent")
@@ -150,14 +206,14 @@ impl Client {
                 .cloned()
                 .context("Browse returned no PNG");
         }
-        if name != "snapshot" && result["structuredContent"].is_object() {
+        if !matches!(name, "snapshot" | "execute") && result["structuredContent"].is_object() {
             return Ok(result["structuredContent"].clone());
         }
         let text = content
             .iter()
             .find_map(|part| part["text"].as_str())
             .context("Missing Browse tool text")?;
-        if name == "snapshot" {
+        if matches!(name, "snapshot" | "execute") {
             return Ok(json!(text));
         }
         serde_json::from_str(text).context("Malformed Browse tool result")
