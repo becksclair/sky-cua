@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
-  readdirSync,
   readFileSync,
   realpathSync,
 } from "node:fs";
@@ -16,7 +15,7 @@ import {
   type BrowserAcceptanceFixture,
 } from "./browser-live-fixture.ts";
 
-type Scenario = "iab" | "brave-origin-extension";
+type Scenario = "iab";
 type JsonObject = Record<string, unknown>;
 
 export function browserInfoMatchesAcceptance(
@@ -30,16 +29,11 @@ export function browserInfoMatchesAcceptance(
   if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata))
     return false;
   const browserMetadata = metadata as JsonObject;
-  if (scenario === "iab") {
-    return browser.type === "iab"
-      && browser.transport === "host_provided_iab"
-      && browserMetadata.skyCuaBridgeTransport === "host_provided_iab"
-      && browserMetadata.skyCuaBridgeType !== "extension"
-      && browserMetadata.codexSessionId === sessionId;
-  }
-  return browser.type === "extension"
-    && browser.transport === "extension_native_host"
-    && browserMetadata.skyCuaBridgeTransport === "extension_native_host";
+  return scenario === "iab" && browser.type === "iab"
+    && browser.transport === "host_provided_iab"
+    && browserMetadata.skyCuaBridgeTransport === "host_provided_iab"
+    && browserMetadata.skyCuaBridgeType !== "extension"
+    && browserMetadata.codexSessionId === sessionId;
 }
 
 export function selectBrowserInfoForAcceptance(
@@ -52,9 +46,7 @@ export function selectBrowserInfoForAcceptance(
   const selected = availableBrowsers.find((entry) =>
     browserInfoMatchesAcceptance(entry, scenario, sessionId));
   if (selected === undefined) {
-    const expected = scenario === "iab"
-      ? "type=iab transport=host_provided_iab"
-      : "type=extension transport=extension_native_host";
+    const expected = "type=iab transport=host_provided_iab";
     throw new Error(`Required browser backend is unavailable: ${expected}`);
   }
   return selected as JsonObject;
@@ -64,7 +56,6 @@ export type BrowserAcceptanceOptions = {
   runtimeRoot: string;
   browserClient: string;
   nodeRepl: string;
-  braveExecutable: string;
   scenario: Scenario;
   url: string;
   sessionId: string;
@@ -132,9 +123,6 @@ type DecodedPng = {
 const SCHEMA = "com.heliasar.cua-node.browser-live-acceptance" as const;
 const SHA256 = /^[0-9a-f]{64}$/u;
 const DEFAULT_RUNTIME_ROOT = resolve(__dirname, "../out/linux-x64/cua_node");
-const DEFAULT_BRAVE_EXECUTABLE = "/opt/brave-origin-bin/brave";
-const BRAVE_EXTENSION_ORIGIN =
-  "chrome-extension://hehggadaopoacecdllhhajmbjkdcmajg/";
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 const WEBP_RIFF = Buffer.from("RIFF", "ascii");
 const WEBP_SIGNATURE = Buffer.from("WEBP", "ascii");
@@ -168,7 +156,6 @@ export function parseBrowserAcceptanceArgs(
       "--runtime-root",
       "--browser-client",
       "--node-repl",
-      "--brave-executable",
       "--scenario",
       "--url",
       "--session-id",
@@ -190,8 +177,8 @@ export function parseBrowserAcceptanceArgs(
       "CODEX_BROWSER_PROVIDER=skynet is forbidden by installed Browser Use acceptance",
     );
   const scenario = nonempty(values.get("--scenario"), "--scenario");
-  if (scenario !== "iab" && scenario !== "brave-origin-extension")
-    throw new Error("--scenario must be iab or brave-origin-extension");
+  if (scenario !== "iab")
+    throw new Error("--scenario must be iab");
   const url = values.get("--url");
   const parsedUrl = url === undefined ? null : new URL(nonempty(url, "--url"));
   if (
@@ -221,9 +208,6 @@ export function parseBrowserAcceptanceArgs(
     nodeRepl: resolve(
       values.get("--node-repl") ?? join(runtimeRoot, "bin/node_repl"),
     ),
-    braveExecutable: resolve(
-      values.get("--brave-executable") ?? DEFAULT_BRAVE_EXECUTABLE,
-    ),
     scenario,
     url: parsedUrl?.href ?? "http://127.0.0.1/acceptance",
     sessionId: nonempty(values.get("--session-id"), "--session-id"),
@@ -244,58 +228,6 @@ export function parseBrowserAcceptanceArgs(
     timeoutMs,
     ownsFixture: parsedUrl === null,
   };
-}
-
-export function verifyBraveOriginNativeHost(
-  options: BrowserAcceptanceOptions,
-  procRoot = "/proc",
-): JsonObject {
-  const braveExecutable = realpathSync(options.braveExecutable);
-  assertExecutable(braveExecutable, "Brave Origin executable");
-  const candidates: Array<{
-    browserPid: number;
-    browserExecutable: string;
-    hostExecutable: string;
-    hostPid: number;
-  }> = [];
-  for (const entry of readdirSync(procRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^\d+$/u.test(entry.name)) continue;
-    const hostRoot = join(procRoot, entry.name);
-    try {
-      const hostExecutable = realpathSync(join(hostRoot, "exe"));
-      if (!hostExecutable.endsWith("/sky-cua-chrome-host")) continue;
-      const commandLine = readFileSync(join(hostRoot, "cmdline"), "utf8");
-      if (!commandLine.split("\0").includes(BRAVE_EXTENSION_ORIGIN)) continue;
-      const status = readFileSync(join(hostRoot, "status"), "utf8");
-      const parentMatch = /^PPid:\s+(\d+)$/mu.exec(status);
-      if (parentMatch === null) continue;
-      const parentPid = parentMatch[1] ?? "";
-      candidates.push({
-        browserPid: Number(parentPid),
-        browserExecutable: realpathSync(join(procRoot, parentPid, "exe")),
-        hostExecutable,
-        hostPid: Number(entry.name),
-      });
-    } catch {
-      // Processes can exit between directory enumeration and inspection.
-    }
-  }
-  if (candidates.length > 1)
-    throw new Error(
-      `ambiguous ${BRAVE_EXTENSION_ORIGIN} native hosts: ${candidates.length} candidates`,
-    );
-  const candidate = candidates[0];
-  if (candidate?.browserExecutable === braveExecutable)
-    return {
-      executable: braveExecutable,
-      browser_pid: candidate.browserPid,
-      native_host_pid: candidate.hostPid,
-      native_host: candidate.hostExecutable,
-      extension_origin: BRAVE_EXTENSION_ORIGIN,
-    };
-  throw new Error(
-    `no ${BRAVE_EXTENSION_ORIGIN} native host is parented by ${braveExecutable}`,
-  );
 }
 
 function readManifest(path: string): Manifest {
@@ -401,7 +333,7 @@ await setupBrowserRuntime({ globals: globalThis });
 var availableBrowsers = await agent.browsers.list();
 var browserInfoMatchesAcceptance = ${selectorSource};
 globalThis.selectedInfo = availableBrowsers.find((entry) => browserInfoMatchesAcceptance(entry, ${JSON.stringify(options.scenario)}, ${JSON.stringify(options.sessionId)}));
-if (selectedInfo == null) throw new Error("Required browser backend is unavailable: " + ${JSON.stringify(options.scenario === "iab" ? "type=iab transport=host_provided_iab" : "type=extension transport=extension_native_host")});
+if (selectedInfo == null) throw new Error("Required browser backend is unavailable: " + ${JSON.stringify("type=iab transport=host_provided_iab")});
 globalThis.acceptanceBrowser = await agent.browsers.get(selectedInfo.id);
 nodeRepl.write("BROWSER-SETUP-OK");`;
 }
@@ -868,9 +800,7 @@ export function parseToolResult(
   if (!isObject(evidence)) throw new Error("browser evidence is not an object");
   if (!browserInfoMatchesAcceptance(evidence.browser, options.scenario, options.sessionId))
     throw new Error(
-      options.scenario === "iab"
-        ? "browser identity is not a session-matching host_provided_iab"
-        : "browser identity is not an extension_native_host extension",
+      "browser identity is not a session-matching host_provided_iab",
     );
   const navigation = evidence.navigation;
   if (
@@ -973,7 +903,7 @@ export function parseToolResult(
     : undefined;
   if (!isObject(toolSurface))
     throw new Error("codex/toolSurface metadata is missing");
-  const expectedBackend = options.scenario === "iab" ? "iab" : "chrome";
+  const expectedBackend = "iab";
   if (toolSurface.backend !== expectedBackend)
     throw new Error(
       `toolSurface backend must be ${expectedBackend}; got ${String(toolSurface.backend ?? "missing")}`,
@@ -1151,10 +1081,6 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   try {
     const options = parseBrowserAcceptanceArgs(argv);
     const selection = validateInstalledSelection(options);
-    const braveOrigin =
-      options.scenario === "brave-origin-extension"
-        ? verifyBraveOriginNativeHost(options)
-        : undefined;
     if (options.ownsFixture) {
       fixture = await startBrowserAcceptanceFixture();
       options.url = fixture.url;
@@ -1180,7 +1106,6 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
                   cleaned_up: true,
                 },
               }),
-          ...(braveOrigin === undefined ? {} : { brave_origin: braveOrigin }),
           ...liveEvidence,
         }),
         null,

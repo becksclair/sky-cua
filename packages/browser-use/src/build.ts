@@ -39,20 +39,6 @@ if (!nativeEnhancements.success) {
   for (const log of nativeEnhancements.logs) console.error(log);
   process.exit(1);
 }
-const projection = await Bun.build({
-  entrypoints: [resolve(packageRoot, "src/projection.ts")],
-  outdir: outputRoot,
-  naming: "projection.mjs",
-  target: "node",
-  format: "esm",
-  minify: true,
-  sourcemap: "none",
-  packages: "bundle",
-});
-if (!projection.success) {
-  for (const log of projection.logs) console.error(log);
-  process.exit(1);
-}
 await cp(resolve(packageRoot, "fixtures"), resolve(outputRoot, "fixtures"), { recursive: true });
 const sourcePackage = JSON.parse(await readFile(resolve(packageRoot, "package.json"), "utf8"));
 await writeFile(resolve(outputRoot, "package.json"), `${JSON.stringify({
@@ -62,7 +48,6 @@ await writeFile(resolve(outputRoot, "package.json"), `${JSON.stringify({
   type: "module",
   exports: {
     ".": { types: "./index.d.ts", import: "./browser-client.mjs" },
-    "./projection": "./projection.mjs",
   },
   engines: sourcePackage.engines,
 }, null, 2)}\n`);

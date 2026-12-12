@@ -332,7 +332,7 @@ test("the exact installed Browser client decodes its public screenshot and emits
       (await server.dispatch(
         browserJs(
           1,
-          'globalThis.exactBrowserClient = await import("browser-use-installed"); await exactBrowserClient.setupBrowserRuntime({ globals: globalThis }); globalThis.exactBrowser = await agent.browsers.get("extension"); nodeRepl.write("exact-client-ready");',
+          'globalThis.exactBrowserClient = await import("browser-use-installed"); await exactBrowserClient.setupBrowserRuntime({ globals: globalThis }); globalThis.exactBrowser = await agent.browsers.get("browse:fixture"); nodeRepl.write("exact-client-ready");',
           "turn-browser-client-setup",
         ),
       )) as Response,
@@ -365,14 +365,9 @@ test("the exact installed Browser client decodes its public screenshot and emits
     assert.equal(peer.connectionCount(), 1);
     assert.equal(peer.requests[0]?.method, "getInfo");
     assert.equal(peer.requests[1]?.method, "createTab");
-    assert.ok(
-      peer.requests.some(
-        (request) =>
-          request.method === "executeCdp" &&
-          JSON.stringify(request.params).includes("Page.captureScreenshot"),
-      ),
-      "the public screenshot surface must request Page.captureScreenshot",
-    );
+    assert.equal(peer.requests[2]?.method, "browseCommand");
+    assert.equal((peer.requests[2]?.params as { type: string }).type, "tab_screenshot");
+    assert.ok(peer.requests.every(request => request.method !== "executeCdp"));
   } finally {
     await server.close();
     await closePeer(peer);
@@ -1065,10 +1060,11 @@ async function startPeer(
           let result: unknown;
           if (method === "getInfo")
             result = {
-              type: "iab",
+              id: "browse:fixture",
+              type: "extension",
               name: "WP-04 deterministic fake browser",
-              capabilities: {},
-              metadata: { codexSessionId: "session-browser-client" },
+              commands: ["create_tab", "tab_screenshot"],
+              metadata: { provider: "browse", skyCuaBridgeTransport: "opencode_browse" },
             };
           else if (method === "createTab")
             result = {
@@ -1077,33 +1073,8 @@ async function startPeer(
               title: "WP-04",
               url: "about:blank",
             };
-          else if (method === "getTabs")
-            result = [
-              {
-                id: 41,
-                active: true,
-                title: "WP-04",
-                url: "about:blank",
-              },
-            ];
-          else if (method === "executeCdp") {
-            const serializedParams = JSON.stringify(params);
-            if (serializedParams.includes("Page.getLayoutMetrics"))
-              result = {
-                cssVisualViewport: {
-                  pageX: 0,
-                  pageY: 0,
-                  clientWidth: 1,
-                  clientHeight: 1,
-                },
-              };
-            else if (serializedParams.includes("Page.captureScreenshot"))
-              result = { data: "iVBORw0KGgo=" };
-            else if (serializedParams.includes("Runtime.evaluate"))
-              result = { result: { value: 1 } };
-            else result = {};
-          } else if (
-            method === "executeUnhandledCommand" &&
+          else if (
+            method === "browseCommand" &&
             commandType === "tab_screenshot"
           )
             result = { data: "iVBORw0KGgo=" };

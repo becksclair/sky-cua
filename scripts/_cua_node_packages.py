@@ -261,7 +261,6 @@ def _install_first_party_packages(root: Path) -> tuple[str, str]:
                 "types": "./build/index.d.ts",
                 "import": "./build/browser-client.mjs",
             },
-            "./projection": "./build/projection.mjs",
         },
         "engines": {"node": NODE_VERSION},
     }

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -8,7 +7,6 @@ import { test } from "bun:test";
 import apiFixture from "../fixtures/api-surface.json";
 import commandFixture from "../fixtures/commands.json";
 import { API_MANIFEST, API_SURFACE, COMMANDS } from "../src/index.ts";
-import { materializeCodexProjections } from "../src/projection.ts";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -27,11 +25,11 @@ test("generated API and command fixtures are exhaustive and current", () => {
 
 test("canonical declarations expose truthful native transport identities", () => {
   const listDeclaration = API_MANIFEST.interfaces.Browsers?.list?.declarations[0]?.text;
-  assert.match(listDeclaration ?? "", /transport: "host_provided_iab" \| "extension_native_host"/u);
+  assert.match(listDeclaration ?? "", /transport: "host_provided_iab" \| "opencode_browse"/u);
   assert.equal((listDeclaration ?? "").includes("skynet"), false);
 });
 
-test("Bun builds deterministic canonical bytes and projections are byte-identical", async () => {
+test("Bun builds deterministic canonical bytes", async () => {
   const root = await mkdtemp(join(tmpdir(), "heliasar-browser-build-"));
   try {
     const first = await buildAt(join(root, "first"));
@@ -42,14 +40,6 @@ test("Bun builds deterministic canonical bytes and projections are byte-identica
     const { createSkyBrowserRuntime } = await import(pathToFileURL(join(root, "first", "sky-enhancements.mjs")).href);
     const nativeAgent = { browsers: {} };
     assert.equal(await createSkyBrowserRuntime(async () => nativeAgent)(), nativeAgent);
-    const canonical = join(root, "first", "browser-client.mjs");
-    const projectionRoot = join(root, "projection");
-    const projected = await materializeCodexProjections(canonical, projectionRoot);
-    const expectedHash = createHash("sha256").update(first).digest("hex");
-    assert.equal(projected.sha256, expectedHash);
-    assert.equal(projected.paths.length, 2);
-    for (const path of projected.paths) assert.deepEqual(await readFile(path), first);
-    assert.equal(projected.paths.some((path) => path.includes("skynet")), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -77,7 +67,7 @@ test("the canonical fixed-path Browser module connects without a caller hash", a
   }
 });
 
-test("Node 26 ABI 147 initializes the canonical Chrome projection without native addons", async () => {
+test("Node 26 ABI 147 initializes the canonical Browser module without native addons", async () => {
   const root = await mkdtemp(join(tmpdir(), "heliasar-browser-node24-"));
   try {
     await buildAt(join(root, "build"));

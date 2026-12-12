@@ -1,6 +1,6 @@
 import { browseRequest, browseSupport } from "./browse.ts";
 import { readdir } from "node:fs/promises";
-import { endianness, platform } from "node:os";
+import { endianness } from "node:os";
 import type { BrowserCommand, CommandEnvelope } from "./commands.ts";
 import { callerContext, type BrowserGlobals, type NativePipeConnection } from "./globals.ts";
 import { executeBrowserCommand } from "./wire-runtime.ts";
@@ -10,9 +10,7 @@ const GET_INFO_TIMEOUT_MS = 5_000;
 const FRAME_LITTLE_ENDIAN = endianness() === "LE";
 const IAB_SOCKET_DIRECTORY = "/tmp/codex-browser-use";
 const IAB_SOCKET_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.sock$/u;
-const EXTENSION_SOCKET_NAME = /^extension-[a-z0-9._-]+\.sock$/iu;
-
-export type BrowserTransport = "opencode_browse" | "extension_native_host" | "host_provided_iab";
+export type BrowserTransport = "opencode_browse" | "host_provided_iab";
 
 export type BrowserInfo = {
   id: string;
@@ -215,7 +213,7 @@ function requestSessionId(globals: BrowserGlobals): string | undefined {
 }
 
 async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<BrowserCandidate[]> {
-  const extensionOnly = callerContext(globals).caller_provenance === "openclaw";
+  const browseOnly = callerContext(globals).caller_provenance === "openclaw";
   const explicit = globals.nodeRepl?.env?.SKY_CUA_CODEX_BROWSER_SOCKET_PATH?.trim();
   if (explicit !== undefined && explicit !== "" && !validSocketPath(explicit)) {
     throw new Error("SKY_CUA_CODEX_BROWSER_SOCKET_PATH must be an absolute Unix socket path");
@@ -230,13 +228,13 @@ async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<Brows
         .filter((entry) => entry.isSocket())
         .map((entry) => entry.name);
   } catch {
-    // The shared socket directory may not exist yet. An explicit extension
+    // The shared socket directory may not exist yet. An explicit Browse
     // candidate can still be usable, so discovery failures stay local.
   }
   const uniqueEntries = [...new Set(entries)];
   for (const name of uniqueEntries.sort((left, right) => left.localeCompare(right))) {
     if (
-      !extensionOnly
+      !browseOnly
       && requestSessionId(globals) !== undefined
       && IAB_SOCKET_NAME.test(name)
     ) {
@@ -246,22 +244,10 @@ async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<Brows
       });
     }
   }
-  if (platform() === "linux" && (explicit === undefined || explicit === "")) {
-    for (const name of uniqueEntries
-      .filter((entry) => EXTENSION_SOCKET_NAME.test(entry))
-      .sort((left, right) => right.localeCompare(left))) {
-      candidates.push({
-        path: `${IAB_SOCKET_DIRECTORY}/${name}`,
-        transport: "extension_native_host",
-      });
-    }
-  }
-  if (explicit !== undefined && explicit !== "") {
-    candidates.push({ path: explicit, transport: "extension_native_host" });
-  }
-  if (candidates.length === 0 && (explicit === undefined || explicit === "")) {
+  if (explicit) candidates.push({ path: explicit, transport: "opencode_browse" });
+  if (!candidates.length) {
     throw new Error(
-      "No external extension or task-scoped Browser socket is available. Set SKY_CUA_CODEX_BROWSER_SOCKET_PATH to the Sky Browse service socket",
+      "No Browse or task-scoped Browser socket is available. Set SKY_CUA_CODEX_BROWSER_SOCKET_PATH to the Sky Browse service socket",
     );
   }
   return candidates;
@@ -329,54 +315,6 @@ export class BrowserBackend {
     return this.rpc.request(method, { ...params, ...context, _meta: context, request_meta: context });
   }
 
-  async finalizeStaleNodeReplSession(sessionId: string): Promise<void> {
-    if (!/^node-repl-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(sessionId)) {
-      throw new Error(`Refusing to reclaim non-synthetic Browser session: ${sessionId}`);
-    }
-    const context = callerContext(this.globals);
-    const nested = context["x-codex-turn-metadata"];
-    const turnMetadata = nested !== null && typeof nested === "object"
-      ? nested as Record<string, unknown>
-      : {};
-    const reclaimContext = {
-      ...context,
-      session_id: sessionId,
-      turn_id: "browser-use-reclaim-stale-tabs",
-      "x-codex-turn-metadata": {
-        ...turnMetadata,
-        session_id: sessionId,
-        turn_id: "browser-use-reclaim-stale-tabs",
-      },
-    };
-    if (this.info.transport !== "extension_native_host" || this.info.type !== "extension") {
-      throw new Error("Stale node_repl tab recovery is only available for the extension browser");
-    }
-    const connectedPeerName = this.path.split("/").at(-1) ?? "";
-    const identityPeerName = this.info.id.startsWith("extension:")
-      ? `${this.info.id.slice("extension:".length)}.sock`
-      : "";
-    const peerName = EXTENSION_SOCKET_NAME.test(connectedPeerName)
-      ? connectedPeerName
-      : identityPeerName;
-    if (!EXTENSION_SOCKET_NAME.test(peerName)) {
-      throw new Error(`Browser extension identity cannot resolve its native-host peer: ${this.info.id}`);
-    }
-    const lifecycleRpc = await JsonRpcConnection.connect(
-      this.globals,
-      `${IAB_SOCKET_DIRECTORY}/${peerName}`,
-    );
-    try {
-      await lifecycleRpc.request("finalizeTabs", {
-        keep: [],
-        ...reclaimContext,
-        _meta: reclaimContext,
-        request_meta: reclaimContext,
-      });
-    } finally {
-      lifecycleRpc.close();
-    }
-  }
-
   onNotification(method: string, listener: (params: unknown) => void): () => void {
     return this.rpc.onNotification(method, listener);
   }
@@ -400,31 +338,19 @@ export class BrowserBackendRegistry {
     if (this.backends !== undefined) return this.backends;
     const candidates = await discoverBrowserCandidates(this.globals);
     const hostCandidates = candidates.filter(({ transport }) => transport === "host_provided_iab");
-    const extensionCandidates = candidates.filter(
-      ({ transport }) => transport === "extension_native_host",
-    );
-    const [hostResult, extensionResult] = await Promise.all([
+    const browseCandidates = candidates.filter(({ transport }) => transport === "opencode_browse");
+    const [host, browse] = await Promise.all([
       this.connectFirst(hostCandidates),
-      this.connectFirstSequential(extensionCandidates),
+      this.connectFirst(browseCandidates),
     ]);
-    const settled = [
-      ...hostResult.failures.map((reason) => ({ status: "rejected" as const, reason })),
-      ...extensionResult.failures.map((reason) => ({ status: "rejected" as const, reason })),
-    ];
-    this.backends = [
-      ...(hostResult.backend === undefined ? [] : [hostResult.backend]),
-      ...(extensionResult.backend === undefined ? [] : [extensionResult.backend]),
-    ];
-    if (this.backends.length === 0) {
-      const trustFailure = settled.find((result) =>
-        result.status === "rejected"
-        && asError(result.reason).message === "Trusted Browser native-pipe access is unavailable"
+    const available = [host.backend, browse.backend].filter(b => b !== undefined);
+    if (!available.length) {
+      const failure = browse.failures[0] ?? host.failures.find(
+        error => error.message === "Trusted Browser native-pipe access is unavailable",
       );
-      if (trustFailure?.status === "rejected") throw asError(trustFailure.reason);
-      if (this.globals.nodeRepl?.env?.SKY_CUA_CODEX_BROWSER_SOCKET_PATH && extensionResult.failures.length) {
-        throw asError(extensionResult.failures[0]);
-      }
+      if (failure) throw failure;
     }
+    this.backends = available;
     return this.backends;
   }
 
@@ -487,23 +413,6 @@ export class BrowserBackendRegistry {
     });
   }
 
-  private async connectFirstSequential(candidates: BrowserCandidate[]): Promise<{
-    backend?: BrowserBackend;
-    failures: Error[];
-  }> {
-    const failures: Error[] = [];
-    for (const candidate of candidates) {
-      try {
-        return {
-          backend: await BrowserBackend.connect(this.globals, candidate.path, candidate.transport),
-          failures,
-        };
-      } catch (error) {
-        failures.push(asError(error));
-      }
-    }
-    return { failures };
-  }
 }
 
 function normalizeBrowserInfo(
@@ -513,25 +422,12 @@ function normalizeBrowserInfo(
 ): BrowserInfo {
   if (raw === null || typeof raw !== "object") throw new Error("Browser getInfo returned no identity");
   const value = raw as Record<string, unknown>;
-  if (value.type !== "iab" && value.type !== "extension" && value.type !== "cdp") {
-    throw new Error("Browser getInfo returned an unsupported type");
-  }
   const rawMetadata = value.metadata !== null && typeof value.metadata === "object"
     ? value.metadata as Record<string, unknown>
     : {};
   const advertisedTransport = rawMetadata.skyCuaBridgeTransport;
-  if (candidate.transport === "host_provided_iab") {
-    if (
-      value.type !== "iab"
-      || advertisedTransport === "extension_native_host"
-      || rawMetadata.skyCuaBridgeType === "extension"
-      || rawMetadata.provider === "extension"
-    ) {
-      throw new Error("Task-scoped Browser socket did not return a host-provided IAB");
-    }
-  }
-  if (advertisedTransport === "opencode_browse") {
-    if (candidate.transport !== "extension_native_host" || value.type !== "extension"
+  if (candidate.transport === "opencode_browse") {
+    if (advertisedTransport !== "opencode_browse" || value.type !== "extension"
       || rawMetadata.provider !== "browse" || typeof value.id !== "string" || !value.id.startsWith("browse:")
       || !Array.isArray(value.commands) || !value.commands.every(item => typeof item === "string")) {
       throw new Error("Invalid Browse service identity");
@@ -544,32 +440,19 @@ function normalizeBrowserInfo(
       apiSupportOverrides: browseSupport(value.commands),
     };
   }
-  const transport = candidate.transport;
-  const type = value.type === "iab" && transport === "extension_native_host"
-    ? "extension"
-    : value.type;
-  if (transport === "host_provided_iab") {
-    if (type !== "iab") throw new Error("Host-provided IAB returned a non-IAB browser type");
-    const actualSessionId = rawMetadata.codexSessionId;
-    if (
-      expectedSessionId === undefined
-      || actualSessionId !== expectedSessionId
-    ) {
-      throw new Error("Host-provided IAB session does not match the current Codex session");
-    }
+  if (value.type !== "iab" || (advertisedTransport !== undefined && advertisedTransport !== "host_provided_iab")
+    || rawMetadata.skyCuaBridgeType === "extension" || rawMetadata.provider === "extension"
+    || rawMetadata.provider === "browse") {
+    throw new Error("Task-scoped Browser socket did not return a host-provided IAB");
   }
-  const metadata = {
-    ...rawMetadata,
-    skyCuaBridgeTransport: transport,
-    ...(transport === "extension_native_host"
-      ? { provider: "extension", skyCuaBridgeType: "extension" }
-      : {}),
-  } as Record<string, string>;
+  if (expectedSessionId === undefined || rawMetadata.codexSessionId !== expectedSessionId) {
+    throw new Error("Host-provided IAB session does not match the current Codex session");
+  }
+  const transport = candidate.transport;
+  const type = value.type;
+  const metadata = { ...rawMetadata, skyCuaBridgeTransport: transport } as Record<string, string>;
   const name = typeof value.name === "string" ? value.name : type;
-  const rawId = typeof value.id === "string" ? value.id : undefined;
-  const id = transport === "extension_native_host" && rawId?.startsWith("iab:") !== false
-    ? `extension:${candidate.path.split("/").at(-1)?.replace(/\.sock$/u, "") ?? "browser"}`
-    : (rawId ?? `${type}:${candidate.path}`);
+  const id = typeof value.id === "string" ? value.id : `iab:${candidate.path}`;
   const capabilities = value.capabilities !== null && typeof value.capabilities === "object"
     ? value.capabilities as BrowserInfo["capabilities"]
     : {};

@@ -7,8 +7,7 @@
     ".": {
       "types": "./build/index.d.ts",
       "import": "./build/browser-client.mjs"
-    },
-    "./projection": "./src/projection.ts"
+    }
   },
   "files": [
     "build",
