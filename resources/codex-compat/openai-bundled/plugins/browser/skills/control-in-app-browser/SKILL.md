@@ -27,9 +27,7 @@ globalThis.browser = await agent.browsers.get("iab");
 ```
 
 For this plugin, require both `type === "iab"` and
-`transport === "host_provided_iab"`. Never substitute an
-`extension_native_host` entry: that transport is the shared client's
-Chrome-family bridge for non-IAB consumers such as OpenClaw.
+`transport === "host_provided_iab"`. Never substitute an external Browse session.
 
 Reuse an appropriate existing tab before opening a new tab. Browser coordinates
 are CSS pixels and must never be reused as desktop coordinates. Re-observe after

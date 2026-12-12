@@ -43,7 +43,7 @@ also frozen and requires the browser surface to be enabled.
 
 Installers persist only live launch policy fields through
 `mcp-launch-policy.json`: `SKY_CUA_BROWSER_EVAL` and
-`SKY_CUA_MODEL_SUPPORTS_IMAGES`. Removed profile state is ignored and not
+`SKY_CUA_MODEL_SUPPORTS_IMAGES`. Browse refuses evaluation, ranking and mouse movement even with previous opt-ins. Removed profile state is ignored and not
 emitted into new host configs.
 
 ## Source Paths
@@ -63,7 +63,7 @@ emitted into new host configs.
 Current source verification (2026-08-07):
 
 - `cargo fmt --check && cargo clippy --workspace --all-targets && cargo nextest run` — 1508 Rust tests passed.
-- `uv run ruff format --check scripts resources/chrome_preflight.py && uv run ruff check scripts resources/chrome_preflight.py && uv run basedpyright && uv run pytest` — full Python gate passed after the surface/provisioning changes.
+- `uv run ruff format --check scripts resources/browser_preflight.py && uv run ruff check scripts resources/browser_preflight.py && uv run basedpyright && uv run pytest` — full Python gate passed after the surface/provisioning changes.
 - `python3 scripts/build_plugin.py` — complete local plugin bundle staged successfully.
 - Real stdio MCP probes against a private service socket passed for all-enabled, browser-only, desktop+phone, and desktop-only projections; the corresponding advertised counts with default browser eval were 41, 12, 34, and 16.
 - A machine-config-only probe with `[surfaces] desktop=true, browser=false, phone=true` exposed 34 tools, `observe(surface=desktop|phone)`, phone-only `capture_screen`, and rejected `browser_input` as `UnknownTool` before service dispatch.

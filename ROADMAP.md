@@ -79,9 +79,7 @@ pass and are the first work to pick up once it is proven.
 - [ ] macOS session presence (idle display and system sleep assertions) —
       sketched in [`docs/features/session-presence.md`](docs/features/session-presence.md)
 - [ ] Application launch on macOS (`desktop_launch_app`)
-- [ ] Browser-use on macOS: native-messaging host manifests under
-      `~/Library/Application Support/<browser>/NativeMessagingHosts` and the
-      extension-host payload for `darwin`
+- [x] Support external Chromium on macOS with [OpenCode Browse](docs/features/opencode-browse.md)
 - [ ] macOS installer, standalone release, and `cua_node` target (the build
       and install scripts hardcode `linux-x64-glibc` and classify a Mac as
       `linux-arm64`; the `bin/` wrappers only work from a checkout through
@@ -182,13 +180,8 @@ pass and are the first work to pick up once it is proven.
       [`docs/features/complete-cua-stack-ownership.md`](docs/features/complete-cua-stack-ownership.md)
   - [x] Linux x86-64 glibc producer emits one complete standalone archive and
         installs at one fixed XDG data root
-  - [x] Codex Desktop IAB/Brave proof after the consumer package restart
-  - [x] Prove truthful dual-transport Browser behavior:
-        Codex task IAB must be `host_provided_iab`, Chrome-family control must
-        remain `extension_native_host`, and a relabeled extension must fail IAB
-        acceptance before tab creation — fresh Codex task
-        `019f8499-1bcd-7f13-8966-a392574a81d5` proved the IAB
-        screenshot path without selector environment variables
+  - [x] Separate session-bound `host_provided_iab` from `opencode_browse`
+        during discovery and before tab creation
   - [x] Persistent Phone JS screenshot/action/lifecycle acceptance on an
         Android 36 emulator target
   - [x] Pinned Acorn and Acorn Walk `node_repl` loaders for generated/minified
@@ -197,7 +190,7 @@ pass and are the first work to pick up once it is proven.
   - [x] Hermes Agent deploy target with transactional two-server config
         projection and real model-turn MCP acceptance —
         [`docs/features/hermes-agent-integration.md`](docs/features/hermes-agent-integration.md)
-- [x] Codex Desktop compatibility (one active `computer-use` server, Browser Use companion, native-host preflight) — [`docs/features/codex-desktop-compat.md`](docs/features/codex-desktop-compat.md)
+- [x] [Codex Desktop compatibility](docs/features/codex-desktop-compat.md) with one active Computer Use server and app-owned IAB
 - [x] Fixed-root ChatGPT/Claude/OpenCode installation and skill convergence,
       including native plugin cache refresh, legacy router migration, and live
       AppShot-bound desktop/Nightly actions —
@@ -207,8 +200,6 @@ pass and are the first work to pick up once it is proven.
       compatibility checks, and extracted host projection modules —
       [`Codex compatibility`](docs/features/codex-desktop-compat.md),
       [`Claude host support`](docs/features/claude-code-host.md)
-  - [x] Consistent Chrome off/on reconciliation and source-less disabled
-        preflight preservation of marketplace/feature configuration
   - [x] Keep native Browser baseline app-owned; activate the fixed-root
         navigation helper through a focused supplemental Codex skill
 - [x] OpenCode/Pi MCP host smoke parity
@@ -234,36 +225,14 @@ pass and are the first work to pick up once it is proven.
       actions, then receive scoped, authenticated events and artifacts over
       IPC.
 - [x] First-class browser MCP tools for `user_chrome` — [`docs/features/browser-mcp-tools.md`](docs/features/browser-mcp-tools.md)
-  - [x] Explicit host opt-in gate for OpenCode/Pi, with Codex Desktop kept on the companion Browser Use path
-  - [x] Real user-tab listing, session-owned tab creation, existing-tab claiming, and Brave/Chrome/Chromium socket selection
-  - [x] Page snapshots, screenshots, cursor movement, click, text entry, key dispatch, scroll, and navigation against session-owned or claimed tabs
-   - [x] Live Brave MCP smoke and installed OpenCode MCP probe for the full browser tool set
-   - [x] Heavy-SPA resilience: bounded navigation readiness, retryable deadline-aware AppShots, forwarded observe filters, and tab totals
-- [x] Unified daemon-owned browser bridge control plane —
-      [`docs/features/unified-browser-bridge-control-plane.md`](docs/features/unified-browser-bridge-control-plane.md)
-  - [x] Source implementation: protocol-v1 identity model, daemon scheduler and
-        fenced group leases, persistent bridge actors, canonical native-host
-        role, raw Codex UDS, normalized direct MCP/OpenClaw/OpenCode/Pi
-        provenance, persistent authority-free recovery journal, explicit
-        `legacy|hybrid|strict` modes, and bounded browser-status introspection
-  - [x] Persist bounded recovery hints atomically and restore only suspended,
-        freshly fenced groups; unresolved mutations become
-        `recovery_required`, with no authority or operation replay
-  - [x] Defer a dedicated typed control UDS until a real non-MCP adapter
-        demonstrates demand; keep the frozen v1 frame model and current
-        production callers on ordinary service IPC/MCP
-  - [x] Installed Codex control-plane proof: navigate, click, type, scroll,
-        screenshots, and two simultaneous Codex connections
-  - [x] Real Brave overlap: exact installed Codex plus direct MCP, OpenClaw,
-        OpenCode, and Pi on independently owned tabs; native-host replacement
-        recovered without daemon/socket replacement
+  - [x] Owned and explicitly lent tabs with AppShot-fenced input via Browse
+- [x] [Browser control plane](docs/features/unified-browser-bridge-control-plane.md)
+  - [x] Shared scheduling, group leases, MCP and JS callers
   - [x] Focused VM profiles: Codex Desktop, OpenCode MCP, and Pi MCP
   - [ ] Refresh the VM Codex credential and rerun `codex-cua`; the 2026-07-19
         run stopped before tools because its refresh token was revoked
   - [ ] Repair the unrelated Wayland-pointer scroll acknowledgement so the
         aggregate VM `all` profile can reach its browser members
-  - [ ] Collect optional large-screenshot tail-latency/RSS evidence before
-        changing actor width or transport framing
 - [x] Native Linux ChatGPT compatibility ownership —
       [`docs/features/codex-desktop-compat.md`](docs/features/codex-desktop-compat.md)
   - [x] Keep Sky's fixed-root `computer-use` projection and external Browser
@@ -277,11 +246,6 @@ pass and are the first work to pick up once it is proven.
         with live Nightly navigation and no-op rejection proof after an actual
         ChatGPT restart, without reinstalling or repairing the deployment
   - [ ] Verify a fresh chat's selected skill/client through a model turn
-  - [x] Register Brave Nightly's native host, report missing registration per
-        detected browser directory, and refresh the smoke extension to
-        `1.26.1102.11740`; live-prove its required attach policy, navigation,
-        fenced click and nonce readback in the original Nightly process —
-        [`docs/features/browser-mcp-tools.md`](docs/features/browser-mcp-tools.md)
 - [x] Remove the status-only `managed` browser target from contracts, tool
       rejection paths, status reporting, and docs (managed/isolated browser
       lifecycle was retired 2026-06-11: driving the user's real logged-in
@@ -289,13 +253,12 @@ pass and are the first work to pick up once it is proven.
       [`docs/features/browser-mcp-tools.md`](docs/features/browser-mcp-tools.md)
 - [x] Standalone installer (`python3 install.py install`): replace the fixed
       `${XDG_DATA_HOME:-~/.local/share}/sky-cua` root, then project launchers,
-      native-host manifests, skills, detected Codex/OpenClaw integration, and
+      skills, detected Codex/OpenClaw integration, and
       no-prompt OpenClaw and Hermes policy -
       [`docs/features/one-shot-installer.md`](docs/features/one-shot-installer.md)
 - [x] Standalone release (`python3 install.py build`): durable reusable build
       outputs plus one self-contained
-      `dist/sky-cua-linux-x64-glibc.tar.gz`, containing only the latest bundled
-      Chrome extension and no generation/rollback/hash-selection contract -
+      `dist/sky-cua-linux-x64-glibc.tar.gz`. See
       [`docs/features/release-package.md`](docs/features/release-package.md)
   - [x] Guarded `python3 install.py release` version bump, scoped commit,
         annotated tag, and atomic push.
@@ -318,9 +281,6 @@ pass and are the first work to pick up once it is proven.
 - [ ] Extend the standalone builder beyond Linux x86-64 glibc by feeding native
       per-platform runtime artifacts into the same flat payload contract; do
       not reintroduce generation stores or platform-specific public installers.
-  - [ ] Deferred with the arm64 release lane: add a pinned, checksum-verified
-        arm64 Node/QEMU `classic-level` database round-trip. This is not part of
-        current x64 Chrome connector acceptance.
 - [ ] Detached launch breadth across more desktop/session launchers
 
 ## Phase: Android phone control (phone-use)
@@ -415,9 +375,7 @@ notifications) and optional scrcpy acceleration.
 - [x] Consolidated agent test matrix and tool-use performance judge — [`docs/features/codex-cua-tool-use-gate.md`](docs/features/codex-cua-tool-use-gate.md)
   - [x] opencode/pi collapsed from four dialog-dismiss runs to one read-only
         wiring check each on their centralized model profiles
-  - [x] Single-run `codex-cua` profile exercises the full computer-use +
-        browser-use surface (live Chrome + extension + native host) with a
-        deterministic coverage/no-error gate; retired the standalone WebP smoke
+  - [x] Single-run `codex-cua` profile exercises desktop and paired Browse fixtures
   - [x] Host-side `performance_judge` model profile scores tool-use 0-100, hard-fails below a
         threshold, and always emits a triage list for follow-up
 - [ ] Doctor/setup wording improvements as new launch environments expose blockers
@@ -438,7 +396,6 @@ pick them off between feature work.
   - `crates/sky-cua-client/src/mcp_tools.rs`
   - `crates/sky-cua-windows/src/backend.rs`
   - `crates/sky-cua-linux/src/virtual_input.rs`
-  - `crates/sky-cua-chrome-host/src/host.rs`
 - [ ] Extract KDE clipboard fallback from the generic action executor and
       introduce a backend-abstracted text-input strategy
 - [ ] Centralize `input_backend` dispatch and coordinate-mapping helpers
@@ -481,8 +438,7 @@ pick them off between feature work.
       in [the audit backlog](docs/research/2026-11-improve-audit-backlog.md)
   - [ ] EIS fallback can still double-press a chord after a post-injection
         error (`crates/sky-cua-linux/src/portal/eis_fallback.rs:602`)
-  - [ ] Close Dependabot PR #22 (zbus 6); rebuild the `opencode/bin`
-        cosmic-helper binaries on the MIT `cosmic-protocols` rev
+  - [ ] Close Dependabot PR #22 (zbus 6). Build the COSMIC helper from source with the other platform binaries.
 
 ## Backlog / Ideas
 

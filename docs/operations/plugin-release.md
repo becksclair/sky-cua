@@ -84,8 +84,7 @@ dist/sky-cua-linux-x64-glibc.tar.gz
 
 Do not redirect normal builds into a temporary directory. The stable checkout
 paths preserve precompiled artifacts and make repeat builds incremental. The
-standalone tree and archive carry exactly one Chrome extension: the latest
-manifest version from `resources/chrome-extension/codex/`.
+standalone tree includes the Sky browser client. Pair Browse separately.
 
 Inspect the archive directly:
 
@@ -116,7 +115,7 @@ ${XDG_DATA_HOME:-~/.local/share}/sky-cua
 
 There is no generation id, manifest hash, rollback command, or selectable
 install-root argument. Installation replaces the root, projects stable
-launchers and native-host manifests, links packaged skills, and configures
+launchers, links packaged skills, and configures
 detected host integration. ChatGPT gets the bundled plugins, Claude Code and
 existing Claude Desktop configuration get `sky-cua` and `node_repl`, and OpenCode
 gets native `mcp.servers` entries. Existing host settings and permissions are
@@ -157,8 +156,7 @@ root with the same isolated environment. Validate:
   `plugins/browser/scripts/browser-client.mjs` exports the shared
   `setupBrowserRuntime` adapter;
 - all launcher symlinks resolve under that root;
-- native-host manifests target the stable launcher;
-- the payload has one `browser/extension/manifest.json` tree;
+- both platform archives contain the browser client and no browser registration or bundled external browser;
 - reinstall removes an injected old-only marker;
 - no consumer configuration contains a Browser trust hash.
 

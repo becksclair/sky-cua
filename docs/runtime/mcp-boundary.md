@@ -50,10 +50,8 @@ Linux bundles may also include a browser preflight wrapper:
 ./bin/sky-cua-browser-preflight --codex-home ~/.codex
 ```
 
-That wrapper is a Codex Desktop adapter helper, not part of the portable MCP
-runtime. It syncs the OpenAI-bundled `chrome` and `browser-use` plugins plus the
-`computer-use` compatibility entry into the local Codex bundled marketplace
-cache and writes Chromium-family native-host manifests.
+The wrapper reconciles the Computer Use compatibility entry and app-owned
+in-app Browser in Codex Desktop. External Chromium uses [Browse](../features/opencode-browse.md).
 
 ## Required host responsibilities
 
@@ -84,9 +82,7 @@ recovery path, not a reason for host adapters to omit the environment allowlist.
 
 For Codex Desktop compatibility, the shipped plugin presents one active
 `computer-use` MCP server while still launching the `sky-cua-client mcp`
-runtime. Browser Use remains a companion integration: the adapter syncs
-OpenAI-bundled `chrome` and `browser-use` resources and enables their plugin
-ids. On Linux, the adapter also enables `computer-use@openai-bundled` as the
+runtime. On Linux, the adapter enables `computer-use@openai-bundled` as the
 single Computer Use plugin id when its `.mcp.json` points at the installed
 sky-cua payload; `sky-cua@local` stays disabled as a payload carrier. Other MCP
 hosts do not need these Codex bundled plugin cache steps.
@@ -105,10 +101,6 @@ host registration's environment:
 Supported keys:
 
 ```toml
-# Chrome-family browser selection: brave, chrome, chromium, or all.
-# Unset probes every Chrome-family browser.
-browser = "brave"
-
 # Agent-facing MCP surfaces. Each field defaults to true when omitted.
 [surfaces]
 desktop = true
@@ -126,12 +118,12 @@ phone are disabled. `[phone].enabled = false` also disables the phone MCP
 surface.
 
 Environment variables stay per-process overrides on top of the file:
-`SKY_CUA_BROWSER` beats the file's `browser`, `SKY_CUA_SURFACES` is an exact
+`SKY_CUA_SURFACES` is an exact
 comma-separated temporary surface allowlist (for example `browser` or
 `desktop,phone`), and `SKY_CUA_CONFIG_PATH` relocates the file itself (tests,
 fixtures). Provisioning deliberately ignores `SKY_CUA_SURFACES` and projects
-skills only from the durable machine file. Browser selection is read on use,
-so browser changes apply without restarting the daemon. Longer-lived subsystem
+skills only from the durable machine file. Restart the service and client after
+changing Browse settings. Longer-lived subsystem
 managers can resolve their own config at construction time; for example,
 phone-use changes apply after reconnecting/restarting the runtime that owns the
 phone manager. Unknown keys are tolerated for forward compatibility; an
@@ -196,9 +188,5 @@ possible. Avoid putting core behavior in Codex-only prompts, app-server
 harnesses, or plugin metadata. If host-specific wording is needed, put it under
 an adapter-specific file and keep the shared workflow guidance neutral.
 
-Do not make Chrome/Browser Use packaging behavior a dependency of the core MCP
-runtime. The native-host and bundled-plugin cache work is an adapter layer for
-Chrome-family browser access. First-class browser MCP behavior is exposed
-through the shared browser tool contract; `user_chrome` is the only browser
-target, and the managed/isolated browser lifecycle was retired and removed from
-the wire contract.
+`user_chrome` is the external target for the shared browser tools. The in-app
+browser has a separate session-bound JavaScript connection.

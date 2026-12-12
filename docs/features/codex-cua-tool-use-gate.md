@@ -36,28 +36,13 @@ single-purpose codex smokes.
 
 ## Behavior
 
-1. The `codex-cua` VM profile builds the native-host binary, then
-   `scripts/live_codex_cua_smoke.py` launches the GTK pointer fixture (now with a
-   check button and combo box for the semantic tools) and a loopback HTML page,
-   registers the native-messaging host manifest, and opens Chrome at
-   `chrome://extensions` **without** preloading the extension. The **agent installs
-   the Codex extension itself** with computer-use (Developer mode → Load unpacked →
-   the folder chooser) — that is what unlocks the browser tools, so a failed
-   install shows up as a browser-coverage miss the judge can explain. The harness
-   records `extension_loaded_by_agent` / `native_host_socket_up` in the summary.
-   (Chrome 137+ disables the `--load-extension` switch, so the UI path is also the
-   durable one.)
-2. One `codex exec` run using the `codex_cua` profile drives every required tool against
-   the **production `computer-use@openai-bundled` compat plugin**. The runner
-   stages the openai-bundled marketplace into the VM
-   (`--openai-bundled-resource-root`, default the host's
-   `codex-desktop-linux/codex-app/resources`); `prepare_chatgpt_plugin_test_home`
-   then auto-enables the compat id. The compat plugin points at the *same*
-   `sky-cua-client` server with the *same* `computer-use`/`browser-use`/`phone-use`
-   skills, so the tool surface (`observe`, `capture_desktop`, `desktop_*`,
-   `browser_*`) is identical to the dev `sky-cua@local` fallback used when the
-   marketplace is absent. The smoke records the resolved surface
-   (`plugin_surface`) in `coverage-summary.json`.
+1. Configure [OpenCode Browse](opencode-browse.md) with a disposable paired
+   profile in the VM. The `codex-cua` profile starts the GTK pointer fixture
+   and a loopback HTML page. The agent checks status and uses its own new
+   tab. It never needs a loan to drive a tab it just created.
+2. One `codex exec` drives desktop and browser actions through the Computer
+   Use plugin. The output records the plugin surface. Browser evidence includes
+   an independent form marker, scrolling and a pixels-only canvas token.
 3. The deterministic gate (`scripts/_cua_coverage.py`) parses
    `transcript_mcp_tool_calls`, merges started/completed items, and fails on any
    missing required tool/operation/surface, any tool error, or any fixture
@@ -74,7 +59,6 @@ single-purpose codex smokes.
 
 - `scripts/live_codex_cua_smoke.py` — the single-run smoke + deterministic gate orchestration.
 - `scripts/_cua_coverage.py` — required tool/operation/surface sets + coverage/no-error analysis.
-- `scripts/_chrome_bridge.py` — Chrome launch, extension load, native-host manifest, socket wait, HTML fixture server (shared with `live_chrome_host_client_smoke.py`).
 - `scripts/_agent_perf_judge.py`, `scripts/live_agent_perf_judge.py` — host judge.
 - `scripts/schemas/cua_full_smoke_result.json`, `scripts/schemas/agent_perf_judge_verdict.json`.
 - `scripts/testing-vm/profiles/codex-cua.sh`, `run-profile.sh`, `all.sh` — VM dispatch.
@@ -90,14 +74,12 @@ single-purpose codex smokes.
   `scripts/test_live_smoke_helpers.py`.
 - Live (VM, KDE Wayland): re-sync host codex auth first (see the
   `testing-vm-codex-auth` memory), then `--profile codex-cua --sync-codex-settings`.
-  Confirm Chrome/extension/native-host comes up, `coverage-summary.json.ok` is
+  Confirm the Browse profile is connected, `coverage-summary.json.ok` is
   true, and `judge-verdict.json` scores >= threshold.
 
 ## Known limitations
 
-- The browser half depends on a live Chrome + extension + native-host socket in
-  the VM; that bring-up is the most fragile dependency (the profile fails loudly
-  if the socket never appears).
+- The VM needs a configured Browse pairing and live browser.
 - Exact operation/tool spellings and model-profile defaults
   are validated on the first live VM run; the required set is tuned honestly if a
   fixture cannot prove a tool.

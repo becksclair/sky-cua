@@ -25,20 +25,15 @@ The retired Desktop rebuild repository was excluded.
 
 | Behavior | Sky source / evidence | Current native equivalent | Decision |
 | --- | --- | --- | --- |
-| Browser/session selection, tab lists and retention marks | `packages/browser-use/src/runtime.ts`, `transport.ts` | Native API schema: browser selection, session naming, `markDeliverable` / `markHandoff`; native host owns session routing | Use native behavior; do not port the older facade or its `transport` field onto native records |
+| Browser/session selection, tab lists and retention marks | `packages/browser-use/src/runtime.ts`, `transport.ts` | Native API schema: browser selection, session naming, `markDeliverable` / `markHandoff`; the native app owns session routing | Use native behavior; do not port the older facade or its `transport` field onto native records |
 | Clipboard, content, dialogs, downloads, file chooser, screenshots | `runtime.ts`, `wire-runtime.ts` | Native API schema and tab methods already cover these; native also adds AX and MCP Apps | Superseded upstream; preserve the complete native Agent and API filtering |
 | Buffered CDP events, bot reports, auth handoff, page assets | `runtime.ts` capability facade and `wire-runtime.ts` notification state | Native advertised `cdp`, `botDetection`, `browserAuth`, `pageAssets` capabilities and docs | Use native capability implementations when advertised |
 | Strict fresh top-level navigation wait | `runtime.ts::PlaywrightAPI.expectNavigation` | Native helper waits for URL/load readiness; a live no-op on a loaded fixture resolved in 33 ms with a 200 ms timeout | Retain additively as `tab.sky.expectNavigation`, using public native CDP events |
 | WebP capture | `wire-runtime.ts`, `tab_screenshot` | Native screenshots are documented JPEG; public options do not select format | Do not port without measured need; keep native capture and metadata |
-| Explicit stale synthetic-session recovery | `wire-runtime.ts`, `browser_user_claim_tab`; `transport.ts::finalizeStaleNodeReplSession` | No public native reclaim operation found | Retain for external extension consumers; native port blocked by missing supported ownership/recovery seam |
 | Exact-match → Jev → Terra advisory ranking with ref revalidation | `crates/sky-cua-client/src/mcp_tools/browser_ranking.rs` | No equivalent ranked target selection found; native AX indices / DOM results are not Sky appshot-bound refs | Retain existing opt-in external ranking; native adapter requires observation/ref/actionability and provider integration, not just a decorator |
-| Scheduler, fenced leases, reconnect/recovery and browser cursor | `crates/sky-cua-service/src/browser/bridge.rs` and control-plane feature doc | Native app owns IAB service/session lifecycle | Retain on Sky's extension path; no evidence these ran through native IAB |
 
-Ranking is dispatched through Sky's MCP handler, observes `user_chrome` via
-`ObserveAppShot`, and re-observes the same document generation and opaque ref
-before returning an actionable result. It was not integrated with native IAB.
-Similarly, source presence of Sky's cursor or daemon is not evidence that those
-features execute in the native Browser. No model requests were made here.
+The advisory model is unavailable on Browse and IAB. The Browse scheduler
+and leases apply to external Chromium only.
 
 The native client exports `setupBrowserRuntime(options)` and supports a public
 `decorateTab` callback. Its return value is ignored, so the Sky layer attaches

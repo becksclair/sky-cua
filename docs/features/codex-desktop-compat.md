@@ -13,9 +13,7 @@ Sky CUA supplies `computer-use@openai-bundled` through its fixed-root payload.
 The native Linux ChatGPT app supplies its in-app Browser client, service,
 bootstrap instructions, and Node runtime. Sky layers a strict navigation helper
 on that maintained baseline through a Sky-owned supplemental skill and tab
-decorator. Its separate
-Browser client continues to serve external Chrome-family consumers through
-trusted native pipes.
+decorator. The separate Sky client serves external Chromium through Browse.
 
 ## Contract surface
 
@@ -75,15 +73,10 @@ inputs fail before replacing the Browser projection.
 
 Config reconciliation enables the current Browser companion when the Browser
 surface is enabled and disables an existing retired `browser-use` identity.
-Surface disablement disables current Browser and Chrome companions. The direct
-`sky-cua@local` carrier remains disabled when the computer-use compatibility
-plugin supplies the active server.
+Disabling the browser surface disables the Browser companion. Preflight
+preserves unrelated configuration. Keep `sky-cua@local` disabled when the
+compatibility plugin supplies the active server.
 
-Preflight and standalone installation converge existing Chrome companion flags
-on both disablement and re-enablement. Browser-only preflight does not create a
-Chrome stanza. When Browser is disabled and no legacy marketplace source is
-available, preflight only disables existing companion stanzas: it preserves
-marketplace and feature configuration, and a fresh home remains untouched.
 
 Native preflight stages the marketplace projection; deployment uses
 `python3 install.py install` and the native `plugin/install` API to refresh the
@@ -104,8 +97,7 @@ dependency of the current native app.
 - `scripts/standalone_release.py` — fixed-root assembly and installation.
 - `scripts/_standalone_codex.py` — Codex registration and marketplace projection.
 - `scripts/_standalone_hosts.py` — Pi/OpenClaw registrations and shared config helpers.
-- `resources/chrome_preflight.py` — companion cache/projection reconciliation
-  and Chrome-family native-host preflight.
+- `resources/browser_preflight.py` reconciles companion projections.
 - `scripts/_plugin_bundle.py` — current and retired companion enablement.
 - `resources/codex-compat/openai-bundled/` — Sky compatibility roots.
 - `resources/_native_browser_projection.py` — validated native baseline

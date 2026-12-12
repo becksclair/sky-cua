@@ -9,8 +9,7 @@ implementation on 2026-08-01.
 
 `python3 install.py build` owns every generated input and emits one complete,
 checkout-free sky-cua artifact. The payload contains the native CUA runtime,
-Node 24 and `node_repl`, Browser/Computer/Phone JavaScript, the latest bundled
-Chrome extension, native messaging host, Codex compatibility plugins, skills,
+Node 26 and `node_repl`, Browser/Computer/Phone JavaScript, Codex compatibility plugins, skills,
 model documentation, and its installer.
 
 The distribution deliberately has no release generations, `current` selector,
@@ -66,14 +65,10 @@ crate, Python, plugin, and Node package versions remain independent.
 ## Behavior
 
 The builder refreshes the durable CUA Node component and core plugin, flattens
-them into the standalone tree, selects only the highest-version bundled Chrome
-extension, validates required files, and writes the archive. Multiple historical
-extension source directories may exist in the checkout, but the artifact carries
-one extension tree under `browser/extension`.
+them into the standalone tree, validates required files and writes the archive.
 
 Installation stages beside the destination for recoverable replacement, then replaces
-the one fixed root. It creates stable launchers under `~/.local/bin`, writes
-Chrome/Chromium/Brave native-host manifests that target the stable launcher,
+the one fixed root. It creates stable launchers under `~/.local/bin`,
 projects skills into detected agent skill roots, and configures detected Codex
 and OpenClaw consumers. Repeating install converges to the same layout and
 removes files that existed only in the previous installed payload.
@@ -122,8 +117,8 @@ checkout because that command intentionally commits, tags, and pushes.
 
 Install validation must use an isolated `HOME`/`XDG_DATA_HOME`; it must not
 overwrite the live user's install during producer tests. Verify first install,
-repeat install, replacement of an old-only marker, stable launchers, native-host
-manifest targets, skills, and detected consumer configuration.
+repeat install, replacement of an old-only marker, stable launchers, skills,
+and detected consumer configuration.
 
 ## Known limitations
 

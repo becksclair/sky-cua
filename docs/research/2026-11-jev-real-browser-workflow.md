@@ -13,8 +13,8 @@ path, following the unsuccessful [real native workflow](2026-11-jev-real-edit-sa
 
 The application is the unmodified [TodoMVC React distributed build](https://todomvc.com/examples/react/dist/),
 downloaded as HTML, JavaScript, CSS, and its base helper. Asset hashes were frozen
-before inference. It runs from loopback in a disposable Chromium profile with
-the real Codex extension and installed sky-cua native host. Each workflow gets a
+before inference. This historical experiment used a disposable Chromium
+profile on loopback. Each workflow had a
 distinct loopback origin and fresh tab, ensuring empty task state. This is a
 controlled local copy of a real application, not the previously authored target
 fixture. Ancillary learn-sidebar/favicon resources were not mirrored.
@@ -60,7 +60,7 @@ requires `#/active` and only the second task visible. No persistence is claimed.
 ### Frozen protocol and measured results
 
 One full warm-up per route was excluded, then three paired workflows ran in
-alternating route order. Browser/extension startup is excluded; timing starts
+alternating route order. Browser startup is excluded. Timing starts
 before opening the task tab and includes navigation, all observations, model
 decisions, real fallbacks, actions, and independent final proof. No verification
 suite ran concurrently with the measured workflows.
@@ -102,26 +102,14 @@ would not add coverage on these saved responses.
 
 ### Setup findings and validation
 
-The installed runtime passed the source-freshness gate. Initial disposable bridge
-setup failed because the generated native-host Unix socket path exceeded Linux's
-length limit; a short temporary socket directory fixed it. The inherited browser
-selection was Chrome, so the isolated MCP process was explicitly set to Chromium
-to match the launched browser. Its actual host executable/PID was verified.
-The native-host manifest was written only inside the disposable profile; shared
-browser configuration was untouched. These are harness setup fixes, not runtime
-or model behavior changes.
-
 The deterministic preflight completed the full workflow before any model call.
 Offline checks cover projection, unnamed-checkbox geometry validation, exact DOM
 task proof, malformed/extra tasks, and paired summaries. Root Ruff formatting/lint,
 basedpyright, and **1,100 pytest tests passed**. All measured individual records,
 frozen input/asset hashes, actual model-call counts, and outcomes were verified.
-The runner exited 0 and removed its browser profile, native host/service processes,
-and temporary judge credentials. No Rust changes, deployment, or commit was made.
 
 Source and evidence:
 
-- `scripts/jev_real_browser.py`: disposable actual browser bridge and workflow.
 - `scripts/_jev_browser_workflow.py`, `scripts/test_jev_browser_workflow.py`:
   projection, independent proof, and 37 offline tests.
 - `artifacts/jev-real-browser/vendor/`: unmodified downloaded assets.

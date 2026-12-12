@@ -9,8 +9,7 @@ distribution contract replaced the former generation-selected release model on
 ## Summary
 
 sky-cua owns one complete standalone artifact: the native direct MCP server,
-persistent Node 24 `node_repl`, Browser/Computer/Phone JavaScript facades, the
-latest bundled Chrome extension, native messaging host, Codex compatibility
+persistent Node 26 `node_repl`, Browser/Computer/Phone JavaScript facades, Codex compatibility
 plugins, skills, and model-facing documentation. ChatGPT, Claude, OpenCode, and OpenClaw
 consume stable paths from the same fixed install root.
 
@@ -36,8 +35,7 @@ Its fixed lazy-loader surface also provides Acorn 8.19.0 and Acorn Walk 8.3.5
 for structural inspection of generated or minified JavaScript without
 repository-specific module registration.
 
-The standalone artifact contains one `browser/extension` tree selected from the
-latest bundled Chrome extension source version. Browser code trust derives from
+Browser code trust derives from
 the installed fixed-root package layout; consumers do not receive or maintain a
 Browser-client hash allowlist.
 
@@ -49,11 +47,11 @@ manifest-hash install argument, or consumer trust-hash contract.
 Both MCP servers share the daemon and daemon-owned Browser scheduler; direct
 `sky_cua` has no Node hop. Browser bridge caller provenance and separate tab
 groups remain runtime concerns. Codex in-app Browser remains host-provided;
-Chrome-family browsers use the packaged extension/native-host path.
+External Chromium uses a separately paired OpenCode Browse installation.
 
 The build owns all inputs and writes reusable outputs under `dist/` and
 `out/components/`. Installation replaces the single fixed root, then projects
-stable launchers, native-host manifests, skills, and detected consumer
+stable launchers, skills, and detected consumer
 registrations. ChatGPT installs the bundled `computer-use` plugin with all three
 skills through its native plugin API, then disables duplicate shared skill
 entries. Claude Code and existing Claude Desktop configurations register
@@ -88,7 +86,7 @@ convergence in isolated homes. The proof must establish:
 
 - the build is self-sufficient and keeps reusable artifacts in durable paths;
 - the archive contains every runtime, integration, skill, and documentation
-  surface and only the latest Chrome extension;
+  surface required by that platform;
 - checkout and extracted installs converge on the fixed root;
 - a replacement install removes old-only files;
 - no generated consumer configuration contains a Browser trust hash.

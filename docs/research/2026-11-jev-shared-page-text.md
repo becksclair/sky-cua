@@ -100,8 +100,7 @@ ranking payload.
 
 ### Real Rust route
 
-`scripts/live_browser_ranking_smoke.py` ran freshly built debug client and
-service binaries through the real extension and native host. It passed with
+An earlier live test on debug binaries recorded
 the same sources as the earlier accepted run: two deterministic selections,
 Jev at p 1.0 and 0.99, Terra selecting the checkbox after Jev abstained, and
 the absent-target request unresolved after both models abstained. The final
