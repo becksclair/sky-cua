@@ -1422,6 +1422,15 @@ async fn execute_action_updates_cursor_state_for_explicit_click() {
 }
 
 #[cfg(unix)]
+fn start_arrival_test_overlay(host_path: PathBuf, socket_path: PathBuf) -> OverlayController {
+    // Keep Python startup outside the action's 250 ms arrival deadline.
+    let mut overlay = OverlayController::new_for_tests_with_host(host_path, socket_path);
+    let status = overlay.status();
+    assert!(status.diagnostics.is_empty(), "{:?}", status.diagnostics);
+    overlay
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn execute_action_waits_for_cursor_arrival_before_backend_dispatch() {
     if std::process::Command::new("python3")
@@ -1446,7 +1455,7 @@ async fn execute_action_waits_for_cursor_arrival_before_backend_dispatch() {
     };
     let daemon = daemon_with_backend_and_overlay(
         Box::new(backend),
-        OverlayController::new_for_tests_with_host(host_path, socket_path),
+        start_arrival_test_overlay(host_path, socket_path),
     );
     let click =
         authorized_action_request(&daemon, ActionName::Click, json!({"x": 42.0, "y": 24.0})).await;
@@ -1471,7 +1480,12 @@ async fn execute_action_waits_for_cursor_arrival_before_backend_dispatch() {
             .expect("arrival request log")
             .lines()
             .collect::<Vec<_>>(),
-        vec!["set_cursor", "animate_gesture", "wait_for_arrival"]
+        vec![
+            "capabilities",
+            "set_cursor",
+            "animate_gesture",
+            "wait_for_arrival"
+        ]
     );
 }
 
@@ -1499,7 +1513,7 @@ async fn stalled_arrival_wait_fails_open_within_absolute_deadline() {
     };
     let daemon = daemon_with_backend_and_overlay(
         Box::new(backend),
-        OverlayController::new_for_tests_with_host(host_path, socket_path),
+        start_arrival_test_overlay(host_path, socket_path),
     );
     let click =
         authorized_action_request(&daemon, ActionName::Click, json!({"x": 42.0, "y": 24.0})).await;
@@ -1532,7 +1546,12 @@ async fn stalled_arrival_wait_fails_open_within_absolute_deadline() {
             .expect("stalled arrival request log")
             .lines()
             .collect::<Vec<_>>(),
-        vec!["set_cursor", "animate_gesture", "wait_for_arrival"]
+        vec![
+            "capabilities",
+            "set_cursor",
+            "animate_gesture",
+            "wait_for_arrival"
+        ]
     );
 }
 

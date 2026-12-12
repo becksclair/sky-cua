@@ -79,7 +79,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
-    steps:
+    steps: &verify-rust
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -89,3 +89,14 @@ jobs:
         with:
           tool: nextest,just
       - run: just verify-rust
+
+  macos:
+    runs-on: macos-latest
+    env:
+      NEXTEST_PROFILE: ci
+      # List skipped live desktop probes separately in the final summary.
+      NEXTEST_FINAL_STATUS_LEVEL: skip
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps: *verify-rust
