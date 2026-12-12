@@ -181,10 +181,15 @@ Each background and boundary call left the frontmost application, the window
 order, the physical pointer and the cover unchanged. The sibling was also
 unchanged and neither window received a wheel event. The cover sampled order,
 activity and pointer throughout each call, as for clicks. The daemon's own
-readback matched the titles: 111 and 118 points for the web region, and at
-least 42 points for the page, whose reference row scrolled out of view. The
-native outer area reported about 90 points and moved 77. Its distance is
-estimated from the extent of its content.
+readback matched the titles: 111 points for the web region, and 220 (Brave)
+and 227 (Electron) for the page. The native outer area reported about 90 points
+and moved 77. Its distance is estimated from the extent of its content.
+
+The web fixture keeps the inner rows inside a wrapper and has a sticky bar. A
+wrapper clamped to the region hides the rows past its edge, so an earlier build
+took the region for page content and scrolled the page instead. The region now
+looks through wrappers clamped to its edge. Movement is judged on several rows,
+since the sticky bar stays put while the page scrolls.
 
 A fully covered Electron page updated its title only after a strip was
 uncovered. The Accessibility readback had already measured the move, and the

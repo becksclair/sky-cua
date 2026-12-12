@@ -3,10 +3,13 @@
 <style>
   body { margin: 24px; font: 16px system-ui; }
   p { margin: 0; height: 24px; }
+  /* A bar that stays put while the page scrolls. */
+  #bar { position: sticky; top: 0; background: #fff; }
   #inner { height: 180px; width: 320px; overflow: auto; border: 1px solid #889; margin: 12px 0; }
 </style>
+<p id="bar">Sticky bar</p>
 <div id="top"></div>
-<div id="inner" role="region" aria-label="Inner list"></div>
+<div id="inner" role="region" aria-label="Inner list"><div id="rows"></div></div>
 <div id="page"></div>
 <script>
   // Reports scroll offsets only. Delivery never runs page script.
@@ -25,7 +28,8 @@
     }
   };
   rows("top", "Lead", 3);
-  rows("inner", "Inner", 120);
+  // A wrapper keeps the rows one level below the scrolling region.
+  rows("rows", "Inner", 120);
   rows("page", "Page", 200);
   const inner = document.getElementById("inner");
   const render = () => {

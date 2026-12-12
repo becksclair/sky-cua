@@ -54,6 +54,10 @@ const MAX_ASCENT: usize = 40;
 /// Descendants of a web region visited for content past its edge.
 const MAX_NODES: usize = 3_000;
 const MAX_DEPTH: usize = 64;
+/// Wrapper levels looked through for rows a region clips.
+const MAX_WRAPPERS: usize = 4;
+/// Rows whose movement is compared after a reveal.
+const MAX_REFERENCES: usize = 16;
 /// Children read from one element.
 const MAX_CHILDREN: usize = 4_096;
 /// Time for the application to apply a write before it is read back.
@@ -419,12 +423,11 @@ impl Scroll<'_, '_> {
             let Some(rect) = frame(&link.element).filter(|rect| real_size(*rect)) else {
                 continue;
             };
-            let Some(children) = children(&link.element) else {
+            let Some(children) = edge_frames(&link.element, rect, self.direction) else {
                 return Ok(BackgroundScroll::Unavailable(
                     "a region around the element could not be read, so the scrolling region is unknown".to_string(),
                 ));
             };
-            let children: Vec<Rect> = children.iter().filter_map(frame).collect();
             if !scrolls_inside(self.direction, rect, page, &children) {
                 continue;
             }
@@ -449,10 +452,18 @@ impl Scroll<'_, '_> {
         let Some(pick) = pick_clamped(viewport, self.direction, self.distance, &rects) else {
             return Ok(self.at_boundary(&format!("the web {what}")));
         };
-        // A row clipped at an edge can turn into a sliver without moving.
-        let reference = rects.iter().position(|(rect, leaf)| {
-            *leaf && real_size(*rect) && clear_inside(self.direction, viewport, *rect)
-        });
+        // Rows clear of the edges, since a clipped row can turn into a
+        // sliver without moving. Several, since a sticky row stays put.
+        let references: Vec<usize> = rects
+            .iter()
+            .enumerate()
+            .filter(|(_, (rect, leaf))| {
+                *leaf && real_size(*rect) && clear_inside(self.direction, viewport, *rect)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let step = references.len().div_ceil(MAX_REFERENCES).max(1);
+        let references: Vec<usize> = references.into_iter().step_by(step).collect();
         let container_before = frame(&link.element);
 
         self.begin_write()?;
@@ -468,9 +479,18 @@ impl Scroll<'_, '_> {
         }
         let shown = frame(&nodes[pick.index].0)
             .is_some_and(|rect| real_size(rect) && intersect(rect, viewport).is_some());
-        let before = reference.map(|index| rects[index].0);
-        let after = reference.and_then(|index| frame(&nodes[index].0));
-        let distance = match displacement(self.direction, viewport, before, after) {
+        let moves: Vec<Option<Moved>> = references
+            .iter()
+            .map(|&index| {
+                displacement(
+                    self.direction,
+                    viewport,
+                    Some(rects[index].0),
+                    frame(&nodes[index].0),
+                )
+            })
+            .collect();
+        let distance = match furthest(&moves) {
             Some(Moved::By(points)) if points >= EPSILON => format!("by {points:.0} points"),
             Some(Moved::Past(points)) => format!("by at least {points:.0} points"),
             None if shown => "an unmeasured distance".to_string(),
@@ -509,10 +529,10 @@ impl Scroll<'_, '_> {
             if visited > MAX_NODES || self.guard.is_abandoned() {
                 return None;
             }
-            let Some(rect) = frame(&element) else {
-                continue;
-            };
-            if behind(self.direction, viewport, rect) {
+            // A container without a frame can still hold rows, and is
+            // bounded by the same depth as one with a frame.
+            let rect = frame(&element);
+            if rect.is_some_and(|rect| behind(self.direction, viewport, rect)) {
                 continue;
             }
             let kids = children(&element)?;
@@ -521,7 +541,9 @@ impl Scroll<'_, '_> {
             }
             let leaf = kids.is_empty();
             stack.extend(kids.into_iter().rev().map(|child| (child, depth + 1)));
-            out.push((element, rect, leaf));
+            if let Some(rect) = rect {
+                out.push((element, rect, leaf));
+            }
         }
         Some(out)
     }
@@ -566,6 +588,33 @@ fn children(element: &AxElement) -> Option<Vec<AxElement>> {
         Err(error) if error.is_unsupported() || error == AxErr::NO_VALUE => Some(Vec::new()),
         Err(_) => None,
     }
+}
+
+/// Frames that can show a region with frame `rect` clips its content: its
+/// children's, and those inside children clamped to one of its edges along
+/// the axis, since a wrapper clamped to the region hides the rows past it.
+/// `None` when a child list could not be read or there were too many.
+fn edge_frames(element: &AxElement, rect: Rect, direction: Direction) -> Option<Vec<Rect>> {
+    let mut frames = Vec::new();
+    let mut pending = vec![(element.clone(), 0)];
+    while let Some((node, depth)) = pending.pop() {
+        for child in children(&node)? {
+            let child_rect = frame(&child);
+            if let Some(child_rect) = child_rect {
+                frames.push(child_rect);
+            }
+            let wrapper = child_rect.is_none_or(|child_rect| {
+                real_size(child_rect) && touches_edge(direction, rect, child_rect)
+            });
+            if wrapper && depth < MAX_WRAPPERS {
+                pending.push((child, depth + 1));
+            }
+        }
+        if frames.len() > MAX_NODES {
+            return None;
+        }
+    }
+    Some(frames)
 }
 
 fn frame(element: &AxElement) -> Option<Rect> {
@@ -768,6 +817,28 @@ pub(crate) fn displacement(
     } else {
         Moved::By(toward.min(0.0) - EPSILON)
     })
+}
+
+/// The movement that went furthest in the requested direction, or, when
+/// none did, the first one measured.
+pub(crate) fn furthest(moves: &[Option<Moved>]) -> Option<Moved> {
+    let amount = |moved: &Moved| match *moved {
+        Moved::By(points) | Moved::Past(points) => points,
+    };
+    let measured = moves.iter().flatten();
+    measured
+        .clone()
+        .filter(|moved| amount(moved) >= EPSILON)
+        .max_by(|a, b| amount(a).total_cmp(&amount(b)))
+        .or_else(|| measured.clone().next())
+        .copied()
+}
+
+/// Whether `child` reaches an edge of `rect` along the axis.
+pub(crate) fn touches_edge(direction: Direction, rect: Rect, child: Rect) -> bool {
+    let (start, length) = direction.span(rect);
+    let (position, extent) = direction.span(child);
+    position <= start + 1.5 || position + extent >= start + length - 1.5
 }
 
 fn behind(direction: Direction, viewport: Rect, rect: Rect) -> bool {

@@ -231,3 +231,36 @@ fn only_a_read_back_in_the_requested_direction_confirms_a_scroll_bar_write() {
     assert_eq!(progress(0.47, Direction::Down), None);
     assert_eq!(progress(0.53, Direction::Up), None);
 }
+
+#[test]
+fn rows_behind_a_wrapper_clamped_to_the_region_show_it_scrolls() {
+    // The wrapper is clamped to the region, so on its own it shows nothing.
+    let wrapper = [105.0, 346.0, 320.0, 180.0];
+    assert!(!scrolls_inside(Direction::Down, REGION, PAGE, &[wrapper]));
+    assert!(touches_edge(Direction::Down, REGION, wrapper));
+    // Its rows include slivers clamped to the region's bottom edge.
+    let mut frames = vec![wrapper, row(346.0), row(370.0)];
+    frames.extend((0..3).map(|_| sliver(526.0)));
+    assert!(scrolls_inside(Direction::Down, REGION, PAGE, &frames));
+    // A row well inside is no wrapper.
+    assert!(!touches_edge(Direction::Down, REGION, row(400.0)));
+}
+
+#[test]
+fn the_row_that_moved_furthest_judges_the_reveal() {
+    // A sticky row stayed while the content moved.
+    assert_eq!(
+        furthest(&[Some(Moved::By(0.0)), None, Some(Moved::By(111.0))]),
+        Some(Moved::By(111.0))
+    );
+    assert_eq!(
+        furthest(&[Some(Moved::By(40.0)), Some(Moved::Past(73.0))]),
+        Some(Moved::Past(73.0))
+    );
+    // Nothing moved forward: the first measurement stands, and is refused.
+    assert_eq!(
+        furthest(&[None, Some(Moved::By(-3.0)), Some(Moved::By(0.0))]),
+        Some(Moved::By(-3.0))
+    );
+    assert_eq!(furthest(&[None, None]), None);
+}
