@@ -175,7 +175,14 @@ pub(super) fn handle_desktop_observe_appshot(
                 desktop_window_id(&appshot).unwrap_or("unknown"),
                 appshot.consistency
             );
-            if !model.can_receive_images() {
+            let timed_out = appshot
+                .diagnostics
+                .iter()
+                .any(|entry| entry.code == "AccessibilityTreeTimedOut");
+            if timed_out {
+                text.push_str("\nAccessibility timed out. The following tree is partial.");
+            }
+            if timed_out || !model.can_receive_images() {
                 append_appshot_semantics(&mut text, &appshot);
             }
             let mut image_content = None;

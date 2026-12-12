@@ -88,11 +88,12 @@ final class Counter: NSButton {
     }
 
     override func accessibilityLabel() -> String? {
-        let marker = control.appendingPathComponent("armed")
-        if role == "Slow" && FileManager.default.fileExists(atPath: marker.path) {
-            try! FileManager.default.moveItem(at: marker, to: control.appendingPathComponent("waiting"))
+        let prefix = role == "Observation" ? "observation-" : ""
+        let marker = control.appendingPathComponent(prefix + "armed")
+        if (role == "Slow" || title == "Delayed"), FileManager.default.fileExists(atPath: marker.path) {
+            try! FileManager.default.moveItem(at: marker, to: control.appendingPathComponent(prefix + "waiting"))
             Thread.sleep(forTimeInterval: 5)
-            try! Data().write(to: control.appendingPathComponent("answered"))
+            try! Data().write(to: control.appendingPathComponent(prefix + "answered"))
         }
         return title
     }
@@ -112,6 +113,13 @@ func makeWindow(_ name: String, frame: NSRect) -> TestWindow {
     button.frame = name == "Cover" ? content.bounds : NSRect(x: 60, y: 120, width: 200, height: 72)
     if name == "Cover" { button.autoresizingMask = [.width, .height] }
     content.addSubview(button)
+    if name == "Observation" {
+        button.frame = NSRect(x: 312, y: 223, width: 168, height: 54)
+        let delayed = Counter(title: "Delayed", target: nil, action: nil)
+        delayed.frame = NSRect(x: 32, y: 35, width: 150, height: 48)
+        content.addSubview(delayed)
+        content.setAccessibilityChildren([button, delayed])
+    }
     window.makeKeyAndOrderFront(nil)
     emit(["created": name, "window": window.windowNumber,
           "pid": ProcessInfo.processInfo.processIdentifier])

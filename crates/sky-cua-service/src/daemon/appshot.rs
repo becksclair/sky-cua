@@ -122,6 +122,17 @@ impl ServiceDaemon {
                             Err(error) => snapshot.diagnostics.push(error.diagnostic()),
                         }
                     }
+                    // Project before caching so actions use the same bounds as the client.
+                    #[cfg(target_os = "macos")]
+                    if capture.backend
+                        == sky_cua_platform::model::CaptureBackendKind::ScreenCaptureKit
+                        && let Err(error) = sky_cua_macos::coords::project_element_bounds(
+                            &mut snapshot.elements,
+                            capture,
+                        )
+                    {
+                        snapshot.diagnostics.push(error.diagnostic());
+                    }
                     Ok((snapshot, resolved_window.1, ax_read_succeeded))
                 }),
             )
@@ -590,7 +601,10 @@ pub(crate) fn desktop_appshot_envelope(
         && !snapshot.diagnostics.iter().any(|diagnostic| {
             matches!(
                 diagnostic.code.as_str(),
-                "AccessibilityUnavailable" | "AccessibilityCoverageLimited"
+                "AccessibilityUnavailable"
+                    | "AccessibilityCoverageLimited"
+                    | "AccessibilityTreeTimedOut"
+                    | "AccessibilityTreeTruncated"
             )
         });
     let mut diagnostics = snapshot.diagnostics.clone();

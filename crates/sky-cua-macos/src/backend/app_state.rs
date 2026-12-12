@@ -6,8 +6,8 @@
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{
-    AppSelector, AppStateSnapshot, CaptureInfo, CaptureScope, CaptureScreenMode, CoordinateSpace,
-    ElementNode, SemanticBackendKind, WindowInfo,
+    AppSelector, AppStateSnapshot, CaptureInfo, CaptureScope, CaptureScreenMode, ElementNode,
+    SemanticBackendKind, WindowInfo,
 };
 use sky_cua_platform::new_snapshot_id;
 
@@ -299,9 +299,9 @@ fn tree_elements(
     match result {
         Ok(mut tree) if is_useful_tree(&tree.elements) => {
             if tree.timed_out {
-                diagnostics.push(
-                    BackendErrorCode::AccessibilityCoverageLimited,
-                    "macOS Accessibility tree read hit its deadline; the tree is partial",
+                diagnostics.push_code(
+                    "AccessibilityTreeTimedOut",
+                    "macOS Accessibility tree hit its deadline after returning a partial result",
                     Some(format!("elements={}", tree.elements.len())),
                 );
             }
@@ -315,7 +315,9 @@ fn tree_elements(
                     Some(format!("elements={}", tree.elements.len())),
                 );
             }
-            if let Err(error) = convert_element_bounds(&mut tree.elements, capture) {
+            if let Some(capture) = capture
+                && let Err(error) = coords::project_element_bounds(&mut tree.elements, capture)
+            {
                 diagnostics.push_code(
                     error.code,
                     "Accessibility element bounds could not be mapped into screenshot pixels; they remain in desktop points",
@@ -370,22 +372,6 @@ fn is_useful_tree(elements: &[ElementNode]) -> bool {
             .any(|element| !element.semantic_actions.is_empty())
 }
 
-/// Maps desktop-point element bounds into the capture's pixel space. Bounds
-/// already in another space are left untouched.
-fn convert_element_bounds(
-    elements: &mut [ElementNode],
-    capture: Option<&CaptureInfo>,
-) -> Result<(), BackendError> {
-    for element in elements.iter_mut() {
-        if let Some(bounds) = element.bounds.as_mut()
-            && bounds.space == CoordinateSpace::DesktopLogical
-        {
-            *bounds = coords::element_bounds(bounds, capture)?;
-        }
-    }
-    Ok(())
-}
-
 /// The single honest element for a window whose AX tree is unavailable: its
 /// real bounds and title, no invented children or actions.
 pub(super) fn window_element(window: &MacWindow, capture: Option<&CaptureInfo>) -> ElementNode {
@@ -419,7 +405,7 @@ pub(super) fn window_element(window: &MacWindow, capture: Option<&CaptureInfo>) 
 mod tests {
     use super::*;
     use crate::coords::desktop_rect;
-    use sky_cua_platform::model::{CaptureBackendKind, PixelSize, RectF};
+    use sky_cua_platform::model::{CaptureBackendKind, CoordinateSpace, PixelSize, RectF};
 
     #[test]
     fn window_fallback_element_uses_screenshot_local_pixels() {
@@ -474,7 +460,7 @@ mod tests {
             element(None, Vec::new()),
         ];
 
-        convert_element_bounds(&mut elements, Some(&capture)).unwrap();
+        coords::project_element_bounds(&mut elements, &capture).unwrap();
 
         assert_eq!(
             elements[0].bounds,
@@ -611,7 +597,7 @@ mod tests {
             codes,
             vec![
                 "AccessibilityWindowRetry",
-                "AccessibilityCoverageLimited",
+                "AccessibilityTreeTimedOut",
                 "AccessibilityTreeTruncated"
             ]
         );

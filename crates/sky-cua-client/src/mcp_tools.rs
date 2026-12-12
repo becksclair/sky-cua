@@ -4669,6 +4669,46 @@ mod tests {
     }
 
     #[test]
+    fn macos_observe_timeout_keeps_filtered_text_alongside_the_image() {
+        let path = std::env::temp_dir().join(format!("partial-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"png").unwrap();
+        let mut response = desktop_appshot_response(&path);
+        let ServiceResponse::AppShotCapture { result } = &mut response else {
+            unreachable!()
+        };
+        let shot = result.appshot.as_mut().unwrap();
+        shot.coverage.semantics_complete = false;
+        shot.diagnostics
+            .push(sky_cua_platform::model::DiagnosticEntry {
+                code: "AccessibilityTreeTimedOut".into(),
+                message: "partial".into(),
+                details: None,
+            });
+        let model = ModelSessionInfo {
+            supports_images: Some(true),
+        };
+        let response = handle_session_tool_call(
+            &FakeService::with_response(response),
+            &HeuristicsRegistry::load_from_repo().unwrap(),
+            &model,
+            &build_tool_registry(&process_config(false), &model),
+            "observe",
+            json!({"surface":"desktop","element_query":"Continue"}),
+        )
+        .unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        let text = response["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Continue"));
+        assert!(!text.contains("Fixture"));
+        assert_eq!(response["content"][1]["type"], "image");
+        assert_eq!(
+            response["structuredContent"]["result"]["coverage"]["semantics_complete"],
+            false
+        );
+    }
+
+    #[test]
     fn grouped_desktop_observe_preserves_capture_provenance() {
         let image_file = std::env::temp_dir().join(format!(
             "sky-cua-grouped-desktop-appshot-provenance-{}.png",

@@ -333,9 +333,8 @@ fn required_text_arg<'a>(
 /// The desktop-point action point of a resolved element: the center of the
 /// part of it that is visible in the snapshot's capture.
 ///
-/// Bounds tagged `DesktopLogical` (an AX tree read without a capture, as the
-/// AppShot path does) are already desktop points; any other space is the
-/// snapshot's capture space and is mapped through the request's capture.
+/// Bounds tagged `DesktopLogical` are already desktop points. Map pixel
+/// bounds back through the same capture that projected the AX tree.
 fn element_desktop_center(
     request: &ActionRequest,
     element: Option<&ElementNode>,

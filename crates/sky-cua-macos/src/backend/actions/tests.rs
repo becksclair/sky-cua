@@ -65,6 +65,28 @@ fn retina_element_center_maps_to_desktop_points() {
 }
 
 #[test]
+fn projected_element_and_pixel_click_resolve_to_the_same_desktop_point() {
+    let capture = capture_with_rect(100.0, 30.0, 480.0, 260.0, 0.75);
+    let mut target = element(420.0, 70.0, 80.0, 32.0);
+    target.bounds.as_mut().unwrap().space = CoordinateSpace::DesktopLogical;
+    crate::coords::project_element_bounds(std::slice::from_mut(&mut target), &capture).unwrap();
+    let pixel = action_request(
+        ActionName::Click,
+        serde_json::json!({"x": 270.0, "y": 42.0}),
+        Some(capture.clone()),
+        None,
+    );
+    let indexed = action_request(
+        ActionName::Click,
+        serde_json::json!({}),
+        Some(capture),
+        Some(target),
+    );
+    assert_eq!(desktop_action_point(&pixel).unwrap(), (460.0, 86.0));
+    assert_eq!(desktop_action_point(&indexed).unwrap(), (460.0, 86.0));
+}
+
+#[test]
 fn desktop_logical_element_center_is_not_remapped_through_the_capture() {
     let mut target = element(500.0, 300.0, 40.0, 20.0);
     target.bounds.as_mut().unwrap().space = CoordinateSpace::DesktopLogical;

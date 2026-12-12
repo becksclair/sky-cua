@@ -48,7 +48,13 @@ Identifiers callers can rely on:
 
 Diagnostics specific to this backend:
 
-- `AccessibilityTreeTruncated`: the element or depth cap stopped the walk.
+- `AccessibilityTreeTimedOut` marks a useful AX tree interrupted by a deadline.
+  Desktop `observe` includes the bounded, filtered projection in the text
+  response even when the client receives an image.
+- `AccessibilityTreeTruncated` indicates that a tree budget omitted nodes.
+  Both conditions leave `semantics_complete` false. The separate
+  `projection_truncated` flag describes client filtering and paging.
+  A CoreGraphics fallback title alone never counts as AX text.
 - `WindowFocusVerified`: a targeted capture's window was already focused.
 - `WindowCapturedInPlace`: a targeted capture's window was not focused and
   was captured where it is.
@@ -71,6 +77,11 @@ macOS. A capture carries the desktop rectangle it covers and one scale factor
 (display backing scale and model-image downscale folded together), so
 converting between model-image pixels and desktop points is a subtraction and
 a multiplication in `coords.rs`. AppKit geometry is never used.
+
+Both `observe` and `get_app_state` report element bounds in `stream_pixels`
+when a pixel mapping exists. The origin is the captured rectangle, which
+can differ from the target window frame. Without a mapping, bounds stay in
+`desktop_logical` points. The AppShot's top-level bounds remain in points.
 
 **Windows and applications.** Windows come from the CoreGraphics window list:
 on-screen, normal layer, non-zero alpha. Untitled windows smaller than
@@ -385,12 +396,6 @@ service binary into place with a rename, not an in-place overwrite.
   round trip per element on every read). An element that reports a state
   but offers neither a settable attribute nor a press fallback fails the
   action with `ActionRequiresPhysicalInput`.
-- Element bounds are `desktop_logical` on the `observe` path and
-  `stream_pixels` on the `get_app_state` path; both are tagged and both are
-  accepted by actions.
-- A tree stopped by its deadline is reported as
-  `AccessibilityCoverageLimited`, which the AppShot path treats as no
-  accessibility text.
 - The guest verified dormant Chromium and Electron trees with part of the
   window visible during initialization. A fully obscured window can lack
   web content or actions on its first observation.
