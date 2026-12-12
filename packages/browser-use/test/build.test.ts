@@ -77,7 +77,7 @@ test("the canonical fixed-path Browser module connects without a caller hash", a
   }
 });
 
-test("Node 24 ABI 137 initializes the canonical Chrome projection without native addons", async () => {
+test("Node 26 ABI 147 initializes the canonical Chrome projection without native addons", async () => {
   const root = await mkdtemp(join(tmpdir(), "heliasar-browser-node24-"));
   try {
     await buildAt(join(root, "build"));
@@ -100,7 +100,7 @@ test("Node 24 ABI 137 initializes the canonical Chrome projection without native
       new Response(process.stderr).text(),
     ]);
     assert.equal(exitCode, 0, stderr);
-    assert.match(stdout, /^24\.\d+\.\d+ 137$/u);
+    assert.match(stdout, /^26\.\d+\.\d+ 147$/u);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -38,7 +38,7 @@ test.skipIf(runtimeRoot === undefined)(
       );
       assert.equal(runtime.ok, true, runtime.error ?? "runtime metadata failed");
       const runtimeEvidence = JSON.parse(runtime.output) as Record<string, unknown>;
-      assert.equal(runtimeEvidence.version, "24.14.0");
+      assert.equal(runtimeEvidence.version, "26.15.0");
       assert.equal(runtimeEvidence.frozen, true);
        assert.deepEqual(runtimeEvidence.loaders, [
         "acorn",
@@ -70,7 +70,7 @@ test.skipIf(runtimeRoot === undefined)(
       );
       assert.equal(pdf.ok, true, pdf.error ?? "PDF.js direct import failed");
       assert.deepEqual(JSON.parse(pdf.output), {
-        version: "5.4.624",
+        version: "6.5.438",
         domMatrix: "function",
         path2d: "function",
         navigator: "object",

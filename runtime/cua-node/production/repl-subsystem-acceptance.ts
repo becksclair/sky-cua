@@ -318,7 +318,7 @@ sourceContext.fillRect(0, 0, 720, 160);
 sourceContext.fillStyle = "#1769aa";
 sourceContext.fill(canvasPath);
 sourceContext.fillStyle = "#000000";
-sourceContext.font = "bold 56px sans-serif";
+sourceContext.font = "bold 48px sans-serif";
 sourceContext.textBaseline = "middle";
 sourceContext.fillText(${JSON.stringify(OCR_PHRASE)}, 20, 80);
 var canvasPngBytes = await sourceCanvas.encode("png");
@@ -381,13 +381,13 @@ var canvasPdf = await import("@napi-rs/canvas");
 var pdfBytes = await fsMedia.readFile(${JSON.stringify(pdfPath)});
 var pdfFileBytes = await fsMedia.readFile(urlMedia.fileURLToPath(urlMedia.pathToFileURL(${JSON.stringify(pdfPath)})));
 var pdfOptions = { cMapUrl: nodeRepl.runtime.pdfjs.cMapUrl, cMapPacked: true, standardFontDataUrl: nodeRepl.runtime.pdfjs.standardFontDataUrl, wasmUrl: nodeRepl.runtime.pdfjs.wasmUrl || undefined, useSystemFonts: false, disableFontFace: true, disableWorker: true };
-var openPdfBytes = async function (data) {
-  return await pdfjsMedia.getDocument({ ...pdfOptions, data }).promise;
-};
-var pdfFromBytes = await openPdfBytes(new Uint8Array(pdfBytes));
-var pdfFromFile = await openPdfBytes(new Uint8Array(pdfFileBytes));
 var pdfUrl = loopbackBase + "/fixture.pdf";
-var pdfFromUrl = await pdfjsMedia.getDocument({ ...pdfOptions, url: pdfUrl }).promise;
+var pdfTasks = [
+  pdfjsMedia.getDocument({ ...pdfOptions, data: new Uint8Array(pdfBytes) }),
+  pdfjsMedia.getDocument({ ...pdfOptions, data: new Uint8Array(pdfFileBytes) }),
+  pdfjsMedia.getDocument({ ...pdfOptions, url: pdfUrl }),
+];
+var [pdfFromBytes, pdfFromFile, pdfFromUrl] = await Promise.all(pdfTasks.map(task => task.promise));
 var pdfPageOne = await pdfFromBytes.getPage(1);
 var pdfText = (await pdfPageOne.getTextContent()).items.map(function (item) { return item.str || ""; }).join(" ").trim();
 var pdfViewport = pdfPageOne.getViewport({ scale: 1 });
@@ -404,7 +404,7 @@ await fsMedia.writeFile(${JSON.stringify(pdfWebpPath)}, pdfWebpBytes);
 await nodeRepl.emitImage(pdfPngBytes);
 await nodeRepl.emitImage({ bytes: pdfWebpBytes, mimeType: "image/webp" });
 var pdfPages = [pdfFromBytes.numPages, pdfFromFile.numPages, pdfFromUrl.numPages];
-await Promise.all([pdfFromBytes.destroy(), pdfFromFile.destroy(), pdfFromUrl.destroy()]);
+await Promise.all(pdfTasks.map(task => task.destroy()));
 nodeRepl.write(JSON.stringify({ bytes_pages: pdfPages[0], file_pages: pdfPages[1], direct_url_pages: pdfPages[2], direct_pdfjs_url: true, text: pdfText, width: pdfViewport.width, height: pdfViewport.height, image_page: true }));`,
     },
     {
@@ -462,7 +462,8 @@ var abortedFetch = false;
 var abortedPdfBytesFetch = false;
 try { await sharpMedia(${JSON.stringify(path("missing image.png"))}).metadata(); } catch { missingFileError = true; }
 try { await sharpMedia(${JSON.stringify(malformedImagePath)}).metadata(); } catch { malformedImageError = true; }
-try { await (await openPdfBytes(new Uint8Array(await fsMedia.readFile(${JSON.stringify(malformedPdfPath)})))).destroy(); } catch { malformedPdfError = true; }
+var malformedTask = pdfjsMedia.getDocument({ ...pdfOptions, data: new Uint8Array(await fsMedia.readFile(${JSON.stringify(malformedPdfPath)})) });
+try { await malformedTask.promise; } catch { malformedPdfError = true; } finally { await malformedTask.destroy(); }
 var abortController = new AbortController();
 var abortPromise = fetch(loopbackBase + "/slow", { signal: abortController.signal });
 abortController.abort(new Error("acceptance abort"));

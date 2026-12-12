@@ -30,7 +30,7 @@ const NOTICE_HASHES: Record<string, string> = {
     "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
   "notices/pdfjs-standard-fonts.LICENSE_LIBERATION":
     "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b",
-  "notices/pixelmatch-7.1.0.LICENSE":
+  "notices/pixelmatch-8.0.0.LICENSE":
     "cfec0482fb785fe27e3b368a2d9e84bf7a61b275e83ec582bf288e98cd530bb0",
 };
 
@@ -113,15 +113,44 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
       continue;
     }
     const lockNode = lockPackages[`node_modules/${name}`];
-    if (lockNode !== undefined && !pin.startsWith("file:")) {
+    if (lockNode === undefined) {
+      errors.push(`package-lock node ${name} missing`);
+      continue;
+    }
+    const locked = record(lockNode, `package-lock ${name}`);
+    if (!pin.startsWith("file:")) {
       expectEqual(
         errors,
         `package-lock node ${name} version`,
-        record(lockNode, `package-lock ${name}`).version,
+        locked.version,
         pin,
       );
     }
   }
+
+  for (const [path, value] of Object.entries(lockPackages)) {
+    if (!path) continue;
+    const entry = record(value, path);
+    if (entry.inBundle === true && path.startsWith("node_modules/npm/node_modules/")) continue;
+    if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(String(entry.integrity)))
+      errors.push(`package-lock ${path} requires SHA-512 integrity`);
+    const name = path.slice("node_modules/".length);
+    const asset = nativeAssets.find(item => item.destination === `lib/${path}`);
+    const locked = name === "npm" || name === "corepack"
+      ? record(snapshot.runtimeLock[name], name)
+      : asset ?? runtimePackages.find(item => item.name === name);
+    if (!locked) {
+      errors.push(`runtime lock missing ${name}`);
+      continue;
+    }
+    expectEqual(errors, `${name} version`, locked.version, entry.version);
+    if (!asset) expectEqual(errors, `${name} integrity`, locked.integrity, entry.integrity);
+    if (typeof entry.resolved === "string" && !entry.resolved.startsWith("file:")) {
+      expectEqual(errors, `${name} tarball`, record(locked.source, name).uri, entry.resolved);
+    }
+  }
+  expectEqual(errors, "Node engine", record(snapshot.runtimeLock.node, "Node").version,
+    record(snapshot.productionPackage.engines, "engines").node);
 
   expectEqual(errors, "runtime-lock release_ready", snapshot.runtimeLock.release_ready, true);
   expectEqual(errors, "runtime-lock release_blockers", snapshot.runtimeLock.release_blockers, []);
@@ -192,15 +221,15 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
 
   const pixelmatch = byField(runtimePackages, "name", "pixelmatch");
   const pixelmatchLicense = record(pixelmatch.license, "pixelmatch license");
-  expectEqual(errors, "pixelmatch version", pixelmatch.version, "7.1.0");
+  expectEqual(errors, "pixelmatch version", pixelmatch.version, "8.0.0");
   expectEqual(
     errors,
     "pixelmatch integrity",
     pixelmatch.integrity,
-    "sha512-1wrVzJ2STrpmONHKBy228LM1b84msXDUoAzVEl0R8Mz4Ce6EPr+IVtxm8+yvrqLYMHswREkjYFaMxnyGnaY3Ng==",
+    "sha512-cIqOLfh5k52us715qf3B3+kTOxZv+WDv77HN7xokLScYQGYQHi4m/ynoDIPpvF2LvCyUJGyvzY64i0QCXtzu1g==",
   );
-  expectEqual(errors, "pixelmatch tree SHA-256", pixelmatch.sha256, "6407fbe0821c7b3635924870de1173714beb723161dc033e5421eacdad8c6137");
-  expectEqual(errors, "pixelmatch tree size", pixelmatch.size_bytes, 19_428);
+  expectEqual(errors, "pixelmatch tree SHA-256", pixelmatch.sha256, "1100d08a35a8e4c22a7170650e3b285003726ed78c9e0534e2eeba37fa608bcd");
+  expectEqual(errors, "pixelmatch tree size", pixelmatch.size_bytes, 36_795);
   expectEqual(errors, "pixelmatch license", pixelmatchLicense.expression, "ISC");
   expectEqual(
     errors,
@@ -212,7 +241,7 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
     lockPackages["node_modules/pixelmatch"],
     "package-lock pixelmatch",
   );
-  expectEqual(errors, "package-lock pixelmatch version", pixelmatchPackageLock.version, "7.1.0");
+  expectEqual(errors, "package-lock pixelmatch version", pixelmatchPackageLock.version, "8.0.0");
   expectEqual(errors, "package-lock pixelmatch license", pixelmatchPackageLock.license, "ISC");
   expectEqual(errors, "package-lock pixelmatch integrity", pixelmatchPackageLock.integrity, pixelmatch.integrity);
 
@@ -225,7 +254,7 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
     stringArray(canvasLicense.notice_files),
     [
       "lib/node_modules/@napi-rs/canvas/LICENSE",
-      "licenses/notices/canvas-0.1.91.NOTICE.md",
+      "licenses/notices/canvas-1.2.1.NOTICE.md",
     ],
   );
   const canvasNative = byField(nativeAssets, "id", "canvas-linux-x64-gnu");
@@ -237,9 +266,9 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
     stringArray(canvasNativeLicense.notice_files),
     [
       "lib/node_modules/@napi-rs/canvas/LICENSE",
-      "licenses/notices/canvas-0.1.91-NATIVE-NOTICES.md",
-      "licenses/notices/canvas-0.1.91-RUST-NOTICES.md",
-      "licenses/notices/canvas-0.1.91.NOTICE.md",
+      "licenses/notices/canvas-1.2.1-NATIVE-NOTICES.md",
+      "licenses/notices/canvas-1.2.1-RUST-NOTICES.md",
+      "licenses/notices/canvas-1.2.1.NOTICE.md",
     ],
   );
 
@@ -289,7 +318,7 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
     [
       "canvas-linux-x64-gnu",
       "MIT",
-      "edcbca8d43db993a9066974c97ca0e87fb179aaee61d5e56561a19ae171b643d",
+      "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
     ],
     ["pixelmatch", "ISC", pixelmatch.sha256],
   ] as const;
@@ -317,7 +346,7 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
     "pdfjs-cmaps-notice": "notices/pdfjs-cmaps.LICENSE",
     "pdfjs-fonts-foxit": "notices/pdfjs-standard-fonts.LICENSE_FOXIT",
     "pdfjs-fonts-liberation": "notices/pdfjs-standard-fonts.LICENSE_LIBERATION",
-    "pixelmatch-license": "notices/pixelmatch-7.1.0.LICENSE",
+    "pixelmatch-license": "notices/pixelmatch-8.0.0.LICENSE",
   };
   for (const [id, path] of Object.entries(noticeExpectations)) {
     const entry = byField(noticeEntries, "id", id);

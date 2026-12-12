@@ -3,7 +3,7 @@
 Browser components for the sky-cua release. The external client remains a
 first-party native-pipe implementation; the native Linux Browser layer delegates
 to the maintained OpenAI client and service. Bun
-builds the package and Node 24 runs the resulting `browser-client.mjs`. The
+builds the package and Node 26 runs the resulting `browser-client.mjs`. The
 client installs `agent` and `display` through:
 
 ```js

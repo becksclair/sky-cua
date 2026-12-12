@@ -24,7 +24,7 @@
     "manifest_schema_version": 2,
     "manifest_version": 1,
     "target": "linux-x64-glibc",
-    "required_node_version": "24.14.0",
+    "required_node_version": "26.15.0",
     "required_runtime_name": "cua_node",
     "explicit_runtime_root": "the ancestor containing bin/ and manifest.json for the explicit executable or module directory",
     "explicit_path_validation": [

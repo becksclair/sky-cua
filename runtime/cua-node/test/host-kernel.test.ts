@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import outputMetadata from "./fixtures/upstream-5307/output-metadata.json";
-import toolsFixture from "./fixtures/upstream-5307/tools-list.json";
+import contract from "../contracts/repl.contract.json";
 import capabilityContract from "../contracts/runtime-capabilities.contract.json";
 import {
   McpServer,
@@ -145,7 +145,7 @@ test("MCP initialize and tools/list match the frozen public surface", async () =
       method: "tools/list",
       params: {},
     });
-    assert.deepEqual(tools?.result, { tools: toolsFixture.tools });
+    assert.deepEqual(tools?.result, { tools: contract.tools });
   });
 });
 
@@ -352,11 +352,14 @@ test("persistent cells, binding errors, metadata, and process isolation work", a
     const conflict = result(
       (await server.dispatch(js(4, "const fixed = 2"))) as Response,
     );
-    assert.equal(conflict?.isError, true);
-    assert.match(
-      String(conflict?.content?.[0]?.text),
-      /already been declared/u,
-    );
+    assert.equal(conflict?.isError, false);
+    assert.match(String(conflict?.content?.[0]?.text), /fixed was declared with const/u);
+    const changed = result(await server.dispatch(js(41, "fixed++; nodeRepl.write(fixed)")) as Response);
+    assert.match(String(changed?.content?.[0]?.text), /const.*\n3$/u);
+    const duplicate = result(await server.dispatch(js(42, "let d=1; let d=2")) as Response);
+    assert.equal(duplicate?.isError, true);
+    const retained = result(await server.dispatch(js(43, "nodeRepl.write(fixed)")) as Response);
+    assert.equal(retained?.content?.[0]?.text, "3");
     const laterError = result(
       (await server.dispatch(
         js(
@@ -431,7 +434,7 @@ test("persistent cells, binding errors, metadata, and process isolation work", a
   });
 });
 
-test("REPL contexts expose Node 24 web globals required by bundled packages", async () => {
+test("REPL contexts expose Node 26 web globals required by bundled packages", async () => {
   await withServer(async (server) => {
     const requiredGlobals = Object.values(
       capabilityContract.node_global_descriptors,
@@ -474,7 +477,7 @@ test("nodeRepl exposes deeply frozen runtime metadata and fixed loaders", async 
   const runtimeMetadata: RuntimeAssetMetadata = {
     version: 1,
     root: "/fixture/cua_node",
-    node: { version: "24.14.0", execPath: "/fixture/cua_node/bin/node" },
+    node: { version: "26.15.0", execPath: "/fixture/cua_node/bin/node" },
     modules: { root: "/fixture/cua_node/lib/node_modules" },
     browser: {
       playwrightRoot: "/fixture/cua_node/share/playwright",
@@ -522,7 +525,7 @@ test("nodeRepl exposes deeply frozen runtime metadata and fixed loaders", async 
     assert.equal(typeof text, "string");
     assert.deepEqual(JSON.parse(text as string), {
       version: 1,
-      node: { version: "24.14.0", execPath: "/fixture/cua_node/bin/node" },
+      node: { version: "26.15.0", execPath: "/fixture/cua_node/bin/node" },
       browser: {
         playwrightRoot: "/fixture/cua_node/share/playwright",
         executablePath: "/fixture/brave-origin",
@@ -1070,7 +1073,7 @@ test("fixed-path package entrypoints receive only the privileged surface", async
       assert.deepEqual(response?.content, [
         {
           type: "text",
-          text: "addAfterSubmittedCodeHook,gaasBrowserConfig,launchServices,config,env,createElicitation,fetch,nativePipe,withSuspendedTimeout|false|true|function|function|function|true",
+          text: "addTurnEndedHook,addAfterSubmittedCodeHook,gaasBrowserConfig,launchServices,config,env,createElicitation,fetch,nativePipe,withSuspendedTimeout|false|true|function|function|function|true",
         },
       ]);
       const suspended = result(
@@ -1427,4 +1430,74 @@ test("trusted packages use Node resolution, exact binary fetch bytes, TOML seria
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("turn cleanup is host-only, keyed, once-only and preserves the kernel", async () => {
+  const identity = { session_id: "s", turn_id: "t" };
+  const hook = (args: Record<string, unknown>) => ({
+    jsonrpc: "2.0" as const, id: 21, method: "tools/call",
+    params: { name: "turn_ended", arguments: args, _meta: { hostHooks: true } },
+  });
+  const event = { ...identity, hook_event_name: "Stop" };
+  await withServer(async server => {
+    const reply = result(await server.dispatch(hook(event)) as Response);
+    assert.equal(reply?.isError, true);
+    assert.match(String(reply?.content?.[0]?.text), /Unknown tool/u);
+  });
+
+  const root = await mkdtemp(join(tmpdir(), "sky-turn-"));
+  const file = join(root, "browser-client.mjs");
+  await writeFile(file, `
+    export const events = [];
+    export const register = () => nodeRepl.addTurnEndedHook(event => events.push(event.hook_event_name));
+  `);
+  const manager = new RuntimeManager({
+    allowHostNode: true, nodePath: TEST_NODE_PATH, runtimeMetadata: null,
+    env: { NODE_REPL_TRUSTED_CODE_PATHS: root },
+  });
+  const server = new McpServer({ manager, hostHooks: true });
+  try {
+    const listed = await server.dispatch({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    assert.deepEqual(listed?.result, { tools: [...contract.tools, contract.hostHook] });
+    assert.deepEqual(contract.hostHook._meta.ui.visibility, []);
+    assert.equal((await server.dispatch(hook({})))?.error?.code, -32602);
+    assert.equal((await server.dispatch(hook({ ...event, extra: true })))?.error?.code, -32602);
+    assert.equal(manager.kernelPid, undefined);
+    const cell = server.dispatch(js(2, `
+      const cleanup = await import(${JSON.stringify(file)});
+      cleanup.register();
+      const state = 93;
+      nodeRepl.write(typeof nodeRepl.addTurnEndedHook);
+    `, undefined, { "x-codex-turn-metadata": identity }));
+    await server.dispatch(hook({ ...event, turn_id: "other", hook_event_name: "Interrupt" }));
+    assert.equal(result(await cell as Response)?.content?.[0]?.text, "undefined");
+    const pid = manager.kernelPid;
+    for (let i = 0; i < 2; i++) {
+      const reply = result(await server.dispatch(hook(event)) as Response);
+      assert.equal(reply?.content?.[0]?.text, "{}");
+    }
+    const after = result(await server.dispatch(js(3, "nodeRepl.write(JSON.stringify([state,cleanup.events]))")) as Response);
+    assert.equal(after?.content?.[0]?.text, '[93,["Stop"]]');
+    assert.equal(manager.kernelPid, pid);
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("later cells replace the global view, retaining captures and initialized exports", async () => {
+  await withServer(async (server) => {
+    const run = async (id: number, code: string) =>
+      result(await server.dispatch(js(id, code)) as Response);
+    await run(1, "let x=1; const captured=()=>x");
+    await run(2, "x++; const laterReader=()=>x");
+    const replacement = await run(3, "const x=7; nodeRepl.write([x, captured()])");
+    assert.equal(replacement?.content?.[0]?.text, "[ 7, 1 ]");
+    const dynamic = await run(31, "nodeRepl.write(laterReader())");
+    assert.equal(dynamic?.content?.[0]?.text, "7");
+    const failed = await run(4, "const ok=8; throw Error('stop'); let x=9");
+    assert.equal(failed?.isError, true);
+    const retained = await run(5, "nodeRepl.write([x, ok, captured()])");
+    assert.equal(retained?.content?.[0]?.text, "[ 7, 8, 1 ]");
+  });
 });

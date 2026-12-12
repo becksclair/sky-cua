@@ -43,7 +43,7 @@ test("fake runtime ships empty data directories and only a lazy sky export", asy
 test("fake runtime exposes executable Node and node_repl identities", () => {
   const node = spawnSync(nodePath, ["--version"], { env, encoding: "utf8" });
   assert.equal(node.status, 0, node.stderr);
-  assert.equal(node.stdout.trim(), "v24.14.0");
+  assert.equal(node.stdout.trim(), "v26.15.0");
 
   assert.equal(run(["--version"]), "node_repl-fake/1.0.0");
 });
@@ -59,7 +59,7 @@ test("fake runtime prints the four hydrated environment values and imports sky",
   assert.deepEqual(JSON.parse(run(["--smoke"])), {
     runtime: "fake-cua-node",
     target: "linux-x64-glibc",
-    node_version: "24.14.0",
+    node_version: "26.15.0",
     sky_export: "sky",
     sky_is_lazy: true,
   });

@@ -49,10 +49,10 @@
   },
   "node": {
     "name": "node",
-    "version": "24.14.0",
+    "version": "26.15.0",
     "source": {
       "type": "official-release",
-      "uri": "https://nodejs.org/dist/v24.14.0/node-v24.14.0-linux-x64.tar.xz",
+      "uri": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz",
       "provenance": "fixture official Node release",
       "resolved": true
     },
@@ -101,10 +101,10 @@
   },
   "npm": {
     "name": "npm",
-    "version": "11.9.0",
+    "version": "12.2.3",
     "source": {
       "type": "npm",
-      "uri": "https://registry.npmjs.org/npm/-/npm-11.9.0.tgz",
+      "uri": "https://registry.npmjs.org/npm/-/npm-12.2.3.tgz",
       "provenance": "fixture npm package",
       "resolved": true
     },
@@ -143,10 +143,10 @@
   },
   "corepack": {
     "name": "corepack",
-    "version": "0.34.6",
+    "version": "0.37.0",
     "source": {
       "type": "npm",
-      "uri": "https://registry.npmjs.org/corepack/-/corepack-0.34.6.tgz",
+      "uri": "https://registry.npmjs.org/corepack/-/corepack-0.37.0.tgz",
       "provenance": "fixture corepack package",
       "resolved": true
     },

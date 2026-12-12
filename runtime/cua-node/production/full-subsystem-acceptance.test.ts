@@ -151,7 +151,7 @@ test.skipIf(!assembledRuntimeExists || chromiumExecutable === undefined)(
     const runtime = result.report.checks.find((check) => check.id === "runtime");
     const ocr = result.report.checks.find((check) => check.id === "tesseract");
     const browser = result.report.checks.find((check) => check.id === "playwright");
-    assert.equal(runtime?.evidence.node_version, "v24.14.0");
+    assert.equal(runtime?.evidence.node_version, "v26.15.0");
     assert.equal(ocr?.evidence.recognized, "OFFLINE CUA NODE");
     assert.equal(browser?.evidence.readback, "PLAYWRIGHT OFFLINE INPUT");
   },

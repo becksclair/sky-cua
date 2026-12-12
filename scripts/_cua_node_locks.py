@@ -270,28 +270,6 @@ def _portable_package_lock_record(
     return record
 
 
-def _migration_seed_package_lock_record(
-    root: Path,
-    *,
-    name: str,
-    version: str,
-    license_expression: str,
-    seed_sha256: str,
-) -> dict[str, Any]:
-    return _portable_package_lock_record(
-        root,
-        name=name,
-        version=version,
-        license_expression=license_expression,
-        source={
-            "type": "local-cache",
-            "uri": f"sky-cua-cache://cua-node/seeds/{seed_sha256}/packages/{name}",
-            "provenance": "exact portable package tree imported from the verified migration seed",
-            "resolved": True,
-        },
-    )
-
-
 def _prepared_package_lock_record(root: Path, package: PreparedPackageImport) -> dict[str, Any]:
     tarball_name = package.name.rsplit("/", 1)[-1]
     record = _portable_package_lock_record(
@@ -327,7 +305,7 @@ def _prepared_runtime_lock_records(root: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _generate_locks(root: Path, *, seed_sha256: str) -> tuple[bytes, bytes]:
+def _generate_locks(root: Path) -> tuple[bytes, bytes]:
     runtime_lock = json.loads(
         (REPO_ROOT / "runtime" / "cua-node" / "runtime-lock.json").read_text(encoding="utf-8")
     )
@@ -354,50 +332,16 @@ def _generate_locks(root: Path, *, seed_sha256: str) -> tuple[bytes, bytes]:
     runtime_lock["node"]["native_dependency_audit"] = node_audit
     runtime_lock["node"]["native_files"] = node_files
     packages = cast(list[dict[str, Any]], runtime_lock["packages"])
-    generated_package_names = {
-        "@heliasar/browser-use",
-        "acorn",
-        "acorn-walk",
-        "semver",
-        "sharp",
-        "pixelmatch",
-        "jpeg-js",
-        "pngjs",
-        "zlibjs",
-        "bmp-js",
-    }
+    generated_package_names = {"@heliasar/browser-use", *(p.name for p in PREPARED_PACKAGE_IMPORTS)}
     packages[:] = [item for item in packages if item.get("name") not in generated_package_names]
     packages.append(_browser_lock_record(root))
-    for name, version, license_expression in (
-        ("pixelmatch", "7.1.0", "ISC"),
-        ("jpeg-js", "0.4.4", "BSD-3-Clause"),
-        ("pngjs", "7.0.0", "MIT"),
-        ("zlibjs", "0.3.1", "MIT"),
-        ("bmp-js", "0.1.0", "MIT"),
-    ):
-        packages.append(
-            _migration_seed_package_lock_record(
-                root,
-                name=name,
-                version=version,
-                license_expression=license_expression,
-                seed_sha256=seed_sha256,
-            )
-        )
     packages.extend(_prepared_runtime_lock_records(root))
     packages.sort(key=lambda item: cast(str, item["name"]))
     for item in packages:
         destination = cast(str, item["destination"])
         _refresh_artifact(item, root, destination)
         source = cast(dict[str, Any], item["source"])
-        if source.get("type") == "local-cache":
-            item["source"] = {
-                "type": "local-cache",
-                "uri": f"sky-cua-cache://cua-node/seeds/{seed_sha256}/packages/{item['name']}",
-                "provenance": "exact package tree imported from the content-addressed verified migration seed",
-                "resolved": True,
-            }
-        elif source.get("type") == "first-party-build":
+        if source.get("type") == "first-party-build":
             _sky_source(
                 item,
                 destination
@@ -414,12 +358,6 @@ def _generate_locks(root: Path, *, seed_sha256: str) -> tuple[bytes, bytes]:
         item["version"] = HOST_VERSION
         destination = cast(str, item["destination"])
         _refresh_artifact(item, root, destination)
-        _sky_source(
-            item,
-            "runtime/cua-node/"
-            + ("native/node_repl.c" if item["name"] == "node_repl" else "dist/cli.js"),
-            "reproducible first-party sky-cua output",
-        )
         if item["name"] == "node_repl":
             output_audit, output_files = _native_audit(root, destination)
             item["native_dependency_audit"] = output_audit
@@ -434,14 +372,6 @@ def _generate_locks(root: Path, *, seed_sha256: str) -> tuple[bytes, bytes]:
     for item in cast(list[dict[str, Any]], native_lock["assets"]):
         destination = cast(str, item["destination"])
         _refresh_artifact(item, root, destination)
-        source = cast(dict[str, Any], item["source"])
-        if source.get("type") == "local-cache":
-            item["source"] = {
-                "type": "local-cache",
-                "uri": f"sky-cua-cache://cua-node/seeds/{seed_sha256}/{item['id']}",
-                "provenance": "verified offline input imported into the sky-cua-owned seed cache",
-                "resolved": True,
-            }
         if item.get("kind") in {"native-addon", "native-library"}:
             audit, files = _native_audit(root, destination)
             item["native_dependency_audit"] = audit

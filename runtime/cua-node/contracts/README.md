@@ -31,7 +31,7 @@ cua_node/
 
 When supplied as an override, `NODE_REPL_NODE_MODULE_DIRS` contains direct module roots, not runtime roots. Normal installed startup does not require it: `bin/node_repl` executes its sibling `bin/node`, and the host derives `lib/node_modules` plus the co-installed Browser package path from the adjacent validated manifest. The `@heliasar/sky-cua` package is therefore at `lib/node_modules/@heliasar/sky-cua`, and its public entrypoint is the package root. `share/playwright` contains the locked browser revision; `share/tessdata` contains locked OCR language data; and `share/pdfjs` contains local worker, standard-font, and CMap assets. Empty directories are still part of the fixture layout and must not be replaced with task-time downloads.
 
-The manifest records `node_version: 24.14.0`, exact hashes for `bin/node` and `bin/node_repl`, the checksummed `@heliasar/sky-cua@0.1.0` tarball, browser revision, source commits, lock hashes, and checksums for shipped runtime files. The manifest itself is written last by assembly and is not included in its own `checksums.files` list; otherwise the manifest would be self-referential.
+The manifest records `node_version: 26.15.0`, exact hashes for `bin/node` and `bin/node_repl`, the checksummed `@heliasar/sky-cua@0.1.0` tarball, browser revision, source commits, lock hashes, and checksums for shipped runtime files. The manifest itself is written last by assembly and is not included in its own `checksums.files` list; otherwise the manifest would be self-referential.
 
 ## Environment selection
 

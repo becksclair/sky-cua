@@ -60,7 +60,7 @@ export class KernelChild {
   private readyResolve: (() => void) | null = null;
   private readyReject: ((error: Error) => void) | null = null;
   private readonly pending = new Map<string, PendingExecution>();
-  private readonly moduleDirPending = new Map<
+  private readonly controlPending = new Map<
     string,
     { resolve: (added: boolean) => void; reject: (error: Error) => void }
   >();
@@ -197,17 +197,25 @@ export class KernelChild {
 
   public async addNodeModuleDir(path: string): Promise<boolean> {
     await this.start();
-    const id = `module-dir-${randomUUID()}`;
+    return this.control({ type: "add_node_module_dir", path });
+  }
+
+  public async endTurn(event: Record<string, unknown>): Promise<void> {
+    if (this.child === null || this.closed || this.child.stdin.destroyed) return;
+    await this.control({ type: "turn_ended", event });
+  }
+
+  private control(request: Record<string, unknown>): Promise<boolean> {
+    const id = randomUUID();
     return new Promise<boolean>((resolvePromise, rejectPromise) => {
-      this.moduleDirPending.set(id, {
+      this.controlPending.set(id, {
         resolve: resolvePromise,
         reject: rejectPromise,
       });
       this.write({
         version: KERNEL_PROTOCOL_VERSION,
-        type: "add_node_module_dir",
+        ...request,
         id,
-        path,
       });
     });
   }
@@ -229,9 +237,9 @@ export class KernelChild {
     for (const pending of this.pending.values())
       pending.reject(new Error(reason));
     this.pending.clear();
-    for (const pending of this.moduleDirPending.values())
+    for (const pending of this.controlPending.values())
       pending.reject(new Error(reason));
-    this.moduleDirPending.clear();
+    this.controlPending.clear();
     this.activeExecId = null;
     this.nativePipeBroker.setActiveExecution(null);
     const stopping = this.stopProcess(child);
@@ -307,12 +315,12 @@ export class KernelChild {
       return;
     }
     if (
-      message.type === "module_dir_result" &&
+      (message.type === "module_dir_result" || message.type === "turn_ended_result") &&
       typeof message.id === "string"
     ) {
-      const pending = this.moduleDirPending.get(message.id);
+      const pending = this.controlPending.get(message.id);
       if (pending === undefined) return;
-      this.moduleDirPending.delete(message.id);
+      this.controlPending.delete(message.id);
       pending.resolve(message.added === true);
       return;
     }
@@ -487,8 +495,8 @@ export class KernelChild {
     this.ready = null;
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
-    for (const pending of this.moduleDirPending.values()) pending.reject(error);
-    this.moduleDirPending.clear();
+    for (const pending of this.controlPending.values()) pending.reject(error);
+    this.controlPending.clear();
     if (terminateProcess && child !== null) {
       const stopping = this.stopProcess(child);
       this.stopping = stopping;

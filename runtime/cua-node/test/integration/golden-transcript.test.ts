@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
-import toolsFixture from "../../test/fixtures/upstream-5307/tools-list.json";
+import contract from "../../contracts/repl.contract.json";
 import transcriptFixture from "../../test/fixtures/upstream-5307/mcp-transcripts.json";
 import { TEST_NODE_PATH } from "../test-node-path.ts";
 
@@ -95,7 +95,7 @@ test("built host reproduces the golden initialize, tools, and js transcript", as
       "instructions must mention nodeRepl.write(value)",
     );
     const tools = await request(2, "tools/list", {});
-    assert.deepEqual(tools.result, { tools: toolsFixture.tools });
+    assert.deepEqual(tools.result, { tools: contract.tools });
     const first = await request(3, "tools/call", {
       name: "js",
       arguments: {

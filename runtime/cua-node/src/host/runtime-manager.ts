@@ -27,6 +27,7 @@ import {
 } from "./runtime-asset-discovery.ts";
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
+const TURN_CLEANUP_TIMEOUT_MS = 1_000;
 export const TIMEOUT_ERROR =
   "js execution timed out; kernel reset, rerun your request";
 export const RESET_ERROR = "js execution reset";
@@ -80,6 +81,9 @@ export interface RuntimeExecResult extends KernelExecResult {
 }
 
 interface ActiveExecution {
+  promise: Promise<RuntimeExecResult>;
+  resolve: (result: RuntimeExecResult) => void;
+  reject: (error: Error) => void;
   id: string;
   requestId: RuntimeRequestId;
   timer: ReturnType<typeof setTimeout> | null;
@@ -88,8 +92,6 @@ interface ActiveExecution {
   suspended: number;
   settled: boolean;
   timeoutPending: boolean;
-  resolve: (result: RuntimeExecResult) => void;
-  reject: (error: Error) => void;
 }
 
 export function resolveBundledNodePath(
@@ -154,6 +156,7 @@ export class RuntimeManager {
   private readonly moduleDirSet: Set<string>;
   private child: KernelChild | null = null;
   private active: ActiveExecution | null = null;
+  private turnCleanup: Promise<void> | null = null;
   private termination: Promise<void> | null = null;
   private startup: Promise<void> | null = null;
   private startupGeneration: number | null = null;
@@ -198,38 +201,29 @@ export class RuntimeManager {
       );
     if (this.active !== null)
       throw new Error("another js execution is already active");
+    if (this.turnCleanup !== null)
+      throw new Error("js execution unavailable during turn cleanup");
     const timeoutMs = options.timeoutMs ?? this.options.defaultTimeoutMs;
     validateTimeout(timeoutMs);
     this.completedRequestIds.delete(requestIdKey(options.requestId));
-    const execId = createKernelId();
-    const promise = new Promise<RuntimeExecResult>(
-      (resolvePromise, rejectPromise) => {
-        const active: ActiveExecution = {
-          id: execId,
-          requestId: options.requestId,
-          timer: null,
-          deadline: Date.now() + timeoutMs,
-          remainingMs: timeoutMs,
-          suspended: 0,
-          settled: false,
-          timeoutPending: false,
-          resolve: resolvePromise,
-          reject: rejectPromise,
-        };
-        this.active = active;
-        if (
-          this.cancellationTombstones.delete(requestIdKey(options.requestId))
-        ) {
-          active.settled = true;
-          this.active = null;
-          rejectPromise(new Error(CANCEL_ERROR));
-          return;
-        }
-        this.startTimer(active);
-        void this.beginExecution(active, code, options.requestMeta);
-      },
-    );
-    return promise;
+    if (this.cancellationTombstones.delete(requestIdKey(options.requestId)))
+      throw new Error(CANCEL_ERROR);
+
+    const active: ActiveExecution = {
+      ...Promise.withResolvers<RuntimeExecResult>(),
+      id: createKernelId(),
+      requestId: options.requestId,
+      timer: null,
+      deadline: Date.now() + timeoutMs,
+      remainingMs: timeoutMs,
+      suspended: 0,
+      settled: false,
+      timeoutPending: false,
+    };
+    this.active = active;
+    this.startTimer(active);
+    void this.beginExecution(active, code, options.requestMeta);
+    return active.promise;
   }
 
   public cancel(requestId: RuntimeRequestId): void {
@@ -256,6 +250,38 @@ export class RuntimeManager {
     this.active = null;
     this.rememberCompletedRequestId(active.requestId);
     active.reject(new Error(CANCEL_ERROR));
+  }
+
+  public async endTurn(event: Record<string, unknown>): Promise<void> {
+    // Reserve the kernel before waiting for the preceding cell or cleanup.
+    const generation = this.generation;
+    const previous = this.turnCleanup ?? this.active?.promise;
+    const cleanup = Promise.allSettled([previous]).then(() => {
+      if (this.child && generation === this.generation && !this.shuttingDown)
+        return this.drainTurn(this.child, event);
+    });
+    this.turnCleanup = cleanup;
+    try {
+      await cleanup;
+    } finally {
+      if (this.turnCleanup === cleanup) this.turnCleanup = null;
+    }
+  }
+
+  private async drainTurn(child: KernelChild, event: Record<string, unknown>): Promise<void> {
+    // Only the host can stop a hook that blocks the kernel's event loop.
+    // terminate rejects the pending control request and closes its native pipes.
+    const timer = setTimeout(() => {
+      if (this.child !== child) return;
+      this.child = null;
+      this.startTermination(child, "turn cleanup timed out; kernel reset");
+    }, TURN_CLEANUP_TIMEOUT_MS);
+    try {
+      await child.endTurn(event);
+    } finally {
+      clearTimeout(timer);
+      await this.awaitTermination();
+    }
   }
 
   public cancelActive(): void {

@@ -60,7 +60,7 @@ describe("native optional dependency metadata", () => {
       inspect({
         "@img/sharp-linux-x64": "0.34.5",
         "@img/sharp-libvips-linux-x64": "1.2.4",
-        "@napi-rs/canvas-linux-x64-gnu": "0.1.91",
+        "@napi-rs/canvas-linux-x64-gnu": "1.2.1",
       }),
       [],
     );
@@ -71,7 +71,7 @@ describe("native optional dependency metadata", () => {
       inspect({
         "@img/sharp-darwin-arm64": "0.34.5",
         "@img/sharp-libvips-linuxmusl-x64": "1.2.4",
-        "@napi-rs/canvas-win32-x64-msvc": "0.1.91",
+        "@napi-rs/canvas-win32-x64-msvc": "1.2.1",
         "@swc/core-linux-arm": "1.0.0",
         "@rollup/rollup-windows-x64-msvc": "1.0.0",
       }),
@@ -174,7 +174,7 @@ describe("native optional dependency metadata", () => {
       readFileSync(packagePath, "utf8"),
     ) as JsonRecord;
     packageJson.optionalDependencies = {
-      "@napi-rs/canvas-win32-x64-msvc": "0.1.91",
+      "@napi-rs/canvas-win32-x64-msvc": "1.2.1",
     };
     writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
     updateManifestChecksum(root, relativePackagePath);

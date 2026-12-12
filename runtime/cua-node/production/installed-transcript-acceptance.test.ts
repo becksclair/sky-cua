@@ -9,15 +9,14 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "bun:test";
-import contractFixture from "../test/fixtures/upstream-5307/contract.json";
-import toolsFixture from "../test/fixtures/upstream-5307/tools-list.json";
+import contract from "../contracts/repl.contract.json";
 import { ACORN_LOADER_ACCEPTANCE_RESULT } from "../test/fixtures/acorn-loader-acceptance";
 import { parseArgs, runAcceptance, validateInstalledRuntime } from "./installed-transcript-acceptance";
 
 const script = resolve(__dirname, "installed-transcript-acceptance.ts");
 
 function fixtureServer(options: { unexpectedTool?: boolean } = {}): string {
-  const tools = structuredClone(toolsFixture.tools) as Array<Record<string, unknown>>;
+  const tools = structuredClone(contract.tools) as Array<Record<string, unknown>>;
   if (options.unexpectedTool === true)
     tools.push({
       name: "unexpected",
@@ -33,9 +32,9 @@ import { pathToFileURL } from "node:url";
 const tools = ${JSON.stringify(tools)};
 const initializeResult = ${JSON.stringify({
     protocolVersion: "2025-11-25",
-    capabilities: contractFixture.mcp.initialize.capabilities,
-    serverInfo: contractFixture.mcp.server_info,
-    instructions: `${contractFixture.mcp.initialize.instructions} Use \`nodeRepl.write(value)\` for output; the value of the last expression in your code is not returned.`,
+    capabilities: contract.capabilities,
+    serverInfo: contract.serverInfo,
+    instructions: contract.instructions,
   })};
 const provenance = process.env.SKY_CUA_MCP_CALLER_PROVENANCE;
 const sessionId = "fixture-" + provenance + "-" + process.pid;
@@ -98,7 +97,7 @@ reader.on("line", (line) => {
       identity_synthetic: true,
       "x-codex-turn-metadata": {session_id: sessionId, turn_id: callTurn},
     };
-    success(id, JSON.stringify(meta));
+    success(id, JSON.stringify({ ...meta, toolTitle: title }));
     return;
   }
   if (title === "Create persistent binding") {
@@ -172,7 +171,7 @@ function createInstalledFixture(options: {
     join(root, "manifest.json"),
     JSON.stringify({
       target: "linux-x64-glibc",
-      node_version: "24.14.0",
+      node_version: "26.15.0",
       node_path: "bin/node",
       node_repl_path: "bin/node_repl",
       node_modules: "lib/node_modules",
@@ -180,7 +179,7 @@ function createInstalledFixture(options: {
   );
   writeFileSync(
     join(root, "bin/node"),
-    `#!/bin/sh\nprintf '%s\\n' '${options.nodeVersion ?? "v24.14.0"}'\n`,
+    `#!/bin/sh\nprintf '%s\\n' '${options.nodeVersion ?? "v26.15.0"}'\n`,
   );
   writeFileSync(
     join(root, "bin/node_repl"),
@@ -234,7 +233,7 @@ test("deterministic installed fixture passes the complete transcript matrix", as
     assert.equal(report.status, "passed");
     assert.equal(report.runtime_root, root);
     assert.deepEqual(report.checks, {
-      node_version: "24.14.0",
+      node_version: "26.15.0",
       tool_count: 3,
       initialize_client_info: true,
       openclaw_synthetic_identity: true,

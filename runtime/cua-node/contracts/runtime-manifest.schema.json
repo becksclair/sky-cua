@@ -51,7 +51,7 @@
       "const": "linux-x64-glibc"
     },
     "node_version": {
-      "const": "24.14.0"
+      "const": "26.15.0"
     },
     "node_path": {
       "$ref": "#/$defs/relative_path",

@@ -11,17 +11,18 @@ from typing import cast
 from _plugin_bundle import REPO_ROOT
 
 TARGET = "linux-x64-glibc"
-NODE_VERSION = "24.14.0"
+NODE_VERSION = "26.15.0"
 HOST_VERSION = "0.1.0"
 BROWSER_VERSION = "1.0.0"
 SKY_CUA_VERSION = "0.1.0"
 MIGRATION_COMMIT = "65c69a3f1afc9f81274189901bc72e80682ea03a"
-MIGRATION_SEED_SHA256 = "b6677535a94b231fcf681ee30d2d1d42ef8028095d45e4040c7eefacda6c32d2"
-MIGRATION_SEED_SIZE_BYTES = 323_846_851
-MIGRATION_SEED_FILE_COUNT = 3_579
-SEED_MEMBERS = ("bin", "lib", "share", "licenses", "sbom.cdx.json")
+MIGRATION_SEED_SHA256 = "61b5cc03b4fde416411b0d598053b17c9c8ff8dfbe2030af2fa1923e2ce3a88d"
+MIGRATION_SEED_SIZE_BYTES = 349_693_593
+MIGRATION_SEED_FILE_COUNT = 3_243
+SEED_MEMBERS = ("bin", "lib", "share", "licenses")
 ASSEMBLER_SOURCES = (
     "scripts/assemble_cua_node.py",
+    "scripts/prepare_cua_node_seed.py",
     "scripts/_cua_node_compliance.py",
     "scripts/_cua_node_inputs.py",
     "scripts/_cua_node_locks.py",
@@ -122,10 +123,6 @@ def load_prepared_imports(path: Path = PREPARED_IMPORTS_LOCK) -> tuple[PreparedP
 PREPARED_PACKAGE_IMPORTS = load_prepared_imports()
 
 
-SEED_SHARP_LIBVIPS_RECORDS = (
-    "sharp-libvips-1.2.4-source-offer.json",
-    "notices/sharp-libvips-1.2.4.NOTICE.md",
-)
 SHARP_LIBVIPS_VERSION = next(
     package.version
     for package in PREPARED_PACKAGE_IMPORTS
@@ -134,4 +131,12 @@ SHARP_LIBVIPS_VERSION = next(
 SHARP_LIBVIPS_RECORDS = (
     f"sharp-libvips-{SHARP_LIBVIPS_VERSION}-source-offer.json",
     f"notices/sharp-libvips-{SHARP_LIBVIPS_VERSION}.NOTICE.md",
+)
+
+CANVAS_RECORDS = (
+    "canvas-1.2.1-source-offer.json",
+    "canvas-1.2.1-evidence.json",
+    "notices/canvas-1.2.1-NATIVE-NOTICES.md",
+    "notices/canvas-1.2.1-RUST-NOTICES.md",
+    "notices/canvas-1.2.1.NOTICE.md",
 )

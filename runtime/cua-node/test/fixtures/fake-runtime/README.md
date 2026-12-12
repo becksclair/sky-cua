@@ -4,7 +4,7 @@ This is a small executable fixture for launcher, packaging, and Computer Use wra
 
 The fixture contract is intentionally deterministic:
 
-- `bin/node --version` reports the contract version `v24.14.0` and otherwise delegates JavaScript execution to the host Node selected by `FAKE_RUNTIME_SYSTEM_NODE` (default `/usr/bin/node`).
+- `bin/node --version` reports the contract version `v26.15.0` and otherwise delegates JavaScript execution to the host Node selected by `FAKE_RUNTIME_SYSTEM_NODE` (default `/usr/bin/node`).
 - `bin/node_repl --version` reports `node_repl-fake/1.0.0`.
 - `bin/node_repl --print-env` prints only the five v1 runtime variables as JSON.
 - `bin/node_repl --smoke` validates the five environment values and imports `@heliasar/sky-cua` from `NODE_REPL_NODE_MODULE_DIRS` without network access.

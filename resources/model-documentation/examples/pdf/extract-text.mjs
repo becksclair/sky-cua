@@ -4,7 +4,7 @@
   if (!nodeRepl.runtime?.pdfjs) throw new Error("Bundled PDF.js assets are unavailable");
   pdfjs.GlobalWorkerOptions.workerSrc = nodeRepl.runtime.pdfjs.workerSrc;
   const data = new Uint8Array(await readFile(nodeRepl.env.SKY_CUA_EXAMPLE_PDF));
-  const pdf = await pdfjs.getDocument({
+  const task = pdfjs.getDocument({
     data,
     cMapUrl: nodeRepl.runtime.pdfjs.cMapUrl,
     cMapPacked: true,
@@ -13,8 +13,13 @@
     useSystemFonts: false,
     disableFontFace: true,
     disableWorker: true,
-  }).promise;
-  const page = await pdf.getPage(1);
-  const content = await page.getTextContent();
-  nodeRepl.write({ pages: pdf.numPages, text: content.items.map((item) => item.str ?? "").join(" ") });
+  });
+  try {
+    const pdf = await task.promise;
+    const page = await pdf.getPage(1);
+    const content = await page.getTextContent();
+    nodeRepl.write({ pages: pdf.numPages, text: content.items.map((item) => item.str ?? "").join(" ") });
+  } finally {
+    await task.destroy();
+  }
 }

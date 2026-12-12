@@ -41,3 +41,58 @@ arrive in one PR, because `sharp` and its `@img` packages must move together.
 Never run the refresh script in CI: CI must only compare these pins with
 independently produced artifacts (Bun's install-time integrity check, the
 assembly tree re-hash, and generated lock records).
+
+## Provision or replace the seed
+
+The [December baseline](cua-node-2026-12.md) supersedes the July seed.
+The legacy migration commit identifies the original project import. No file
+from a ChatGPT or Codex installation is needed for this build.
+
+Use Python 3.14, GNU binutils (including `ar`), a C compiler, Git, Bun 1.4.5
+and Node 26.15.0 on Linux x86-64 glibc. Start in a clean checkout. Use a
+fresh directory outside it for each candidate. Only preparation needs network
+access. Retain the verified archives for future offline builds.
+
+```sh
+work=$(mktemp -d)
+export SKY_CUA_CUA_NODE_CACHE_ROOT="$work/cache"
+for dir in runtime/cua-node packages/browser-use packages/sky-cua-js; do
+  bun install --cwd="$dir" --frozen-lockfile
+done
+python scripts/prepare_cua_node_seed.py --archives "$work/archives" --output "$work/seed"
+# Disconnect the network here. Rebuild only from the archive directory.
+python scripts/prepare_cua_node_seed.py --offline --archives "$work/archives" --output "$work/replay"
+python scripts/assemble_cua_node.py --seed-runtime "$work/replay" --output-root "$work/installed" --json
+python scripts/assemble_cua_node.py --check --output-root "$work/installed" --json
+```
+
+For a bump, update the Node release archive SHA-256 from the release checksums,
+Node version and launcher, toolchain, engines, contracts and acceptance pins
+together. Resolve the third-party production dependencies with the selected
+npm on the target using package-lock-only mode and disabled lifecycle scripts.
+Resolve without the local Sky tarball, then restore its file locator and the
+SHA-512 of the deterministic pack. Retain only the target platform packages
+and **all** npm inBundle entries, including optional ones. Compare the whole
+graph with the published dependency ranges and tarball SHA-512s.
+The provisioner reads these exact registry names, versions and integrity
+values. It skips first-party packages, prepared imports and npm's embedded
+packages. A new nested dependency outside npm requires extending that
+provisioner before updating the seed.
+
+Review the archive and license for each new data input. PDF.js data comes
+from its locked tarball with the four Liberation faces replaced in both
+locations. Verify the font archive and OFL text separately. Pin each language
+file by digest. For Canvas, compare the npm provenance subject with the tarball,
+the publisher SBOM subject with the native file, and the component graph with
+the source offer and notices. Regenerate the native evidence hashes and collect
+the exact installed notice hashes. The assembler compares them before launch.
+
+Compare the two seed reports, then update the three seed constants in
+`scripts/_cua_node_inputs.py`. Use `--allow-development-dirty` only to inspect a
+candidate while updating the locks. Compare generated `share/locks` with both
+source templates, including native audits, transitive packages, npm, Corepack
+and first-party outputs. Reconcile reviewed differences, then run the refresh
+procedure above. Keep the two source locks in the assembler's two-space JSON
+format so the manifest binds the exact same bytes. Repeat without the dirty
+flag at the clean producer commit and run the acceptance commands in the
+baseline report.

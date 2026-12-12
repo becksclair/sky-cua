@@ -84,7 +84,7 @@ def test_inventory_has_no_checkout_paths_or_stale_locked_versions(tmp_path: Path
     build(output)
     all_bytes = b"\n".join(path.read_bytes() for path in output.rglob("*") if path.is_file())
     assert b"/home/" not in all_bytes
-    assert b"24.14.0" in all_bytes
+    assert b"26.15.0" in all_bytes
     capability = json.loads(
         (output / "inventories/capability-inventory.json").read_text(encoding="utf-8")
     )

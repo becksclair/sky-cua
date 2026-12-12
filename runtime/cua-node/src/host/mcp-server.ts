@@ -1,7 +1,7 @@
 import { createInterface, type Interface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { stdin, stdout } from "node:process";
-import toolsFixture from "../../test/fixtures/upstream-5307/tools-list.json";
+import contract from "../../contracts/repl.contract.json";
 import {
   RuntimeManager,
   makeRequestMeta,
@@ -29,6 +29,7 @@ interface JsonRpcResponse {
 
 export interface McpServerOptions {
   manager?: RuntimeManager;
+  hostHooks?: boolean;
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
   callerProvenance?: string;
@@ -53,19 +54,7 @@ const SUPPORTED_PROTOCOLS = [
   "2025-11-25",
 ] as const;
 const SUPPORTED_PROTOCOL_SET = new Set<string>(SUPPORTED_PROTOCOLS);
-const SERVER_INSTRUCTIONS = [
-  "Use `js` to run JavaScript in the persistent Node-backed kernel.",
-  "When a skill or prompt says to use `node_repl`, call this server's `js` execution tool.",
-  "Calls default to a 30000 ms (30 seconds) timeout when `timeout_ms` is omitted.",
-  "The runtime exposes `nodeRepl.cwd`, `nodeRepl.homeDir`, `nodeRepl.tmpDir`, `nodeRepl.requestMeta`, `nodeRepl.setResponseMeta(...)`, `nodeRepl.write(value)`, and `await nodeRepl.emitImage(...)`.",
-  "Use `nodeRepl.write(value)` to surface text output without a trailing newline, or `console.log(...)` for debugging with newlines; the value of the last expression in your code is not returned — only explicit `nodeRepl.write(...)`, `console.log(...)`, and `nodeRepl.emitImage(...)` calls produce content in the tool result.",
-  "Top-level bindings persist across `js` calls until `js_reset`; do not redeclare existing `const` or `let` names.",
-  "Reuse existing bindings, use top-level `var` for reusable state that may be assigned again, or choose a fresh descriptive name.",
-  "Use `js_add_node_module_dir` before `js` when a skill provides an extra package directory, and use dynamic imports like `await import(\"playwright\")` rather than filesystem paths under `./node_modules`.",
-].join(" ");
-const TOOLS = toolsFixture.tools;
-
-export const MCP_SERVER_INFO = Object.freeze({ name: "node_repl", version: "0.1.0" });
+export const MCP_SERVER_INFO = Object.freeze(contract.serverInfo);
 
 export class McpServer {
   public readonly manager: RuntimeManager;
@@ -73,6 +62,7 @@ export class McpServer {
   private readonly output: NodeJS.WritableStream;
   private reader: Interface | null = null;
   private closed = false;
+  private readonly hostHooks: boolean;
   private nextRequestId = 1;
   private nextSyntheticTurn = 1;
   private formElicitationSupported = false;
@@ -91,6 +81,7 @@ export class McpServer {
   >();
 
   public constructor(options: McpServerOptions = {}) {
+    this.hostHooks = options.hostHooks === true;
     this.input = options.input ?? stdin;
     this.output = options.output ?? stdout;
     this.manager =
@@ -164,7 +155,7 @@ export class McpServer {
       return {
         jsonrpc: "2.0",
         id: request.id,
-        result: { tools: structuredClone(TOOLS) },
+        result: { tools: structuredClone(this.hostHooks ? [...contract.tools, contract.hostHook] : contract.tools) },
       };
     if (request.method === "tools/call")
       return this.handleToolsCall(request.id, request.params);
@@ -212,9 +203,9 @@ export class McpServer {
       id,
       result: {
         protocolVersion,
-        capabilities: { tools: { listChanged: true } },
+        capabilities: contract.capabilities,
         serverInfo: MCP_SERVER_INFO,
-        instructions: SERVER_INSTRUCTIONS,
+        instructions: contract.instructions,
       },
     };
   }
@@ -227,8 +218,16 @@ export class McpServer {
       return toolError(id, "tools/call requires a tool name");
     const args = params.arguments;
     try {
-      const requestMeta = this.requestMetaForToolCall(params._meta);
-      if (params.name === "js") return await this.callJs(id, args, requestMeta);
+      if (params.name === "js")
+        return await this.callJs(id, args, this.requestMetaForToolCall(params._meta));
+      if (this.hostHooks && params.name === contract.hostHook.name) {
+        const keys = contract.hostHook.inputSchema.required;
+        if (!isObject(args) || Object.keys(args).length !== keys.length ||
+            !keys.every(key => nonEmptyString(args[key])))
+          return makeError(id, -32602, "turn_ended requires hook_event_name, session_id and turn_id");
+        await this.manager.endTurn(args);
+        return toolSuccess(id, [{ type: "text", text: "{}" }]);
+      }
       if (params.name === "js_reset") {
         validateEmptyObject(args, "js_reset");
         const value = await this.manager.reset();
@@ -252,6 +251,8 @@ export class McpServer {
     requestMeta: Record<string, unknown>,
   ): Promise<JsonRpcResponse> {
     const parsed = validateJsArguments(args);
+    if (isObject(args) && typeof args.title === "string")
+      requestMeta.toolTitle = args.title;
     try {
       const result = await this.manager.execute(
         parsed.code,
@@ -518,6 +519,6 @@ export function resolveMcpCallerProvenance(
   return "direct_mcp";
 }
 
-export function createStdioServer(): McpServer {
-  return new McpServer({ input: stdin, output: stdout });
+export function createStdioServer(hostHooks = false): McpServer {
+  return new McpServer({ input: stdin, output: stdout, hostHooks });
 }

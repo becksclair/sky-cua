@@ -1,1017 +1,1973 @@
 {
-	"schema_version": 1,
-	"lock_version": 1,
-	"target": "linux-x64-glibc",
-	"local_assembly_ready": true,
-	"release_ready": true,
-	"release_blockers": [],
-	"runtime": {
-		"name": "cua_node",
-		"version": "0.0.4-heliasar.1",
-		"source": {
-			"type": "first-party-build",
-			"uri": "runtime/cua-node/dist/cli.js",
-			"provenance": "canonical first-party host/kernel bundle built from sky-cua runtime/cua-node/src/cli.ts",
-			"resolved": true
-		},
-		"sha256": "0768d2688350bfc9fc8ad668cd503439c6b28cf6ab652ff2670370627a26dac4",
-		"sha256_scope": "artifact",
-		"size_bytes": 639141,
-		"license": {
-			"expression": "Apache-2.0",
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"redistribution_status": "approved"
-		},
-		"platform": {
-			"os": "linux",
-			"arch": "x64",
-			"libc": "glibc",
-			"glibc_max_required": "2.28"
-		},
-		"native_dependency_audit": {
-			"status": "not-applicable",
-			"abi": {
-				"format": "none",
-				"class": null,
-				"machine": null
-			},
-			"files": [],
-			"needed": [],
-			"rpath": [],
-			"runpath": [],
-			"glibc_max_required": null,
-			"ldd": "not-applicable",
-			"notes": []
-		},
-		"redistribution": {
-			"status": "approved",
-			"allowed": true,
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"source_offer_required": false,
-			"approval": "resolved production provenance"
-		}
-	},
-	"node": {
-		"name": "node",
-		"version": "24.14.0",
-		"source": {
-			"type": "official-release",
-			"uri": "https://nodejs.org/dist/v24.14.0/node-v24.14.0-linux-x64.tar.xz",
-			"provenance": "archive sha256 41cd79bb7877c81605a9e68ec4c91547774f46a40c67a17e34d7179ef11729df",
-			"resolved": true
-		},
-		"sha256": "e237a2839d0cbdc9a9a2adda1a184afc0f5b20306ffbe923af5686550472d8a8",
-		"sha256_scope": "artifact",
-		"size_bytes": 122466960,
-		"license": {
-			"expression": "Apache-2.0",
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"redistribution_status": "approved"
-		},
-		"platform": {
-			"os": "linux",
-			"arch": "x64",
-			"libc": "glibc",
-			"glibc_max_required": "2.28"
-		},
-		"native_dependency_audit": {
-			"status": "not-applicable",
-			"abi": {
-				"format": "none",
-				"class": null,
-				"machine": null
-			},
-			"files": [],
-			"needed": [],
-			"rpath": [],
-			"runpath": [],
-			"glibc_max_required": null,
-			"ldd": "not-applicable",
-			"notes": []
-		},
-		"redistribution": {
-			"status": "approved",
-			"allowed": true,
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"source_offer_required": false,
-			"approval": "resolved production provenance"
-		}
-	},
-	"npm": {
-		"name": "npm",
-		"version": "11.9.0",
-		"source": {
-			"type": "official-release",
-			"uri": "https://nodejs.org/dist/v24.14.0/node-v24.14.0-linux-x64.tar.xz#lib/node_modules/npm",
-			"provenance": "bundled in approved Node archive",
-			"resolved": true
-		},
-		"sha256": "e38e895e9658879cc4ee1a10ef561122425953d3031c0d75ef9292520a5e7a08",
-		"sha256_scope": "tree-manifest",
-		"size_bytes": 9769763,
-		"license": {
-			"expression": "Apache-2.0",
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"redistribution_status": "approved"
-		},
-		"platform": {
-			"os": "linux",
-			"arch": "x64",
-			"libc": "glibc",
-			"glibc_max_required": "2.28"
-		},
-		"native_dependency_audit": {
-			"status": "not-applicable",
-			"abi": {
-				"format": "none",
-				"class": null,
-				"machine": null
-			},
-			"files": [],
-			"needed": [],
-			"rpath": [],
-			"runpath": [],
-			"glibc_max_required": null,
-			"ldd": "not-applicable",
-			"notes": []
-		},
-		"redistribution": {
-			"status": "approved",
-			"allowed": true,
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"source_offer_required": false,
-			"approval": "resolved production provenance"
-		}
-	},
-	"corepack": {
-		"name": "corepack",
-		"version": "0.34.6",
-		"source": {
-			"type": "official-release",
-			"uri": "https://nodejs.org/dist/v24.14.0/node-v24.14.0-linux-x64.tar.xz#lib/node_modules/corepack",
-			"provenance": "bundled in approved Node archive",
-			"resolved": true
-		},
-		"sha256": "a55a70354aec0caa1c101e09bf9f9f90b9193d7624fe4924ea3ba1f9e11b9c10",
-		"sha256_scope": "tree-manifest",
-		"size_bytes": 1040115,
-		"license": {
-			"expression": "Apache-2.0",
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"redistribution_status": "approved"
-		},
-		"platform": {
-			"os": "linux",
-			"arch": "x64",
-			"libc": "glibc",
-			"glibc_max_required": "2.28"
-		},
-		"native_dependency_audit": {
-			"status": "not-applicable",
-			"abi": {
-				"format": "none",
-				"class": null,
-				"machine": null
-			},
-			"files": [],
-			"needed": [],
-			"rpath": [],
-			"runpath": [],
-			"glibc_max_required": null,
-			"ldd": "not-applicable",
-			"notes": []
-		},
-		"redistribution": {
-			"status": "approved",
-			"allowed": true,
-			"notice_files": [
-				"licenses/THIRD_PARTY_NOTICES.md"
-			],
-			"source_offer_required": false,
-			"approval": "resolved production provenance"
-		}
-	},
-	"packages": [
-		{
-			"name": "playwright",
-			"version": "1.57.0",
-			"source": {
-				"type": "local-cache",
-				"uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/playwright",
-				"provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
-				"resolved": true
-			},
-			"sha256": "9350ea7e5380371a0600027d0c673079d39d60eabb771fdea6fe9a30e897c7d4",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 3888386,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/playwright",
-			"integrity": "sha512-ilYQj1s8sr2ppEJ2YVadYBN0Mb3mdo9J0wQ+UuDhzYqURwSoW4n1Xs5vs7ORwgDGmyEh33tRMeS8KhdkMoLXQw=="
-		},
-		{
-			"name": "playwright-core",
-			"version": "1.57.0",
-			"source": {
-				"type": "local-cache",
-				"uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/playwright-core",
-				"provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
-				"resolved": true
-			},
-			"sha256": "2b6ac7c1f95ba11f1daca88f1bcc47fa30a7c7ec35ea1c3b6efa68efa6cd088c",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 8290562,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/playwright-core",
-			"integrity": "sha512-agTcKlMw/mjBWOnD6kFZttAAGHgi/Nw0CZ2o6JqWSbMlI219lAFLZZCyqByTsvVAJq5XA5H8cA6PrvBRpBWEuQ=="
-		},
-		{
-			"name": "pdfjs-dist",
-			"version": "5.4.624",
-			"source": {
-				"type": "local-cache",
-				"uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/pdfjs-dist",
-				"provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
-				"resolved": true
-			},
-			"sha256": "aef702ca391b975b86b5d1d513982c7c7cf6654a2038aebb64e7765ffc2f4ea4",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 37633076,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/pdfjs-dist",
-			"integrity": "sha512-sm6TxKTtWv1Oh6n3C6J6a8odejb5uO4A4zo/2dgkHuC0iu8ZMAXOezEODkVaoVp8nX1Xzr+0WxFJJmUr45hQzg=="
-		},
-		{
-			"name": "tesseract.js",
-			"version": "7.0.0",
-			"source": {
-				"type": "local-cache",
-				"uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/tesseract.js",
-				"provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
-				"resolved": true
-			},
-			"sha256": "ac2f543ce88a5f572e046bf5408db99003df817dbe102088a2ed1c89c726832c",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 1412077,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/tesseract.js",
-			"integrity": "sha512-exPBkd+z+wM1BuMkx/Bjv43OeLBxhL5kKWsz/9JY+DXcXdiBjiAch0V49QR3oAJqCaL5qURE0vx9Eo+G5YE7mA=="
-		},
-		{
-			"name": "tesseract.js-core",
-			"version": "7.0.0",
-			"source": {
-				"type": "local-cache",
-				"uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/tesseract.js-core",
-				"provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
-				"resolved": true
-			},
-			"sha256": "11c11896ef57ddd3cf697c88d7660c69eeb178acf68e79526cecb8b0a9575bb3",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 45262431,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/tesseract.js-core",
-			"integrity": "sha512-WnNH518NzmbSq9zgTPeoF8c+xmilS8rFIl1YKbk/ptuuc7p6cLNELNuPAzcmsYw450ca6bLa8j3t0VAtq435Vw=="
-		},
-		{
-			"name": "sharp",
-			"version": "0.35.5",
-			"source": {
-				"type": "npm",
-				"uri": "https://registry.npmjs.org/sharp/-/sharp-0.35.5.tgz",
-				"provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile",
-				"resolved": true
-			},
-			"sha256": "4610510166dc6f5687d396e799d90946c260aa4bcc84d80e28602818363f4e0f",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 961256,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"lib/node_modules/sharp/LICENSE"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"lib/node_modules/sharp/LICENSE"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/sharp",
-			"integrity": "sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g=="
-		},
-		{
-			"name": "semver",
-			"version": "7.8.5",
-			"source": {
-				"type": "npm",
-				"uri": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
-				"provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile",
-				"resolved": true
-			},
-			"sha256": "f3e9328845d476a18c5b2ef0ac98356079883a3d94329d9feea9454397ce1a9e",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 101065,
-			"license": {
-				"expression": "ISC",
-				"notice_files": [
-					"lib/node_modules/semver/LICENSE"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"lib/node_modules/semver/LICENSE"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/semver",
-			"integrity": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA=="
-		},
-		{
-			"name": "@napi-rs/canvas",
-			"version": "0.1.91",
-			"source": {
-				"type": "local-cache",
-				"uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/@napi-rs/canvas",
-				"provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
-				"resolved": true
-			},
-			"sha256": "110b2f6fbf3234fea13a14fce94284f1383eba1aa958447bf4ba06e3e8d29be8",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 103743,
-			"license": {
-				"expression": "MIT",
-				"notice_files": [
-					"lib/node_modules/@napi-rs/canvas/LICENSE",
-					"licenses/notices/canvas-0.1.91.NOTICE.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"lib/node_modules/@napi-rs/canvas/LICENSE",
-					"licenses/notices/canvas-0.1.91.NOTICE.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/@napi-rs/canvas",
-			"integrity": "sha512-eeIe1GoB74P1B0Nkw6pV8BCQ3hfCfvyYr4BntzlCsnFXzVJiPMDnLeIx3gVB0xQMblHYnjK/0nCLvirEhOjr5g=="
-		},
-		{
-			"name": "acorn",
-			"version": "8.19.0",
-			"source": {
-				"type": "npm",
-				"uri": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
-				"provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile",
-				"resolved": true
-			},
-			"sha256": "838d0d6330ffdcf8bd15c3d31af77100f12a69535342256657a5c4fd7aef3118",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 568532,
-			"license": {
-				"expression": "MIT",
-				"notice_files": [
-					"lib/node_modules/acorn/LICENSE"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"lib/node_modules/acorn/LICENSE"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/acorn",
-			"integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw=="
-		},
-		{
-			"name": "acorn-walk",
-			"version": "8.3.5",
-			"source": {
-				"type": "npm",
-				"uri": "https://registry.npmjs.org/acorn-walk/-/acorn-walk-8.3.5.tgz",
-				"provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile",
-				"resolved": true
-			},
-			"sha256": "cd968876dd2797441c7c6de59eaa867e2d804e490e4e6c6e5d9be3d247ea6b0f",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 53765,
-			"license": {
-				"expression": "MIT",
-				"notice_files": [
-					"lib/node_modules/acorn-walk/LICENSE"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"lib/node_modules/acorn-walk/LICENSE"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/acorn-walk",
-			"integrity": "sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw=="
-		},
-		{
-			"name": "pixelmatch",
-			"version": "7.1.0",
-			"source": {
-				"type": "official-release",
-				"uri": "https://registry.npmjs.org/pixelmatch/-/pixelmatch-7.1.0.tgz",
-				"provenance": "npm registry package pinned by production/package-lock.json; exact prepared package tree",
-				"resolved": true
-			},
-			"sha256": "6407fbe0821c7b3635924870de1173714beb723161dc033e5421eacdad8c6137",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 19428,
-			"license": {
-				"expression": "ISC",
-				"notice_files": [
-					"lib/node_modules/pixelmatch/LICENSE"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"lib/node_modules/pixelmatch/LICENSE"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/pixelmatch",
-			"integrity": "sha512-1wrVzJ2STrpmONHKBy228LM1b84msXDUoAzVEl0R8Mz4Ce6EPr+IVtxm8+yvrqLYMHswREkjYFaMxnyGnaY3Ng=="
-		},
-		{
-			"name": "@heliasar/sky-cua",
-			"version": "0.1.0",
-			"source": {
-				"type": "first-party-build",
-				"uri": "sky-cua/packages/sky-cua-js/out/sky-cua-0.1.0.tgz",
-				"provenance": "deterministic tarball sha256 fecb9426aa44de2abdaaf4bc081d9c1a0cba7a2021dfbdc8c9c0d8572f8c86c2",
-				"resolved": true
-			},
-			"sha256": "ed9ce8f7b44454fadea470ba6a9b4bfbaad2a7101a865fe170e3913f2eacca91",
-			"sha256_scope": "tree-manifest",
-			"size_bytes": 102290,
-			"license": {
-				"expression": "LicenseRef-Heliasar-Proprietary",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_modules/@heliasar/sky-cua",
-			"integrity": "sha512-nqcS+x/O2K++iIdN1mPqnH7olHCMixNwBvlKCNm/FPuIyJabdGBa06h4WimmzJC+LBBPUv960Ikod2gv2UA0fQ=="
-		}
-	],
-	"outputs": [
-		{
-			"name": "node_repl",
-			"version": "20260713.2-heliasar.1",
-			"source": {
-				"type": "first-party-build",
-				"uri": "runtime/cua-node/native/node_repl.c",
-				"provenance": "reproducible freestanding ELF64 launcher",
-				"resolved": true
-			},
-			"sha256": "3b443ca7ac8bda6c324b60614cebb6aafcf91efa2d710b01429265c72caf7fd5",
-			"sha256_scope": "artifact",
-			"size_bytes": 9448,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "bin/node_repl"
-		},
-		{
-			"name": "node_repl-host-kernel",
-			"version": "20260713.2-heliasar.1",
-			"source": {
-				"type": "first-party-build",
-				"uri": "runtime/cua-node/dist/cli.js",
-				"provenance": "canonical sky-cua bundle sha256 0768d2688350bfc9fc8ad668cd503439c6b28cf6ab652ff2670370627a26dac4",
-				"resolved": true
-			},
-			"sha256": "0768d2688350bfc9fc8ad668cd503439c6b28cf6ab652ff2670370627a26dac4",
-			"sha256_scope": "artifact",
-			"size_bytes": 639141,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_repl/cli.js"
-		},
-		{
-			"name": "node_repl-esm-package-marker",
-			"version": "20260713.2-heliasar.1",
-			"source": {
-				"type": "first-party-build",
-				"uri": "scripts/prepare-cua-node-source.ts",
-				"provenance": "deterministic Node ESM package boundary for the private host bundle",
-				"resolved": true
-			},
-			"sha256": "743503b7bcfd83a7410ce6a254bd6428e33eb3fa473417ca7bde1eefb57d3276",
-			"sha256_scope": "artifact",
-			"size_bytes": 86,
-			"license": {
-				"expression": "Apache-2.0",
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"redistribution_status": "approved"
-			},
-			"platform": {
-				"os": "linux",
-				"arch": "x64",
-				"libc": "glibc",
-				"glibc_max_required": "2.28"
-			},
-			"native_dependency_audit": {
-				"status": "not-applicable",
-				"abi": {
-					"format": "none",
-					"class": null,
-					"machine": null
-				},
-				"files": [],
-				"needed": [],
-				"rpath": [],
-				"runpath": [],
-				"glibc_max_required": null,
-				"ldd": "not-applicable",
-				"notes": []
-			},
-			"redistribution": {
-				"status": "approved",
-				"allowed": true,
-				"notice_files": [
-					"licenses/THIRD_PARTY_NOTICES.md"
-				],
-				"source_offer_required": false,
-				"approval": "resolved production provenance"
-			},
-			"destination": "lib/node_repl/package.json"
-		}
-	],
-	"native_dependency_audit": {
-		"status": "not-applicable",
-		"abi": {
-			"format": "none",
-			"class": null,
-			"machine": null
-		},
-		"files": [],
-		"needed": [],
-		"rpath": [],
-		"runpath": [],
-		"glibc_max_required": null,
-		"ldd": "not-applicable",
-		"notes": [
-			"Native files are independently audited by scripts/verify-cua-node.ts."
-		]
-	},
-	"redistribution": {
-		"status": "approved",
-		"allowed": true,
-		"notice_files": [
-			"licenses/THIRD_PARTY_NOTICES.md"
-		],
-		"source_offer_required": false,
-		"approval": "resolved production provenance"
-	}
+  "schema_version": 1,
+  "lock_version": 1,
+  "target": "linux-x64-glibc",
+  "local_assembly_ready": true,
+  "release_ready": true,
+  "release_blockers": [],
+  "runtime": {
+    "name": "cua_node",
+    "version": "0.1.0",
+    "source": {
+      "type": "first-party-build",
+      "uri": "runtime/cua-node/dist/cli.js",
+      "provenance": "host/kernel bundle built from sky-cua source",
+      "resolved": true
+    },
+    "sha256": "d4ca49bcf2bf772984464dd58fe2406a34f6d7ef0f4cede000d485d0168d3983",
+    "sha256_scope": "artifact",
+    "size_bytes": 639382,
+    "license": {
+      "expression": "Apache-2.0",
+      "notice_files": [
+        "licenses/THIRD_PARTY_NOTICES.md"
+      ],
+      "redistribution_status": "approved"
+    },
+    "platform": {
+      "os": "linux",
+      "arch": "x64",
+      "libc": "glibc",
+      "glibc_max_required": "2.28"
+    },
+    "native_dependency_audit": {
+      "status": "not-applicable",
+      "abi": {
+        "format": "none",
+        "class": null,
+        "machine": null
+      },
+      "files": [],
+      "needed": [],
+      "rpath": [],
+      "runpath": [],
+      "glibc_max_required": null,
+      "ldd": "not-applicable",
+      "notes": []
+    },
+    "redistribution": {
+      "status": "approved",
+      "allowed": true,
+      "notice_files": [
+        "licenses/THIRD_PARTY_NOTICES.md"
+      ],
+      "source_offer_required": false,
+      "approval": "resolved production provenance"
+    }
+  },
+  "node": {
+    "name": "node",
+    "version": "26.15.0",
+    "source": {
+      "type": "official-release",
+      "uri": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz",
+      "provenance": "archive sha256 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
+      "resolved": true
+    },
+    "sha256": "8d6c23efd53826dd23137d83c44b504c0909357067947bfc3245513ad42027c6",
+    "sha256_scope": "artifact",
+    "size_bytes": 152966624,
+    "license": {
+      "expression": "LicenseRef-Node.js",
+      "notice_files": [
+        "licenses/Node.js-LICENSE.txt"
+      ],
+      "redistribution_status": "approved"
+    },
+    "platform": {
+      "os": "linux",
+      "arch": "x64",
+      "libc": "glibc",
+      "glibc_max_required": "2.28"
+    },
+    "native_dependency_audit": {
+      "status": "passed",
+      "abi": {
+        "format": "elf",
+        "class": "ELF64",
+        "machine": "x86-64"
+      },
+      "files": [
+        {
+          "path": "bin/node",
+          "format": "elf-executable",
+          "sha256": "8d6c23efd53826dd23137d83c44b504c0909357067947bfc3245513ad42027c6",
+          "size_bytes": 152966624,
+          "needed": [
+            "ld-linux-x86-64.so.2",
+            "libatomic.so.1",
+            "libc.so.6",
+            "libdl.so.2",
+            "libgcc_s.so.1",
+            "libm.so.6",
+            "libpthread.so.0",
+            "libstdc++.so.6"
+          ],
+          "rpath": [],
+          "runpath": [],
+          "glibc_max_required": "2.28",
+          "ldd": "passed"
+        }
+      ],
+      "needed": [
+        "ld-linux-x86-64.so.2",
+        "libatomic.so.1",
+        "libc.so.6",
+        "libdl.so.2",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libstdc++.so.6"
+      ],
+      "rpath": [],
+      "runpath": [],
+      "glibc_max_required": "2.28",
+      "ldd": "passed",
+      "notes": [
+        "Generated from readelf and ldd against the exact assembled bytes."
+      ]
+    },
+    "redistribution": {
+      "status": "approved",
+      "allowed": true,
+      "notice_files": [
+        "licenses/Node.js-LICENSE.txt"
+      ],
+      "source_offer_required": false,
+      "approval": "resolved production provenance"
+    },
+    "native_files": [
+      {
+        "path": "bin/node",
+        "format": "elf-executable",
+        "sha256": "8d6c23efd53826dd23137d83c44b504c0909357067947bfc3245513ad42027c6",
+        "size_bytes": 152966624,
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libatomic.so.1",
+          "libc.so.6",
+          "libdl.so.2",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "libstdc++.so.6"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": "2.28",
+        "ldd": "passed"
+      }
+    ]
+  },
+  "npm": {
+    "name": "npm",
+    "version": "12.2.3",
+    "source": {
+      "type": "npm",
+      "uri": "https://registry.npmjs.org/npm/-/npm-12.2.3.tgz",
+      "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+      "resolved": true
+    },
+    "sha256": "37bfe6389e572260beb56fa2202256399ea8b38da5499f7de231ef7381a89798",
+    "sha256_scope": "tree-manifest",
+    "size_bytes": 12468175,
+    "license": {
+      "expression": "Artistic-2.0",
+      "notice_files": [
+        "licenses/THIRD_PARTY_NOTICES.md"
+      ],
+      "redistribution_status": "approved"
+    },
+    "platform": {
+      "os": "linux",
+      "arch": "x64",
+      "libc": "glibc",
+      "glibc_max_required": "2.28"
+    },
+    "native_dependency_audit": {
+      "status": "not-applicable",
+      "abi": {
+        "format": "none",
+        "class": null,
+        "machine": null
+      },
+      "files": [],
+      "needed": [],
+      "rpath": [],
+      "runpath": [],
+      "glibc_max_required": null,
+      "ldd": "not-applicable",
+      "notes": []
+    },
+    "redistribution": {
+      "status": "approved",
+      "allowed": true,
+      "notice_files": [
+        "licenses/THIRD_PARTY_NOTICES.md"
+      ],
+      "source_offer_required": false,
+      "approval": "resolved production provenance"
+    },
+    "integrity": "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q=="
+  },
+  "corepack": {
+    "name": "corepack",
+    "version": "0.37.0",
+    "source": {
+      "type": "npm",
+      "uri": "https://registry.npmjs.org/corepack/-/corepack-0.37.0.tgz",
+      "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+      "resolved": true
+    },
+    "sha256": "1aaddaf7bb14696b191530665314a7366dbe784a3e83467725d04fa0bcd75778",
+    "sha256_scope": "tree-manifest",
+    "size_bytes": 518806,
+    "license": {
+      "expression": "MIT",
+      "notice_files": [
+        "licenses/THIRD_PARTY_NOTICES.md"
+      ],
+      "redistribution_status": "approved"
+    },
+    "platform": {
+      "os": "linux",
+      "arch": "x64",
+      "libc": "glibc",
+      "glibc_max_required": "2.28"
+    },
+    "native_dependency_audit": {
+      "status": "not-applicable",
+      "abi": {
+        "format": "none",
+        "class": null,
+        "machine": null
+      },
+      "files": [],
+      "needed": [],
+      "rpath": [],
+      "runpath": [],
+      "glibc_max_required": null,
+      "ldd": "not-applicable",
+      "notes": []
+    },
+    "redistribution": {
+      "status": "approved",
+      "allowed": true,
+      "notice_files": [
+        "licenses/THIRD_PARTY_NOTICES.md"
+      ],
+      "source_offer_required": false,
+      "approval": "resolved production provenance"
+    },
+    "integrity": "sha512-UUwGVbTx7z3torUdJiXulXyhbU5T1KCpXamE5ol0COoO17+brpf26jy5ehZvG0Lo4tj2KRI1/c7oQkhYGWrTiw=="
+  },
+  "packages": [
+    {
+      "name": "@heliasar/browser-use",
+      "version": "1.0.0",
+      "source": {
+        "type": "first-party-build",
+        "uri": "packages/browser-use/build",
+        "provenance": "verified sky-cua-owned release input",
+        "resolved": true
+      },
+      "sha256": "f21d9507b59c4c3d64bf53c8602e9dcc67e2e0010ae81402d5ccd6169db2b401",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 199323,
+      "license": {
+        "expression": "LicenseRef-Heliasar-Proprietary",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "first-party sky-cua component"
+      },
+      "destination": "lib/node_modules/@heliasar/browser-use",
+      "integrity": "sha512-uIjLJ7Uo/6/NZYjKrhYFG2+pTpeSACx1jvJ05G/hXfckpiKYKnkz0hslD4p4LF50LVuf9bNbz/RqZ6MXPQni+Q=="
+    },
+    {
+      "name": "@heliasar/sky-cua",
+      "version": "0.1.0",
+      "source": {
+        "type": "first-party-build",
+        "uri": "packages/sky-cua-js/out/sky-cua-0.1.0.tgz",
+        "provenance": "verified sky-cua-owned release input",
+        "resolved": true
+      },
+      "sha256": "bd8cb5d5238738eb1bd95183cca875c0a6ef9628ee27d1214df05f33b6dbefb6",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 254095,
+      "license": {
+        "expression": "LicenseRef-Heliasar-Proprietary",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/@heliasar/sky-cua",
+      "integrity": "sha512-n5iUkRUw/hbiH7Avm8s/IGREpzOZkQHgZ8hVINm3I763Tc59jWkujBFB8gVJXg9NRIlEEQxgmR5sUS98c6ufZA=="
+    },
+    {
+      "name": "@img/colour",
+      "version": "1.1.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/@img/colour/-/colour-1.1.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "844e903dd95b1af4a96fb32f595a3d663a2ebd21521eccca88e4d873ab7b8d77",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 73264,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/@img/colour",
+      "integrity": "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ=="
+    },
+    {
+      "name": "@napi-rs/canvas",
+      "version": "1.2.1",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.2.1.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "51a56ed6f373fde646646f1436047cd96fdbc6092c17f20e2dbfba08ac836ca4",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 186109,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "lib/node_modules/@napi-rs/canvas/LICENSE",
+          "licenses/notices/canvas-1.2.1.NOTICE.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/@napi-rs/canvas/LICENSE",
+          "licenses/notices/canvas-1.2.1.NOTICE.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/@napi-rs/canvas",
+      "integrity": "sha512-dTFJYKi4eE9Yr9FlLi7hN/Q+15VVmpnA1HrKkTzGQuWiVw5MWBL2reLXAaXUMENmzKxtlqYCtCp1NIeQqx+uEA=="
+    },
+    {
+      "name": "acorn",
+      "version": "8.19.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile and copied from runtime/cua-node/node_modules",
+        "resolved": true
+      },
+      "sha256": "608b5cf69ff13fd3aacead04fc6ee4f52dbd25f6d93e71f3ff8b70530d0cfbf7",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 568532,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "lib/node_modules/acorn/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/acorn/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/acorn",
+      "integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw=="
+    },
+    {
+      "name": "acorn-walk",
+      "version": "8.3.5",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/acorn-walk/-/acorn-walk-8.3.5.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile and copied from runtime/cua-node/node_modules",
+        "resolved": true
+      },
+      "sha256": "f16e29de8800849568f4d0c77279e9fa72058d4fdefba7a633b25004407c154c",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 53765,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "lib/node_modules/acorn-walk/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/acorn-walk/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/acorn-walk",
+      "integrity": "sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw=="
+    },
+    {
+      "name": "bmp-js",
+      "version": "0.1.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/bmp-js/-/bmp-js-0.1.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "7053c374a4b5403bc8393349bcdb1230bc4481b46743480b5d32f92b8b58b57e",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 645717,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/bmp-js",
+      "integrity": "sha512-vHdS19CnY3hwiNdkaqk93DvjVLfbEcI8mys4UjuWrlX1haDmroo8o4xCzh4wD6DGV6HxRCyauwhHRqMTfERtjw=="
+    },
+    {
+      "name": "detect-libc",
+      "version": "2.1.2",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "72fec26b47ab3a6da98c3df5924d2ab770506c4ffaf8df3b2c3030d128cb6bb9",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 26437,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/detect-libc",
+      "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="
+    },
+    {
+      "name": "idb-keyval",
+      "version": "6.3.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/idb-keyval/-/idb-keyval-6.3.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "6e1c372f6b173b4613a7b96445634bd0ec87863680b71e040c44aea7feda58ca",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 55849,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/idb-keyval",
+      "integrity": "sha512-um+2dgAWmYsu615EXpWVwSmapJhON0G43t3Ka/EVaohzPQXSMqKEqeDK/oIW3Ow+BXaF2PvSc+oBTFp793A5Ow=="
+    },
+    {
+      "name": "is-url",
+      "version": "1.2.4",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/is-url/-/is-url-1.2.4.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "4389f61bb4845c3ccf508964051c3ba3506a187b8cf146239b46417177445685",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 6582,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/is-url",
+      "integrity": "sha512-ITvGim8FhRiYe4IQ5uHSkj7pVaPDrCTkNd3yq3cV7iZAcJdHTUMPMEHcqSOy9xZ9qFenQCvi+2wjH9a1nXqHww=="
+    },
+    {
+      "name": "jpeg-js",
+      "version": "0.4.4",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/jpeg-js/-/jpeg-js-0.4.4.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "52c42e7a7087671bd0d375a470d17248e6211b7bb2fac7be352aff8aea31f8e9",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 76030,
+      "license": {
+        "expression": "BSD-3-Clause",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/jpeg-js",
+      "integrity": "sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg=="
+    },
+    {
+      "name": "node-fetch",
+      "version": "2.7.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/node-fetch/-/node-fetch-2.7.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "0157a942a671805daf8de86c535b8cb7c4c779eac89a7819a43296113d26de8c",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 161947,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/node-fetch",
+      "integrity": "sha512-c4FRfUm/dbcWZ7U+1Wq0AwCyFL+3nt2bEw05wfxSz+DWpWsitgmSgYmy2dQdWyKC1694ELPqMs/YzUSNozLt8A=="
+    },
+    {
+      "name": "opencollective-postinstall",
+      "version": "2.0.3",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/opencollective-postinstall/-/opencollective-postinstall-2.0.3.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "c9ee3c9d4c2306b0239da00fd52727dc030b554dde05b586a002c0c02b5e0597",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 3687,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/opencollective-postinstall",
+      "integrity": "sha512-8AV/sCtuzUeTo8gQK5qDZzARrulB3egtLzFgteqB2tcT4Mw7B8Kt7JcDHmltjz6FOAHsvTevk70gZEbhM4ZS9Q=="
+    },
+    {
+      "name": "pdfjs-dist",
+      "version": "6.5.438",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "18aecfecde542fd5c5fc2ae13af68b7b41dbd35785a27e9d232130533db506b3",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 38675541,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/pdfjs-dist",
+      "integrity": "sha512-vg8Pw1x+AFKy4AMDvhuWl5cOYV8d698UoEANoFFhc79hqXDnZQqnOXoxw3HG907WHOg1JYOvLhP756boddFxpA=="
+    },
+    {
+      "name": "pixelmatch",
+      "version": "8.0.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pixelmatch/-/pixelmatch-8.0.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "1100d08a35a8e4c22a7170650e3b285003726ed78c9e0534e2eeba37fa608bcd",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 36795,
+      "license": {
+        "expression": "ISC",
+        "notice_files": [
+          "lib/node_modules/pixelmatch/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/pixelmatch/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/pixelmatch",
+      "integrity": "sha512-cIqOLfh5k52us715qf3B3+kTOxZv+WDv77HN7xokLScYQGYQHi4m/ynoDIPpvF2LvCyUJGyvzY64i0QCXtzu1g=="
+    },
+    {
+      "name": "playwright",
+      "version": "1.66.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/playwright/-/playwright-1.66.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "6470f55622dc6f276c01e52006d53a1916482c9029bb46b6ef7bd3cfa4ae9004",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 5110162,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/playwright",
+      "integrity": "sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg=="
+    },
+    {
+      "name": "playwright-core",
+      "version": "1.66.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "7f4115a66fc32a32c3673a5f2166509c96a7b430101720aab78b613b3e4711b6",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 14145929,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/playwright-core",
+      "integrity": "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=="
+    },
+    {
+      "name": "pngjs",
+      "version": "7.0.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pngjs/-/pngjs-7.0.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "de9798d353da1cb49c0115445a2ae81e2776ffc814d64044ad618c699ef6b5e3",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 650101,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/pngjs",
+      "integrity": "sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow=="
+    },
+    {
+      "name": "regenerator-runtime",
+      "version": "0.13.11",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/regenerator-runtime/-/regenerator-runtime-0.13.11.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "78fdb960091e0d8c003ff05d5973d07ce098c2b520c597e14899f71cef1636ed",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 27759,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/regenerator-runtime",
+      "integrity": "sha512-kY1AZVr2Ra+t+piVaJ4gxaFaReZVH40AKNo7UCX6W+dEwBo/2oZJzqfuN1qLq1oL45o56cPaTXELwrTh8Fpggg=="
+    },
+    {
+      "name": "semver",
+      "version": "7.8.6",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile and copied from runtime/cua-node/node_modules",
+        "resolved": true
+      },
+      "sha256": "9c9124b73ea6b504d7a12e763779e5ef32e2d76b596ea3f8c3c9bd35d0c7abe6",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 118657,
+      "license": {
+        "expression": "ISC",
+        "notice_files": [
+          "lib/node_modules/semver/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/semver/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/semver",
+      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=="
+    },
+    {
+      "name": "sharp",
+      "version": "0.35.6",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/sharp/-/sharp-0.35.6.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile and copied from runtime/cua-node/node_modules",
+        "resolved": true
+      },
+      "sha256": "9ca35f298870bb1606674ae45c8cccce17c6843bbef3d836707c33bdb9bb84d3",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 969146,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "lib/node_modules/sharp/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/sharp/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/sharp",
+      "integrity": "sha512-6MTx2/BiKtKIqmYG49Rovjaw9pSk/CM8w4Dy6gMCPFKw+ZpK/icwIJQnEGlkIzCR+HS4arUBzxNM6sE9CgNyeA=="
+    },
+    {
+      "name": "tesseract.js",
+      "version": "7.0.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/tesseract.js/-/tesseract.js-7.0.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "e6018927dfd01be9f2599f37419068c2b2468b8d58f7ef216545de036d745f66",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 1411284,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/tesseract.js",
+      "integrity": "sha512-exPBkd+z+wM1BuMkx/Bjv43OeLBxhL5kKWsz/9JY+DXcXdiBjiAch0V49QR3oAJqCaL5qURE0vx9Eo+G5YE7mA=="
+    },
+    {
+      "name": "tesseract.js-core",
+      "version": "7.0.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/tesseract.js-core/-/tesseract.js-core-7.0.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "5931735cc34cae0dc54561891271c33f53e78bd0b98b1bda4d23fe749f741276",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 45262431,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/tesseract.js-core",
+      "integrity": "sha512-WnNH518NzmbSq9zgTPeoF8c+xmilS8rFIl1YKbk/ptuuc7p6cLNELNuPAzcmsYw450ca6bLa8j3t0VAtq435Vw=="
+    },
+    {
+      "name": "tr46",
+      "version": "0.0.3",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/tr46/-/tr46-0.0.3.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "110b560726416de20ae47aab0fcb4dcea37236523c1d8192bfa57f3d50459a0d",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 268388,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/tr46",
+      "integrity": "sha512-N3WMsuqV66lT30CrXNbEjx4GEwlow3v6rr4mCcv6prnfwhS01rkgyFdjPNBYd9br7LpXV1+Emh01fHnq2Gdgrw=="
+    },
+    {
+      "name": "wasm-feature-detect",
+      "version": "1.10.1",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/wasm-feature-detect/-/wasm-feature-detect-1.10.1.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "b127926051076ef07a1cdec74dce4915a31f3f90fb8dcd12fed9211edff82088",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 35253,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/wasm-feature-detect",
+      "integrity": "sha512-+wz9+WpMKgQ7H1tm41nJbFwAvwX4DqY0jNY8Blw5Qe6hHg1yhCJ+AqU0R4lgX7p3pyo8irYIl1+mMNoBwSj2Zg=="
+    },
+    {
+      "name": "webidl-conversions",
+      "version": "3.0.1",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/webidl-conversions/-/webidl-conversions-3.0.1.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "781ff66d59051b176f800d4bd5c3224770d420621dc70f2227c6f14a19687700",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 12370,
+      "license": {
+        "expression": "BSD-2-Clause",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/webidl-conversions",
+      "integrity": "sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ=="
+    },
+    {
+      "name": "whatwg-url",
+      "version": "5.0.0",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/whatwg-url/-/whatwg-url-5.0.0.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "901051023cdc47924fca1eaeca4bf2026b2ceeb58709b884210ea1c29d35385e",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 49886,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/whatwg-url",
+      "integrity": "sha512-saE57nupxk6v3HY35+jzBwYa0rKSy0XR8JSxZPwgLr7ys0IBzhGviA1/TUGJLmSVqs8pb9AnvICXEuOHLprYTw=="
+    },
+    {
+      "name": "zlibjs",
+      "version": "0.3.1",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/zlibjs/-/zlibjs-0.3.1.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "3d7a53a5e2af589d88b8d42303550821cd5d4bca8603dccbc9fe5117d4b07058",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 3731492,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/zlibjs",
+      "integrity": "sha512-+J9RrgTKOmlxFSDHo0pI1xM6BLVUv+o0ZT9ANtCxGkjIVCCUdx9alUF8Gm+dGLKbkkkidWIHFDZHDMpfITt4+w=="
+    }
+  ],
+  "outputs": [
+    {
+      "name": "node_repl",
+      "version": "0.1.0",
+      "source": {
+        "type": "first-party-build",
+        "uri": "runtime/cua-node/native/node_repl.c",
+        "provenance": "reproducible first-party sky-cua output",
+        "resolved": true
+      },
+      "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+      "sha256_scope": "artifact",
+      "size_bytes": 9320,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "passed",
+        "abi": {
+          "format": "elf",
+          "class": "ELF64",
+          "machine": "x86-64"
+        },
+        "files": [
+          {
+            "path": "bin/node_repl",
+            "format": "elf-executable",
+            "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+            "size_bytes": 9320,
+            "needed": [],
+            "rpath": [],
+            "runpath": [],
+            "glibc_max_required": "0.0",
+            "ldd": "passed"
+          }
+        ],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": "0.0",
+        "ldd": "passed",
+        "notes": [
+          "Generated from readelf and ldd against the exact assembled bytes."
+        ]
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "bin/node_repl",
+      "native_files": [
+        {
+          "path": "bin/node_repl",
+          "format": "elf-executable",
+          "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+          "size_bytes": 9320,
+          "needed": [],
+          "rpath": [],
+          "runpath": [],
+          "glibc_max_required": "0.0",
+          "ldd": "passed"
+        }
+      ]
+    },
+    {
+      "name": "node_repl-host-kernel",
+      "version": "0.1.0",
+      "source": {
+        "type": "first-party-build",
+        "uri": "runtime/cua-node/dist/cli.js",
+        "provenance": "reproducible first-party sky-cua output",
+        "resolved": true
+      },
+      "sha256": "d4ca49bcf2bf772984464dd58fe2406a34f6d7ef0f4cede000d485d0168d3983",
+      "sha256_scope": "artifact",
+      "size_bytes": 639382,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_repl/cli.js"
+    },
+    {
+      "name": "node_repl-esm-package-marker",
+      "version": "0.1.0",
+      "source": {
+        "type": "first-party-build",
+        "uri": "scripts/assemble_cua_node.py",
+        "provenance": "ES module package marker",
+        "resolved": true
+      },
+      "sha256": "743503b7bcfd83a7410ce6a254bd6428e33eb3fa473417ca7bde1eefb57d3276",
+      "sha256_scope": "artifact",
+      "size_bytes": 86,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_repl/package.json"
+    }
+  ],
+  "native_dependency_audit": {
+    "status": "passed",
+    "abi": {
+      "format": "elf",
+      "class": "ELF64",
+      "machine": "x86-64"
+    },
+    "files": [
+      {
+        "path": "bin/node",
+        "format": "elf-executable",
+        "sha256": "8d6c23efd53826dd23137d83c44b504c0909357067947bfc3245513ad42027c6",
+        "size_bytes": 152966624,
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libatomic.so.1",
+          "libc.so.6",
+          "libdl.so.2",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "libstdc++.so.6"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": "2.28",
+        "ldd": "passed"
+      },
+      {
+        "path": "bin/node_repl",
+        "format": "elf-executable",
+        "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+        "size_bytes": 9320,
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": "0.0",
+        "ldd": "passed"
+      }
+    ],
+    "needed": [
+      "ld-linux-x86-64.so.2",
+      "libatomic.so.1",
+      "libc.so.6",
+      "libdl.so.2",
+      "libgcc_s.so.1",
+      "libm.so.6",
+      "libpthread.so.0",
+      "libstdc++.so.6"
+    ],
+    "rpath": [],
+    "runpath": [],
+    "glibc_max_required": "2.28",
+    "ldd": "passed",
+    "notes": [
+      "Node and node_repl were audited from the exact assembled bytes."
+    ]
+  },
+  "redistribution": {
+    "status": "approved",
+    "allowed": true,
+    "notice_files": [
+      "licenses/THIRD_PARTY_NOTICES.md"
+    ],
+    "source_offer_required": false,
+    "approval": "resolved production provenance"
+  }
 }

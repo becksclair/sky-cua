@@ -2,11 +2,15 @@
 
 This package is the sky-cua-owned source for the Linux x86-64 glibc
 `node_repl` MCP server. Bun builds the first-party TypeScript host and Node
-24.14.0 runs the built host plus its private persistent VM kernel child.
+26.15.0 runs the built host plus its private persistent VM kernel child.
 
 The public MCP surface is exactly `js`, `js_reset`, and
-`js_add_node_module_dir`. Supplied MCP `_meta` objects are cloned without
-augmentation. When a caller omits `_meta`, the MCP process creates one stable
+`js_add_node_module_dir`. The [Sky contract](contracts/repl.contract.json) owns
+discovery. Only a trusted host filtering model discovery and dispatch may
+opt into `--host-hooks` and send `turn_ended`. See the [black-box
+comparison](contracts/2026-12-12.md) for the cleanup contract and differences.
+
+Sky clones supplied MCP `_meta` and adds `toolTitle` when js has a title. When a caller omits `_meta`, the MCP process creates one stable
 session identity, a fresh turn identity for each `tools/call`, and records
 `caller_provenance`, `initialize.clientInfo`, and `identity_synthetic: true`.
 `SKY_CUA_MCP_CALLER_PROVENANCE` accepts only `codex_desktop`, `openclaw`,
@@ -44,6 +48,9 @@ runtime generation and explicit paths:
     bun run acceptance:repl -- --runtime-root=/absolute/path/to/cua_node --json
     bun run acceptance:full -- --runtime-root=/absolute/path/to/cua_node \
       --target=linux-x64 --network=disabled --empty-user-cache --json
+
+The [current baseline](../../docs/operations/cua-node-2026-12.md) rebuilds the
+seed from public inputs and the first-party packages from this checkout.
 
 The original migration input was Codex Desktop commit
 `65c69a3f1afc9f81274189901bc72e80682ea03a` plus its preserved dirty
