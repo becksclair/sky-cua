@@ -919,9 +919,14 @@ mod tests {
             "sky-cua-browser-control-config-{}.toml",
             std::process::id()
         ));
+        let machine_socket = path.with_extension("machine.sock");
+        let env_socket = path.with_extension("env.sock");
         std::fs::write(
             &path,
-            "[browser_control]\nmode = \"browse\"\ncodex_socket_path = \"/machine/codex.sock\"\n",
+            format!(
+                "[browser_control]\nmode = \"browse\"\ncodex_socket_path = {}\n",
+                toml::Value::from(machine_socket.to_str().unwrap())
+            ),
         )
         .expect("write config");
         let path_text = path.to_string_lossy().into_owned();
@@ -933,7 +938,7 @@ mod tests {
         assert_eq!(resolved.mode, Some(BrowserControlMode::Browse));
         assert_eq!(
             resolved.codex_socket_path.as_deref(),
-            Some("/machine/codex.sock")
+            machine_socket.to_str()
         );
 
         for mode in ["legacy", "hybrid", "strict"] {
@@ -949,16 +954,22 @@ mod tests {
         assert_eq!(resolved.mode, Some(BrowserControlMode::Browse));
         assert_eq!(
             resolved.codex_socket_path.as_deref(),
-            Some("/machine/codex.sock")
+            machine_socket.to_str()
         );
 
-        let _socket_env = EnvGuard::set(&[(CODEX_BROWSER_SOCKET_PATH_ENV, "/env/codex.sock")]);
+        {
+            let _relative = EnvGuard::set(&[(CODEX_BROWSER_SOCKET_PATH_ENV, "relative.sock")]);
+            assert!(
+                resolved_browser_control_config()
+                    .unwrap_err()
+                    .contains("absolute")
+            );
+        }
+        let _socket_env =
+            EnvGuard::set(&[(CODEX_BROWSER_SOCKET_PATH_ENV, env_socket.to_str().unwrap())]);
         let resolved = resolved_browser_control_config().expect("both env fields resolve");
         assert_eq!(resolved.mode, Some(BrowserControlMode::Browse));
-        assert_eq!(
-            resolved.codex_socket_path.as_deref(),
-            Some("/env/codex.sock")
-        );
+        assert_eq!(resolved.codex_socket_path.as_deref(), env_socket.to_str());
         drop(_socket_env);
         drop(_mode_env);
 
