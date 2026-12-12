@@ -2000,3 +2000,52 @@ def test_condense_transcript_strips_images_and_records_errors(tmp_path: Path) ->
     assert by_tool["browser_open"]["status"] == "error"
     assert by_tool["browser_open"]["error"] == "BrowserBridgeDisconnected"
     assert all("seq" in entry for entry in condensed)
+
+
+def test_cua_transcript_requires_completed_plugin_calls() -> None:
+    call = {
+        "id": "action",
+        "type": "mcp_tool_call",
+        "server": "computer-use",
+        "tool": "desktop_pointer",
+    }
+    start = json.dumps(
+        {"type": "item.started", "item": {**call, "arguments": {"operation": "drag"}}}
+    )
+    end = json.dumps({"type": "item.completed", "item": {**call, "status": "completed"}})
+    report = _cua_coverage.analyze_cua_transcript([start, end])
+    assert report.tools_seen == {"desktop_pointer": 1}
+    assert report.operations_seen == {"desktop_pointer": ["drag"]}
+    assert not report.transcript_violations
+    for invalid in (
+        [start, start, end],
+        [start, end.replace('"completed"', '"in_progress"')],
+        [start, end, end],
+        [start, end.replace("desktop_pointer", "desktop_keyboard")],
+        [start.replace('"id": "action"', '"id": null'), end],
+    ):
+        assert _cua_coverage.analyze_cua_transcript(invalid).transcript_violations
+
+    report = _cua_coverage.analyze_cua_transcript([start])
+    assert not report.tools_seen and report.transcript_violations
+    impostor = json.dumps({"type": "item.completed", "item": {**call, "server": "other"}})
+    report = _cua_coverage.analyze_cua_transcript([impostor])
+    assert not report.tools_seen and report.transcript_violations
+
+
+def test_cua_transcript_rejects_shell_even_with_complete_coverage() -> None:
+    lines = []
+    for tool in _cua_coverage.REQUIRED_TOOLS:
+        for operation in _cua_coverage.REQUIRED_OPERATIONS.get(tool, {""}):
+            item = {
+                "type": "mcp_tool_call",
+                "server": "computer-use",
+                "status": "completed",
+                "tool": tool,
+                "arguments": {"operation": operation, "surface": "browser"},
+            }
+            lines.append(json.dumps({"type": "item.completed", "item": item}))
+    assert _cua_coverage.analyze_cua_transcript(lines).ok
+    lines.append(json.dumps({"type": "item.started", "item": {"type": "command_execution"}}))
+    report = _cua_coverage.analyze_cua_transcript(lines)
+    assert not report.ok and report.transcript_violations == ["command_execution"]

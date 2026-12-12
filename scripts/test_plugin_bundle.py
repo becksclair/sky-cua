@@ -1088,7 +1088,7 @@ def test_browser_use_node_repl_is_staged_from_upstream_resources(
         )
         (plugin / "scripts").mkdir()
         (plugin / "scripts" / "browser-client.mjs").write_text("client", encoding="utf-8")
-    shutil.copy2(true_binary, source_root.parents[1] / "node_repl")
+    shutil.copy(true_binary, source_root.parents[1] / "node_repl")
 
     canonical_client = canonical_browser_build_fixture(tmp_path / "canonical-build")
 

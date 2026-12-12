@@ -5,21 +5,19 @@ release: verify
 # Fast headless verification: Rust + Python + JS. Kotlin runs when a JDK is available.
 verify: verify-rust verify-python verify-js verify-kotlin
 
-# A host with no enabled `verify-rust` leaves `verify` with an unknown
-# dependency, which stops every recipe in this file from loading, so Windows
-# keeps the whole-workspace gate it had before the macOS split.
-# Rust gate for the host OS: every crate except the Linux-only ones on macOS, the whole workspace elsewhere.
 [linux]
-[windows]
 verify-rust: verify-rust-linux
 
-# Rust gate for the host OS: every crate except the Linux-only ones on macOS, the whole workspace elsewhere.
 [macos]
 verify-rust: verify-rust-macos
+
+[windows]
+verify-rust: verify-rust-windows
 
 # sky-cua-linux and sky-cua-cosmic-helper need GStreamer and Wayland system
 # libraries, so they build only on Linux.
 macos_rust_packages := "--workspace --exclude sky-cua-linux --exclude sky-cua-cosmic-helper"
+windows_rust_packages := macos_rust_packages + " --exclude sky-cua-input-helper"
 
 verify-rust-linux:
     cargo fmt --check
@@ -31,6 +29,11 @@ verify-rust-macos:
     cargo fmt --check
     cargo clippy {{ macos_rust_packages }} --all-targets -- -D warnings
     cargo nextest run {{ macos_rust_packages }}
+
+verify-rust-windows:
+    cargo fmt --check
+    cargo clippy {{ windows_rust_packages }} --all-targets -- -D warnings
+    cargo nextest run {{ windows_rust_packages }}
 
 verify-python:
     uv run ruff format --check scripts

@@ -226,7 +226,7 @@ Reproducible local sources:
 - External helper: `/home/bex/.agents/research/jev-client/jev.py`, adjacent README
   and focused header test; no other Jev evaluation artifacts were edited.
 
-Evidence is retained locally under [`artifacts/jev-ui/`](../../artifacts/jev-ui/):
+The local `artifacts/jev-ui/` directory contains
 `frozen.json`, `frozen.sha256`, `records.json`, `analysis.json`, `summary.json`,
 `preprocessing.json`, `provenance.json`, complete `luna/` traces, and the
 `single/`, `boundary-single/`, and `images/` subdirectories. Artifacts are ignored

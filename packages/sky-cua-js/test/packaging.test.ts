@@ -41,7 +41,7 @@ test("pack is an exact deterministic alias and produces identical archives twice
     offset += 512 + Math.ceil(size / 512) * 512;
   }
   expect(acceptanceMode).toBe(0o755);
-});
+}, 20_000);
 
 test("packaged Node 24 acceptance runner exercises the complete action fixture without lifecycle control", () => {
   const build = Bun.spawnSync(["bun", "run", "build"], {

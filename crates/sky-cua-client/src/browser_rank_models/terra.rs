@@ -302,7 +302,7 @@ fn parse_answer(answer: &[u8], choices: &[String]) -> Result<String, ProviderFai
 }
 
 fn private_directory(path: &Path) -> Result<(), ProviderFailure> {
-    let mut builder = fs::DirBuilder::new();
+    let builder = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

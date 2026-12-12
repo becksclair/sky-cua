@@ -8,10 +8,6 @@ The canonical grouped surface is shipped. Configurable surface projection was so
 
 `sky-cua-client mcp` now advertises one grouped tool surface. There is no
 alternate public launch mode for the old names.
-With all surfaces enabled, the registry exposes 40 tools by default, or 41 when
-`SKY_CUA_BROWSER_EVAL` is enabled. `[surfaces]` in `sky-cua.toml` can independently
-project desktop, browser, and phone subsets without introducing alternate tool
-profiles; grouped tools retain static approval-safe annotations.
 
 ## Contract Surface
 
@@ -34,21 +30,6 @@ before handler dispatch; invalid requests return top-level `isError=true`,
 `structuredContent.branch=null`, and `structuredContent.error` before service
 dispatch. Branch-exact schemas reject unknown keys and fields from the wrong
 surface/operation branch.
-
-Grouped tools:
-
-`doctor`, `status`, `list_resources`, `observe`, `capture_screen`,
-`capture_desktop`, `setup_desktop`, `session_presence`, `activate_window`,
-`desktop_semantic`, `desktop_toggle`, `desktop_scroll`, `desktop_pointer`,
-`desktop_keyboard`, `desktop_action`, `desktop_set_value`, `browser_open`,
-`browser_claim_tab`, `browser_move_mouse`, `browser_navigate`,
-`browser_input`, `browser_scroll`, optional `browser_eval`,
-`phone_connection`, `phone_pair_wireless`, `phone_setup`,
-`phone_app_force_stop`, `phone_pointer`, `phone_keyboard`,
-`phone_notification_action`, `phone_notification_reply`, `phone_app_action`,
-`phone_app_install`, `phone_accessibility_tree`, `phone_notifications`,
-`phone_content`, `phone_clipboard`, `phone_editor`, `phone_camera`, and
-`phone_storage`.
 
 ## Behavior
 

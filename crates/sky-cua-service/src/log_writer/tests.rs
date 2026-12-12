@@ -180,7 +180,7 @@ fn contended_rotation_drops_events_past_the_hard_cap() {
     let path = dir.join("daemon-service.log");
     let cap = 64;
     let log = RotatingLog::with_cap(path.clone(), cap);
-    let holder = OpenOptions::new().append(true).open(&path).unwrap();
+    let holder = sky_cua_platform::log_rotation::open_rotation_lock(&path).unwrap();
     holder.lock().unwrap();
 
     for _ in 0..1000 {
@@ -203,7 +203,7 @@ fn failed_rotation_is_retried_at_most_once_per_interval() {
     let path = dir.join("daemon-service.log");
     let cap = 64;
     let log = RotatingLog::with_cap(path.clone(), cap);
-    let holder = OpenOptions::new().append(true).open(&path).unwrap();
+    let holder = sky_cua_platform::log_rotation::open_rotation_lock(&path).unwrap();
     holder.lock().unwrap();
 
     write(&log, &vec![b'a'; (cap + 1) as usize]);

@@ -99,7 +99,7 @@ mod tests {
     fn manifest_uses_exact_extension_origin() {
         let manifest = HostManifest::new(
             "com.openai.codexextension",
-            Path::new("/tmp/sky-cua-chrome-host"),
+            &std::env::current_exe().unwrap(),
             "abcdefghijklmnopabcdefghijklmnop",
         )
         .unwrap();
@@ -113,8 +113,9 @@ mod tests {
 
     #[test]
     fn rejects_broad_or_invalid_extension_ids() {
-        assert!(HostManifest::new("io.github.test", Path::new("/tmp/host"), "*").is_err());
-        assert!(HostManifest::new("io.github.test", Path::new("/tmp/host"), "abcd").is_err());
+        let host = std::env::current_exe().unwrap();
+        assert!(HostManifest::new("io.github.test", &host, "*").is_err());
+        assert!(HostManifest::new("io.github.test", &host, "abcd").is_err());
     }
 
     #[test]

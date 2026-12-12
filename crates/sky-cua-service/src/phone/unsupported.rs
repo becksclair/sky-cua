@@ -13,7 +13,7 @@ use sky_cua_platform::model::{
     PhoneCompanionStatusResponse, PhoneContentResponse, PhoneDisconnectResponse,
     PhoneEditorOutcome, PhoneEditorResponse, PhoneListDevicesResponse, PhoneNotificationsResponse,
     PhonePairWirelessResponse, PhoneRequest, PhoneResponse, PhoneSession, PhoneSessionSelector,
-    PhoneStatusReport, PhoneStorageResponse, PixelSize, RectF, WindowInfo,
+    PhoneSmsQueryResponse, PhoneStatusReport, PhoneStorageResponse, PixelSize, RectF, WindowInfo,
 };
 
 /// Platform-unsupported phone runtime. Holds no state; every request returns an
@@ -63,6 +63,14 @@ impl PhoneManager {
 
     pub(crate) async fn handle(&mut self, request: PhoneRequest) -> PhoneResponse {
         match request {
+            PhoneRequest::SmsQuery(request) => {
+                let diagnostic = unsupported_diagnostic();
+                PhoneResponse::SmsQuery(PhoneSmsQueryResponse::failure(
+                    &request.profile,
+                    &diagnostic.code,
+                    diagnostic.message,
+                ))
+            }
             PhoneRequest::ListDevices(_) => PhoneResponse::Devices(devices()),
             PhoneRequest::PairWireless(request) => {
                 PhoneResponse::PairedWireless(PhonePairWirelessResponse {
@@ -123,6 +131,21 @@ impl PhoneManager {
             PhoneRequest::Swipe(request) => {
                 PhoneResponse::Action(action(&request.session, "phone_swipe"))
             }
+            PhoneRequest::LongPress(request) => {
+                PhoneResponse::Action(action(&request.session, "phone_long_press"))
+            }
+            PhoneRequest::DoubleTap(request) => {
+                PhoneResponse::Action(action(&request.session, "phone_double_tap"))
+            }
+            PhoneRequest::NodeAction(request) => {
+                PhoneResponse::Action(action(&request.session, "phone_node_action"))
+            }
+            PhoneRequest::GlobalAction(request) => {
+                PhoneResponse::Action(action(&request.session, "phone_global_action"))
+            }
+            PhoneRequest::KeyEvent(request) => {
+                PhoneResponse::Action(action(&request.session, "phone_key_event"))
+            }
             PhoneRequest::TypeText(request) => {
                 PhoneResponse::Action(action(&request.session, "phone_type_text"))
             }
@@ -151,7 +174,7 @@ impl PhoneManager {
             }),
             PhoneRequest::Camera(_) => PhoneResponse::Camera(PhoneCameraResponse {
                 cameras: Vec::new(),
-                session_id: None,
+                camera_session_id: None,
                 content: None,
                 metadata: None,
             }),
@@ -338,6 +361,7 @@ fn app(selector: &PhoneSessionSelector, kind: PhoneAppResponseKind) -> PhoneAppR
         apps: Vec::new(),
         truncated: false,
         install_strategy: None,
+        destination_appshot: None,
         diagnostics: vec![unsupported_diagnostic()],
     }
 }

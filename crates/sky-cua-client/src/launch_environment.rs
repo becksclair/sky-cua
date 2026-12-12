@@ -35,6 +35,7 @@ impl LaunchEnvironment {
         &self.repaired_desktop_vars
     }
 
+    #[cfg(unix)]
     pub(crate) fn repaired_desktop_var(&self, key: &str) -> Option<&str> {
         self.repaired_desktop_vars
             .iter()
@@ -91,7 +92,7 @@ impl LaunchEnvironment {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pub(crate) fn from_repaired_desktop_vars_for_tests(
         repaired_desktop_vars: Vec<(String, String)>,
     ) -> Self {
@@ -101,7 +102,7 @@ impl LaunchEnvironment {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pub(crate) fn from_repaired_desktop_vars_and_detached_for_tests(
         repaired_desktop_vars: Vec<(String, String)>,
         detached_graphical_env: bool,

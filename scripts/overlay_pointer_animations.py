@@ -18,11 +18,9 @@ pass/fail line, because animation quality is judged by a human, not asserted.
   available; otherwise the MP4 is kept and a note is printed).
 
 Usage:
-  uv run python scripts/overlay_pointer_animations.py --serial <serial>
-  uv run python scripts/overlay_pointer_animations.py --serial <serial> --scenario redirect
-  uv run python scripts/overlay_pointer_animations.py --serial <serial> --skip-build
-  uv run python scripts/overlay_pointer_animations.py --serial <serial> --build-daemon
+  uv run python scripts/overlay_pointer_animations.py --serial <adb-serial> --device-id <direct-id>
 
+Use the same phone for ADB installation and recording and for CompanionDirect gestures.
 By default the companion APK is rebuilt and reinstalled (the overlay lives in the
 APK) and the existing release daemon is reused. Pass ``--skip-build`` to use the
 already-installed APK, or ``--build-daemon`` to also rebuild the release daemon.
@@ -32,8 +30,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import json
 import math
 import os
+import shlex
 import subprocess
 import time
 from collections.abc import Callable
@@ -46,7 +47,9 @@ from _mcp_stdio import McpClient
 from live_phone_use_smoke import (
     PhoneSmoke,
     PhoneSmokeOptions,
-    connect_session,
+    connected_session_id,
+    cursor_capabilities,
+    extract_appshot_id,
     first_diagnostic_message,
     resolve_client_path,
     result_is_error,
@@ -159,7 +162,7 @@ def recording_seconds(
 ) -> int:
     """Recording length that covers the lead-in glow, every move, and a tail.
 
-    ``per_move_overhead`` budgets the per-move MCP -> service -> adb dispatch
+    ``per_move_overhead`` budgets the per-move MCP -> service -> companion dispatch
     latency on top of each move's ``pause_s`` so the device-side recorder outlasts
     the host loop and the final glide/settle is never truncated. ``screenrecord``
     caps at 180s, so the result is clamped there.
@@ -177,6 +180,7 @@ def recording_seconds(
 class Options:
     serial: str
     scenarios: list[str]
+    device_id: str
     skip_build: bool = False
     build_daemon: bool = False
     keep_overlay: bool = False
@@ -221,6 +225,34 @@ def build_and_install_apk(serial: str) -> None:
         raise SystemExit("adb install -r failed")
 
 
+def verify_installed_apk(serial: str) -> None:
+    if not COMPANION_APK.is_file():
+        raise SystemExit("No local APK to compare. Retry without --skip-build.")
+    built = COMPANION_APK.stat().st_mtime_ns
+    source = COMPANION_DIR / "app/src/main"
+    if any(p.stat().st_mtime_ns > built for p in source.rglob("*") if p.is_file()):
+        raise SystemExit("Companion sources changed. Retry without --skip-build.")
+
+    def shell(*args: str) -> str:
+        result = subprocess.run(
+            ["adb", "-s", serial, "shell", shlex.join(args)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    _run(["adb", "connect", serial])
+    package = GRID_ACTIVITY.split("/", 1)[0]
+    path = shell("pm", "path", package)
+    if not path.startswith("package:/") or "\n" in path:
+        raise SystemExit("Cannot identify a single installed APK. Retry without --skip-build.")
+    digest = shell("sha256sum", path.removeprefix("package:")).split()
+    with COMPANION_APK.open("rb") as apk:
+        if not digest or digest[0] != hashlib.file_digest(apk, "sha256").hexdigest():
+            raise SystemExit("Cannot verify installed APK digest. Retry without --skip-build.")
+
+
 def build_daemon() -> None:
     print("[build] release daemon + client (cargo build --release)")
     code = _run(
@@ -244,29 +276,40 @@ def _client_env() -> dict[str, str]:
     env["SKY_CUA_PHONE"] = "1"
     # Keep base64 screenshots off the structured channel.
     env["SKY_CUA_MODEL_SUPPORTS_IMAGES"] = "false"
-    # The capture loop reuses one device snapshot for the whole recording (the
-    # device is stationary throughout), and screenrecord runs up to 180s. Raise
-    # this isolated daemon's snapshot TTL well past the 30s default so dispatches
-    # in the tail of a long run still resolve the snapshot instead of being
-    # rejected as stale, which would record no motion and leave the animation
-    # silently static.
-    env["SKY_CUA_PHONE_CAPABILITY_CACHE_TTL_MS"] = "600000"
     return env
 
 
-def _device_size(smoke: PhoneSmoke, session_id: str) -> tuple[int, int, str]:
-    """Returns the device (width, height) and a fresh snapshot id, via a screenshot."""
+def _grid_appshot(smoke: PhoneSmoke, session_id: str, device_id: str) -> str:
+    observation = smoke.observe(session_id)
+    appshot_id = extract_appshot_id(observation)
+    if result_is_error(observation) or not appshot_id:
+        raise SystemExit(
+            f"CompanionDirect AppShot required: {first_diagnostic_message(observation)}"
+        )
+    capture = (structured(observation).get("appshot") or {}).get("capture") or {}
+    if (
+        capture.get("device_id") != device_id
+        or capture.get("package_name") != GRID_ACTIVITY.split("/")[0]
+    ):
+        raise SystemExit("Expected the companion in the foreground on the selected Direct device")
+    return appshot_id
+
+
+def _device_size(smoke: PhoneSmoke, session_id: str) -> tuple[int, int]:
     shot = smoke.screenshot(session_id)
     if result_is_error(shot):
         raise SystemExit(f"phone_screenshot failed: {first_diagnostic_message(shot)}")
     payload: dict[str, Any] = structured(shot)
     size: dict[str, Any] = payload.get("device_size") or {}
-    width = int(size.get("width") or 1440)
-    height = int(size.get("height") or 3120)
-    snapshot_id = payload.get("phone_snapshot_id")
-    if not isinstance(snapshot_id, str) or not snapshot_id:
-        raise SystemExit("phone_screenshot returned no snapshot id")
-    return width, height, snapshot_id
+    width = int(size.get("width") or 0)
+    height = int(size.get("height") or 0)
+    if (
+        width <= 0
+        or height <= 0
+        or cursor_capabilities(shot).get("phone_native_overlay") is not True
+    ):
+        raise SystemExit("phone_screenshot must report device dimensions and a native overlay")
+    return width, height
 
 
 def _stop_recorder(recorder: subprocess.Popen[bytes]) -> None:
@@ -283,6 +326,37 @@ def _stop_recorder(recorder: subprocess.Popen[bytes]) -> None:
             recorder.wait(timeout=5)
 
 
+def record_evidence(opts: Options, mp4_local: Path, *, attempted: int, rejected: int) -> None:
+    if not mp4_local.is_file() or mp4_local.stat().st_size == 0:
+        raise SystemExit("screen recording is missing or empty")
+    sheet = opts.out_dir / f"contact-{'-'.join(opts.scenarios)}.png"
+    sheets = make_contact_sheet(mp4_local, sheet, fps=opts.fps)
+    (opts.out_dir / "recording.json").write_text(
+        json.dumps(
+            {
+                "serial": opts.serial,
+                "attempted_dispatches": attempted,
+                "scenarios": opts.scenarios,
+                "activity": GRID_ACTIVITY,
+                "apk_rebuilt": not opts.skip_build,
+                "daemon_rebuilt": opts.build_daemon,
+                "recording": mp4_local.name,
+                "contact_sheets": [path.name for path in sheets],
+                "rejected_dispatches": rejected,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    if sheets:
+        for produced in sheets:
+            print(f"[artifact] {produced}")
+    else:
+        print("[note] ffmpeg/montage unavailable or extraction failed; kept the MP4 only")
+    if not attempted or rejected == attempted:
+        raise SystemExit("recording has no accepted overlay dispatches")
+
+
 def capture(opts: Options) -> int:
     if not RELEASE_DAEMON.exists():
         raise SystemExit(
@@ -290,25 +364,28 @@ def capture(opts: Options) -> int:
             "(cargo build --release -p sky-cua-service -p sky-cua-client) or pass --build-daemon"
         )
     opts.out_dir.mkdir(parents=True, exist_ok=True)
-    _run(["adb", "connect", opts.serial])
     # Bring up the neutral grid canvas so the overlay renders on it.
-    _adb(opts.serial, ["shell", "am", "start", "-n", GRID_ACTIVITY])
+    _adb(opts.serial, ["shell", "am", "start", "-W", "-n", GRID_ACTIVITY], check=True)
     time.sleep(1.0)
 
     with contextlib.suppress(FileNotFoundError):
         os.remove(ISOLATED_SOCKET)
 
     client = McpClient([str(resolve_client_path(installed=False)), "mcp"], base_env=_client_env())
-    smoke = PhoneSmoke(client, PhoneSmokeOptions(profile="companion", serial=opts.serial))
+    smoke = PhoneSmoke(client, PhoneSmokeOptions(profile="companion"))
     session_id = ""
     try:
         # Inside the try so a handshake failure is reaped by `client.close()`
         # below, matching `live_phone_use_smoke.run_smoke`; otherwise the MCP
         # subprocess spawned in `McpClient.__init__` would leak.
         client.initialize()
-        session_id, _ = connect_session(smoke, opts.serial)
+        session_id = connected_session_id(
+            smoke.call("phone_connect", {"device_id": opts.device_id})
+        )
         print(f"[connect] session={session_id}")
-        width, height, snapshot_id = _device_size(smoke, session_id)
+        width, height = _device_size(smoke, session_id)
+        appshot_id = _grid_appshot(smoke, session_id, opts.device_id)
+        observed_at = time.monotonic()
         print(f"[device] {width}x{height}")
 
         moves = moves_for(opts.scenarios, width, height)
@@ -335,17 +412,30 @@ def capture(opts: Options) -> int:
             time.sleep(1.0)  # lead-in so the glow + parked cursor are captured first
             rejected = 0
             for move in moves:
+                # Refresh within the 30s AppShot lifetime without delaying each rapid redirect.
+                if time.monotonic() - observed_at >= 15:
+                    appshot_id = _grid_appshot(smoke, session_id, opts.device_id)
+                    observed_at = time.monotonic()
                 if move.kind == "swipe" and len(move.points) >= 2:
                     (sx, sy), (ex, ey) = move.points[0], move.points[1]
-                    result = smoke.swipe(session_id, snapshot_id, sx, sy, ex, ey)
+                    result = smoke.swipe(
+                        session_id,
+                        None,
+                        sx,
+                        sy,
+                        ex,
+                        ey,
+                        use_device_coordinates=True,
+                        appshot_id=appshot_id,
+                    )
                 else:
                     px, py = move.points[0]
-                    result = smoke.tap(session_id, snapshot_id, px, py)
+                    result = smoke.tap(
+                        session_id, None, px, py, use_device_coordinates=True, appshot_id=appshot_id
+                    )
                 # A rejected dispatch (e.g. a stale snapshot) records nothing, so
-                # an all-rejected run would otherwise yield a silently static MP4
-                # indistinguishable from a clean one. Surface it without failing
-                # the human-reviewed visual harness.
-                if result_is_error(result):
+                # surface partial runs and reject a wholly static attempt.
+                if result_is_error(result) or structured(result).get("backend") != "companion":
                     rejected += 1
                 time.sleep(move.pause_s)
             if rejected:
@@ -361,13 +451,7 @@ def capture(opts: Options) -> int:
         _adb(opts.serial, ["shell", "rm", "-f", mp4_device])
         print(f"[artifact] {mp4_local}")
 
-        sheet = opts.out_dir / f"contact-{'-'.join(opts.scenarios)}.png"
-        sheets = make_contact_sheet(mp4_local, sheet, fps=opts.fps)
-        if sheets:
-            for produced in sheets:
-                print(f"[artifact] {produced}")
-        else:
-            print("[note] ffmpeg/montage unavailable or extraction failed; kept the MP4 only")
+        record_evidence(opts, mp4_local, attempted=len(moves), rejected=rejected)
     finally:
         if session_id and not opts.keep_overlay:
             smoke.disconnect(session_id)
@@ -385,13 +469,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Overlay pointer-animation visual test harness.")
     parser.add_argument("--serial", required=True, help="adb serial of the target device")
     parser.add_argument(
+        "--device-id", required=True, help="enrolled CompanionDirect ID of the same device"
+    )
+    parser.add_argument(
         "--scenario",
         action="append",
         choices=sorted(SCENARIOS.keys()),
         help="scenario(s) to run; repeatable. Default: corners + redirect + swipes.",
     )
     parser.add_argument(
-        "--skip-build", action="store_true", help="use the installed APK; skip the rebuild"
+        "--skip-build", action="store_true", help="reuse a matching, up-to-date installed debug APK"
     )
     parser.add_argument(
         "--build-daemon", action="store_true", help="also rebuild the release daemon + client"
@@ -407,6 +494,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
     scenarios = args.scenario or ["corners", "redirect", "swipes"]
     return Options(
         serial=args.serial,
+        device_id=args.device_id,
         scenarios=scenarios,
         skip_build=args.skip_build,
         build_daemon=args.build_daemon,
@@ -417,7 +505,10 @@ def options_from_args(args: argparse.Namespace) -> Options:
 
 def main(argv: list[str] | None = None) -> int:
     opts = options_from_args(build_parser().parse_args(argv))
-    if not opts.skip_build:
+    if opts.skip_build:
+        verify_installed_apk(opts.serial)
+    else:
+        _run(["adb", "connect", opts.serial])
         build_and_install_apk(opts.serial)
     if opts.build_daemon:
         build_daemon()

@@ -11,7 +11,7 @@ This module makes the staleness detectable. Every build/deploy stamps a
 deterministic fingerprint of the runtime source it was built from. Before a
 live test runs, it recomputes the current fingerprint and compares it to the
 stamp of the binary it will use; a mismatch (or a missing stamp) means
-`cua-deploy` has not been run for the current source and the test must not
+the installed build has not been refreshed for the current source and the test must not
 proceed.
 
 The fingerprint is a content hash (not mtimes) so it is stable across git
@@ -185,7 +185,8 @@ def resolve_client_path_for_freshness(client_path: Path, repo_root: Path = REPO_
         # entrypoint and may retain an older bundled tree from a prior plugin
         # install; that sibling must not override the binary hosts actually run.
         try:
-            is_wrapper = client_path.read_bytes().startswith(b"#!")
+            with client_path.open("rb") as binary:
+                is_wrapper = binary.read(2) == b"#!"
         except OSError:
             is_wrapper = False
         if is_wrapper and bundled_runtime.exists():

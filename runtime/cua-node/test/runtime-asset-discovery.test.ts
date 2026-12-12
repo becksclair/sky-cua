@@ -4,6 +4,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -43,7 +44,7 @@ const manifest: ValidatedRuntimeManifestRecord = {
 };
 
 function tempRoot(label: string): string {
-  const root = mkdtempSync(join(tmpdir(), `cua-node-${label}-`));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), `cua-node-${label}-`));
   roots.push(root);
   return root;
 }

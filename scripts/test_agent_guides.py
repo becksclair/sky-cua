@@ -1,15 +1,4 @@
-"""Keeps every tracked AGENTS.md honest about the repository paths it cites.
-
-Agents are told to read the nearest AGENTS.md first and treat it as
-authority. After file splits and removals, stale paths in those guides send
-agents to code that no longer exists. This test scans backticked tokens in
-every tracked AGENTS.md and fails when a token that looks like a repository
-path does not exist, resolved against the repo root, the guide's own
-directory, or any immediate subdirectory of the guide's directory (so a
-crate-group guide may cite `src/foo.rs` meaning "inside one of these crates").
-A `:line`, `::symbol` or `#anchor` suffix on a path token is ignored. Relative
-Markdown link targets must resolve against the guide's own directory.
-"""
+"""Detect broken links in project docs and stale repository paths in agent guides."""
 
 from __future__ import annotations
 
@@ -45,13 +34,24 @@ LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 
 def tracked_agent_guides() -> list[Path]:
     output = subprocess.run(
-        ["git", "ls-files", "--", "AGENTS.md", "*/AGENTS.md"],
+        [
+            "git",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "AGENTS.md",
+            "*/AGENTS.md",
+        ],
         cwd=REPO_ROOT,
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    return sorted({REPO_ROOT / line for line in output.splitlines() if line})
+    return sorted(
+        {REPO_ROOT / line for line in output.splitlines() if line and (REPO_ROOT / line).is_file()}
+    )
 
 
 def looks_like_repo_path(token: str) -> bool:
@@ -85,15 +85,34 @@ def stale_path_citations() -> list[str]:
                     (root / token).exists() for root in roots
                 ):
                     stale.append(f"{location}:{line_number}: `{token}`")
-            for match in LINK_RE.finditer(line):
-                target = match.group(1).split("#", 1)[0]
-                if target and is_local_link(target) and not (guide.parent / target).exists():
-                    stale.append(f"{location}:{line_number}: link ({target})")
     return stale
 
 
-def test_agent_guides_exist() -> None:
-    assert len(tracked_agent_guides()) >= 10
+def test_local_document_links() -> None:
+    guides = set(tracked_agent_guides())
+    assert REPO_ROOT / "AGENTS.md" in guides
+    assert (REPO_ROOT / "AGENTS.md").read_text().strip()
+    assert (REPO_ROOT / "CLAUDE.md").samefile(REPO_ROOT / "AGENTS.md")
+    for folder in ("docs", "plans"):
+        guides.update((REPO_ROOT / folder).rglob("*.md"))
+    targets: set[str] = set()
+    for guide in guides | set(REPO_ROOT.glob("*.md")):
+        for link in LINK_RE.findall(guide.read_text()):
+            target = link.split("#", 1)[0]
+            if target and is_local_link(target):
+                path = (guide.parent / target).resolve()
+                assert path.exists(), (guide, link)
+                targets.add(str(path.relative_to(REPO_ROOT)))
+
+    # A local build or evidence directory can mask broken links in a clean checkout.
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--stdin"],
+        cwd=REPO_ROOT,
+        input="".join(f"{target}\n" for target in sorted(targets)),
+        capture_output=True,
+        text=True,
+    )
+    assert ignored.returncode == 1, ignored.stdout or ignored.stderr
 
 
 def test_agent_guide_paths_exist() -> None:

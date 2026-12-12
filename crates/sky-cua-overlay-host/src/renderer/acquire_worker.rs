@@ -42,6 +42,15 @@ pub struct AcquireWorker {
     late_failure: Option<anyhow::Error>,
 }
 
+/// Permission to start one drawing pass after polling the previous acquire.
+pub(crate) struct DeviceIdle(());
+
+impl DeviceIdle {
+    pub(crate) fn poll(worker: Option<&mut AcquireWorker>) -> Option<Self> {
+        (!worker.is_some_and(AcquireWorker::settle)).then_some(Self(()))
+    }
+}
+
 /// What [`AcquireWorker::acquire`] produced within its wait.
 pub enum Acquired {
     Done(Option<AcquiredFrame>),
@@ -116,7 +125,7 @@ impl AcquireWorker {
         target: AcquireTarget,
         wait: Duration,
     ) -> Result<Acquired> {
-        debug_assert!(!self.in_flight, "an acquire is already running");
+        anyhow::ensure!(!self.in_flight, "an acquire is already running");
         self.jobs
             .send(Job {
                 device: device.clone(),
@@ -146,4 +155,26 @@ fn with_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
 #[cfg(not(target_os = "macos"))]
 fn with_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
     f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_acquire_blocks_device_access_without_waiting() {
+        let (sender, results) = mpsc::channel();
+        let mut worker = AcquireWorker {
+            jobs: mpsc::channel().0,
+            results,
+            in_flight: true,
+            late_failure: None,
+        };
+        assert!(DeviceIdle::poll(None).is_some());
+        assert!(DeviceIdle::poll(Some(&mut worker)).is_none());
+        assert!(DeviceIdle::poll(Some(&mut worker)).is_none());
+        drop(sender);
+        assert!(DeviceIdle::poll(Some(&mut worker)).is_some());
+        assert!(!worker.in_flight);
+    }
 }

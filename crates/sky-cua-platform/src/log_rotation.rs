@@ -15,19 +15,44 @@ use std::path::Path;
 /// (`.old`) is kept. Shared so both rotators enforce the same cap.
 pub const DAEMON_LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Open an independent handle that contends with both log rotators.
+pub fn open_rotation_lock(path: &Path) -> std::io::Result<File> {
+    // Windows refuses locks on append-only handles and enforces byte-range
+    // locks against writers. Keep the lock off the data file so appends can
+    // continue while a competing rotator holds it.
+    #[cfg(windows)]
+    return File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_added_extension("lock"));
+
+    #[cfg(not(windows))]
+    File::options().append(true).open(path)
+}
+
 /// Attempt the guarded `<path>` → `<old_path>` rotation for an oversized log.
 ///
 /// `file` must be an open handle to the inode currently (or recently) at
-/// `path`. Takes an advisory lock on that inode; a contended lock means the
+/// `path`. A contended rotation lock means the
 /// other rotator is mid-flight, so nothing is renamed and `false` is returned
 /// (the caller keeps appending to whichever file wins). With the lock held,
 /// the size is re-checked *by path*: a rotator that finished before the lock
 /// was acquired has already swapped the path to a fresh file, and renaming
 /// again would destroy the generation it just rotated. Returns `true` when the
 /// caller held the lock (whether or not a rename happened) and should reopen
-/// `path` for a fresh handle; the lock releases when `file` is dropped.
+/// `path` for a fresh handle. Unix holds the lock until `file` is dropped.
 pub fn guarded_rotate_oversized(file: &File, path: &Path, old_path: &Path, cap: u64) -> bool {
-    if file.try_lock().is_err() {
+    let sidecar = if cfg!(windows) {
+        let Ok(lock) = open_rotation_lock(path) else {
+            return false;
+        };
+        Some(lock)
+    } else {
+        None
+    };
+    if sidecar.as_ref().unwrap_or(file).try_lock().is_err() {
         return false;
     }
     let still_oversized = std::fs::metadata(path)

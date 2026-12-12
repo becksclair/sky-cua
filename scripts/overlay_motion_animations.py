@@ -502,7 +502,7 @@ def ensure_host_binary(*, build: bool, allow_stale: bool) -> Path:
 
     This harness spawns the host binary directly (not through
     ``_mcp_stdio.McpClient``), so the shared deploy-freshness choke point does
-    not fire automatically — enforce it here per scripts/AGENTS.md policy.
+    not fire automatically — enforce it here.
     """
     if build or not HOST_BIN.exists():
         print("[build] cargo build --release -p sky-cua-overlay-host")

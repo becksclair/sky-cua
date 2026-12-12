@@ -58,14 +58,6 @@ requesting full snapshots every loop.
 
 ## Verification
 
-Focused unit tests:
-
-```bash
-cargo test -p sky-cua-platform element_node
-cargo test -p sky-cua-client compact_element
-cargo test -p sky-cua-linux atspi::tree::tests
-```
-
 Live VM proof:
 
 - Direct Plasma smoke: `scripts/live_desktop_smoke.py` proved initial

@@ -99,7 +99,7 @@ Reject:
   the originating ExecPlan (`plans/cdul_linux_enhancements.md`) is retired
   to git history.
 - Each implementation slice should be paired with a real VM proof per
-  the [`vm-tests`](../../.agents/skills/vm-tests/SKILL.md) skill rather
+  the [VM runbook](../operations/testing-vm-desktop-smokes.md) rather
   than relying on local unit tests alone.
 - This research closes the comparison question. Future cross-project
   questions that aren't covered here should be answered by reading

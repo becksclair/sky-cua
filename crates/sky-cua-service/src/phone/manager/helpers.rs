@@ -5,9 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sky_cua_platform::config::ResolvedPhoneSelection;
 use sky_cua_platform::model::{
-    DiagnosticEntry, PHONE_SMS_QUERY_SCHEMA, PhoneBackendKind, PhoneCompanionCapabilities,
-    PhoneConnectRequest, PhoneRequest, PhoneSessionSelector, PhoneSmsQueryError,
-    PhoneSmsQueryResponse,
+    DiagnosticEntry, PhoneBackendKind, PhoneCompanionCapabilities, PhoneConnectRequest,
+    PhoneRequest, PhoneSessionSelector, PhoneSmsQueryResponse,
 };
 
 use crate::phone::direct::DirectRuntimeError;
@@ -140,27 +139,6 @@ pub(crate) fn companion_from_direct_health(
     companion.accessibility_tree = companion.can_retrieve_window_content;
     companion.notifications = companion.notification_listener_enabled;
     companion
-}
-
-pub(crate) fn schema_sms_failure(
-    profile: &str,
-    code: &str,
-    message: String,
-) -> PhoneSmsQueryResponse {
-    PhoneSmsQueryResponse {
-        schema: PHONE_SMS_QUERY_SCHEMA.to_owned(),
-        profile: profile.to_owned(),
-        device_id: None,
-        transport: None,
-        access: None,
-        messages: Vec::new(),
-        next_cursor: None,
-        scan: None,
-        error: Some(PhoneSmsQueryError {
-            code: code.to_owned(),
-            message,
-        }),
-    }
 }
 
 pub(crate) fn sms_page_contract_valid(response: &PhoneSmsQueryResponse, limit: u32) -> bool {

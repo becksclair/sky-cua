@@ -1,8 +1,5 @@
 # Cross-Surface AppShots
 
-This ExecPlan is maintained while implementation is active. Follow
-`plans/AGENTS.md` when updating or retiring it.
-
 ## Purpose
 
 Promote `observe(surface=desktop|browser|phone)` into sky-cua's canonical

@@ -809,6 +809,10 @@ def choose_serial(
 def connect_session(smoke: PhoneSmoke, serial: str) -> tuple[str, dict[str, Any]]:
     """Connect and return ``(session_id, connect_result)`` or raise SmokeFailure."""
     result = smoke.connect(serial)
+    return connected_session_id(result), result
+
+
+def connected_session_id(result: dict[str, Any]) -> str:
     if result_is_error(result):
         raise SmokeFailure(
             f"phone_connect failed: {first_diagnostic_message(result) or 'no diagnostic'}"
@@ -816,7 +820,7 @@ def connect_session(smoke: PhoneSmoke, serial: str) -> tuple[str, dict[str, Any]
     session_id = structured(result).get("session_id")
     if not isinstance(session_id, str) or not session_id:
         raise SmokeFailure("phone_connect returned no session_id")
-    return session_id, result
+    return session_id
 
 
 # ---------------------------------------------------------------------------

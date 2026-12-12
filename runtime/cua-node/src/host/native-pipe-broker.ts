@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { basename, dirname, isAbsolute } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { createConnection, type Socket } from "node:net";
 
 export const DEFAULT_NATIVE_PIPE_CONNECT_TIMEOUT_MS = 1_000;
@@ -366,11 +366,12 @@ async function validateUnixSocketPathDetails(
     throw new Error("native pipe path has no parent directory");
   }
   try {
-    const linkStats = await lstat(path);
-    if (linkStats.isSymbolicLink())
+    // Darwin can reject realpath on a socket. Resolve only the parent
+    // and inspect the leaf without following it, including after connect.
+    const realPath = join(await realpath(parent), filename);
+    const socketStats = await lstat(realPath);
+    if (socketStats.isSymbolicLink())
       throw new Error("native pipe path must not be a symlink");
-    const realPath = await realpath(path);
-    const socketStats = await stat(realPath);
     if (!socketStats.isSocket())
       throw new Error("native pipe path is not a socket");
     assertTrustedSocketOwner(socketStats);

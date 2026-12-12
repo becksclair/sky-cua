@@ -1330,8 +1330,8 @@ fn capture_desktop_blocking(
                 .saturating_mul(usize::try_from(height).unwrap_or_default())
                 .saturating_mul(3),
         );
-        for pixel in pixels.chunks_exact(4) {
-            rgb_pixels.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        for &[blue, green, red, _] in pixels.as_chunks::<4>().0 {
+            rgb_pixels.extend_from_slice(&[red, green, blue]);
         }
         let blank_frame = detect_blank_rgb_frame(&rgb_pixels);
         let image =
@@ -1372,19 +1372,14 @@ fn capture_desktop_blocking(
 }
 
 fn detect_blank_rgb_frame(rgb_pixels: &[u8]) -> Option<CaptureBlankFrame> {
-    let mut chunks = rgb_pixels.chunks_exact(3);
-    if !chunks.remainder().is_empty() {
-        return None;
-    }
-    let pixel_count = chunks.len();
-    if pixel_count == 0 {
+    let (pixels, remainder) = rgb_pixels.as_chunks::<3>();
+    if pixels.is_empty() || !remainder.is_empty() {
         return None;
     }
 
     let mut dark = 0usize;
     let mut light = 0usize;
-    for pixel in chunks.by_ref() {
-        let [red, green, blue]: [u8; 3] = [pixel[0], pixel[1], pixel[2]];
+    for &[red, green, blue] in pixels {
         if red <= 8 && green <= 8 && blue <= 8 {
             dark += 1;
         }
@@ -1393,7 +1388,7 @@ fn detect_blank_rgb_frame(rgb_pixels: &[u8]) -> Option<CaptureBlankFrame> {
         }
     }
 
-    let threshold = ((pixel_count as f64) * 0.995).ceil() as usize;
+    let threshold = ((pixels.len() as f64) * 0.995).ceil() as usize;
     if dark >= threshold {
         Some(CaptureBlankFrame::Black)
     } else if light >= threshold {
@@ -2457,6 +2452,27 @@ mod tests {
     }
 
     #[test]
+    fn rejects_empty_or_incomplete_capture_frames() {
+        assert_eq!(detect_blank_rgb_frame(&[]), None);
+        assert_eq!(detect_blank_rgb_frame(&[0, 0, 0, 0]), None);
+        assert_eq!(detect_blank_rgb_frame(&[255; 5]), None);
+    }
+
+    #[test]
+    fn blank_capture_frames_require_at_least_995_per_mille() {
+        for (value, kind) in [
+            (8, CaptureBlankFrame::Black),
+            (247, CaptureBlankFrame::White),
+        ] {
+            let mut pixels = [value; 200 * 3];
+            pixels[0] = 128;
+            assert_eq!(detect_blank_rgb_frame(&pixels), Some(kind));
+            pixels[3] = 128;
+            assert_eq!(detect_blank_rgb_frame(&pixels), None);
+        }
+    }
+
+    #[test]
     fn does_not_mark_varied_capture_frames_as_blank() {
         let mut pixels = vec![0u8; 300];
         for (index, value) in pixels.iter_mut().enumerate() {
@@ -2665,6 +2681,7 @@ mod tests {
     ) -> ActionRequest {
         ActionRequest {
             action: ActionName::Click,
+            appshot_id: None,
             snapshot_id: Some("snapshot".to_string()),
             element_index: None,
             arguments,

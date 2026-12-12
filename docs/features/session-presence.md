@@ -167,19 +167,7 @@ and `lock_state_readable` are ok.
 
 ## Verification
 
-Focused validation recorded in `plans/session-presence.md`:
-
-```bash
-cargo test -p sky-cua-linux session_presence -- --nocapture
-cargo test -p sky-cua-service automatic_session_presence_acquires_once_and_releases_after_idle -- --nocapture
-cargo test -p sky-cua-client session_presence -- --nocapture
-cargo test -p sky-cua-service session_presence -- --nocapture
-cargo fmt --check
-cargo build
-cargo test
-```
-
-Safe live status proof recorded there:
+Live status check
 
 ```bash
 cargo run -p sky-cua-service -- session-presence status

@@ -1,14 +1,6 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import * as fs from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   createTrustedModulePolicyCore,
@@ -38,6 +30,16 @@ export interface TrustedModuleLoad {
   readonly trusted: boolean;
 }
 
+const {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} = fs;
+
 const EMPTY_ENV: NodeJS.ProcessEnv = {};
 const NO_FOLLOW = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
 
@@ -62,12 +64,7 @@ function isWithinPath(
 }
 
 function openedFileRealPath(fd: number, originalPath: string): string | null {
-  return openedTrustedFileRealPathCore(
-    fd,
-    originalPath,
-    process.platform,
-    realpathSync,
-  );
+  return openedTrustedFileRealPathCore(fd, originalPath, process.platform, fs);
 }
 
 function openExactFile(path: string): Buffer {
@@ -163,6 +160,7 @@ function trustedPathContains(file, root) {
   return trustedPathContainsCore(file, root, process.platform, relative, isAbsolute);
 }
 
+const trustedFs = await import('node:fs');
 const {
   closeSync: closeTrustedFile,
   constants: trustedFsConstants,
@@ -171,11 +169,11 @@ const {
   readFileSync: readTrustedFileBytes,
   realpathSync: realpathTrustedFile,
   statSync: statTrustedPath,
-} = await import('node:fs');
+} = trustedFs;
 const trustedNoFollow = trustedFsConstants.O_NOFOLLOW || 0;
 
 function openedTrustedFileRealPath(fd, originalPath) {
-  return openedTrustedFileRealPathCore(fd, originalPath, process.platform, realpathTrustedFile);
+  return openedTrustedFileRealPathCore(fd, originalPath, process.platform, trustedFs);
 }
 
 function resolveTrustedRoots(paths) {

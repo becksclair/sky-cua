@@ -474,6 +474,9 @@ test("NativePipeBroker lists only same-directory Unix sockets", async () => {
   broker.setGeneration("generation-list");
   broker.setActiveExecution("exec-list");
   try {
+    const linked = join(directory, "linked.sock");
+    await symlink(firstPath, linked);
+    await assert.rejects(validateUnixSocketPath(linked), /must not be a symlink/u);
     assert.deepEqual(await listUnixSocketDirectory(directory), [
       "first.sock",
       "second.sock",

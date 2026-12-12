@@ -210,6 +210,8 @@ class CoverageReport:
     missing_operations: list[str] = field(default_factory=list)
     missing_surfaces: list[str] = field(default_factory=list)
 
+    transcript_violations: list[str] = field(default_factory=list)
+
     @property
     def unrecovered_errors(self) -> list[dict[str, Any]]:
         """Errors whose ``(tool, operation)`` never succeeded later in the run.
@@ -235,11 +237,12 @@ class CoverageReport:
             self.missing_tools
             or self.missing_operations
             or self.missing_surfaces
+            or self.transcript_violations
             or self.unrecovered_errors
         )
 
     def problems(self) -> list[str]:
-        problems: list[str] = []
+        problems = list(self.transcript_violations)
         if self.missing_tools:
             problems.append(f"missing tools: {', '.join(self.missing_tools)}")
         if self.missing_operations:
@@ -255,6 +258,7 @@ class CoverageReport:
     def to_summary(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
+            "transcript_violations": self.transcript_violations,
             "tools_required": sorted(REQUIRED_TOOLS),
             "tools_seen": dict(sorted(self.tools_seen.items())),
             "operations_seen": {k: sorted(v) for k, v in sorted(self.operations_seen.items())},
@@ -314,4 +318,67 @@ def analyze_coverage(calls: Iterable[Mapping[str, Any]]) -> CoverageReport:
         for value in sorted(required - seen):
             missing_surfaces.append(f"{tool}:{value}")
     report.missing_surfaces = missing_surfaces
+    return report
+
+
+def analyze_cua_transcript(lines: Iterable[str]) -> CoverageReport:
+    """Only completed computer-use calls can prove the tool-only VM exercise."""
+    pending: dict[str, dict[str, Any]] = {}
+    completed: set[str] = set()
+    calls: list[dict[str, Any]] = []
+    violations: set[str] = set()
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            violations.add("invalid JSON event")
+            continue
+        if not isinstance(event, dict):
+            violations.add("invalid event")
+            continue
+        if event.get("type") not in ("item.started", "item.completed"):
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict):
+            violations.add("invalid item")
+            continue
+        kind = item.get("type")
+        if not isinstance(kind, str):
+            violations.add("invalid item type")
+            continue
+        if kind in {"command_execution", "file_change", "web_search", "collab_tool_call"}:
+            violations.add(str(kind))
+        if kind != "mcp_tool_call":
+            continue
+        if item.get("server") != "computer-use":
+            violations.add("unexpected MCP server")
+            continue
+        call_id = _call_id_of(item)
+        if call_id in completed or (event["type"] == "item.started" and call_id in pending):
+            violations.add("duplicate MCP call id")
+            continue
+        if event["type"] == "item.started":
+            if call_id is None:
+                violations.add("missing MCP call id")
+            else:
+                pending[call_id] = item
+            continue
+        if item.get("status") in ("in_progress", "pending", "running"):
+            violations.add("incomplete MCP call")
+            continue
+        if call_id:
+            completed.add(call_id)
+        started = pending.pop(call_id, None) if call_id else None
+        if started:
+            if _tool_name_of(started) != _tool_name_of(item):
+                violations.add("mismatched MCP tool")
+                continue
+            calls.append(started)
+        calls.append(item)
+    if pending:
+        violations.add("incomplete MCP call")
+    report = analyze_coverage(calls)
+    report.transcript_violations = sorted(violations)
     return report

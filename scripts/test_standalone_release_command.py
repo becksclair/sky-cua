@@ -202,6 +202,26 @@ def test_explicit_release_version_must_strictly_increase(explicit: str) -> None:
         release_command.calculate_release_version("1.2.3", explicit=explicit)
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["verify"],
+        ["rollback"],
+        ["recover"],
+        ["ensure"],
+        ["verify-activation"],
+        ["resolve-active"],
+        ["install", "--manifest-sha256", "0" * 64],
+        ["install", "--companion"],
+        ["build", "--companion"],
+    ],
+)
+def test_standalone_parser_rejects_retired_commands_and_flags(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        standalone_release._argument_parser().parse_args(arguments)
+    assert exc.value.code == 2
+
+
 def test_release_cli_defaults_minor_and_rejects_conflicts_or_unstable_versions() -> None:
     parser = standalone_release._argument_parser()
     args = parser.parse_args(["release"])

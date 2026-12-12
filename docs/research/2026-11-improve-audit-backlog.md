@@ -157,7 +157,7 @@ DX and docs
   `phone-control-v2.md` bind rules contradict code. S-M.
 - `DOCS-03` Most unnumbered ExecPlans in `plans/` are stale or off-roadmap;
   `phone-use.md` and `standalone_release_distribution.md` cite many dead paths
-  and should be retired per `plans/AGENTS.md`. M.
+  and should be retired. M.
 - `DOCS-04` (remaining) `NOTES.md` is far over its ~150-line budget and has
   stale companion RPC notes. S.
 - `DOCS-05` `ROADMAP.md` linked a plan file that never existed. S.

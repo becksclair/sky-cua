@@ -856,9 +856,9 @@ mod tests {
     use std::process::Command;
 
     use image::{ImageBuffer, Rgba};
-    use sky_cua_overlay_host::{
-        OVERLAY_HOST_PROTOCOL_VERSION, OverlayArrivalOutcome, OverlayHostReply,
-    };
+    #[cfg(unix)]
+    use sky_cua_overlay_host::OverlayArrivalOutcome;
+    use sky_cua_overlay_host::{OVERLAY_HOST_PROTOCOL_VERSION, OverlayHostReply};
     use sky_cua_platform::model::{
         ActionName, ActionOutcome, ActionRequest, CaptureBackendKind, CaptureInfo, CaptureScope,
         CoordinateSpace, ElementNode, ModelImageFormat, PixelSize, RectF,

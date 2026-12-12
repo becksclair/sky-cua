@@ -125,22 +125,12 @@ toward X11.
 
 ## Verification
 
-Focused tests:
-
-```bash
-cargo test -p sky-cua-platform
-cargo test -p sky-cua-input-helper
-cargo test -p sky-cua-linux virtual_input
-cargo test -p sky-cua-linux env_probe
-cargo test -p sky-cua-linux coords
-```
-
 Live VM acceptance via `scripts/run_gui_testing_vm_smoke.py`:
 
 ```bash
-python3 scripts/run_gui_testing_vm_smoke.py --profile wayland-pointer --desktop-env COSMIC --wayland-display wayland-1
-python3 scripts/run_gui_testing_vm_smoke.py --profile text-readback --desktop-env KDE --wayland-display wayland-0
-python3 scripts/run_gui_testing_vm_smoke.py --profile wayland-pointer-scaled --desktop-env COSMIC --wayland-display wayland-1
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile wayland-pointer --desktop-env COSMIC --wayland-display wayland-1
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile text-readback --desktop-env KDE --wayland-display wayland-0
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile wayland-pointer-scaled --desktop-env COSMIC --wayland-display wayland-1
 ```
 
 Latest accepted artifacts:

@@ -1279,11 +1279,13 @@ empty = "   "
     #[test]
     fn default_companion_apk_path_resolves_under_repo_root_env() {
         let _serial = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _guard = EnvGuard::set(&[(REPO_ROOT_ENV, "/opt/sky-cua")]);
+        let _apk = EnvGuard::clear(&[PHONE_COMPANION_APK_ENV]);
+        let root = std::env::temp_dir().join("sky-cua-test-root");
+        let _guard = EnvGuard::set(&[(REPO_ROOT_ENV, root.to_str().unwrap())]);
         let resolved = resolve_phone_selection(&PhoneConfig::default());
         assert_eq!(
-            resolved.companion_apk_path,
-            "/opt/sky-cua/resources/android/phone-companion.apk"
+            PathBuf::from(resolved.companion_apk_path),
+            root.join("resources/android/phone-companion.apk")
         );
     }
 

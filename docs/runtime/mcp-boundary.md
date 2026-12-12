@@ -25,29 +25,7 @@ The service can also be run directly for debugging:
 ./bin/sky-cua-service daemon
 ```
 
-**Daemon logs.** When the client spawns the daemon, it captures the daemon's
-stderr into a per-endpoint log under the sky-cua state dir
-(`~/.local/state/sky-cua/daemon-<socket-stem>.log` on Linux; the isolated
-desktop daemon gets its own file) and passes the same path via
-`SKY_CUA_DAEMON_LOG_PATH` so the daemon routes tracing output through a
-self-rotating writer (rotated past 8 MiB to one `.log.old` generation, both
-at spawn and at runtime). Stderr capture catches pre-init output; on unix the
-daemon re-points fd 2 at each fresh log so panics follow the live log across
-rotations (on Windows panic capture ends at the first runtime rotation). An operator-run `sky-cua-service daemon` has no log path env set and
-logs to plain stderr. These files are the primary forensic record for
-daemon-side incidents — agent transcripts are the only other trace.
-Operator steps for raising the level are in `docs/operations/daemon-logs.md`.
-
-Every log generation is hard-bounded even when rotation fails (for example,
-`EMFILE` prevents opening the fresh log): a file never takes more than 32 MiB,
-including stderr-fallback bytes when fd 2 points at that file, and a stderr
-target the writer does not own gets 8 MiB. Events past a bound are dropped and
-reported as a `{"type":"sky_cua_log_events_dropped","count":N}` line in the
-next fresh log; a failed rotation is retried at most once per second. On
-startup the daemon raises its soft `RLIMIT_NOFILE` to the hard limit, and on
-Linux it logs an `elevated open file descriptor count` warning with a
-per-kind breakdown (`socket=…`, `pipe=…`) once a minute while 512 or more
-descriptors are open.
+See [daemon logs](../operations/daemon-logs.md) for per-endpoint logs and rotation.
 
 For local operator triage without an MCP host, `sky-cua-client` also exposes a
 JSON-first CLI surface over the same service requests:
@@ -113,94 +91,7 @@ single Computer Use plugin id when its `.mcp.json` points at the installed
 sky-cua payload; `sky-cua@local` stays disabled as a payload carrier. Other MCP
 hosts do not need these Codex bundled plugin cache steps.
 
-## Codex deploy, packaging, and config reset
-
-Local development uses a direct cache deploy, not a marketplace install:
-
-```bash
-python3 scripts/deploy_plugin.py
-```
-
-That command builds `dist/plugin/sky-cua`, installs the bundle as
-`sky-cua@local` into the local Codex cache, retargets the
-`computer-use@openai-bundled` compat plugin at it through the bundled
-`resources/chrome_preflight.py`, and refreshes the installed MCP runtime. No
-git, no marketplace, no Codex `plugin/install`. The installed cache lives at:
-
-```text
-~/.codex/plugins/cache/local/sky-cua/local/
-```
-
-For a machine without a checkout or toolchain, build the standalone artifact:
-
-```bash
-python3 install.py build
-# Copy dist/sky-cua-linux-x64-glibc.tar.gz to the target, then:
-tar xzf sky-cua-linux-x64-glibc.tar.gz
-cd sky-cua-linux-x64-glibc
-python3 install.py install
-```
-
-The installer recoverably replaces
-`${XDG_DATA_HOME:-~/.local/share}/sky-cua`, writes exact native-host manifests,
-and projects stable launchers, skills, and detected consumer registrations.
-There are no generations, `current` selector, rollback operation, hash-selected
-install arguments, or consumer Browser trust hashes. The artifact carries only
-the latest bundled Chrome extension. See
-[`docs/features/release-package.md`](../features/release-package.md) and
-[`docs/operations/plugin-release.md`](../operations/plugin-release.md).
-
-If `~/.codex/config.toml` has stale sky-cua state, clean only the plugin and
-compatibility entries before redeploying; the exact reset stanza and
-post-deploy verification are documented in
-[`docs/operations/plugin-release.md`](../operations/plugin-release.md).
-
-For plain MCP hosts, build release binaries and emit a host-specific config:
-
-```bash
-cargo build --release
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host generic
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host opencode
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host claude-code
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host claude-desktop
-```
-
-The generated generic config keeps the MCP server name `computer-use`, uses
-absolute paths, and preserves the same desktop-session environment allowlist as
-the Codex plugin config.
-
-For local development updates, use the installer's opt-in runtime restart after
-building and copying fresh binaries:
-
-```bash
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host opencode --bin-dir ~/.local/bin --restart-runtime
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host pi --bin-dir ~/.local/bin --restart-runtime
-```
-
-`--restart-runtime` attempts to refresh the user AT-SPI accessibility bus on Linux
-desktop sessions, then stops installed sky-cua runtime processes rooted under the target
-directory, including `sky-cua-client`, `sky-cua-service`,
-`sky-cua-overlay-host`, `sky-cua-chrome-host`, and `sky-cua-cosmic-helper`. This
-is deliberately opt-in so an install does not interrupt an active MCP session by
-surprise. OpenCode and Pi usually respawn the lazy MCP process on the next tool
-call; if they do not, reload the host session. For Pi, run `/reload` or restart
-Pi.
-
-OpenClaw is not a `scripts/install_mcp_server.py` host. The standalone
-`python3 install.py install` path installs the native Computer Use and Browser
-Codex plugins, registers global `node_repl`, and projects the shared skills.
-It also sets OpenClaw's native Codex app-server to `mode: yolo`,
-`approvalPolicy: never`, and `sandbox: danger-full-access`, then converges all
-existing agent Codex homes to `approval_policy = "never"` and
-`sandbox_mode = "danger-full-access"`. This deliberately covers the whole
-Codex runtime so desktop input, Browser input, phone actions, commands, file
-changes, and permission requests do not prompt. The global OpenClaw policy
-covers agents created after installation; per-agent files make existing
-runtimes converge immediately.
-
-Verify deployment with a fresh OpenClaw native-Codex turn that exercises both
-Computer Use and `node_repl`. A resumed thread can retain pre-install runtime
-state, so it is not sufficient acceptance evidence.
+See [plugin release](../operations/plugin-release.md) for packaging and installation.
 
 ## Machine configuration
 
@@ -249,78 +140,11 @@ unparseable file surfaces as a
 
 ## MCP tool surface
 
-The host-facing tools are the portable product contract. Current tools are
-canonical and grouped by target/intent:
-
-- readiness/setup: `doctor`, `status(component=...)`, and
-  `setup_desktop(operation="accessibility"|"window_targeting")`
-- session presence: `session_presence(operation="hold"|"unlock"|"release")`
-  plus `status(component="session_presence")`
-- app/window discovery: `list_resources(surface="desktop",
-  resource="apps"|"windows"|"focused_window")` and `activate_window`
-- desktop state: `observe(surface="desktop")`, with `detail: "compact"` by
-  default and `detail: "full"` as the exhaustive inspection mode. Responses
-  default to 200 returned elements while preserving `element_count`/
-  `filtered_element_count` metadata; use `element_query`, `element_offset`,
-  and `element_limit` to page or narrow dense accessibility trees. Use
-  `screenshot_delivery: "inline"` to attach the captured screenshot as an MCP
-  image content block for hosts that cannot read `inspection_image_path` files
-- desktop visual capture: `capture_desktop`, which captures exactly one screen
-  and defaults to the main (primary) display, accepts the same window target
-  fields as `activate_window`, and accepts
-  `display_id`/`display_name`/`display_index` from `environment.displays` to
-  target a specific non-main monitor; it exposes no whole-virtual-desktop option
-- desktop semantic actions: `desktop_semantic`, `desktop_toggle`,
-  `desktop_action`, and `desktop_set_value`
-- desktop physical or hybrid actions: `desktop_pointer`, `desktop_scroll`, and
-  `desktop_keyboard`
-- browser readiness, tab lifecycle, page state, screenshots, and tab-scoped
-  actions: `status(component="browser")`,
-  `list_resources(surface="browser", resource="tabs")`, `browser_open`,
-  `browser_claim_tab`, `browser_move_mouse`, `browser_navigate`,
-  `observe(surface="browser")`, `capture_screen(surface="browser")`,
-  `browser_input`, and `browser_scroll`
-- phone discovery, connection, perception, input, notifications, and app
-  control: `status(component="phone"|"phone_companion")`,
-  `list_resources(surface="phone", resource=...)`, `phone_connection`,
-  `phone_pair_wireless`, `phone_setup`, `observe(surface="phone")`,
-  `capture_screen(surface="phone")`, `phone_pointer`, `phone_keyboard`,
-  `phone_notification_action`, `phone_notification_reply`, `phone_app_action`,
-  `phone_app_force_stop`, `phone_app_install`, `phone_accessibility_tree`, and
-  `phone_notifications`
-
-Browser tools need no host-specific opt-in because the browser surface defaults
-to enabled; `[surfaces].browser = false` removes them. `browser_eval` is the
-additional security gate and is advertised only when the browser surface exists
-and `SKY_CUA_BROWSER_EVAL` is `on`, `1`, or `true`.
-Codex Desktop may still use the companion Browser Use/Chrome plugin path until
-its adapter delegates to this shared browser surface, while host-specific
-configs emitted by `scripts/install_mcp_server.py` can pass browser-selection
-environment such as
-`SKY_CUA_BROWSER`.
-
-Every tool definition carries MCP `ToolAnnotations` (`readOnlyHint`,
-`destructiveHint`, `idempotentHint`, `openWorldHint`). Hosts use these for
-graduated approval: Codex's `auto` approval mode silently approves read-only
-tools and prompts for destructive or open-world ones, and treats unannotated
-tools as both. The hints are honest by policy, not flattering: observation
-tools (`doctor`, `status`, `list_resources`, `observe`, `capture_screen`,
-`phone_accessibility_tree`, and `phone_notifications`) are read-only;
-focus/selection/expansion moves, session hold/release/unlock requests, tab
-claims, and desktop captures are non-destructive and idempotent; arbitrary
-input (`desktop_pointer`, `desktop_keyboard`, `desktop_action`,
-`desktop_set_value`, `browser_input`, `phone_pointer`, `phone_keyboard`,
-notification/app actions, and enabled `browser_eval`) stays destructive because
-it can trigger any in-app action. Live-web actions are additionally open-world;
-`browser_scroll` is
-non-destructive but still open-world because it mutates a real web page's
-viewport or scrollable DOM state. The full table is pinned by
-`mcp_tools::annotation_tests`; changing a row changes what hosts auto-approve
-and must be deliberate.
-
-Browser tools are documented in
-[`docs/features/browser-mcp-tools.md`](../features/browser-mcp-tools.md); the
-runtime exposes the same contract to every host.
+Query `tools/list` after initialization for the effective schemas and approval
+annotations. The [surface matrices](../features/mcp-tool-surface.md) pin the
+supported projections and [browser behavior](../features/browser-mcp-tools.md)
+covers tab ownership and input. Approval hints affect what a host may execute
+without confirmation, including input that can trigger arbitrary app actions.
 
 `doctor` includes Linux `session_env` repair details when the runtime had to
 recover detached desktop state. `repaired` records which keys were filled and
@@ -351,94 +175,14 @@ short value summary. Password/protected controls suppress content and leave
 preserve `value`, `text`, `numeric_value`, and `supports_editable_text` so
 agents can verify text entry without switching back to full detail.
 
-Desktop window resources and `activate_window` use native window metadata when
-available. Linux currently probes GNOME Shell extension, GNOME
-Shell Introspect, COSMIC helper, KWin/Plasma, Hyprland, i3, and X11 metadata
-backends. Window payloads may include bounds, workspace, PID, client type,
-display assignment, spanning-display intersections, and terminal metadata
-depending on what the backend can prove. Desktop observations and captures
-surface `environment.displays`; agents should use those display IDs instead of
-guessing monitor names.
+For display selection, use the IDs reported in `environment.displays`.
+[Linux architecture](linux-architecture.md) covers coordinate mapping.
 
-## Adapter split
+## Adapter verification
 
-Use these lanes when validating changes:
-
-- Runtime lane: direct MCP and desktop smokes such as
-  `scripts/live_desktop_smoke.py`, `scripts/live_portal_downgrade_smoke.py`,
-  `scripts/live_wayland_pointer_smoke.py`, and `scripts/live_kate_smoke.py`.
-- Installed-agent lane: bundle/install checks and agentic-loop smokes such as
-  `scripts/build_plugin.py`, `scripts/install_plugin.py`, and
-  `scripts/live_agentic_loop_smoke.py`.
-- Detached Linux session-env lane: `scripts/live_session_env_smoke.py` proves
-  direct MCP recovery from a stripped desktop environment, while
-  `scripts/live_codex_exec_session_env_smoke.py` and
-  `scripts/live_app_server_session_env_smoke.py` prove that agent harnesses can
-  see `SessionEnvRepaired` or `session_env` before operating the desktop.
-- Text-readback lane: `scripts/live_desktop_smoke.py` covers direct `zenity`
-  readback before and after `set_value` / `type_text`; `scripts/live_codex_exec_text_readback_smoke.py`
-  and `scripts/live_app_server_text_readback_smoke.py` prove agents consume
-  stale and replacement values from desktop observation transcripts before
-  submitting.
-
-Runtime changes should pass the narrowest relevant runtime lane first. Codex
-plugin checks prove that the Codex adapter still packages and activates the
-same runtime correctly.
-
-`scripts/run_gui_testing_vm_smoke.py` is the current Linux GUI matrix runner.
-It builds runtime artifacts on the host, syncs the checkout into the Arch
-`testing-vm`, copies selected Codex state, and runs profiles over SSH against
-real guest desktop sessions. Keep non-Codex host proof in the same VM: OpenCode
-is installed there by `scripts/testing-vm/provision-arch-testing-vm.sh`, and
-`scripts/testing-vm/sync-opencode-to-vm.sh` syncs host OpenCode config/auth
-without copying the host DB/log/snapshot history.
-
-Codex Desktop browser compatibility has an additional adapter lane:
-
-```bash
-python3 scripts/build_plugin.py
-python3 scripts/install_plugin.py --bundle-root dist/plugin/sky-cua
-uv run pytest scripts/test_plugin_bundle.py -k 'browser_preflight or update_codex_config'
-```
-
-The corresponding CodexDesktop-Rebuild patch checks live in that project:
-
-```bash
-bun test ./scripts/patch-computer-use.test.ts
-bun scripts/patch-computer-use.ts --check
-bun scripts/patch/apply.ts --check
-```
-
-## OpenCode adapter
-
-The standalone installer registers `sky_cua` in the user's global OpenCode
-configuration. Run OpenCode from any project without adding a repository-local
-MCP override:
-
-```bash
-opencode mcp list
-opencode run --dir /home/bex/projects/sky-cua \
-  "Use the sky_cua MCP tool list_resources with surface=desktop and resource=apps."
-```
-
-For VM-based non-Codex harness work, use the Arch testing VM documented in
-`docs/operations/gui-desktop-test-harness.md`. It installs OpenCode from npm and
-syncs host OpenCode config/auth into the VM without copying the host DB, logs,
-snapshots, or tool-output history, then verifies `opencode --version` and
-`opencode models openai` in the guest. That proves the OpenCode auth/config
-surface, not sky-cua MCP behavior under OpenCode yet. For that, install/register
-the MCP runtime with `scripts/install_mcp_server.py --host opencode` and then run an
-OpenCode MCP tool smoke.
-
-For the LAN server at `https://opencode.heliasar.com`, restart the
-`opencode-lan.service` user service after changing repo-local OpenCode config:
-
-```bash
-systemctl --user restart opencode-lan.service
-opencode run --attach https://opencode.heliasar.com \
-  --dir /home/bex/projects/sky-cua \
-  "Use the sky_cua MCP tool list_resources with surface=desktop and resource=apps."
-```
+[Direct smoke checks](../operations/isolated-daemon-smokes.md) isolate
+runtime failures. [VM checks](../operations/gui-desktop-test-harness.md)
+also exercise host registration and the agent's interpretation of results.
 
 OpenCode validates `tools/list.nextCursor` strictly: omit `nextCursor` when
 there is no cursor instead of sending `null`. OpenCode also exposes the text

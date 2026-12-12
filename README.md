@@ -304,7 +304,7 @@ python3 scripts/live_portal_downgrade_smoke.py
 python3 scripts/live_kate_smoke.py
 python3 scripts/live_agentic_loop_smoke.py
 python3 scripts/live_wayland_pointer_smoke.py
-python3 scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile computer-use
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile computer-use
 ```
 
 `scripts/run_gui_testing_vm_smoke.py` is the current Linux GUI matrix runner.
@@ -320,7 +320,7 @@ configured host judge that scores tool-use quality and emits a triage list. Harn
 defaults live in `scripts/model_profiles.yaml`:
 
 ```bash
-python3 scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile codex-cua --sync-codex-settings
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile codex-cua --sync-codex-settings
 ```
 
 Diagnostic or legacy lanes:

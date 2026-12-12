@@ -1433,7 +1433,7 @@ fn service_binary_rebuilt_detail(
 /// comparison is at that resolution: a change within the start microsecond
 /// is not "after". A change dated after `now_micros` is not counted, because
 /// it would also postdate every daemon started to replace this one.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn binary_changed_after_start(
     changed_at_nanos: u64,
     started_at_micros: u64,
@@ -1578,6 +1578,10 @@ fn is_stale_stream_failure(failure: &CallFailure) -> bool {
 #[derive(Debug)]
 struct StaleStartupService {
     detail: String,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only Unix peers expose a process owner")
+    )]
     owner: Option<PeerProcess>,
 }
 
@@ -1610,11 +1614,13 @@ impl std::fmt::Display for SharedBrowserDaemonConflict {
 
 impl std::error::Error for SharedBrowserDaemonConflict {}
 
+#[cfg(unix)]
 #[derive(Debug)]
 struct SharedDaemonGenerationConflict {
     current_owner: u32,
 }
 
+#[cfg(unix)]
 impl std::fmt::Display for SharedDaemonGenerationConflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -1625,6 +1631,7 @@ impl std::fmt::Display for SharedDaemonGenerationConflict {
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for SharedDaemonGenerationConflict {}
 
 fn is_stale_startup_health_error(error: &anyhow::Error) -> bool {

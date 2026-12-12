@@ -99,6 +99,7 @@ impl ServiceDaemon {
                     };
                 }
             }
+            #[cfg(unix)]
             Ok(_) if !matches!(request, BrowserRequest::Status) => {
                 let Some(context) = context else {
                     return error_response(
@@ -192,6 +193,12 @@ impl ServiceDaemon {
                     },
                 }
             }
+            #[cfg(not(unix))]
+            BrowserRequest::ObserveAppShot { .. } => {
+                let diagnostic = crate::browser::browser_bridge_unsupported_diagnostic();
+                error_response(diagnostic.code, diagnostic.message)
+            }
+            #[cfg(unix)]
             BrowserRequest::ObserveAppShot {
                 target,
                 tab_id,

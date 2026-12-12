@@ -14,9 +14,9 @@
 			"provenance": "canonical first-party host/kernel bundle built from sky-cua runtime/cua-node/src/cli.ts",
 			"resolved": true
 		},
-		"sha256": "3ba6d4482cc3cea0dac749f6f348574b213d0b4e801c96fc063e3fa705717e82",
+		"sha256": "0768d2688350bfc9fc8ad668cd503439c6b28cf6ab652ff2670370627a26dac4",
 		"sha256_scope": "artifact",
-		"size_bytes": 638488,
+		"size_bytes": 639141,
 		"license": {
 			"expression": "Apache-2.0",
 			"notice_files": [
@@ -891,12 +891,12 @@
 			"source": {
 				"type": "first-party-build",
 				"uri": "runtime/cua-node/dist/cli.js",
-				"provenance": "canonical sky-cua bundle sha256 3ba6d4482cc3cea0dac749f6f348574b213d0b4e801c96fc063e3fa705717e82",
+				"provenance": "canonical sky-cua bundle sha256 0768d2688350bfc9fc8ad668cd503439c6b28cf6ab652ff2670370627a26dac4",
 				"resolved": true
 			},
-			"sha256": "3ba6d4482cc3cea0dac749f6f348574b213d0b4e801c96fc063e3fa705717e82",
+			"sha256": "0768d2688350bfc9fc8ad668cd503439c6b28cf6ab652ff2670370627a26dac4",
 			"sha256_scope": "artifact",
-			"size_bytes": 638488,
+			"size_bytes": 639141,
 			"license": {
 				"expression": "Apache-2.0",
 				"notice_files": [

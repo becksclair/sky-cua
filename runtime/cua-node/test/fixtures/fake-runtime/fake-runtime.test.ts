@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
@@ -26,6 +28,17 @@ function run(args: string[], input?: string) {
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim();
 }
+
+test("fake runtime ships empty data directories and only a lazy sky export", async () => {
+  for (const data of ["pdfjs", "playwright", "tessdata"]) {
+    assert.deepEqual(readdirSync(join(fixtureRoot, "share", data)), [".keep"]);
+  }
+  const entry = join(nodeModulesPath, "@heliasar", "sky-cua", "index.mjs");
+  const api = await import(pathToFileURL(entry).href);
+  assert.deepEqual(Object.keys(api), ["sky"]);
+  assert.equal(api.sky.__fake_lazy, true);
+  assert.deepEqual(api.sky.__fake_calls, []);
+});
 
 test("fake runtime exposes executable Node and node_repl identities", () => {
   const node = spawnSync(nodePath, ["--version"], { env, encoding: "utf8" });

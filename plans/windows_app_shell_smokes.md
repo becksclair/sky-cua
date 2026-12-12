@@ -112,9 +112,7 @@ implementing the Sumwall smoke.
   full canonical semantic action set exercised.
 - The smoke harness honors the blockers.md rule: no destructive
   mutation of persistent browser profiles outside the smoke.
-- `cargo +nightly fmt --check`, `cargo test`, and the Python harness
-  checks (`uv run ruff format --check scripts`, `uv run ruff check
-  scripts`, `uv run basedpyright`, `uv run pytest`) pass on the
+- The Rust and Python checks in the [justfile](../justfile) pass on the
   Windows host.
 
 ## Idempotence and Recovery

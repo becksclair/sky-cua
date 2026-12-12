@@ -362,9 +362,26 @@ pub(crate) async fn browser_bridge_diagnostics() -> Vec<DiagnosticEntry> {
 }
 
 pub(crate) async fn browser_status_from_deferred_doctor(
-    _reason: impl Into<String>,
+    reason: impl Into<String>,
 ) -> BrowserStatusReport {
-    unsupported_browser_status(None, browser_bridge_diagnostics().await)
+    let mut diagnostics = browser_bridge_diagnostics().await;
+    diagnostics.push(DiagnosticEntry {
+        code: "BrowserIntegrationDeferred".to_owned(),
+        message: reason.into(),
+        details: None,
+    });
+    unsupported_browser_status(None, diagnostics)
+}
+
+pub(crate) fn browser_status_deadline_exceeded(reason: impl Into<String>) -> BrowserStatusReport {
+    unsupported_browser_status(
+        None,
+        vec![DiagnosticEntry {
+            code: "BrowserStatusTimedOut".to_owned(),
+            message: reason.into(),
+            details: None,
+        }],
+    )
 }
 
 pub(crate) async fn browser_status_from_doctor(
@@ -409,7 +426,7 @@ fn unsupported_action_response(
     }
 }
 
-fn browser_bridge_unsupported_diagnostic() -> DiagnosticEntry {
+pub(crate) fn browser_bridge_unsupported_diagnostic() -> DiagnosticEntry {
     DiagnosticEntry {
         code: "BrowserBridgeUnsupported".to_string(),
         message: "Browser MCP tools require the Unix native-host socket bridge on this platform."

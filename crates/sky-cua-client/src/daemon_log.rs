@@ -122,22 +122,21 @@ mod tests {
         let path = dir.join("daemon-service.log");
         std::fs::write(&path, &seed).unwrap();
 
-        // flock-style locks are per open file description, so an independent
-        // handle in the same process contends like a concurrent spawner would.
-        let holder = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
+        let holder = sky_cua_platform::log_rotation::open_rotation_lock(&path).unwrap();
         holder.lock().unwrap();
 
-        let file = open_rotating_log(&dir, "daemon-service").unwrap();
+        let mut file = open_rotating_log(&dir, "daemon-service").unwrap();
+        file.write_all(b"new").unwrap();
         drop(file);
 
         assert!(
             !dir.join("daemon-service.log.old").exists(),
             "a contended lock must skip rotation"
         );
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), seed.len() as u64);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            seed.len() as u64 + 3
+        );
     }
 
     #[test]

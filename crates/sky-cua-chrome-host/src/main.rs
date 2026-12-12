@@ -1,4 +1,6 @@
+#[cfg(unix)]
 mod app_server;
+#[cfg(unix)]
 mod frame;
 #[cfg(unix)]
 mod host;
@@ -73,6 +75,7 @@ fn default_host_name() -> String {
         .unwrap_or_else(|| CODEX_COMPAT_HOST_NAME.to_string())
 }
 
+#[cfg(any(unix, test))]
 fn parse_host_name_args(args: &[String]) -> Result<String> {
     let mut host_name = default_host_name();
     let mut index = 0;
@@ -145,6 +148,7 @@ fn host_serve_with_origin(_args: &[String], _origin: Option<&str>) -> Result<()>
     bail!("serve mode is only available on Unix platforms")
 }
 
+#[cfg(any(unix, test))]
 fn extension_id_from_origin(origin: Option<&str>) -> Option<String> {
     let origin = origin?;
     origin

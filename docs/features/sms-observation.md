@@ -60,20 +60,18 @@ present.
 
 ## Source paths
 
-- Rust request/response DTOs: `crates/sky-cua-platform/src/model/phone.rs`
+- Rust request/response DTOs: `crates/sky-cua-platform/src/model/phone/sms.rs`
 - Named profile resolution: `crates/sky-cua-platform/src/config.rs`
 - Strict host routing: `crates/sky-cua-service/src/phone/manager/mod.rs`
 - Android direct dispatch and provider reader:
   `android/phone-companion/app/src/main/java/com/skycua/phonecompanion/direct/DirectDispatcher.kt`,
   `android/phone-companion/app/src/main/java/com/skycua/phonecompanion/service/SmsController.kt`
 - Operator CLI: `crates/sky-cua-client/src/operator_cli.rs`
-- Wire contract: `docs/runtime/phone-control-v2.md` and
-  `docs/runtime/phone-companion-protocol.md`
+- Wire contract: [Phone Control v2](../runtime/phone-control-v2.md#observation-only-sms-query)
 
 ## Verification
 
-- `cargo test -p sky-cua-platform`
-- `cargo test -p sky-cua-client sms`
+- `just verify-rust`
 - `JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :app:testDebugUnitTest`
 - Cross-language request/response/error fixtures under
   `docs/runtime/fixtures/phone-control-v2/`
