@@ -247,8 +247,7 @@ def native_click(desktop: Desktop, target: int, cover: int, label: str) -> None:
         assert list(point) != before["pointer"]
     count = int(window_state(before, window)["title"].split()[-1])
     try:
-        # A secondary click forces the activation/HID path, even on an OS
-        # that supports process-targeted primary clicks.
+        # Native secondary clicks still require the activation/HID path.
         result = desktop.call(
             "desktop_pointer",
             operation="secondary_click",
@@ -284,8 +283,11 @@ def run_delivery(report: Results, suite: str, target: int, missing: set[str]) ->
     with daemon() as desktop:
         if suite in ("native", "all"):
             report.check("slow_ax", lambda: slow_read(desktop, target))
+            from macos_qa.gestures import covered_key
+
             with fixture("Cover") as cover:
                 report.check("obscured", lambda: native_click(desktop, target, cover, "normal"))
+                report.check("background_key", lambda: covered_key(desktop, target, cover))
                 report.check("floating", lambda: native_click(desktop, target, cover, "floating"))
                 report.check("focused", lambda: native_click(desktop, target, cover, "focused"))
         for engine, runtime in (("chromium", "Chromium.tar"), ("electron", "Electron.zip")):
@@ -534,3 +536,7 @@ def engine_checks(report: Results, desktop: Desktop, engine: str) -> None:
             verify_click(before, after, window, sibling, cover, previous, expected)
             report.record(label, "BACKGROUND")
             previous = expected
+
+        from macos_qa.gestures import covered_gestures
+
+        covered_gestures(report, desktop, engine, window, sibling, cover)

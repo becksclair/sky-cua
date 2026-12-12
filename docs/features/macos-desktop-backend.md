@@ -52,10 +52,10 @@ Diagnostics specific to this backend:
 - `WindowFocusVerified`: a targeted capture's window was already focused.
 - `WindowCapturedInPlace`: a targeted capture's window was not focused and
   was captured where it is.
-- `ProcessTargetedInput` reports keyboard input or a left click posted to
-  the target process without requesting foreground activation.
+- `ProcessTargetedInput` reports keyboard or supported pointer input posted
+  to the target process without requesting foreground activation.
 - `WindowOrderChanged` means the target was above a previously higher
-  normal-layer window in the sample immediately after a process click.
+  normal-layer window in the sample immediately after process-targeted pointer input.
 - `ProcessTargetedInputUnavailable`: input for a window that is not focused
   was not posted to its process, with the reason in `details`; the window
   was brought to the front instead.
@@ -186,11 +186,26 @@ same-process sibling above the target. Apps can react to activation
 notices or bring a window forward themselves. Check the result of the
 action and any `WindowOrderChanged` diagnostic.
 
-Everything else is posted at the HID event tap after the target window is
-brought forward: secondary clicks, drags, scrolling, pointer moves, the
-`set_value` fallback, the chords above, and keyboard input that names no
-window, which goes to the current focus. Bringing an unfocused window
-forward is always reported with `ProcessTargetedInputUnavailable`.
+A single secondary click or drag can also use an inactive Chromium or
+Electron window. Both endpoints must lie in one document measured by
+Accessibility. A drag from page content onto native controls is refused
+before mouse-down. The [gesture probes](../research/2026-12-macos-gestures.md)
+verified a page context menu and a token that tracks a press until release.
+Native menu tracking and controls that poll physical buttons remain unverified.
+
+A background drag checks the window ID, frame, process generation and
+inactive state throughout the hold. Dropping the macOS backend future stops
+further movement. The backend attempts one release at the last posted point
+if the original process still exists. An interruption after mouse-down has
+an unknown outcome. Observe before further input. Cancelling an MCP call or
+disconnecting the client does not abort an accepted desktop drag. Both
+macOS drag paths use fixed pacing and ignore `duration_ms`.
+
+Other secondary clicks and drags use the HID tap, as do pointer moves,
+scrolling, the `set_value` fallback and the chords above. Posted moves did
+not trigger hover in the covered fixtures. Keyboard input that names no
+window goes to the current focus. Bringing an unfocused window forward is
+reported with `ProcessTargetedInputUnavailable`.
 If the target window is gone the action fails with `SnapshotStale`, and if
 it cannot be brought to the front it fails with
 `ActionRequiresPhysicalInput`. When a HID request names a window and a
@@ -353,12 +368,11 @@ service binary into place with a rename, not an in-place overwrite.
 - `activate_window` reports success with a `WindowFocusUnverified`
   diagnostic when macOS accepts the request but the window does not become
   focused.
-- Secondary clicks, drags, scrolling, pointer moves, the `set_value`
-  fallback, and chords that hold Command or Control move the user's real
-  pointer or bring the target window to the front. Process-targeted delivery
-  covers keyboard input and left clicks only; scroll events addressed to a
-  window had no effect when probed. See
-  [`2026-11-macos-per-window-targeting.md`](../research/2026-11-macos-per-window-targeting.md).
+- Secondary clicks and drags outside supported inactive documents can
+  require foreground input. Scrolling, pointer moves, the `set_value`
+  fallback and chords that hold Command or Control can also move the real
+  pointer or bring the target forward. Window-addressed scroll events had
+  no effect in the [original experiment](../research/2026-11-macos-per-window-targeting.md).
 - Process-targeted input is confirmed by transport only. An application
   that ignores posted events while inactive reports success and shows no
   change; observe again to verify.

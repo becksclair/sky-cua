@@ -393,9 +393,14 @@ impl DesktopBackend for MacosDesktopBackend {
 
         let delivery = delivery::prepare(&self.ax, &request, &input).await?;
         let route = delivery.route;
-        let mut outcome = tokio::task::spawn_blocking(move || actions::perform(input, route))
-            .await
-            .map_err(join_error)??;
+        // Dropping the request cannot abort a running blocking task. Signal
+        // the owner of a held gesture so it stops moving and releases once.
+        let (cancel, _request) = tokio::sync::oneshot::channel::<()>();
+        let mut outcome = tokio::task::spawn_blocking(move || {
+            actions::perform(input, route, || cancel.is_closed())
+        })
+        .await
+        .map_err(join_error)??;
         let mut diagnostics = delivery.diagnostics;
         diagnostics.append(&mut outcome.diagnostics);
         if let Some(reference) = ax_fallback_ref {
