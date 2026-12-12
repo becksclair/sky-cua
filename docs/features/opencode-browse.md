@@ -31,6 +31,8 @@ codex_socket_path = "/Users/example/.config/sky-cua/browser.sock"
 
 3. Run **`sky-cua-service setup-browse`** once. Sky launches Brave with
    `--profile-directory=Default` and opens a single-use loopback page.
+   On macOS, Sky uses the default browser's installed channel when it is
+   Brave (including Beta or Nightly). Otherwise it looks for Brave Stable.
    Confirm the profile directory in `brave://version` in the same window,
    return to the setup page and click OpenCode Browse in the toolbar to
    lend only that tab. Never copy the URL to another profile. Close the

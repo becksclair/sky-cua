@@ -34,19 +34,35 @@ impl BrowserControlRuntime {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn macos_brave(registered: Option<(String, PathBuf)>, stable: Option<PathBuf>) -> Result<PathBuf> {
+    // Let macOS choose the Brave channel, but pass the profile explicitly.
+    // Opening the URL directly could reuse the last active work profile.
+    if let Some((id, executable)) = registered
+        && matches!(
+            id.as_str(),
+            "com.brave.Browser"
+                | "com.brave.Browser.beta"
+                | "com.brave.Browser.dev"
+                | "com.brave.Browser.nightly"
+                | "com.brave.Browser.origin"
+                | "com.brave.Browser.origin.nightly"
+        )
+    {
+        return Ok(executable);
+    }
+    stable.context("Brave Browser not found. Use an explicit Browse profile override")
+}
+
 fn brave() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let exe = "Brave Browser.app/Contents/MacOS/Brave Browser";
-        let home = std::env::var_os("HOME").context("Missing HOME")?;
-        [
-            PathBuf::from("/Applications"),
-            PathBuf::from(home).join("Applications"),
-        ]
-        .into_iter()
-        .map(|dir| dir.join(exe))
-        .find(|path| path.is_file())
-        .context("Brave Browser not found. Use an explicit Browse profile override")
+        let stable = std::iter::once(PathBuf::from("/Applications"))
+            .chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications")))
+            .map(|dir| dir.join(exe))
+            .find(|path| path.is_file());
+        macos_brave(sky_cua_macos::default_http_browser(), stable)
     }
     #[cfg(not(target_os = "macos"))]
     Ok("brave-browser".into())
@@ -71,7 +87,12 @@ async fn prove_default(binary: &str) -> Result<profile::Pin> {
     let path = format!("/{}", Uuid::new_v4().simple());
     let url = format!("http://{}{}", listener.local_addr()?, path);
     let title = format!("Sky setup {}", Uuid::new_v4().simple());
-    launch_brave(brave()?, &url)?;
+    let executable = brave()?;
+    #[cfg(target_os = "macos")]
+    if let Some(name) = executable.file_name() {
+        println!("Opening {} with profile Default.", name.to_string_lossy());
+    }
+    launch_brave(executable, &url)?;
     println!(
         "Confirm Brave Default and lend only the new Sky setup tab using the Browse toolbar button. Press Ctrl-C to cancel."
     );
@@ -165,6 +186,38 @@ fn loan<'a>(
         "Ambiguous or stale setup tab. Close the setup tabs and retry setup-browse"
     );
     Ok(Some((field(tab, "browser")?, target)))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_prefers_the_registered_brave_channel_over_installed_stable() {
+    let stable = PathBuf::from("/Applications/Brave Browser");
+    let select = |id: &str| {
+        let registered = (id.to_owned(), PathBuf::from("/Custom Location").join(id));
+        macos_brave(Some(registered), Some(stable.clone())).unwrap()
+    };
+    for channel in [
+        "com.brave.Browser.nightly",
+        "com.brave.Browser.beta",
+        "com.brave.Browser",
+        "com.brave.Browser.dev",
+        "com.brave.Browser.origin",
+        "com.brave.Browser.origin.nightly",
+    ] {
+        assert_eq!(
+            select(channel),
+            PathBuf::from("/Custom Location").join(channel)
+        );
+    }
+    for other in [
+        "com.apple.Safari",
+        "com.google.Chrome",
+        "com.brave.Browser.helper",
+    ] {
+        assert_eq!(select(other), stable);
+    }
+    assert_eq!(macos_brave(None, Some(stable.clone())).unwrap(), stable);
+    assert!(macos_brave(None, None).is_err());
 }
 
 #[test]
