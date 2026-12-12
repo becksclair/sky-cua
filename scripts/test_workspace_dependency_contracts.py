@@ -115,3 +115,49 @@ def test_crate_dependencies_are_referenced_in_crate_source() -> None:
         "Crate manifest dependencies have no source reference in their crate; "
         "remove unused entries from Cargo.toml:\n" + "\n".join(unused)
     )
+
+
+def test_platform_contracts_are_backend_independent() -> None:
+    root = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())
+    manifest = tomllib.loads((REPO_ROOT / "crates/sky-cua-platform/Cargo.toml").read_text())
+    # Resolve aliases too, including dependencies activated only on another OS.
+    forbidden = (
+        "sky-cua",
+        "x11rb",
+        "ashpd",
+        "atspi",
+        "gstreamer",
+        "x11",
+        "xcb",
+        "wayland",
+        "kwin",
+        "windows",
+        "objc2",
+        "core-graphics",
+        "image",
+        "webp",
+    )
+    for section, table in _iter_manifest_dependency_tables(manifest):
+        for name, spec in table.items():
+            if isinstance(spec, dict) and spec.get("workspace"):
+                spec = root["workspace"]["dependencies"][name]
+            package = spec.get("package", name) if isinstance(spec, dict) else name
+            assert not any(package == key or package.startswith(key + "-") for key in forbidden), (
+                section,
+                name,
+                package,
+            )
+
+
+def test_macos_geometry_and_accessibility_boundaries() -> None:
+    # CoreGraphics uses top-left global coordinates. AppKit geometry is bottom-left.
+    # Direct AX IPC can block, so keep raw element access inside the AX subsystem.
+    source = REPO_ROOT / "crates/sky-cua-macos/src"
+    for path in source.rglob("*.rs"):
+        relative = path.relative_to(source)
+        if path.name == "tests.rs" or path.stem.endswith("_tests"):
+            continue
+        code = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
+        assert not re.search(r"\b(?:NSScreen|NSWindow)\b", code), relative
+        if relative.parts[0] != "ax":
+            assert not re.search(r"\bAXUIElement\w*\b", code), relative

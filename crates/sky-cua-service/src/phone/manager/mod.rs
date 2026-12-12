@@ -44,8 +44,8 @@ mod signals;
 // Re-export helpers so existing `super::now_ms` etc continue to resolve.
 pub(crate) use helpers::{
     default_selection, mutation_selector, no_companion_diagnostic, no_session_diagnostic, now_ms,
-    phone_request_activity_selector, schema_sms_failure, selector_ids, sms_direct_error_code,
-    sms_direct_error_message, sms_page_contract_valid,
+    phone_request_activity_selector, selector_ids, sms_direct_error_code, sms_direct_error_message,
+    sms_page_contract_valid,
 };
 
 #[cfg(test)]
@@ -447,7 +447,7 @@ impl PhoneManager {
     /// and the only accepted transport is the authenticated direct provider.
     async fn sms_query(&self, request: PhoneSmsQueryRequest) -> PhoneSmsQueryResponse {
         let failure = |code: &str, message: String| -> PhoneSmsQueryResponse {
-            schema_sms_failure(&request.profile, code, message)
+            PhoneSmsQueryResponse::failure(&request.profile, code, message)
         };
 
         if !self.selection.enabled {

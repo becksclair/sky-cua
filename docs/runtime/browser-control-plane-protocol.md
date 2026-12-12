@@ -57,48 +57,15 @@ conversion. Exact build-flavor matching remains in force.
 
 ### Typed control protocol v1
 
-`BrowserControlClientFrame` and `BrowserControlServerFrame` freeze the intended
-typed adapter protocol, version `1`:
-
-```text
-client: hello | request | cancel | event_ack
-server: hello_ok | response | event
-```
-
-`hello` carries protocol version, client name/version/adapter version, normalized
-caller provenance, logical identity, capabilities, and optional resume token.
-`hello_ok` returns client instance, logical session, principal, daemon
-generation, and negotiated capabilities.
-
-`request` carries a transport request ID, retry-stable submission ID, upstream
-correlation ID, daemon generation, optional logical-identity delta, optional
-lease proof, policy-free operation, and optional requested deadline. The
-operation is either a high-level `BrowserRequest` or upstream JSON-RPC method
-plus params. The daemon, not the caller, derives operation ID, fingerprint,
-scope, class, effective deadline, ownership checks, and retry policy.
-
-`response` returns request ID, submission ID, daemon operation ID, completion
-certainty, optional result, and optional structured diagnostic. `cancel` names
-the request/submission and optional operation. Events carry monotonic sequence,
-daemon generation, timestamp, optional principal/group/tab/operation references,
-and a typed client, bridge, lease, queue, operation, settlement, lifecycle,
-heartbeat, recovery, failover, or migration event.
-
-No daemon listener currently serves these typed frames on a dedicated UDS. The
-model is stable for future adapters; claiming it as a live endpoint is an error.
+The [control frames](../../crates/sky-cua-platform/src/model/browser_control.rs)
+describe a future adapter. No dedicated Unix socket serves these frames.
+The daemon owns operation identity, authorization, deadlines and retry decisions.
 
 ## Configuration contract
 
-Resolution is independent per field: explicit process environment wins over
-`[browser_control]` in `~/.config/sky-cua/sky-cua.toml` (or
-`SKY_CUA_CONFIG_PATH`), and absence in both preserves legacy/unset behavior.
-
-| Field | Machine field | Unset behavior | Contract |
-| --- | --- | --- | --- |
-| `SKY_CUA_BROWSER_CONTROL_MODE` | `mode` | legacy | Exact values `legacy`, `hybrid`, `strict`; whitespace is trimmed; empty, invalid, or non-UTF-8 is a hard diagnostic |
-| `SKY_CUA_CODEX_BROWSER_SOCKET_PATH` | `codex_socket_path` | no raw listener | Enables the raw Codex UDS; an explicit empty value is invalid; must differ from service socket |
-| `SKY_CUA_BROWSER` | top-level `browser` | existing selection default | Narrows Chrome-family actor discovery; does not grant ownership or identify a browser instance |
-| `SKY_CUA_BROWSER_REQUEST_TIMEOUT_MS` | none | path-specific defaults | Existing overall browser/CDP override; persistent raw Codex requests still apply their own classified defaults and cap |
+The [configuration resolver and its tests](../../crates/sky-cua-platform/src/config.rs)
+define per-field precedence between environment overrides and
+`[browser_control]`. Browser selection alone cannot establish tab ownership.
 
 Installers forward the two control-plane variables only when supplied. They do
 not silently enable `hybrid` or `strict`; install-time seeding can persist

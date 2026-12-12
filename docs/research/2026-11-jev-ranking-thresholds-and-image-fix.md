@@ -55,9 +55,8 @@ overstate that benefit. This is post-hoc sensitivity analysis on the same
 synthetic examples, not newly validated calibration or live workflow timing.
 Zero observed wrong targets does not establish a reliable wrong-target rate.
 
-Re-scoring code and per-case probabilities are retained in
-[`artifacts/jev-ui/rescore-ranking.py`](../../artifacts/jev-ui/rescore-ranking.py)
-and [`ranking-rescore.json`](../../artifacts/jev-ui/ranking-rescore.json).
+The local `artifacts/jev-ui/` directory contains the re-scoring code in
+`rescore-ranking.py` and per-case probabilities in `ranking-rescore.json`.
 
 ### Image HTTP 400: exact cause and verified fix
 
@@ -97,7 +96,7 @@ resolution restored transport while preserving the original HTTPS hostname,
 SNI and certificate verification. No host DNS setting changed. That temporary
 DNS problem did not cause the original HTTP 400.
 
-Evidence is in [`artifacts/jev-ui/image-diagnosis/`](../../artifacts/jev-ui/image-diagnosis/):
+The local `artifacts/jev-ui/image-diagnosis/` directory contains
 `original-response.json`, `vendor-images.md`, `padded-results.json`, exact request
 and response files, PNGs and `verification.json`. Verification checks preservation
 of original pixels and that only image bytes changed in successful requests.

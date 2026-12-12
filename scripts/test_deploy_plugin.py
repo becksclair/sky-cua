@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -52,6 +53,21 @@ def _write_codex_browser_fixture(root: Path, codex_home: Path) -> tuple[str, str
     return version, client_hash, release_root
 
 
+@pytest.fixture
+def linux_codex_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
+def test_browser_cache_sync_skips_non_linux_hosts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert sync_and_verify_codex_browser_client(tmp_path, resources_root=tmp_path) is None
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.usefixtures("linux_codex_host")
 def test_sync_and_verify_codex_browser_client_repoints_stale_latest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -112,6 +128,7 @@ def test_sync_and_verify_codex_browser_client_repoints_stale_latest(
     assert os.readlink(codex_home / "plugins/cache/openai-bundled/browser-use/latest") == version
 
 
+@pytest.mark.usefixtures("linux_codex_host")
 def test_sync_and_verify_codex_browser_client_requires_packaged_resources(
     tmp_path: Path,
 ) -> None:
@@ -122,6 +139,7 @@ def test_sync_and_verify_codex_browser_client_requires_packaged_resources(
         )
 
 
+@pytest.mark.usefixtures("linux_codex_host")
 def test_sync_and_verify_codex_browser_client_rejects_trust_mismatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -154,6 +172,7 @@ def test_sync_and_verify_codex_browser_client_rejects_trust_mismatch(
     assert commands == ["resolve-env"]
 
 
+@pytest.mark.usefixtures("linux_codex_host")
 def test_sync_and_verify_codex_browser_client_requires_electron_node_runner(
     tmp_path: Path,
 ) -> None:

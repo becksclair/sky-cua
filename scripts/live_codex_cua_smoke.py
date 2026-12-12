@@ -59,10 +59,9 @@ from _codex_exec import (
     read_last_message,
     require_computer_use_tool_call,
     run_codex_exec,
-    transcript_mcp_tool_calls,
     with_plugin_mention,
 )
-from _cua_coverage import analyze_coverage
+from _cua_coverage import analyze_cua_transcript
 from _model_profiles import model_profile, required_reasoning_effort
 from _plugin_bundle import REPO_ROOT
 from live_desktop_smoke import load_state, run_pointer_fixture, wait_for_stable_pointer_fixture
@@ -346,8 +345,8 @@ def main() -> int:
 
             # Deterministic gate: coverage + no unrecovered tool errors, from the
             # transcript (recovered retries stay informational, not fatal).
-            calls = transcript_mcp_tool_calls(result.transcript_path)
-            report = analyze_coverage(calls)
+            with result.transcript_path.open() as transcript:
+                report = analyze_cua_transcript(transcript)
             final_state = load_state(state_path) or {}
             message = (
                 read_last_message(result.last_message_path)
@@ -410,6 +409,7 @@ def main() -> int:
             problems.append(str(exc))
     if not coverage_summary.get("ok"):
         for key in (
+            "transcript_violations",
             "missing_tools",
             "missing_operations",
             "missing_surfaces",

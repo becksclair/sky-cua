@@ -100,14 +100,6 @@ Invariants:
 
 ## Verification
 
-Focused tests:
-
-```bash
-cargo test -p sky-cua-client service_launcher
-cargo test -p sky-cua-client launch_environment
-cargo test -p sky-cua-linux session_env
-```
-
 Direct and agent-visible smokes from a stripped environment:
 
 ```bash

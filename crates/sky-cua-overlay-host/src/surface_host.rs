@@ -27,7 +27,7 @@ use crate::{
     motion::MotionPoint,
     renderer::{
         AcquireWorker, Acquired, CursorImage, SurfaceDrawSpec, SurfaceGuard, WgpuOverlayInstance,
-        acquire_frame,
+        acquire_frame, acquire_worker::DeviceIdle,
     },
 };
 
@@ -508,11 +508,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     }
 
     fn render_current(&mut self) -> Result<FrameOutcome> {
-        let acquire_running = self
-            .acquire_worker
-            .as_mut()
-            .is_some_and(AcquireWorker::settle);
-        self.apply_surface_change(!acquire_running);
+        let device = DeviceIdle::poll(self.acquire_worker.as_mut());
+        self.apply_surface_change(device.as_ref())?;
 
         if self.open_surface_count() == 0 {
             bail!("overlay surfaces are closed");
@@ -523,7 +520,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .system_cursor_mut()
             .set_hidden(should_hide_system_cursor)
             .context("failed to update the system cursor adapter")?;
-        let outcome = self.draw(acquire_running)?;
+        let outcome = self.draw(device)?;
         self.presentation.record(outcome, Instant::now());
         if outcome == FrameOutcome::AwaitingSurfaces {
             // The time until a surface takes a frame again is time nobody
@@ -536,7 +533,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         // Synchronous platforms process output events while committing.
         // Report those changes in this frame's reply.
         if self.acquire_worker.is_none() {
-            self.apply_surface_change(true);
+            let device = DeviceIdle::poll(self.acquire_worker.as_mut());
+            self.apply_surface_change(device.as_ref())?;
         }
         Ok(outcome)
     }
@@ -552,18 +550,23 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
     }
 
-    fn apply_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) {
-        match self.platform.take_surface_change(can_rebuild_wgpu_surfaces) {
+    fn apply_surface_change(&mut self, device: Option<&DeviceIdle>) -> Result<()> {
+        match self.platform.take_surface_change(device.is_some()) {
             SurfaceChange::None => {}
             SurfaceChange::CoverageLost => {
                 self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
             }
             SurfaceChange::Replaced => {
+                anyhow::ensure!(
+                    device.is_some(),
+                    "surface replaced during frame acquisition"
+                );
                 // The platform keeps the retired native surfaces alive until
                 // their wgpu surfaces and any acquire on them are dropped.
                 self.surface_guards = create_surface_guards(&self.platform, &self.instance);
             }
         }
+        Ok(())
     }
 
     fn hide_visible_cursor(&mut self) -> Result<()> {
@@ -604,9 +607,9 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
     }
 
-    fn draw(&mut self, acquire_running: bool) -> Result<FrameOutcome> {
+    fn draw(&mut self, device: Option<DeviceIdle>) -> Result<FrameOutcome> {
         let now_ms = current_epoch_ms();
-        if !acquire_running && matches!(self.renderer, SelectedRenderer::Wgpu(..)) {
+        if device.is_some() && matches!(self.renderer, SelectedRenderer::Wgpu(..)) {
             self.ensure_wgpu_output_coverage()
                 .context("wgpu output coverage changed before rendering")?;
         }
@@ -622,7 +625,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             );
         }
         let presenting = self.platform.begin_frame(visible);
-        if !acquire_running {
+        if device.is_some() {
             self.platform.release_replaced_surfaces();
         }
         if let Some(error) = self
@@ -636,8 +639,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
         let frame_started = Instant::now();
         let mut motion_frame = None;
-        let draw_result = if presenting && !acquire_running {
-            self.draw_surfaces(now_ms, visible, &mut motion_frame)
+        let draw_result = if let Some(idle) = device.filter(|_| presenting) {
+            self.draw_surfaces(idle, now_ms, visible, &mut motion_frame)
         } else {
             Ok(())
         };
@@ -663,6 +666,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
 
     fn draw_surfaces(
         &mut self,
+        _idle: DeviceIdle,
         now_ms: u64,
         visible: bool,
         motion_frame: &mut Option<MotionFrame>,

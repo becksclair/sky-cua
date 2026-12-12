@@ -105,23 +105,14 @@ Capability honesty rules:
 
 ## Verification
 
-Unit and crate-level:
-
-```bash
-cargo test -p sky-cua-platform agent_cursor
-cargo test -p sky-cua-overlay-host system_cursor
-cargo test -p sky-cua-overlay-host layer_shell
-cargo test -p sky-cua-cosmic-helper
-```
-
 VM acceptance via `scripts/run_gui_testing_vm_smoke.py`:
 
 ```bash
-python3 scripts/run_gui_testing_vm_smoke.py --profile kde-kwin-effect-system-install --vm-name testing-vm --libvirt-uri qemu:///session
-python3 scripts/run_gui_testing_vm_smoke.py --profile wayland-layer-shell-overlay --desktop-env Hyprland --wayland-display wayland-1
-python3 scripts/run_gui_testing_vm_smoke.py --profile i3
-python3 scripts/run_gui_testing_vm_smoke.py --profile cosmic-patched-cursor-host-proof --desktop-env COSMIC --wayland-display wayland-1
-python3 scripts/run_gui_testing_vm_smoke.py --profile cosmic-transparent-xcursor-host-proof --desktop-env COSMIC --wayland-display wayland-1
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile kde-kwin-effect-system-install --vm-name testing-vm --libvirt-uri qemu:///session
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile wayland-layer-shell-overlay --desktop-env Hyprland --wayland-display wayland-1
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile i3
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile cosmic-patched-cursor-host-proof --desktop-env COSMIC --wayland-display wayland-1
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile cosmic-transparent-xcursor-host-proof --desktop-env COSMIC --wayland-display wayland-1
 ```
 
 Latest accepted artifacts:

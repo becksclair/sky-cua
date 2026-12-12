@@ -5,7 +5,7 @@ import {
   cp,
   mkdir,
   mkdtemp,
-  readFile,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -27,8 +27,40 @@ const SELECTOR_ENV = [
   "CUA_NODE_BROWSER_CLIENT_PATH",
 ] as const;
 
+function installedCommand(runtimeRoot: string, nodePath: string): [string, string[]] {
+  // The freestanding launcher uses Linux x86-64 syscalls. Elsewhere run
+  // its exact exec target with the same installed layout and environment.
+  if (process.platform !== "linux" || process.arch !== "x64") {
+    return [nodePath, [join(runtimeRoot, "lib", "node_repl", "cli.js")]];
+  }
+
+  const launcher = join(runtimeRoot, "bin", "node_repl");
+  const compile = spawnSync(
+    "cc",
+    [
+      "-Os",
+      "-nostdlib",
+      "-static",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-stack-protector",
+      "-fno-pie",
+      "-no-pie",
+      "-Wl,--build-id=none",
+      "-o",
+      launcher,
+      join(import.meta.dir, "..", "native", "node_repl.c"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(compile.status, 0, compile.stderr);
+  return [launcher, []];
+}
+
 test("installed node_repl self-discovers Node, modules, and fixed Browser code", async () => {
-  const runtimeRoot = await mkdtemp(join(tmpdir(), "cua-node-self-discovery-"));
+  const runtimeRoot = await realpath(
+    await mkdtemp(join(tmpdir(), "cua-node-self-discovery-")),
+  );
   try {
     await cp(join(import.meta.dir, "fixtures", "fake-runtime"), runtimeRoot, {
       recursive: true,
@@ -87,33 +119,13 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
       "utf8",
     );
 
-    const launcher = join(runtimeRoot, "bin", "node_repl");
-    const compile = spawnSync(
-      "cc",
-      [
-        "-Os",
-        "-nostdlib",
-        "-static",
-        "-ffreestanding",
-        "-fno-builtin",
-        "-fno-stack-protector",
-        "-fno-pie",
-        "-no-pie",
-        "-Wl,--build-id=none",
-        "-o",
-        launcher,
-        join(import.meta.dir, "..", "native", "node_repl.c"),
-      ],
-      { encoding: "utf8" },
-    );
-    assert.equal(compile.status, 0, compile.stderr);
-
+    const [launcher, args] = installedCommand(runtimeRoot, nodePath);
     const env = { ...process.env };
     for (const name of SELECTOR_ENV) delete env[name];
     for (const name of SELECTOR_ENV) {
       assert.equal(env[name], undefined, `${name} must be absent at launch`);
     }
-    const child = spawn(launcher, [], {
+    const child = spawn(launcher, args, {
       cwd: runtimeRoot,
       env,
       stdio: ["pipe", "pipe", "pipe"],

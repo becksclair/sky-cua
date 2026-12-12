@@ -38,64 +38,10 @@ Observed display names:
 - Hyprland: `--desktop-env Hyprland --wayland-display wayland-1`
 - COSMIC: `--desktop-env COSMIC --wayland-display wayland-1`
 
-## Known Good Profiles
+## Per-session checks
 
-Hyprland layer-shell overlay:
-
-```bash
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile wayland-layer-shell-overlay \
-  --desktop-env Hyprland --wayland-display wayland-1
-```
-
-COSMIC scaled pointer:
-
-```bash
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile wayland-pointer-scaled \
-  --desktop-env COSMIC --wayland-display wayland-1
-```
-
-KWin effect system-install proof:
-
-```bash
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile kde-kwin-effect-system-install \
-  --vm-name testing-vm --libvirt-uri qemu:///session \
-  --desktop-env KDE --wayland-display wayland-0
-```
-
-Window-targeted and display-targeted screenshot proof:
-
-```bash
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile targeted-screenshot \
-  --desktop-env KDE --wayland-display wayland-0
-
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile display-screenshot \
-  --desktop-env KDE --wayland-display wayland-0
-```
-
-For GNOME, Hyprland, and COSMIC, switch the guest session first and use that
-session's `--desktop-env` and `--wayland-display`. For i3/X11, switch to `i3`
-and run the same profiles with `--desktop-env i3`; the profile derives the
-real Xorg display inside the guest.
+Choose the active display above and a profile from the [runner](gui-desktop-test-harness.md#runner).
+For i3, use `--desktop-env i3`. The guest discovers its Xorg display.
 
 Use `--skip-host-build` only when host release/dev artifacts were already rebuilt after the code under test. Otherwise let the runner rebuild and rsync the current checkout.
 
@@ -105,7 +51,3 @@ Use `--skip-host-build` only when host release/dev artifacts were already rebuil
 - The layer-shell overlay profile uses sky-cua's service-backed screenshot request. A stale `WAYLAND_DISPLAY` can still prevent the overlay host from connecting; switch the guest session first when targeting a specific desktop.
 - The KWin system-install profile must run from Plasma. If the guest is still COSMIC, it can exit before `host-framebuffer-ready.json` appears and report remote exit 67.
 - The ydotool control socket can be a Unix datagram socket. Do not use `UnixStream::connect` as the readiness test; check that the path is a socket or prove it with a real `ydotool key ...` command.
-
-## Closure Evidence
-
-For a useful final report, include the profile, selected session, display name, and artifact directory. For KWin system install, also include whether cleanup left system effect files behind.

@@ -379,7 +379,7 @@ class Driver:
         final = entry.get("value") if entry else None
         self.rec.check(
             "fresh structured readback: entry value == token and != initial",
-            final == token and final != initial,
+            isinstance(initial, str) and final == token and final != initial,
             {"initial": initial, "final": final},
         )
         return after

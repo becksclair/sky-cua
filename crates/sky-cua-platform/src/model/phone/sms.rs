@@ -85,6 +85,25 @@ pub struct PhoneSmsQueryResponse {
     pub error: Option<PhoneSmsQueryError>,
 }
 
+impl PhoneSmsQueryResponse {
+    pub fn failure(profile: &str, code: &str, message: String) -> Self {
+        Self {
+            schema: PHONE_SMS_QUERY_SCHEMA.to_owned(),
+            profile: profile.to_owned(),
+            device_id: None,
+            transport: None,
+            access: None,
+            messages: Vec::new(),
+            next_cursor: None,
+            scan: None,
+            error: Some(PhoneSmsQueryError {
+                code: code.to_owned(),
+                message,
+            }),
+        }
+    }
+}
+
 fn default_sms_limit() -> u32 {
     250
 }

@@ -49,12 +49,6 @@ a separate explicit field such as `workspace_display_index` or
 
 ## Verification
 
-```bash
-cargo test -p sky-cua-linux kwin::tests
-cargo test -p sky-cua-linux x11::windowing::tests
-cargo test -p sky-cua-linux windowing::registry::tests
-```
-
 Live proof, not yet captured: run `./bin/sky-cua-client list-windows` (or
 the MCP `list_windows` tool) on a real KWin and on a real X11 session with
 `_NET_WM_DESKTOP` set, and confirm entries include `workspace` values.

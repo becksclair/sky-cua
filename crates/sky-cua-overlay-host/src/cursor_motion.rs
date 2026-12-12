@@ -688,6 +688,24 @@ mod tests {
     }
 
     #[test]
+    fn replacing_the_cursor_target_does_not_replace_the_moving_pose() {
+        let base = Instant::now();
+        let mut driver = placed_at(base, 100.0, 1000.0);
+        for frame in 1..25 {
+            driver.step(input_at(base, frame, Some((1900.0, 1000.0))));
+        }
+        let before = driver.step(input_at(base, 25, Some((1900.0, 1000.0))));
+        let turn = before.pos.unwrap();
+        let redirected = driver.step(input_at(base, 26, Some((turn.x.into(), 1900.0))));
+        let next = redirected.pos.unwrap();
+        assert!(next.x > turn.x);
+        assert!(next.y < 1900.0);
+        assert!(!redirected.settled);
+        assert!(redirected.speed > 0.0);
+        assert!(redirected.feedback.is_none());
+    }
+
+    #[test]
     fn redirect_mid_flight_replaces_pending_and_preserves_momentum() {
         let base = Instant::now();
         let mut driver = placed_at(base, 100.0, 1000.0);

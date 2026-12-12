@@ -129,14 +129,23 @@ def test_repo_wrapper_freshness_uses_runtime_binary_mtime(tmp_path: Path) -> Non
     assert fresh.client_path == runtime
 
 
-def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("machine", "platform"), [("x86_64", "linux-x64"), ("aarch64", "linux-arm64")]
+)
+def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: str,
+    platform: str,
+) -> None:
+    monkeypatch.setattr(df.platform, "machine", lambda: machine)
     repo = _make_repo(tmp_path / "r")
     wrapper = tmp_path / "install" / "bin" / "sky-cua-client"
-    runtime = wrapper.parent / "runtimes" / "linux-x64" / "sky-cua-client"
+    runtime = wrapper.parent / "runtimes" / platform / "sky-cua-client"
     wrapper.parent.mkdir(parents=True)
     runtime.parent.mkdir(parents=True)
     wrapper.write_text(
-        '#!/bin/sh\nexec "$(dirname "$0")/runtimes/linux-x64/sky-cua-client" "$@"\n',
+        f'#!/bin/sh\nexec "$(dirname "$0")/runtimes/{platform}/sky-cua-client" "$@"\n',
         encoding="utf-8",
     )
     runtime.write_bytes(b"binary")
@@ -156,10 +165,19 @@ def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(tmp_path: Path) 
     assert fresh.client_path == runtime
 
 
-def test_installed_binary_freshness_ignores_stale_bundled_sibling(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("machine", "platform"), [("x86_64", "linux-x64"), ("aarch64", "linux-arm64")]
+)
+def test_installed_binary_freshness_ignores_stale_bundled_sibling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: str,
+    platform: str,
+) -> None:
+    monkeypatch.setattr(df.platform, "machine", lambda: machine)
     repo = _make_repo(tmp_path / "r")
     client = tmp_path / "install" / "bin" / "sky-cua-client"
-    stale_runtime = client.parent / "runtimes" / "linux-x64" / "sky-cua-client"
+    stale_runtime = client.parent / "runtimes" / platform / "sky-cua-client"
     stale_runtime.parent.mkdir(parents=True)
     client.write_bytes(b"\x7fELF-current")
     stale_runtime.write_bytes(b"\x7fELF-stale")

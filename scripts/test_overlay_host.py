@@ -6,7 +6,14 @@ match a service-owned host on a different socket (a live operator session).
 
 from __future__ import annotations
 
+import importlib.util
+import os
+import subprocess
+import sys
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
 
 import _overlay_host
 
@@ -89,3 +96,47 @@ def test_terminate_scans_proc_and_signals_only_matching(monkeypatch, tmp_path: P
 
     assert signalled == [101]
     assert killed == [101]
+
+
+def test_debug_capture_rejects_stale_binary_and_shared_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = Path(__file__).parents[1] / ".agents/skills/agent-cursor-debug/capture.py"
+    spec = importlib.util.spec_from_file_location("capture_debug", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(sys, "argv", ["capture.py"])
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    service = tmp_path / "sky-cua-service"
+    host = tmp_path / "sky-cua-overlay-host"
+    service.touch(mode=0o755)
+    host.touch(mode=0o755)
+    monkeypatch.setattr(module, "REPO", tmp_path)
+    monkeypatch.setattr(module, "ART", tmp_path / "sky-cua")
+    monkeypatch.setattr(module, "SERVICE_BIN", service)
+    monkeypatch.setattr(module, "OVERLAY_HOST_BIN", host)
+    monkeypatch.setattr(module, "connectable", lambda: False)
+
+    def fail(message: str) -> None:
+        raise ValueError(message)
+
+    monkeypatch.setattr(module, "fail", fail)
+    (tmp_path / "Cargo.toml").write_text("[workspace]")
+    os.utime(host, (1, 1))
+    service.touch()
+    build = Mock(return_value=subprocess.CompletedProcess([], 1))
+    monkeypatch.setattr(subprocess, "run", build)
+    with pytest.raises(ValueError, match="rebuild"):
+        module.main()
+
+    # Cargo can confirm a fresh host without relinking it on a service-only change.
+    build.return_value = subprocess.CompletedProcess([], 0)
+    with pytest.raises(ValueError, match="unused private"):
+        module.main()
+    assert build.call_args.kwargs["cwd"] == tmp_path
+    command = build.call_args.args[0]
+    assert command[:3] == ["cargo", "build", "--release"]
+    assert command[command.index("--target-dir") + 1] == str(tmp_path / "target")
+    assert command[-4:] == ["-p", service.name, "-p", host.name]

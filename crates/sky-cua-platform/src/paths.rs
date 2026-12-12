@@ -256,30 +256,28 @@ mod tests {
     #[test]
     fn phone_direct_state_path_is_stable_and_cwd_independent() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let old_state = std::env::var_os("XDG_STATE_HOME");
-        let old_home = std::env::var_os("HOME");
+        let state_env = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "XDG_STATE_HOME"
+        };
+        let root = std::env::temp_dir().join("sky-cua-state-test");
+        let absolute = std::env::temp_dir().join("override/direct.json");
+        let old_state = std::env::var_os(state_env);
         unsafe {
-            std::env::set_var("XDG_STATE_HOME", "/tmp/sky-cua-state-test");
-            std::env::remove_var("HOME");
+            std::env::set_var(state_env, &root);
         }
 
         let default_path = phone_direct_state_path(None).expect("state path");
         let relative_path =
             phone_direct_state_path(Some("nested/direct.json")).expect("state path");
         let absolute_path =
-            phone_direct_state_path(Some("/var/lib/sky-cua/direct.json")).expect("state path");
+            phone_direct_state_path(Some(absolute.to_str().unwrap())).expect("state path");
 
-        restore_env("XDG_STATE_HOME", old_state);
-        restore_env("HOME", old_home);
+        restore_env(state_env, old_state);
 
-        assert_eq!(
-            default_path,
-            PathBuf::from("/tmp/sky-cua-state-test/sky-cua/phone-direct-state.json")
-        );
-        assert_eq!(
-            relative_path,
-            PathBuf::from("/tmp/sky-cua-state-test/sky-cua/nested/direct.json")
-        );
-        assert_eq!(absolute_path, PathBuf::from("/var/lib/sky-cua/direct.json"));
+        assert_eq!(default_path, root.join("sky-cua/phone-direct-state.json"));
+        assert_eq!(relative_path, root.join("sky-cua/nested/direct.json"));
+        assert_eq!(absolute_path, absolute);
     }
 }

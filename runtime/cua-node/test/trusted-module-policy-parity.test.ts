@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import * as fs from "node:fs";
 import { posix, win32 } from "node:path";
 import { test } from "bun:test";
 import {
@@ -114,6 +115,39 @@ test("rendered core is the exact implementation embedded in the kernel policy so
   assert.doesNotThrow(() => loadEmbeddedPolicyCore());
 });
 
+test("Darwin descriptor devices require the same file on a symlink-free reopen", () => {
+  const file = "/trusted/module.mjs";
+  const original = { dev: 1n, ino: 2n ** 55n };
+  for (const resolve of [
+    openedTrustedFileRealPathCore,
+    loadEmbeddedPolicyCore().openedTrustedFileRealPathCore,
+  ]) {
+    for (const current of [
+      original,
+      { ...original, ino: original.ino + 1n },
+      { ...original, dev: 2n },
+      null,
+    ]) {
+      const closed: number[] = [];
+      let flags = 0;
+      const result = resolve(7, file, "darwin", {
+        constants: fs.constants,
+        realpathSync: (path) => path,
+        openSync(path, options) {
+          flags = options;
+          if (path !== file || current === null) throw new Error("ELOOP");
+          return 8;
+        },
+        fstatSync: (fd) => fd === 7 ? original : current!,
+        closeSync: (fd) => closed.push(fd),
+      });
+      assert.equal(result, current === original ? file : null);
+      assert.ok(flags & 0x20000000, "Darwin O_NOFOLLOW_ANY");
+      assert.deepEqual(closed, current === null ? [] : [8]);
+    }
+  }
+});
+
 test("filesystem trust acquisition vectors match typed and embedded implementations", () => {
   const embedded = loadEmbeddedPolicyCore();
   for (const implementation of [
@@ -136,11 +170,14 @@ test("filesystem trust acquisition vectors match typed and embedded implementati
         vector.fd,
         vector.originalPath,
         vector.platform,
-        (path) => {
-          calls.push(path);
-          const resolved = vector.realpaths[path];
-          if (resolved === undefined) throw new Error("missing fixture path");
-          return resolved;
+        {
+          ...fs,
+          realpathSync(path) {
+            calls.push(path);
+            const resolved = vector.realpaths[path];
+            if (resolved === undefined) throw new Error("missing fixture path");
+            return resolved;
+          },
         },
       );
       assert.equal(

@@ -62,6 +62,7 @@ struct BlockingBackend {
     release_first_execute: Arc<Notify>,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 struct ArrivalCheckingBackend {
     snapshot: AppStateSnapshot,
@@ -301,6 +302,7 @@ impl DesktopBackend for BlockingBackend {
     }
 }
 
+#[cfg(unix)]
 #[async_trait::async_trait]
 impl DesktopBackend for ArrivalCheckingBackend {
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
@@ -1074,12 +1076,12 @@ async fn phone_tap_without_session_returns_structured_action_failure() {
                 response.backend,
                 sky_cua_platform::model::PhoneBackendKind::None
             );
-            assert!(
-                response
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.code == "PhoneNoSession")
-            );
+            let expected = if cfg!(unix) {
+                "PhoneNoSession"
+            } else {
+                "PhoneUnsupportedPlatform"
+            };
+            assert!(response.diagnostics.iter().any(|d| d.code == expected));
         }
         other => panic!("unexpected response: {other:?}"),
     }
@@ -2518,6 +2520,7 @@ fn daemon_with_backend(backend: Box<dyn DesktopBackend>) -> ServiceDaemon {
     daemon_with_backend_and_presence_config(backend, SessionPresenceConfig::disabled())
 }
 
+#[cfg(unix)]
 fn daemon_with_backend_and_overlay(
     backend: Box<dyn DesktopBackend>,
     overlay: OverlayController,
@@ -2562,6 +2565,7 @@ fn daemon_with_phone_and_overlay(
         snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
         overlay: tokio::sync::Mutex::new(overlay),
         phone: tokio::sync::Mutex::new(phone),
+        #[cfg(unix)]
         phone_direct: tokio::sync::Mutex::new(None),
         last_phone_request_context: std::sync::Mutex::new(None),
         session_presence_config,
@@ -2756,6 +2760,7 @@ fn unique_temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn daemon_phone_manager_exposes_installed_direct_runtime_provider() {
     let mut phone = test_phone_manager();
@@ -2771,4 +2776,72 @@ async fn daemon_phone_manager_exposes_installed_direct_runtime_provider() {
         phone,
     );
     assert!(daemon.phone.lock().await.direct_provider().is_some());
+}
+
+#[cfg(not(unix))]
+#[tokio::test]
+async fn unsupported_phone_direct_has_no_listener_or_enrollment() {
+    let daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
+    assert!(!daemon.phone_direct_listener_active().await);
+    let response = daemon
+        .handle(ServiceRequest::PhoneDirectCreateEnrollment)
+        .await;
+    assert!(
+        matches!(response, ServiceResponse::Error { ok: false, code, .. }
+        if code == "PhoneDirectUnavailable")
+    );
+}
+
+#[cfg(not(unix))]
+#[tokio::test]
+async fn unsupported_sms_query_returns_an_error_without_a_page() {
+    let daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
+    let response = daemon
+        .handle(ServiceRequest::Phone {
+            request: PhoneRequest::SmsQuery(sky_cua_platform::model::PhoneSmsQueryRequest {
+                profile: "test".into(),
+                start_ms: 0,
+                end_ms: 1,
+                limit: 1,
+                cursor: Some("previous".into()),
+            }),
+            context: None,
+        })
+        .await;
+    let ServiceResponse::Phone {
+        response: PhoneResponse::SmsQuery(page),
+    } = response
+    else {
+        panic!("expected SMS failure response, got {response:?}");
+    };
+    assert_eq!(page.profile, "test");
+    assert_eq!(page.error.unwrap().code, "PhoneUnsupportedPlatform");
+    assert!(page.messages.is_empty() && page.scan.is_none() && page.next_cursor.is_none());
+}
+
+#[cfg(not(unix))]
+#[tokio::test]
+async fn unsupported_browser_observe_returns_an_error_without_an_image() {
+    let mut daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
+    daemon.browser_control_mode = crate::browser::browser_control_mode();
+    let response = daemon
+        .handle(ServiceRequest::Browser {
+            identity: None,
+            context: None,
+            request: BrowserRequest::ObserveAppShot {
+                target: None,
+                tab_id: "tab-1".into(),
+                text_limit: None,
+                element_offset: None,
+                element_limit: None,
+                element_query: None,
+                capture_timeout_ms: None,
+                include_image_data: true,
+            },
+        })
+        .await;
+    assert!(
+        matches!(response, ServiceResponse::Error { ok: false, code, .. }
+        if code == "BrowserControlUnsupported")
+    );
 }

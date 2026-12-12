@@ -31,7 +31,7 @@ DISPLAY_NUMBER="${VERIFY_DISPLAY#:}"
 RESOLUTION=1280x800
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_REL=".agents/skills/verify-sky-cua"
-# Root of every file this skill creates on the host. Relative to $HOME so the
+# Root of every file this script creates on the host. Relative to $HOME so the
 # same path works for the operator and the host.
 ROOT_REL=".cache/sky-cua-verify"
 
@@ -49,7 +49,8 @@ repo_root() { (cd -- "$SCRIPT_DIR/../../../.." && pwd); }
 
 remote() {
   # Forward one command to the host copy of this script.
-  local cmd="$1"
+  local cmd
+  printf -v cmd '%q ' "$@"
   ssh -o BatchMode=yes "$VERIFY_HOST" \
     "VERIFY_HOST=local VERIFY_DISPLAY='$VERIFY_DISPLAY' VERIFY_RUN_ID='${VERIFY_RUN_ID:-}' \
      VERIFY_SRC=\"\$HOME/$ROOT_REL/src\" bash \"\$HOME/$ROOT_REL/src/$SKILL_REL/scripts/verify.sh\" $cmd"
@@ -65,8 +66,12 @@ cmd_sync() {
   local list
   list="$(mktemp)"
   # Tracked + untracked-not-ignored files: exactly the working tree under test.
-  # .claude/skills is a host-specific absolute symlink; skip it.
-  (cd "$repo" && git ls-files -co --exclude-standard) | grep -vx '.claude/skills' >"$list"
+  (
+    cd "$repo"
+    git ls-files -co --exclude-standard | while IFS= read -r path; do
+      if [[ -f "$path" || -L "$path" ]]; then printf '%s\n' "$path"; fi
+    done
+  ) >"$list"
   grep -qx 'Cargo.toml' "$list" || die "file list from $repo has no Cargo.toml; refusing to sync"
   ssh -o BatchMode=yes "$VERIFY_HOST" "mkdir -p \"\$HOME/$ROOT_REL/src\""
   # Compare by checksum and do not preserve mtimes: a changed file lands with the
@@ -165,7 +170,9 @@ isolated_daemon_pid() {
   local pid
   pid="$(head -n 1 "${ISOLATED_SOCKET}.lock" 2>/dev/null | tr -dc '0-9' || true)"
   [[ -n "$pid" && -d "/proc/$pid" ]] || return 0
-  [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == "$SERVICE" ]] && printf '%s\n' "$pid"
+  if [[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" == "$SERVICE" ]]; then
+    printf '%s\n' "$pid"
+  fi
 }
 
 # The user's own daemons: every sky-cua-service whose binary is not ours.
@@ -239,6 +246,10 @@ cmd_launch() {
   ls -A "$XDG_RUNTIME_DIR/sky-cua" >"$run/runtime-dir-before.txt" 2>/dev/null || true
   log "run $run_id: ensuring private desktop $VERIFY_DISPLAY"
   isolated "$CLIENT" isolated-desktop ensure | tee "$run/launch-ensure.txt"
+  local field
+  for field in "display=$VERIFY_DISPLAY" "geometry=$RESOLUTION" "socket=$ISOLATED_SOCKET"; do
+    grep -Fxq "$field" "$run/launch-ensure.txt" || die "unexpected desktop, missing $field"
+  done
   # health connects to (and on first use spawns) the isolated daemon on its own
   # socket. Ready means the daemon answers health from this run's binary.
   log "starting the isolated daemon via health"
@@ -247,6 +258,7 @@ cmd_launch() {
     if isolated "$CLIENT" health >"$run/launch-health.json" 2>"$run/launch-health.err"; then
       break
     fi
+    ((attempt < 3)) || die "health failed after $attempt attempts; see $run/launch-health.err"
     log "health attempt $attempt failed; retrying"
     sleep 2
   done
@@ -302,7 +314,11 @@ cmd_doctor() {
     if grep -qx 'up=true' <<<"$status_out"; then desktop_up=1; else ok=0; fi
     grep -qx "display=$VERIFY_DISPLAY" <<<"$status_out" || ok=0
     grep -qx "geometry=$RESOLUTION" <<<"$status_out" || ok=0
-    if grep -q '^dep_.*=false$' <<<"$status_out"; then ok=0; fi
+    local dep
+    for dep in xpra openbox xdotool at_spi_bus_launcher at_spi_registry; do
+      grep -Fxq "dep_$dep=true" <<<"$status_out" || ok=0
+    done
+    if grep '^dep_' <<<"$status_out" | grep -qv '=true$'; then ok=0; fi
   fi
   pid="$(isolated_daemon_pid)"
   if [[ -n "$pid" ]]; then
@@ -333,6 +349,9 @@ cmd_doctor() {
       printf 'user_daemons_unchanged=false\n'
       ok=0
     fi
+  else
+    printf 'user_daemons_unchanged=unknown\n'
+    ok=0
   fi
   if ((ok)); then printf 'verdict=drivable\n'; else printf 'verdict=not-drivable\n'; return 1; fi
 }
@@ -352,9 +371,11 @@ cmd_cli() {
   [[ -n "$(isolated_daemon_pid)" ]] || die "isolated daemon is not up; run launch"
   # Keep every operator call as evidence; teardown also reads these files to
   # delete runtime captures the call created.
-  local run out
+  local run out label="${1:-none}"
   run="$(current_run_dir)"
-  out="$run/cli-$(date -u +%H%M%S)-${1:-none}.out"
+  out="$(mktemp "$run/cli-$(date -u +%H%M%S)-${label//[^a-zA-Z0-9_-]/_}-XXXXXXXX")"
+  mv "$out" "$out.out"
+  out="$out.out"
   isolated "$CLIENT" "$@" | tee "$out"
   return "${PIPESTATUS[0]}"
 }
@@ -469,9 +490,8 @@ PY
       printf 'user daemons after teardown:\n'
       foreign_daemons
     } >"$run/teardown.txt"
-    if [[ -f "$run/foreign-daemons-before.txt" ]] &&
-      ! diff -q "$run/foreign-daemons-before.txt" <(foreign_daemons) >/dev/null; then
-      printf 'WARNING: user daemon set changed during the run\n' | tee -a "$run/teardown.txt" >&2
+    if ! diff -q "$run/foreign-daemons-before.txt" <(foreign_daemons) >/dev/null; then
+      printf 'WARNING: cannot confirm unchanged user daemons\n' | tee -a "$run/teardown.txt" >&2
       status=1
     fi
   fi
@@ -481,15 +501,12 @@ PY
 }
 
 cmd_all() {
-  cmd_sync
-  if [[ "$VERIFY_HOST" == "local" ]]; then
-    "$0" build && "$0" launch && "$0" doctor && "$0" drive
-  else
-    remote build && remote launch && remote doctor && remote drive
-  fi
-  local status=$?
-  if [[ "$VERIFY_HOST" == "local" ]]; then "$0" teardown || status=1; else remote teardown || status=1; fi
-  cmd_pull || status=1
+  local status=0
+  "$0" sync
+  "$0" build
+  "$0" launch && "$0" doctor && "$0" drive || status=$?
+  "$0" teardown || status=1
+  "$0" pull || status=1
   return "$status"
 }
 
@@ -499,20 +516,16 @@ main() {
   case "$cmd" in
     sync) cmd_sync ;;
     pull) cmd_pull ;;
-    all)
-      set +e
-      cmd_all
-      exit $?
-      ;;
+    all) cmd_all ;;
     build | launch | doctor | drive | teardown | cli)
       if [[ "$VERIFY_HOST" == "local" ]]; then
         "cmd_$cmd" "$@"
       else
-        remote "$cmd $*"
+        remote "$cmd" "$@"
       fi
       ;;
     *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
   esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

@@ -140,15 +140,6 @@ setup messages that say exactly which state the extension install reached.
 
 ## Verification
 
-Focused unit tests:
-
-```bash
-cargo test -p sky-cua-linux windowing::terminal
-cargo test -p sky-cua-linux doctor
-cargo test -p sky-cua-linux app_match
-cargo test -p sky-cua-linux setup
-```
-
 Key tests: `process_summary_preserves_full_command_line` and its
 command-name fallback twin;
 `indexes_multiple_terminal_process_trees_in_one_ancestry_pass` and the nested

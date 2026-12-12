@@ -303,6 +303,10 @@ impl SurfacePlatform for LayerShellPlatform {
         }
     }
 
+    fn wait(&mut self, duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
     fn latest_pointer_position(&mut self) -> Option<SystemPointerPosition> {
         self.pointer_tracker.latest_position()
     }

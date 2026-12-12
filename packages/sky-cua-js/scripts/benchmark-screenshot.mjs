@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { Buffer } from "node:buffer";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join } from "node:path";
@@ -318,9 +318,10 @@ function heapGrowth(samples, iterations) {
   return { first, last, growthBytes, slopeBytesPerIteration, sustainedRiseRatio, allowanceBytes, unbounded };
 }
 
-async function importFacade(socketPath) {
+async function importFacade(socketPath, configPath) {
   process.env.SKY_CUA_SERVICE_SOCKET_PATH = socketPath;
-  delete process.env.OAI_SKY_CONFIG_PATH;
+  if (configPath === undefined) delete process.env.OAI_SKY_CONFIG_PATH;
+  else process.env.OAI_SKY_CONFIG_PATH = configPath;
   delete process.env.SKY_CUA_JS_CONFIG_PATH;
   const entrypoint = pathToFileURL(join(import.meta.dirname, "..", "dist", "index.js"));
   entrypoint.searchParams.set("benchmark", `${process.pid}-${performance.now()}`);
@@ -330,6 +331,7 @@ async function importFacade(socketPath) {
 
 export async function runBenchmark({
   socketPath,
+  configPath,
   iterations,
   enforceGates = true,
   exactCaptureParity = false,
@@ -340,7 +342,7 @@ export async function runBenchmark({
   try {
     const health = await rawClient.requestSequential({ type: "health" });
     validateHealth(health.value);
-    const sky = await importFacade(socketPath);
+    const sky = await importFacade(socketPath, configPath);
 
     const rawWarmup = validateRawResponse((await rawClient.requestSequential({ type: "get_screenshot", mouse_size_px: DEFAULT_MOUSE_SIZE_PX })).value);
     const facadeWarmup = validateFacadeResponse(await sky.get_screenshot());
@@ -500,8 +502,11 @@ async function runSelfTest() {
       server.once("error", reject);
       server.listen(socketPath, resolve);
     });
+    const configPath = join(directory, "config.json");
+    await writeFile(configPath, JSON.stringify({ target: "linux" }));
     const result = await runBenchmark({
       socketPath,
+      configPath,
       iterations: 6,
       enforceGates: false,
       exactCaptureParity: true,

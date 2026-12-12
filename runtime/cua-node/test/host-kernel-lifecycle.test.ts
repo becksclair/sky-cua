@@ -520,7 +520,7 @@ const generation = readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim().split
 process.on('SIGTERM', () => {});
 process.send?.({ version: 'cua-kernel-control-v2', type: 'privileged_bridge_handshake', token: 'fixture-token' });
 process.on('message', (message) => {
-  if (message.type === 'exec' && generation > 1) {
+  if (message.type === 'exec' && (message.code === 'ready' || generation > 1)) {
     process.send?.({ version: 'cua-kernel-control-v2', type: 'exec_result', id: message.id, ok: true, output: 'fresh', images: [], response_meta: null });
   }
 });
@@ -535,6 +535,12 @@ setInterval(() => {}, 1000);
       allowHostNode: true,
     });
     try {
+      // Start the race only once the fixture's SIGTERM handler is installed.
+      await manager.execute("ready", {
+        requestId: "warmup",
+        requestMeta: null,
+        timeoutMs: 2_000,
+      });
       const first = manager.execute("await new Promise(() => {})", {
         requestId: "timeout-race",
         requestMeta: null,

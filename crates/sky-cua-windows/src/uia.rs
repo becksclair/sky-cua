@@ -346,16 +346,15 @@ fn execute_uia_activate(element: &IUIAutomationElement) -> Result<bool, BackendE
         element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
             UIA_LegacyIAccessiblePatternId,
         )
-    } {
-        if bstr_property(|| unsafe { pattern.CurrentDefaultAction() }).is_some() {
-            unsafe { pattern.DoDefaultAction() }.map_err(|error| {
-                uia_error(
-                    "UI Automation LegacyIAccessible default action failed",
-                    error,
-                )
-            })?;
-            return Ok(true);
-        }
+    } && bstr_property(|| unsafe { pattern.CurrentDefaultAction() }).is_some()
+    {
+        unsafe { pattern.DoDefaultAction() }.map_err(|error| {
+            uia_error(
+                "UI Automation LegacyIAccessible default action failed",
+                error,
+            )
+        })?;
+        return Ok(true);
     }
 
     Ok(false)
@@ -1556,6 +1555,7 @@ mod tests {
     ) -> ActionRequest {
         ActionRequest {
             action,
+            appshot_id: None,
             snapshot_id: Some("snapshot".to_string()),
             element_index: backend_ref.map(|_| 1),
             arguments,

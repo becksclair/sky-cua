@@ -13,31 +13,12 @@ Lets a sky-cua agent control a real Android phone from the existing
 `sky-cua-client mcp` process over USB or wireless ADB: discover, pair, connect,
 observe, screenshot, tap/swipe/type, press keys, read and act on notifications,
 manage apps, and render an agent cursor. `observe(surface="phone")` is the
-default per-turn perception call; ADB is the required baseline, with an
-optional companion app and optional scrcpy acceleration layered on top.
+default perception call. [Enrolled companions](../runtime/phone-control-v2.md)
+can also connect directly without ADB. Available actions depend on the selected route.
 
 ## Contract surface
 
-A static phone-capable tool family inside the single `computer-use` MCP server
-(no new server). Phone work uses the grouped MCP surface:
-
-- Session and discovery: `status(component="phone")`,
-  `list_resources(surface="phone", resource="devices")`,
-  `phone_pair_wireless`, and
-  `phone_connection(operation="connect"|"disconnect"|"refresh")`.
-- Perception: `observe(surface="phone")` (default),
-  `capture_screen(surface="phone")`, `phone_accessibility_tree`, and
-  `phone_notifications`.
-- Input: `phone_pointer(operation="tap"|"swipe")` and
-  `phone_keyboard(operation="type_text"|"press_key")`.
-- Companion/setup: `phone_setup(operation="install_companion"|"open_settings")`
-  and `status(component="phone_companion")`.
-- Notifications (explicit ids required):
-  `phone_notification_action(operation="open"|"dismiss"|"action")` and
-  `phone_notification_reply`.
-- Apps: `list_resources(surface="phone", resource="apps"|"current_app")`,
-  `phone_app_action(operation="launch"|"open_intent")`,
-  `phone_app_force_stop`, and `phone_app_install`.
+See the [grouped tool fixtures](mcp-tool-surface.md) for schemas and branch selection.
 
 Callers can rely on: structured responses carrying the truth (backend used,
 capability profile id/version, snapshot ids, cursor capabilities, permission
@@ -65,21 +46,7 @@ against the active Pi model's declared input modalities immediately before the
 result enters model context. This covers Pi model switches without disabling
 images for image-capable Pi models.
 
-Config lives in the `[phone]` table of the machine config and is mirrored by
-environment overrides, all allowlisted in `.mcp.json`:
-`SKY_CUA_PHONE`, `SKY_CUA_PHONE_SERIAL`, `SKY_CUA_PHONE_BACKEND`,
-`SKY_CUA_ADB`, `SKY_CUA_SCRCPY`, `SKY_CUA_PHONE_WIRELESS_AUTO_CONNECT`,
-`SKY_CUA_PHONE_VISIBLE_OVERLAY`, `SKY_CUA_PHONE_SCREENSHOT_CURSOR`,
-`SKY_CUA_PHONE_V4L2_SINK`, `SKY_CUA_PHONE_COMPANION`,
-`SKY_CUA_PHONE_COMPANION_AUTO_INSTALL`,
-`SKY_CUA_PHONE_COMPANION_OPERATOR_MODE`, `SKY_CUA_PHONE_COMPANION_PACKAGE`,
-`SKY_CUA_PHONE_COMPANION_APK`, `SKY_CUA_PHONE_COMPANION_CERT_SHA256`,
-`SKY_CUA_PHONE_COMPANION_ALLOW_DOWNGRADE`,
-`SKY_CUA_PHONE_DIRECT`, `SKY_CUA_PHONE_DIRECT_LISTEN_ADDR`,
-`SKY_CUA_PHONE_DIRECT_ADVERTISED_ENDPOINT`,
-`SKY_CUA_PHONE_DIRECT_ENROLLMENT_TTL_MS`, `SKY_CUA_PHONE_DIRECT_STATE_PATH`,
-`SKY_CUA_PHONE_CAPABILITY_CACHE_TTL_MS`, `SKY_CUA_PHONE_TARGET_MODELS`
-(legacy `SKY_CUA_PHONE_COMPANION_RPC_*` removed 2026-08-25 — **breaking change**, use `SKY_CUA_PHONE_DIRECT_*` `ws://` private LAN/tether or `wss://` tailnet).
+The [MCP configuration](../../.mcp.json) lists forwarded environment overrides.
 
 Intentionally not stable: the action affordance lists vary by device and
 session; the companion APK and its identity sidecar are optional packaging
@@ -87,14 +54,9 @@ inputs that may be absent.
 
 ## Behavior
 
-`phone_connection(operation="connect")` resolves `adb` (config, then
-environment, then `PATH`), probes device identity and display metrics, detects
-and caches a per-session
-`PhoneCapabilityProfile`, and — when companion support is enabled — verifies,
-installs, or updates the companion APK, enables its required services, and
-establishes the RPC forward before finalizing the profile. The cache is per
+Connection establishes a device capability profile. The cache is per
 session and is invalidated on reconnect, companion install/update, orientation
-or display-size change, RPC failure, wireless disconnect, and explicit
+or display-size change, link failure, wireless disconnect, and explicit
 `phone_connection(operation="refresh")`. Permission revocation is not
 auto-detected mid-session; reconnect or refresh after permission state may have
 changed.
@@ -312,7 +274,7 @@ behavior is unchanged.
   `companion_auto_install` are both on. An explicit `phone_setup(operation="install_companion")`
   (or `install_companion: true` on connect) is the operator acting deliberately
   and still installs regardless of operator mode. With operator mode off, an
-  already-installed companion still connects (forward + token + probe); only the
+  already-installed companion still connects; only the
   unattended install convenience is suppressed. This is the minimal honest gate;
   no settings-screen automation or deeper privileged setup exists yet to gate.
 - `primary_target_models` (default empty; env `SKY_CUA_PHONE_TARGET_MODELS`,
@@ -325,17 +287,9 @@ behavior is unchanged.
 
 ## Source paths
 
-- Platform model and contracts: `crates/sky-cua-platform/src/model/phone.rs`,
-  `crates/sky-cua-platform/src/model/service.rs`,
-  `crates/sky-cua-platform/src/config.rs`.
-- Service backends and routing:
-  `crates/sky-cua-service/src/phone/adb.rs`, `command.rs`, `device.rs`,
-  `snapshot.rs`, `mapping.rs`, `cursor.rs`, `scrcpy.rs`,
-  `crates/sky-cua-service/src/phone/companion/` (`protocol.rs`, `client.rs`,
-  `identity.rs`), and the `manager/` and `device/` submodules.
-- MCP client tools: `crates/sky-cua-client/src/mcp_tools/`.
-- Companion wire contract: `docs/runtime/phone-companion-protocol.md`
-  (authoritative).
+- [Platform model](../../crates/sky-cua-platform/src/model/phone/)
+- [Phone manager](../../crates/sky-cua-service/src/phone/manager/)
+- [Companion transport](../runtime/phone-control-v2.md)
 - Packaging: `scripts/build_plugin.py`, `scripts/_plugin_bundle.py`.
 - Bundled skill: `skills/phone-use/`.
 - Optional companion artifacts: `resources/android/phone-companion.apk` and
@@ -351,15 +305,9 @@ behavior is unchanged.
 Source proof (run from the repo root):
 
 ```bash
-cargo fmt --check && cargo test
+just verify-rust
 python3 scripts/build_plugin.py
 ```
-
-`cargo test` covers the platform phone model, service ADB/snapshot/mapping/
-cursor/scrcpy backends, the companion RPC client (success, timeout, malformed
-payload, version mismatch, token mismatch, fallback), and the client MCP
-surface (tool list, schemas, response shaping). `build_plugin.py` stages
-`skills/phone-use` into the bundle and conditionally stages the companion APK.
 
 Live and installed proof:
 
@@ -373,7 +321,7 @@ uv run python scripts/live_phone_use_smoke.py --profile full --serial <serial>
 # workflow. From a cold reset (companion uninstalled, accessibility + notification
 # services disabled — only the sky-cua companion's own entries are touched) it
 # drives install + service-enable, then proves the result by GROUND TRUTH (adb:
-# package installed, both services bound, RPC port listening) plus a pure MCP
+# package installed, both services bound) plus a pure MCP
 # probe with companion auto-install OFF, so reachability can only pass when the
 # driver actually completed setup.
 uv run python scripts/live_phone_companion_setup_smoke.py --driver agent --serial <serial>
@@ -410,8 +358,7 @@ evaluation, prompt builders, and CLI options are unit-tested in
 `test_live_phone_workflow_smoke.py`; the live workflows themselves require a
 ready device and an agent CLI, and SKIP honestly otherwise. Because the agent
 reaches sky-cua through its locally deployed MCP runtime, the workflow smoke (via
-`run_agent`) is subject to the deploy-freshness gate — run `cua-deploy` first so
-the agent drives the current runtime. Proven green on the API-36 emulator
+`run_agent`) is subject to the [deploy freshness gate](../../scripts/deploy_freshness.py). Proven green on the API-36 emulator
 2026-06-20 (`--workflow full --agent claude`, 7 passed / 2 skipped / 0 failed):
 the settings agent landed on `com.android.settings/.Settings$AccessibilitySettingsActivity`,
 the browser agent landed on `com.android.chrome` and produced the expected answer
@@ -473,17 +420,11 @@ content base64-free, and neither client disconnected the retained session.
   companion unusable on every current device while detecting no real impostor.
   The host proceeds in that case and reports `signature_matches_expected=false`
   honestly. Validated live on the API-36 emulator 2026-06-20.
-- Legacy RPC token delivery (`am start --es sky_cua_rpc_token`) and the `SetupActivity`/`RpcServer` were removed 2026-08-24. CompanionDirect now uses a persistent HMAC device secret + epoch (enrolled via QR `skycua://enroll`, stored in `CredentialStore` per-host) over `ws://`/`wss://`; no `am start` token is used. See `docs/runtime/direct-lan.md` and `docs/runtime/phone-companion-protocol.md` (now direct-only).
 - Coordinate input is companion-only: normal tap/swipe requests fail with
   `PhoneCompanionRequired` when the companion gesture lane is not fresh,
   reachable, and gesture-capable. ADB `input tap`/`swipe` is no longer used as
   the normal coordinate fallback; ADB remains the setup, text/key, app-management,
   and screenshot-fallback lane.
-- The companion's exported `SetupActivity` lets a malicious co-resident app
-  inject its own RPC token (local privilege escalation). Accepted as risk on
-  2026-06-17 for trusted local use; the logcat-readback handshake redesign is
-  the documented future hardening fix. See the "Security and threat model"
-  section of `docs/runtime/phone-companion-protocol.md`.
 - Clearing app data/cache is deferred. Direct scrcpy protocol consumption and
   Appium/WebDriver-style semantic automation are out of scope for v1.
 - Permission re-probe is not yet an invalidation trigger: a runtime permission
@@ -499,7 +440,7 @@ content base64-free, and neither client disconnected the retained session.
 ## Related
 
 - Originating ExecPlan: `plans/phone-use.md` (Phase 6 packaging/skill/docs).
-- Companion protocol: `docs/runtime/phone-companion-protocol.md`.
+- Companion protocol: `docs/runtime/phone-control-v2.md`.
 - Research: `docs/research/2026-06-phone-use-architecture.md`,
   `docs/research/2026-06-phone-use-agent-cursor-overlay.md`,
   `docs/research/2026-06-phone-use-android-helper-app.md`,

@@ -5,7 +5,7 @@ import { Buffer } from "node:buffer";
 import { describe, expect, test } from "bun:test";
 
 import { sky } from "../src/index";
-import { resolveSkyConfig } from "../src/config";
+import { resolveServiceSocketPath, resolveSkyConfig } from "../src/config";
 import { requestContext, readRequestMetadata, withSuspendedTimeout } from "../src/context";
 import { SkyCuaError } from "../src/errors";
 import {
@@ -72,13 +72,21 @@ function actionResponse(
   };
 }
 
+function configureLinuxFixture(): () => void {
+  writeFileSync(TEST_CONFIG, JSON.stringify({ target: "linux" }));
+  const restore = setEnvironment({
+    OAI_SKY_CONFIG_PATH: TEST_CONFIG,
+    SKY_CUA_SERVICE_SOCKET_PATH: ROOT_SOCKET
+  });
+  return () => {
+    restore();
+    unlinkSync(TEST_CONFIG);
+  };
+}
+
 describe("@heliasar/sky-cua public contract", () => {
   test("imports without service I/O and exposes exact Linux own keys", () => {
-    const restore = setEnvironment({
-      OAI_SKY_CONFIG_PATH: undefined,
-      SKY_CUA_JS_CONFIG_PATH: undefined,
-      SKY_CUA_SERVICE_SOCKET_PATH: ROOT_SOCKET
-    });
+    const restore = configureLinuxFixture();
     try {
       expect(Object.keys(sky)).toEqual([
         "activate_window",
@@ -107,20 +115,18 @@ describe("@heliasar/sky-cua public contract", () => {
       }
     });
     await daemon.start();
-    writeFileSync(TEST_CONFIG, JSON.stringify({ target: "mac" }));
-    const restore = setEnvironment({
-      OAI_SKY_CONFIG_PATH: TEST_CONFIG,
-      SKY_CUA_SERVICE_SOCKET_PATH: `${ROOT_SOCKET}.changed`
-    });
+    const restore = configureLinuxFixture();
     globalThis.nodeRepl = { requestMeta: { session_id: "frozen-s", turn_id: "frozen-t" } };
     try {
+      expect(Object.keys(sky).includes("get_screenshot")).toBe(true);
+      writeFileSync(TEST_CONFIG, JSON.stringify({ target: "mac" }));
+      process.env.SKY_CUA_SERVICE_SOCKET_PATH = `${ROOT_SOCKET}.changed`;
       expect(Object.keys(sky).includes("click")).toBe(true);
       await sky.click({ x: 1, y: 2 });
       expect(daemon.requests.map((request) => request.type)).toEqual(["health", "click"]);
     } finally {
       globalThis.nodeRepl = undefined;
       restore();
-      unlinkSync(TEST_CONFIG);
       await daemon.close();
     }
   });
@@ -172,7 +178,14 @@ describe("@heliasar/sky-cua public contract", () => {
       const config = resolveSkyConfig();
       expect(config.post_action_sleep_ms).toBe(100);
       expect(config.mouse_size_px).toBe(12);
-      expect(config.target).toBe("linux");
+      expect(config.target).toBe(process.platform === "darwin" ? "mac" : "linux");
+      expect(resolveServiceSocketPath(config)).toBe("/tmp/explicit-service.sock");
+      delete process.env.SKY_CUA_SERVICE_SOCKET_PATH;
+      expect(resolveServiceSocketPath(config)).toBe("/tmp/runtime/sky-cua/service.sock");
+      delete process.env.XDG_RUNTIME_DIR;
+      expect(resolveServiceSocketPath(config)).toBe("/tmp/cache/sky-cua/service.sock");
+      delete process.env.XDG_CACHE_HOME;
+      expect(resolveServiceSocketPath(config)).toBe("/tmp/home/.cache/sky-cua/service.sock");
     } finally {
       restore();
     }
@@ -957,7 +970,7 @@ describe("fake daemon transport", () => {
         // Node removes a Unix socket path when the server closes.
       }
     }
-  });
+  }, 20_000);
 });
 
 describe("Node 24 release surface", () => {

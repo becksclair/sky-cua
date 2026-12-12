@@ -118,6 +118,8 @@ function parseArguments(argv) {
 async function startDryFixture() {
   const directory = await mkdtemp(join(tmpdir(), "sky-cua-actions-fixture-"));
   const socketPath = join(directory, "service.sock");
+  const configPath = join(directory, "config.json");
+  await writeFile(configPath, JSON.stringify({ target: "linux" }));
   const requests = [];
   const sockets = new Set();
   const screenshotBytes = Buffer.from("RIFF\u0004\u0000\u0000\u0000WEBP", "binary");
@@ -177,6 +179,7 @@ async function startDryFixture() {
   });
   return {
     socketPath,
+    configPath,
     requests,
     async close() {
       for (const socket of sockets) socket.destroy();
@@ -219,11 +222,13 @@ async function main() {
 
   const fixture = options.mode === "dry-run" ? await startDryFixture() : undefined;
   const originalSocket = process.env.SKY_CUA_SERVICE_SOCKET_PATH;
+  const originalConfig = process.env.OAI_SKY_CONFIG_PATH;
   const socketPath = fixture?.socketPath ?? options.socket ?? originalSocket;
   if (socketPath === undefined || socketPath.length === 0) {
     throw new Error("Live acceptance requires --socket or SKY_CUA_SERVICE_SOCKET_PATH.");
   }
   process.env.SKY_CUA_SERVICE_SOCKET_PATH = socketPath;
+  if (fixture) process.env.OAI_SKY_CONFIG_PATH = fixture.configPath;
 
   const responseMetadata = [];
   const emittedImages = [];
@@ -286,6 +291,8 @@ async function main() {
     if (suppliedBridge === undefined) globalThis.nodeRepl = undefined;
     if (originalSocket === undefined) delete process.env.SKY_CUA_SERVICE_SOCKET_PATH;
     else process.env.SKY_CUA_SERVICE_SOCKET_PATH = originalSocket;
+    if (originalConfig === undefined) delete process.env.OAI_SKY_CONFIG_PATH;
+    else process.env.OAI_SKY_CONFIG_PATH = originalConfig;
     await fixture?.close();
   }
 

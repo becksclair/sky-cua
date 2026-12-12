@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from deploy_freshness import write_build_stamp
+from deploy_freshness import read_build_stamp, runtime_source_fingerprint, write_build_stamp
 from live_agent_cursor_kde_smoke import MarkerProbe, probe_marker  # type: ignore[import-not-found]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +35,9 @@ RUNTIME_PACKAGES = (
 RSYNC_EXCLUDES = (
     ".git/",
     ".venv/",
+    "__pycache__/",
+    ".pytest_cache/",
+    ".ruff_cache/",
     "artifacts/",
     "dist/",
     "target/debug/",
@@ -391,7 +394,7 @@ def sync_pi_settings(
     _sync_host_settings(ssh_target, port, "sync-pi-to-vm.sh")
 
 
-def main() -> int:
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run sky-cua GUI desktop smoke profiles on the Arch testing VM."
     )
@@ -422,12 +425,12 @@ def main() -> int:
     parser.add_argument(
         "--skip-host-build",
         action="store_true",
-        help="Do not build host Rust runtime artifacts before syncing.",
+        help="Reuse release binaries only if the build stamp matches the runtime sources.",
     )
     parser.add_argument(
         "--skip-sync",
         action="store_true",
-        help="Run the remote profile without syncing the checkout first.",
+        help="Verify guest checkout checksums instead of syncing.",
     )
     parser.add_argument(
         "--openai-bundled-resource-root",
@@ -514,20 +517,28 @@ def main() -> int:
         default="qemu:///session",
         help="libvirt URI for host-framebuffer proof profiles.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.list_profiles and not args.host:
+        parser.error("--host is required unless --list-profiles is set")
+    return args
 
+
+def main() -> int:
+    args = parse_arguments()
     if args.list_profiles:
         print(format_profile_listing())
         return 0
-    if not args.host:
-        parser.error("--host is required unless --list-profiles is set")
 
     profile = VM_PROFILE_DESCRIPTORS[args.profile]
     ssh_target = f"{args.user}@{args.host}"
     remote_root = args.remote_root
-    if not args.skip_host_build:
+    if args.skip_host_build:
+        verify_host_runtime_artifacts()
+    else:
         build_host_runtime_artifacts()
-    if not args.skip_sync:
+    if args.skip_sync:
+        verify_checkout(ssh_target, args.port, args.ssh_option, remote_root)
+    else:
         sync_checkout(ssh_target, args.port, args.ssh_option, remote_root)
     if args.sync_codex_settings and not args.skip_codex_settings:
         sync_codex_settings(ssh_target, args.port, args.ssh_option, args.codex_home)
@@ -1038,6 +1049,17 @@ def format_profile_listing() -> str:
     return "\n".join(lines)
 
 
+def verify_host_runtime_artifacts() -> None:
+    release = REPO_ROOT / "target/release"
+    stamp = read_build_stamp(release / "sky-cua-client")
+    if not stamp or stamp.get("source_fingerprint") != runtime_source_fingerprint(REPO_ROOT):
+        raise SystemExit("Missing or stale runtime build stamp. Retry without --skip-host-build.")
+    for package in RUNTIME_PACKAGES:
+        binary = release / package
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise SystemExit(f"Missing executable {binary}. Retry without --skip-host-build.")
+
+
 def build_host_runtime_artifacts() -> None:
     subprocess.run(
         [
@@ -1093,6 +1115,35 @@ def rsync_ssh_command(port: int, ssh_options: list[str]) -> str:
     return " ".join(parts)
 
 
+def checkout_rsync(
+    ssh_target: str, port: int, ssh_options: list[str], remote_root: Path, *, verify: bool
+) -> list[str]:
+    # Compare file contents, executable bits and symlinks. Ignore owner and mtime
+    # differences between the host and guest.
+    flags = ["--dry-run", "-rlci", "--executability"] if verify else ["-a", "--human-readable"]
+    return [
+        "rsync",
+        *flags,
+        "--delete",
+        "-e",
+        rsync_ssh_command(port, ssh_options),
+        *(arg for pattern in RSYNC_EXCLUDES for arg in ("--exclude", pattern)),
+        f"{REPO_ROOT}/",
+        f"{ssh_target}:{remote_root}/",
+    ]
+
+
+def verify_checkout(ssh_target: str, port: int, ssh_options: list[str], remote_root: Path) -> None:
+    result = subprocess.run(
+        checkout_rsync(ssh_target, port, ssh_options, remote_root, verify=True),
+        cwd=REPO_ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    if result.stdout.strip():
+        raise SystemExit("Guest checkout differs from the host. Retry without --skip-sync.")
+
+
 def sync_checkout(
     ssh_target: str,
     port: int,
@@ -1104,18 +1155,11 @@ def sync_checkout(
         cwd=REPO_ROOT,
         check=True,
     )
-    command = [
-        "rsync",
-        "-a",
-        "--delete",
-        "--human-readable",
-        "-e",
-        rsync_ssh_command(port, ssh_options),
-    ]
-    for exclude in RSYNC_EXCLUDES:
-        command.extend(["--exclude", exclude])
-    command.extend([f"{REPO_ROOT}/", f"{ssh_target}:{remote_root}/"])
-    subprocess.run(command, cwd=REPO_ROOT, check=True)
+    subprocess.run(
+        checkout_rsync(ssh_target, port, ssh_options, remote_root, verify=False),
+        cwd=REPO_ROOT,
+        check=True,
+    )
 
 
 def sync_openai_bundled_resources(

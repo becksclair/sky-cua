@@ -99,6 +99,7 @@ pub struct ServiceDaemon {
     snapshots: tokio::sync::Mutex<SnapshotManager>,
     overlay: tokio::sync::Mutex<OverlayController>,
     phone: tokio::sync::Mutex<crate::phone::PhoneManager>,
+    #[cfg(unix)]
     phone_direct: tokio::sync::Mutex<Option<crate::phone::DirectRuntime>>,
     last_phone_request_context: std::sync::Mutex<Option<PhoneRequestContext>>,
     session_presence_config: SessionPresenceConfig,
@@ -192,19 +193,26 @@ impl ServiceDaemon {
             .copied()
             .filter(|mode| mode.uses_persistent_actor())
             .map(crate::browser::BrowserControlRuntime::new_with_mode);
-        let phone_selection = sky_cua_platform::config::resolved_phone_selection()
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-        let phone_direct = crate::phone::DirectRuntime::start(&phone_selection).await?;
-        let mut phone = crate::phone::PhoneManager::new();
-        if let Some(runtime) = phone_direct.as_ref() {
-            phone.set_direct_runtime(Some(runtime.handle()));
-        }
+        #[cfg(unix)]
+        let (phone, phone_direct) = {
+            let phone_selection = sky_cua_platform::config::resolved_phone_selection()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+            let phone_direct = crate::phone::DirectRuntime::start(&phone_selection).await?;
+            let mut phone = crate::phone::PhoneManager::new();
+            if let Some(runtime) = phone_direct.as_ref() {
+                phone.set_direct_runtime(Some(runtime.handle()));
+            }
+            (phone, phone_direct)
+        };
+        #[cfg(not(unix))]
+        let phone = crate::phone::PhoneManager::new();
         Ok(Self {
             backend,
             sessions: SessionStore::new(),
             snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
             overlay: tokio::sync::Mutex::new(OverlayController::new(&socket_path)),
             phone: tokio::sync::Mutex::new(phone),
+            #[cfg(unix)]
             phone_direct: tokio::sync::Mutex::new(phone_direct),
             last_phone_request_context: std::sync::Mutex::new(None),
             session_presence_config: SessionPresenceConfig::from_env(),
@@ -235,6 +243,7 @@ impl ServiceDaemon {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) async fn shutdown_phone_direct(&self) {
         if let Some(runtime) = self.phone_direct.lock().await.take() {
             runtime.shutdown().await;
@@ -245,7 +254,14 @@ impl ServiceDaemon {
     /// started with this daemon. This is runtime-owned state: idle lifecycle
     /// decisions must not re-read mutable process configuration after startup.
     pub(crate) async fn phone_direct_listener_active(&self) -> bool {
-        self.phone_direct.lock().await.is_some()
+        #[cfg(unix)]
+        {
+            self.phone_direct.lock().await.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -462,6 +478,7 @@ impl ServiceDaemon {
             snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
             overlay: tokio::sync::Mutex::new(OverlayController::new_for_tests()),
             phone: tokio::sync::Mutex::new(crate::phone::PhoneManager::new()),
+            #[cfg(unix)]
             phone_direct: tokio::sync::Mutex::new(None),
             last_phone_request_context: std::sync::Mutex::new(None),
             session_presence_config: SessionPresenceConfig::disabled(),
@@ -685,16 +702,16 @@ impl ServiceDaemon {
                 self.handle_phone_request(request, context).await
             }
             ServiceRequest::PhoneDirectCreateEnrollment => {
-                let runtime = self.phone_direct.lock().await;
-                match runtime.as_ref() {
-                    Some(runtime) => ServiceResponse::PhoneDirectEnrollment {
+                #[cfg(unix)]
+                if let Some(runtime) = self.phone_direct.lock().await.as_ref() {
+                    return ServiceResponse::PhoneDirectEnrollment {
                         payload: Box::new(runtime.create_enrollment()),
-                    },
-                    None => error_response(
-                        "PhoneDirectUnavailable",
-                        "Companion Direct enrollment requires explicitly enabled phone-control.v2 configuration",
-                    ),
+                    };
                 }
+                error_response(
+                    "PhoneDirectUnavailable",
+                    "Companion Direct enrollment requires explicitly enabled phone-control.v2 configuration on a supported host",
+                )
             }
             request => {
                 let _desktop_lane = self.desktop_lane.lock().await;

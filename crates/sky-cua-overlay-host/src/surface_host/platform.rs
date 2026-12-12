@@ -191,7 +191,5 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// and between ticks in a serve loop that has no event source of its own.
     /// A platform with a native event loop services it here instead of
     /// sleeping.
-    fn wait(&mut self, duration: Duration) {
-        std::thread::sleep(duration);
-    }
+    fn wait(&mut self, duration: Duration);
 }

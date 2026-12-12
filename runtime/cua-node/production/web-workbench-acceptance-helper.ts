@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface, type Interface } from "node:readline";
 
@@ -300,7 +300,30 @@ export function toolText(response: McpResponse, label: string): string {
   return text.text as string;
 }
 
+function darwinProcessTree(rootPid: number): Map<number, number> {
+  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,rss="], {
+    encoding: "utf8",
+  });
+  const tree = new Map([[rootPid, 0]]);
+  const children = new Map<number, Array<{ pid: number; rss: number }>>();
+  for (const line of rows.trim().split("\n")) {
+    const [pid, parent, rss] = line.trim().split(/\s+/u).map(Number);
+    if (pid === undefined || parent === undefined || rss === undefined) continue;
+    if (pid === rootPid) tree.set(pid, rss * 1024);
+    const group = children.get(parent) ?? [];
+    group.push({ pid, rss: rss * 1024 });
+    children.set(parent, group);
+  }
+  for (const parent of tree.keys()) {
+    for (const { pid, rss } of children.get(parent) ?? []) tree.set(pid, rss);
+  }
+  return tree;
+}
+
 export function processTreePids(rootPid: number): number[] {
+  if (process.platform === "darwin") {
+    return [...darwinProcessTree(rootPid).keys()].sort((a, b) => a - b);
+  }
   const pids = new Set([rootPid]);
   let changed = true;
   while (changed) {
@@ -325,6 +348,9 @@ export function processTreePids(rootPid: number): number[] {
 }
 
 export function processTreeRssBytes(rootPid: number): number {
+  if (process.platform === "darwin") {
+    return [...darwinProcessTree(rootPid).values()].reduce((a, b) => a + b, 0);
+  }
   return processTreePids(rootPid).reduce((total, pid) => {
     try {
       const match = /^VmRSS:\s+(\d+)\s+kB$/mu.exec(
@@ -339,6 +365,16 @@ export function processTreeRssBytes(rootPid: number): number {
 
 export function processPidsContaining(marker: string): number[] {
   const matches: number[] = [];
+  if (process.platform === "darwin") {
+    const rows = execFileSync("/bin/ps", [
+      "-ww", "-U", String(process.getuid!()), "-o", "pid=,command=",
+    ], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    for (const row of rows.split("\n")) {
+      const match = /^\s*(\d+)\s+(.*)$/u.exec(row);
+      if (match?.[2]?.includes(marker)) matches.push(Number(match[1]));
+    }
+    return matches.sort((a, b) => a - b);
+  }
   for (const entry of require("node:fs").readdirSync("/proc", {
     withFileTypes: true,
   })) {

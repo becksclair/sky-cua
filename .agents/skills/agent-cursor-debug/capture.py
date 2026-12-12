@@ -15,8 +15,7 @@ Usage:
                (default 0.4 0.45). Pick a spot over light content to judge the
                shadow; the glyph/smoke read on any background.
 
-Run it with the Bash sandbox DISABLED so the service can reach the KDE portal.
-Build first: cargo build --release -p sky-cua-overlay-host
+Requires access to the KDE portal. Cargo checks both release targets before capture.
 """
 
 from __future__ import annotations
@@ -85,11 +84,31 @@ def main() -> None:
     fx = float(positional[0]) if len(positional) >= 1 else 0.4
     fy = float(positional[1]) if len(positional) >= 2 else 0.45
 
-    for binary in (SERVICE_BIN, OVERLAY_HOST_BIN):
-        if not binary.exists():
-            fail(f"missing {binary} — run `cargo build --release -p sky-cua-overlay-host` first")
-
     sys.path.insert(0, str(REPO / "scripts"))
+    build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--target-dir",
+            str(REPO / "target"),
+            "-p",
+            SERVICE_BIN.name,
+            "-p",
+            OVERLAY_HOST_BIN.name,
+        ],
+        cwd=REPO,
+    )
+    if build.returncode:
+        fail("could not rebuild the release service and overlay host")
+    for binary in (SERVICE_BIN, OVERLAY_HOST_BIN):
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            fail(f"missing release executable after rebuild: {binary}")
+
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    if ART.resolve() == (runtime / "sky-cua").resolve() or connectable():
+        fail(f"choose an unused private SKY_CUA_CURSOR_DEBUG_DIR, got {ART}")
+
     os.environ["SKY_CUA_SKIP_LOCAL_BUILD"] = "1"
     os.environ["SKY_CUA_SERVICE_BIN"] = str(SERVICE_BIN)
     os.environ["SKY_CUA_OVERLAY_HOST_BIN"] = str(OVERLAY_HOST_BIN)

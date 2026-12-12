@@ -1015,6 +1015,12 @@ mod tests {
 
         assert!(result.is_ok(), "{result:?}");
         drop(listener);
+
+        let socket = dir.join("datagram.sock");
+        let datagram = std::os::unix::net::UnixDatagram::bind(&socket).unwrap();
+        let result = socket_connect_result(&socket);
+        assert!(result.is_ok(), "{result:?}");
+        drop(datagram);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

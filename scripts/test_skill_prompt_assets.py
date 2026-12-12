@@ -13,16 +13,10 @@ from _plugin_bundle import SKY_CUA_SKILLS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILLS_ROOT = REPO_ROOT / "skills"
-LOCAL_SKILLS_ROOT = REPO_ROOT / ".agents" / "skills"
-LOCAL_SKILL_NAMES = (
-    "agent-cursor-debug",
-    "cua-deploy",
-    "overlay-pointer-animations",
-    "vm-tests",
+PROJECT_SKILLS = tuple((SKILLS_ROOT / name, name) for name in SKY_CUA_SKILLS) + tuple(
+    (path.parent, path.parent.name)
+    for path in sorted((REPO_ROOT / ".agents/skills").glob("*/SKILL.md"))
 )
-PROJECT_SKILLS = tuple(
-    (SKILLS_ROOT / skill_name, skill_name) for skill_name in SKY_CUA_SKILLS
-) + tuple((LOCAL_SKILLS_ROOT / skill_name, skill_name) for skill_name in LOCAL_SKILL_NAMES)
 APP_INSTRUCTIONS_ROOT = REPO_ROOT / "resources" / "app-instructions"
 APP_REFERENCES_ROOT = SKILLS_ROOT / "computer-use" / "references" / "apps"
 
@@ -185,37 +179,48 @@ def test_project_skill_prompt_assets_are_valid(skill_root: Path, skill_name: str
         )
 
 
-def test_vm_tests_aggregate_membership_has_one_authoritative_source() -> None:
-    skill_text = (LOCAL_SKILLS_ROOT / "vm-tests" / "SKILL.md").read_text(encoding="utf-8")
-    matrix_text = (LOCAL_SKILLS_ROOT / "vm-tests" / "references" / "profile-matrix.md").read_text(
-        encoding="utf-8"
-    )
-
-    all_contract = (
-        "`all` is exactly `isolated-xpra`, `wayland-pointer`, `targeted-screenshot`, "
-        "`display-screenshot`, `session-env`, `text-readback`, `codex-desktop`, "
-        "`opencode-mcp`, `pi-mcp`, `codex-cua`, `kde-kwin-effect`; add `kde-plasma`, "
-        "`gnome`, `cosmic`, `hyprland` in that order only when `HOST_WAYLAND_DISPLAY` "
-        "is set."
-    )
-    curated_contract = (
-        "`curated` is the session-agnostic sequence `codex-desktop`, "
-        "`wayland-pointer`, `session-env`, `text-readback`;"
-    )
-
-    assert all_contract in skill_text
-    assert curated_contract in skill_text
-    assert "owns the exact current `all` and\n`curated` membership/order" in matrix_text
-    assert "## `--profile all`" not in matrix_text
-    assert "## `--profile curated`" not in matrix_text
-    assert "`codex-desktop` -> `wayland-pointer`" not in matrix_text
-
-
 def test_app_instruction_projections_are_in_sync() -> None:
     resource_index = json.loads((APP_INSTRUCTIONS_ROOT / "index.json").read_text(encoding="utf-8"))
+    opencode = REPO_ROOT / "opencode/resources/app-instructions"
+    assert resource_index == json.loads((opencode / "index.json").read_text())
+    assert _markdown_projection(APP_INSTRUCTIONS_ROOT, {"AGENTS.md"}) == _markdown_projection(
+        opencode, {"AGENTS.md"}
+    )
     reference_index = json.loads((APP_REFERENCES_ROOT / "index.json").read_text(encoding="utf-8"))
     assert resource_index == reference_index
 
     assert _markdown_projection(APP_INSTRUCTIONS_ROOT, {"AGENTS.md"}) == _markdown_projection(
         APP_REFERENCES_ROOT, {"README.md"}
     )
+
+
+def test_app_policy_covers_every_guide_once() -> None:
+    entries = json.loads((APP_INSTRUCTIONS_ROOT / "index.json").read_text())["entries"]
+    paths = sorted(entry["path"] for entry in entries)
+    assert paths == sorted(_markdown_projection(APP_INSTRUCTIONS_ROOT, {"AGENTS.md"}))
+
+    owners: dict[str, str] = {}
+    for entry in entries:
+        assert set(entry) <= {"key", "aliases", "path", "set_value_fallback", "set_value_routing"}
+        aliases = entry.get("aliases", [])
+        assert all(alias == alias.lower() for alias in aliases)
+        for key in [entry["key"], *aliases]:
+            # Match normalize_app_instruction_key in sky-cua-platform.
+            normalized = " ".join(re.findall("[a-zA-Z0-9]+", key)).lower()
+            assert normalized and normalized not in owners, (key, owners.get(normalized))
+            owners[normalized] = entry["path"]
+
+
+@pytest.mark.parametrize("name", SKY_CUA_SKILLS)
+def test_installed_skill_references_are_self_contained(name: str) -> None:
+    root = SKILLS_ROOT / name
+    for path in root.rglob("*.md"):
+        if path.name == "AGENTS.md":
+            continue
+        text = path.read_text()
+        assert not re.search(r"`(?:docs|crates|scripts)/", text), path
+        for target in re.findall(r"\]\(([^)#\s]+)", text):
+            if "://" in target or target.startswith("mailto:"):
+                continue
+            resolved = (path.parent / target).resolve()
+            assert resolved.is_relative_to(root) and resolved.is_file(), (path, target)

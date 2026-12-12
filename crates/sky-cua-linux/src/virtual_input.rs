@@ -1293,6 +1293,7 @@ fn move_absolute_args(x: f64, y: f64) -> Vec<String> {
     vec![
         "mousemove".to_string(),
         "--absolute".to_string(),
+        "--".to_string(),
         round_coordinate(x),
         round_coordinate(y),
     ]
@@ -1751,8 +1752,8 @@ mod tests {
     #[test]
     fn builds_ydotool_pointer_and_text_argv_without_shell_escaping() {
         assert_eq!(
-            move_absolute_args(10.4, 20.6),
-            vec!["mousemove", "--absolute", "10", "21"]
+            move_absolute_args(-10.4, 20.6),
+            vec!["mousemove", "--absolute", "--", "-10", "21"]
         );
         assert_eq!(
             scroll_vertical_args(-2),

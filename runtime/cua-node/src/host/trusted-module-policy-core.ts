@@ -42,7 +42,13 @@ type OpenedTrustedFileRealPath = (
   fd: number,
   originalPath: string,
   platform: NodeJS.Platform,
-  realpathPath: (path: string) => string,
+  fs: {
+    constants: { O_RDONLY: number; O_NONBLOCK: number };
+    realpathSync(path: string): string;
+    openSync(path: string, flags: number): number;
+    fstatSync(fd: number, options: { bigint: true }): { dev: bigint; ino: bigint };
+    closeSync(fd: number): void;
+  },
 ) => string | null;
 
 type ResolveTrustedCodeRoots = (
@@ -124,25 +130,44 @@ export const openedTrustedFileRealPathCore: OpenedTrustedFileRealPath =
     fd,
     originalPath,
     platform,
-    realpathPath,
+    fs,
   ) {
     const fdRoots =
       platform === "linux" ? ["/proc/self/fd"] : ["/dev/fd", "/proc/self/fd"];
     for (const fdRoot of fdRoots) {
       try {
-        return realpathPath(`${fdRoot}/${fd}`);
+        const descriptor = `${fdRoot}/${fd}`;
+        const resolved = fs.realpathSync(descriptor);
+        if (resolved !== descriptor) return resolved;
+        if (platform === "darwin") break;
       } catch {
         // Try the next descriptor namespace before failing closed.
       }
     }
-    if (platform === "win32") {
+
+    if (platform !== "darwin" && platform !== "win32") return null;
+    try {
+      const path = fs.realpathSync(originalPath);
+      if (platform === "win32") return path;
+      // Darwin's /dev/fd entries are devices. Re-open the canonical name
+      // without following any symlink and verify it still names this file.
+      const O_NOFOLLOW_ANY = 0x20000000; // Darwin sys/fcntl.h
+      const check = fs.openSync(
+        path,
+        fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | O_NOFOLLOW_ANY,
+      );
       try {
-        return realpathPath(originalPath);
-      } catch {
-        return null;
+        const opened = fs.fstatSync(fd, { bigint: true });
+        const current = fs.fstatSync(check, { bigint: true });
+        return opened.dev === current.dev && opened.ino === current.ino
+          ? path
+          : null;
+      } finally {
+        fs.closeSync(check);
       }
+    } catch {
+      return null;
     }
-    return null;
   };
 
 export const resolveTrustedCodeRootsCore: ResolveTrustedCodeRoots =

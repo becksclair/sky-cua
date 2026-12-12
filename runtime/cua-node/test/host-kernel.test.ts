@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -86,7 +87,7 @@ function delay(milliseconds: number): Promise<void> {
 }
 
 async function createDiscoverableFakeRuntime(): Promise<string> {
-  const runtimeRoot = await mkdtemp(join(tmpdir(), "cua-node-runtime-root-"));
+  const runtimeRoot = await mkdtemp(join(await realpath(tmpdir()), "cua-node-runtime-root-"));
   await cp(join(import.meta.dir, "fixtures", "fake-runtime"), runtimeRoot, {
     recursive: true,
   });
@@ -315,6 +316,21 @@ test("caller provenance accepts only the explicit v1 enum and infers generic cli
     () => resolveMcpCallerProvenance("codex_cli", null),
     /must be one of/u,
   );
+});
+
+test("MCP returns explicit output and discards expression values", async () => {
+  await withServer(async (server) => {
+    const bare = result((await server.dispatch(js(1, "6 * 7"))) as Response);
+    assert.equal(bare?.isError, false);
+    assert.deepEqual(bare?.content, []);
+    const written = result(
+      (await server.dispatch(
+        js(2, "console.log('log'); nodeRepl.write(42); await Promise.resolve(99)"),
+      )) as Response,
+    );
+    assert.equal(written?.isError, false);
+    assert.deepEqual(written?.content, [{ type: "text", text: "log\n42" }]);
+  });
 });
 
 test("persistent cells, binding errors, metadata, and process isolation work", async () => {

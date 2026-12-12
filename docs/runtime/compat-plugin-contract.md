@@ -38,33 +38,8 @@ Ownership split, corrected for the native Linux app on 2026-11-06:
   lane; changing trust hashes or forcing a different runtime is not part of
   native Browser materialization.
 
-## Payload layout
-
-The released bundle (staged by `scripts/build_plugin.py`, shipped through the
-marketplace) is the wrapper-friendly payload. Stable top-level shape:
-
-```
-sky-cua/
-├── .mcp.json                  # MCP server definitions (see below)
-├── bin/
-│   ├── sky-cua-client         # POSIX launcher (relocatable, symlink-safe)
-│   ├── sky-cua-service        # POSIX launcher
-│   ├── sky-cua-overlay-host   # POSIX launcher
-│   ├── sky-cua-browser-preflight
-│   ├── sky-cua-client.exe     # Windows launchers
-│   ├── sky-cua-service.exe
-│   └── runtimes/<platform>/   # real binaries: client, service,
-│                              # overlay-host, chrome-host, cosmic-helper
-├── resources/
-│   ├── app-instructions/      # per-app guidance index + docs
-│   └── chrome_preflight.py
-├── skills/
-│   ├── computer-use/SKILL.md
-│   └── browser-use/SKILL.md
-└── docs/
-```
-
-`<platform>` is `linux-x64`, `linux-arm64`, or `windows-x64`.
+The [bundle validator](../../scripts/_plugin_bundle.py) defines required files.
+The [tool surface fixtures](../features/mcp-tool-surface.md) pin public names.
 
 ## Invocation rules
 
@@ -90,40 +65,8 @@ documented in [`mcp-boundary.md`](mcp-boundary.md). A generated wrapper
 plugin should point its MCP server command at the packaged launcher by
 absolute or plugin-root-relative path.
 
-## .mcp.json server definition
-
-The bundle root `.mcp.json` defines one MCP server named `computer-use` with
-`command: ./bin/sky-cua-client`, `args: ["mcp"]`, and an `env_vars` allowlist
-naming the environment keys the server consumes. Wrapper generators should:
-
-- copy the server definition, rewriting `command` to the packaged payload
-  location;
-- forward the full `env_vars` allowlist — these include desktop session keys
-  (`DISPLAY`, `WAYLAND_DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`,
-  `XDG_RUNTIME_DIR`, ...) and `SKY_CUA_*` tuning keys; dropping session keys
-  breaks detached-launch repair;
-- not rename the server: `computer-use` is the stable server identity that
-  installers and docs reference. A compat plugin may present its own plugin
-  ID, but the MCP server name inside it should stay `computer-use`.
-
-## Stable names
-
-Wrapper generators may rely on these staying stable; renames are
-contract-breaking and require a major release note:
-
-- Launcher paths: `bin/sky-cua-client`, `bin/sky-cua-service`,
-  `bin/sky-cua-overlay-host`, `bin/sky-cua-browser-preflight`.
-- MCP server name: `computer-use`.
-- Desktop tool names: `get_app_state`, `list_apps`, `list_windows`,
-  `focused_window`, `perform_action`, semantic element actions, input tools
-  (`click`, `type_text`, `press_key`, `scroll`, `drag`, ...), `doctor`,
-  setup tools.
-- Browser tool names: `browser_status`, `browser_list_tabs`, `browser_open`,
-  `browser_claim_tab`, `browser_move_mouse`, `browser_navigate`,
-  `browser_snapshot`, `browser_screenshot`, `browser_click`,
-  `browser_type_text`, `browser_press_key`, `browser_scroll`
-  (plus opt-in `browser_eval`).
-- Skill roots: `skills/computer-use/`, `skills/browser-use/`.
+Copy the [server definition](../../.mcp.json) with its complete environment
+allowlist. Changing the launcher location must preserve detached-session repair.
 
 ## Generating a compat plugin root
 
@@ -161,14 +104,6 @@ Rules for materialization:
   including its original manifest, client, service and docs. Sky's helper and
   activation skill live outside that cache; ordinary native setup is unchanged.
 
-## Verification
-
-- `uv run pytest scripts/test_plugin_bundle.py` — payload shape and
-  relocatable launcher proof.
-- `cargo nextest run --workspace -p sky-cua-platform app_instructions` — packaged resource-root
-  resolution.
-- `python3 scripts/build_plugin.py` then inspect `dist/plugin/sky-cua/` for
-  the staged layout above.
-- `uv run pytest scripts/test_standalone_release.py scripts/test_plugin_bundle.py`
-  — native Browser projection, retired identity reconciliation, and isolated
-  fallback fixtures. Native package updates remain owned by the distribution.
+The [bundle tests](../../scripts/test_plugin_bundle.py) exercise relocation
+and the [standalone suite](../../scripts/test_standalone_release.py) covers
+native projection and fallback. Native package updates remain owned by the distribution.

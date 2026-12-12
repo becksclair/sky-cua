@@ -1,21 +1,11 @@
 # Phone Control v2
 
-`phone-control.v2` is the direct Android Companion protocol. It coexists with
-the ADB-forwarded Companion RPC v1 documented in
-`docs/runtime/phone-companion-protocol.md`; a direct session uses a stable
-`device_id`, never an ADB serial.
+The Android companion opens a persistent WebSocket to the enrolled host.
+Sessions use a stable `device_id`. See [Direct LAN](direct-lan.md) for
+binding and endpoint validation, and [the frame types](../../crates/sky-cua-platform/src/model/phone_direct.rs)
+for the wire schemas.
 
 ## Transport and limits
-
-The Companion initiates one persistent WebSocket to the configured Saga
-MagicDNS endpoint over Tailscale. Saga enables the listener explicitly and
-binds a concrete tailnet unicast address. Loopback is valid for tests;
-unspecified/wildcard and public binds are rejected.
-
-The built-in listener is a raw `ws://` endpoint carried inside Tailscale's
-encrypted tunnel; it does not terminate TLS. The Companion accepts cleartext
-WebSocket URLs only for loopback, Tailscale CGNAT/IPv6 addresses, or `*.ts.net`
-MagicDNS names. A separately terminated `wss://` endpoint remains valid.
 
 Text frames contain one UTF-8 JSON `PhoneDirectControlFrame` and are capped at
 1 MiB. Binary frames contain one fixed, length-delimited chunk header followed
@@ -23,10 +13,10 @@ by bytes; the default chunk size is 256 KiB. Binary content is never base64 in
 JSON. Control frames are interleaved ahead of subsequent bulk chunks. Camera
 preview requests are latest-frame-wins.
 
-V1 does not define a chunk acknowledgement or transport-drain window. Its
+The transfer protocol has no chunk acknowledgement or drain window. Its
 OkHttp sender therefore does not claim protocol-level backpressure for
 arbitrarily large files; adding an acknowledged streaming window is a deferred
-transport revision. V1 camera output is bounded at capture time as described
+transport revision. Camera output is bounded at capture time as described
 below, and every phone-to-host media transfer is a separate explicit content
 export request.
 
@@ -149,37 +139,17 @@ requires a named, non-secret `[phone.profiles.<name>]` profile with exactly
 `required_capabilities = ["sms.read"]` (additional capabilities are allowed).
 The CLI always requires `--profile`; no default or implicit serial is used.
 
-The direct request params are:
-
-```json
-{
-  "start_ms": 1718600000000,
-  "end_ms": 1718603600000,
-  "limit": 250,
-  "cursor": "<opaque cursor>"
-}
-```
+[Request](fixtures/phone-control-v2/sms-query-request.json),
+[page](fixtures/phone-control-v2/sms-query-response.json) and
+[error](fixtures/phone-control-v2/sms-query-error.json) fixtures show the CLI
+envelope. The [wire tests](../../crates/sky-cua-platform/tests/phone_contract.rs)
+check the page against the Rust provider and scan types.
 
 `start_ms` is inclusive and `end_ms` exclusive. `limit` is 1..500 and defaults
 to 250. Each invocation returns one page, ordered by provider `date ASC, _id
 ASC`, using a fixed query window. The cursor encodes only the query window and
 last key; a malformed cursor is `INVALID_CURSOR` and a cursor for another
 window is `CURSOR_QUERY_MISMATCH`.
-
-The result contains `messages` with the nullable raw `Telephony.Sms` provider
-columns (`_id`, `thread_id`, `address`, `person`, `date`, `date_sent`,
-`protocol`, `read`, `status`, `type`, `reply_path_present`, `subject`, `body`,
-`service_center`, `locked`, `sub_id`, `creator`, `seen`, `priority`,
-`subscription_id`, `error_code`, and `message_class`) plus `next_cursor` and:
-
-```json
-{
-  "has_more": false,
-  "exhausted_as_observed": true,
-  "snapshot": false,
-  "observed_at_ms": 1718600000123
-}
-```
 
 The provider is read through Android `ContentResolver` at
 `Telephony.Sms.CONTENT_URI`; only `MESSAGE_TYPE_INBOX` rows are paged. The
@@ -197,28 +167,6 @@ codes are `PHONE_DISABLED`, `PHONE_PROFILE_NOT_FOUND`, `PHONE_PROFILE_INVALID`,
 `SMS_PERMISSION_RESTRICTED`, `SMS_PROVIDER_UNAVAILABLE`, `INVALID_ARGUMENT`,
 `INVALID_CURSOR`, `CURSOR_QUERY_MISMATCH`, `SMS_QUERY_FAILED`,
 `SMS_CAPABILITY_UNAVAILABLE`, `DEADLINE_EXCEEDED`, and `PROTOCOL_ERROR`.
-
-The stable CLI envelope is `sky-cua.sms-query.v1`:
-
-```json
-{
-  "schema": "sky-cua.sms-query.v1",
-  "ok": true,
-  "profile": "primary",
-  "device_id": "<stable direct device id>",
-  "transport": "companion_direct",
-  "access": "observation_only",
-  "page": { "messages": [], "next_cursor": null, "scan": {} }
-}
-```
-
-Failure is `{ "schema": "sky-cua.sms-query.v1", "ok": false,
-"error": { "code", "message", "retryable" } }` and exits nonzero. See the
-cross-language fixtures in `fixtures/phone-control-v2/sms-query-*.json`.
-
-The stable JSON enum is defined by
-`crates/sky-cua-platform/src/model/phone_direct.rs`. Unknown frame types or
-invalid shapes are protocol errors, not capability fallbacks.
 
 ## Finite content transfer
 
@@ -254,18 +202,9 @@ credential boundaries.
 
 ### Binary chunk wire layout
 
-One WebSocket binary message carries exactly one chunk. Integers are unsigned
-big-endian. The message is `transfer_id_len:u8`, that many UTF-8 transfer ID
-bytes, `link_epoch:u64`, `chunk_index:u64`, `offset:u64`, `length:u32`, then
-exactly `length` payload bytes. Transfer IDs contain 1–255 UTF-8 bytes and chunk
-payloads are at most 256 KiB. There is no padding or trailing data.
-
-For transfer ID `t1`, epoch 1, index 0, offset 0, and payload `01 02 03`, the
-complete frame hex is:
-
-```text
-02743100000000000000010000000000000000000000000000000000000003010203
-```
+Each WebSocket binary message carries one chunk. See the [encoder, decoder
+and golden bytes](../../crates/sky-cua-platform/src/model/content.rs) and
+[Android codec](../../android/phone-companion/app/src/main/java/com/skycua/phonecompanion/direct/ContentTransfer.kt).
 
 The maximum epoch, `18446744073709551615`, is eight `ff` bytes in this binary
 field. APIs with only a signed 64-bit carrier may use `-1` internally for those

@@ -148,7 +148,7 @@ def run_agent(
     """Invoke an agent CLI with a prompt and capture output."""
     # Deploy-freshness gate: the agent reaches sky-cua through its own MCP config,
     # which points at the locally deployed runtime — refuse to run against a stale
-    # deploy (the live-test cua-deploy gate). gate_deploy=False for unit tests that
+    # deploy. gate_deploy=False for unit tests that
     # fake the agent subprocess.
     if gate_deploy:
         assert_runtime_fresh(deployed_client_path())

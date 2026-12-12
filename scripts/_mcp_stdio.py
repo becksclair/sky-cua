@@ -118,7 +118,7 @@ class McpClient:
         gate_deploy: bool = True,
     ) -> None:
         # Deploy-freshness gate: when this spawns the sky-cua runtime, refuse to
-        # launch a stale build (the live-test cua-deploy gate). Only sky-cua-client
+        # launch a stale build. Only sky-cua-client
         # spawns are gated; pass gate_deploy=False for non-test utilities.
         if gate_deploy:
             gate_spawn_argv(argv)

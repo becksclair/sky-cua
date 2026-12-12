@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -129,7 +130,7 @@ function solidWebp(marker: number): Buffer {
 }
 
 function fixture(): { options: BrowserAcceptanceOptions } {
-  const root = mkdtempSync(join(tmpdir(), "browser-live-acceptance-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "browser-live-acceptance-"));
   mkdirSync(join(root, "bin"), { recursive: true });
   mkdirSync(join(root, "plugins/browser-use/scripts"), { recursive: true });
   const nodeRepl = join(root, "bin/node_repl");
@@ -756,7 +757,7 @@ test("constructs Brave-primary Origin extension scenario with extension selectio
 
 test("proves the extension native host is parented by Brave Origin", () => {
   const { options } = fixture();
-  const procRoot = mkdtempSync(join(tmpdir(), "browser-live-proc-"));
+  const procRoot = mkdtempSync(join(realpathSync(tmpdir()), "browser-live-proc-"));
   const braveExecutable = join(procRoot, "brave-origin");
   const hostExecutable = join(procRoot, "sky-cua-chrome-host");
   writeFileSync(braveExecutable, "brave", "utf8");

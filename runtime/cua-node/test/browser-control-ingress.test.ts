@@ -129,9 +129,8 @@ async function startBrowserPeer(socketPath: string): Promise<BrowserPeer> {
 }
 
 test("exact Browser client selects the sky-cua socket and stays disconnected after reset", async () => {
-  const root = await mkdtemp(
-    join(tmpdir(), "cua-node-browser-control-ingress-"),
-  );
+  // Leave room for Darwin's canonical /private/var prefix in sockaddr_un.
+  const root = await mkdtemp(join(tmpdir(), "ingress-"));
   const packageRoot = join(root, "node_modules", "browser-use-installed");
   const packageScripts = join(packageRoot, "scripts");
   const socketPath = join(root, "codex-browser-compat.sock");

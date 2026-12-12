@@ -145,10 +145,10 @@ monitor layouts remain valid.
   contract; refresh the canonical VM artifacts before treating live
   `doctor.display_topology` output as proven by artifact.
 
-Accepted local validation for this feature:
+Local checks
 
 ```bash
-cargo fmt --check && cargo test
+just verify-rust
 uv run ruff format --check scripts && uv run ruff check scripts && uv run basedpyright && uv run pytest
 python3 scripts/build_plugin.py
 python3 scripts/live_agentic_loop_smoke.py
@@ -156,13 +156,6 @@ python3 scripts/live_targeted_screenshot_smoke.py
 python3 scripts/live_display_screenshot_smoke.py
 cargo check -p sky-cua-windows --target x86_64-pc-windows-gnu
 cargo check -p sky-cua-windows --target x86_64-pc-windows-gnu --tests
-```
-
-Accepted DevBox validation for this feature:
-
-```bash
-ssh devbox 'cd /c/Users/bex/sky-cua-windows-display-test && RUSTC_WRAPPER= cargo test -p sky-cua-windows'
-ssh devbox 'cd /c/Users/bex/sky-cua-windows-display-test && RUSTC_WRAPPER= cargo test -p sky-cua-platform -p sky-cua-client -p sky-cua-service -p sky-cua-windows'
 ```
 
 Accepted canonical live-smoke artifacts:
@@ -179,8 +172,8 @@ Accepted canonical live-smoke artifacts:
 Registered VM profile commands:
 
 ```bash
-python3 scripts/run_gui_testing_vm_smoke.py --profile targeted-screenshot --desktop-env KDE --wayland-display wayland-0
-python3 scripts/run_gui_testing_vm_smoke.py --profile display-screenshot --desktop-env KDE --wayland-display wayland-0
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile targeted-screenshot --desktop-env KDE --wayland-display wayland-0
+uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile display-screenshot --desktop-env KDE --wayland-display wayland-0
 ```
 
 Recent local proof on 2026-06-15 covered the
