@@ -121,31 +121,47 @@ def test_live_profile_edits_require_restart_without_dispatch(
             check=False,
         )
 
+    # Save the fixture's verified pairing as Default, then restart with a
+    # different explicit override. Both pairings are live and have the same name.
+    state = harness.runtime_dir / "state"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text()), "links": [{"id": "test"}, {"id": "team"}]})
+    )
+    with harness.codex_client() as setup:
+        opened = setup.call(
+            "createTab", {**_raw_params("setup"), "browser_id": "browse:test", "type": "create_tab"}
+        )
+        assert "result" in opened
+    binding = config.with_suffix(".toml.browse-override-test.json").read_bytes()
+    config.with_suffix(".toml.browse-Brave-Default.json").write_bytes(binding)
+    default = original.replace('browse_id = "test"\nbrowse_name = "Fixture"\n', "")
+    override = original.replace('browse_id = "test"', 'browse_id = "team"')
+    config.write_text(override)
+    assert harness.restart_service()["ready"]
     assert start().returncode == 0
     assert harness.process is not None
     original_process = harness.process
     with harness.codex_client() as raw, harness.ordinary_client("health") as health:
         identity = raw.call("getInfo", _raw_params("js"))["result"]
-        for edited in (
-            original.replace('browse_id = "test"', 'browse_id = "other-fixture"'),
-            original.replace('browse_name = "Fixture"', 'browse_name = "Renamed"'),
-            original.replace('browse_id = "test"\nbrowse_name = "Fixture"\n', ""),
-        ):
-            assert edited != original
+        assert identity["id"] == "browse:team"
+        for edited in (original, override.replace('"Fixture"', '"Renamed"'), default):
+            assert edited != override
             config.write_text(edited)
             attempt = start()
             assert attempt.returncode != 0 and "restart" in attempt.stderr.lower()
             info = json.dumps(health.call({"type": "health"}))
             assert "browse_restart_required" in info
-            for private in ("other-fixture", "Renamed", "Fixture", "browse_id"):
+            for private in ("team", "Renamed", "Fixture", "browse_id"):
                 assert private not in info and private not in attempt.stderr
             result = raw.call(
                 "createTab",
                 {**_raw_params("js"), "browser_id": identity["id"], "type": "create_tab"},
             )
             assert "restart" in str(result).lower()
-            assert "other-fixture" not in str(result) and "Renamed" not in str(result)
+            assert "team" not in str(result) and "Renamed" not in str(result)
             assert original_process.poll() is None
-            assert "tabs.new" not in (harness.runtime_dir / "calls").read_text()
-    config.write_text(original)
+            assert (harness.runtime_dir / "calls").read_text().splitlines().count("tabs.new") == 1
+    assert harness.restart_service()["ready"]
     assert start().returncode == 0
+    with harness.codex_client() as fresh:
+        assert fresh.call("getInfo", _raw_params("fresh"))["result"]["id"] == "browse:test"
