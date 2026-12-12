@@ -74,6 +74,28 @@ test("valid runtime and native asset fixtures satisfy their lock schemas", () =>
   assert.equal(nativeAssets.release_ready, false);
 });
 
+for (const [name, schema] of [
+  ["runtime-lock.json", runtimeSchema],
+  ["native-assets.lock.json", nativeAssetsSchema],
+] as const) {
+  test(`${name} requires glibc baselines only for ldd audits`, () => {
+    const validate = validator(schema);
+    for (const target of [".", "darwin-arm64"]) {
+      const file = path.resolve(fixtureRoot, "../../..", target, name);
+      const lock = JSON.parse(readFileSync(file, "utf8"));
+      assert.equal(validate(lock), true, JSON.stringify(validate.errors));
+
+      const audit = lock.native_dependency_audit;
+      for (const entry of [audit, audit.files[0]]) {
+        const baseline = entry.glibc_max_required;
+        entry.glibc_max_required = target === "." ? null : "2.28";
+        assert.equal(validate(lock), false, `${target} accepted a mismatched baseline`);
+        entry.glibc_max_required = baseline;
+      }
+    }
+  });
+}
+
 test("runtime locks reject unresolved, wrong-version, and unchecksummed inputs", () => {
   const runtime = readFixture("runtime-lock.valid.json");
   const validate = validator(runtimeSchema);

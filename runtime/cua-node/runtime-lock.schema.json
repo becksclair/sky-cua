@@ -173,7 +173,14 @@
         }
       }
     },
+    "glibc_baseline": {
+      "type": "object",
+      "if": { "properties": { "ldd": { "const": "not-applicable" } } },
+      "then": { "properties": { "glibc_max_required": { "const": null } } },
+      "else": { "properties": { "glibc_max_required": { "type": "string" } } }
+    },
     "native_file": {
+      "$ref": "#/$defs/glibc_baseline",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -234,6 +241,7 @@
       }
     },
     "native_dependency_audit": {
+      "$ref": "#/$defs/glibc_baseline",
       "type": "object",
       "additionalProperties": false,
       "required": [

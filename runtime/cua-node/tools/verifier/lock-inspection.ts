@@ -152,7 +152,7 @@ export function inspectCuaNodeLock(path: string, expectedTarget?: string): CuaNo
     audit.ldd !== (darwin ? "not-applicable" : "passed") ||
     (audit.files as JsonRecord[]).some(file =>
       (file.format !== "node-addon" && !String(file.format).startsWith(darwin ? "mach-o-" : "elf-")) ||
-      (darwin ? file.ldd !== "not-applicable" || file.glibc_max_required !== null : file.ldd === "not-applicable")
+      file.ldd !== (darwin ? "not-applicable" : "passed")
     ) ||
     entries.some(entry => {
       const platform = record(entry.platform, "platform");
