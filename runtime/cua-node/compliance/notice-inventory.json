@@ -2,12 +2,14 @@
 	"schema_version": 1,
 	"policy_id": "linux-cua-node-compliance",
 	"target": "linux-x64-glibc",
-	"status": "pending-clearance",
+	"status": "collected",
 	"notice_root": "notices",
 	"entries": [
 		{
 			"id": "acorn-license",
-			"component_ids": ["acorn"],
+			"component_ids": [
+				"acorn"
+			],
 			"kind": "license",
 			"status": "collected",
 			"planned_path": "notices/acorn-8.19.0.LICENSE",
@@ -17,7 +19,9 @@
 		},
 		{
 			"id": "acorn-walk-license",
-			"component_ids": ["acorn-walk"],
+			"component_ids": [
+				"acorn-walk"
+			],
 			"kind": "license",
 			"status": "collected",
 			"planned_path": "notices/acorn-walk-8.3.5.LICENSE",
@@ -27,213 +31,302 @@
 		},
 		{
 			"id": "node-license",
-			"component_ids": ["node-runtime"],
+			"component_ids": [
+				"node-runtime"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/node.LICENSE",
+			"status": "installed",
 			"source_uri": "https://nodejs.org/license",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"licenses/Node.js-LICENSE.txt": "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c"
+			}
 		},
 		{
 			"id": "npm-license",
-			"component_ids": ["npm"],
+			"component_ids": [
+				"npm"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/npm.LICENSE",
-			"source_uri": "https://github.com/npm/cli/blob/v11.9.0/LICENSE",
+			"status": "installed",
+			"source_uri": "https://github.com/npm/cli/blob/v12.2.3/LICENSE",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/npm/LICENSE": "7610d223851f421d315df5e77974f1c68a04b97e02060e5bbbcf13d95e3ca257"
+			}
 		},
 		{
 			"id": "corepack-license",
-			"component_ids": ["corepack"],
+			"component_ids": [
+				"corepack"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/corepack.LICENSE",
-			"source_uri": "https://github.com/nodejs/corepack/blob/v0.34.6/LICENSE.md",
+			"status": "installed",
+			"source_uri": "https://github.com/nodejs/corepack/blob/v0.37.0/LICENSE.md",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/corepack/LICENSE.md": "30a7b8ba5c4483d97d6123f5634da2362d578fb81f42ed6e1dfbb84fb1cd8fe4"
+			}
 		},
 		{
 			"id": "playwright-license",
-			"component_ids": ["playwright", "playwright-core"],
+			"component_ids": [
+				"playwright",
+				"playwright-core"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/playwright.LICENSE",
-			"source_uri": "https://github.com/microsoft/playwright/blob/v1.57.0/LICENSE",
+			"status": "installed",
+			"source_uri": "https://github.com/microsoft/playwright/blob/v1.66.0/LICENSE",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/playwright/LICENSE": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb",
+				"lib/node_modules/playwright-core/LICENSE": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb"
+			}
 		},
 		{
 			"id": "playwright-third-party",
-			"component_ids": ["playwright", "playwright-core"],
+			"component_ids": [
+				"playwright",
+				"playwright-core"
+			],
 			"kind": "component-notices",
-			"status": "planned",
-			"planned_path": "notices/playwright-third-party.NOTICE",
-			"source_uri": "https://github.com/microsoft/playwright/tree/v1.57.0",
+			"status": "installed",
+			"source_uri": "https://github.com/microsoft/playwright/tree/v1.66.0",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/playwright/NOTICE": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d",
+				"lib/node_modules/playwright/ThirdPartyNotices.txt": "b17ac0bd6f4b8207e440639cc8e0ba1bf1d9eaf9b12236764ab93b346c7abd8e",
+				"lib/node_modules/playwright/lib/matchers/expect.js.LICENSE": "1430642774a958cc1734cf56f0b05d3d4c03a17205e83b0f14bf172a1d9767ad",
+				"lib/node_modules/playwright/lib/transform/babelBundle.js.LICENSE": "2018f402988d0cff56531005b77bce7c2816a34d0c157ecb510043abd41b1ad3",
+				"lib/node_modules/playwright/lib/transform/esmLoader.js.LICENSE": "474a8373ea4d980c07874bffb7c47b057eb2aa4fe5917cf67e3d3035e7322c38",
+				"lib/node_modules/playwright-core/NOTICE": "6d602191187b35b9b01d2cffa01c8469c2c8d9de8a96f1bf868e0f264f51c81d",
+				"lib/node_modules/playwright-core/ThirdPartyNotices.txt": "a549d329bad8806fe279f0ecae0fc0270dec7e7c2dc8ec10f90e394f7c32b144",
+				"lib/node_modules/playwright-core/lib/serverRegistry.js.LICENSE": "3098a6efcbc11752cbdf6075fa65480f5470f78c8d981fab9c0796dc9a41cefe",
+				"lib/node_modules/playwright-core/lib/utilsBundle.js.LICENSE": "028005f9a80aa21866d959a6feca478bdf4d3563e773641196dcfc84917aef4f",
+				"lib/node_modules/playwright-core/lib/webp_codec.LICENSE": "995c7ee35aceb7666829b7a501ca89c0864e12b493c1174b155774ab1e03d831"
+			}
 		},
 		{
 			"id": "pdfjs-license",
-			"component_ids": ["pdfjs-dist"],
+			"component_ids": [
+				"pdfjs-dist"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/pdfjs.LICENSE",
-			"source_uri": "https://github.com/mozilla/pdf.js/blob/v5.4.624/LICENSE",
+			"status": "installed",
+			"source_uri": "https://github.com/mozilla/pdf.js/blob/v6.5.438/LICENSE",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/pdfjs-dist/LICENSE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+			}
 		},
 		{
 			"id": "pdfjs-third-party",
-			"component_ids": ["pdfjs-dist"],
+			"component_ids": [
+				"pdfjs-dist"
+			],
 			"kind": "component-notices",
-			"status": "planned",
-			"planned_path": "notices/pdfjs-third-party.NOTICE",
-			"source_uri": "https://github.com/mozilla/pdf.js/tree/v5.4.624",
+			"status": "installed",
+			"source_uri": "https://github.com/mozilla/pdf.js/tree/v6.5.438",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/pdfjs-dist/iccs/LICENSE": "286e4fd7b447330b2c88e23890e3cd0a9d38cb398d4a59cb247f578ccbda3213",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_JBIG2": "9e66b7f1b934a28b37f3bc4dac97915de1674271e79a0a88182a18ed9731b4d1",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_OPENJPEG": "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_PDFJS_JBIG2": "aad3cce09842e00e9e11ad5e8fef8cc02fbc3a3768fe2f007443b9cee37aaee5",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_PDFJS_OPENJPEG": "717fc62da03292dbb4dd0c8280bd4ce7bb8550dcf31d772bc93455fb50313425",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_PDFJS_QCMS": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_PDFJS_QUICKJS": "7fdaed3d938f3dfce7189db07e74773c23789143a55db81a95d09dcbfda267b0",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_QCMS": "36d847ae882f6574ebc72f56a4f354e4f104fde4a584373496482e97d52d31bc",
+				"lib/node_modules/pdfjs-dist/wasm/LICENSE_QUICKJS": "598fd7fc928e4350abce36e337ba5a1346923c5c692f5be92c3d8e29ddd7c18d"
+			}
 		},
 		{
 			"id": "pdfjs-cmaps-notice",
-			"component_ids": ["pdfjs-cmaps"],
+			"component_ids": [
+				"pdfjs-cmaps"
+			],
 			"kind": "component-notices",
 			"status": "collected",
 			"planned_path": "notices/pdfjs-cmaps.LICENSE",
-			"source_uri": "https://github.com/mozilla/pdf.js/blob/v5.4.624/external/cmaps/LICENSE",
+			"source_uri": "https://github.com/mozilla/pdf.js/blob/v6.5.438/external/cmaps/LICENSE",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "pdfjs-fonts-liberation",
-			"component_ids": ["pdfjs-standard-fonts"],
+			"component_ids": [
+				"pdfjs-standard-fonts"
+			],
 			"kind": "component-notices",
 			"status": "collected",
 			"planned_path": "notices/pdfjs-standard-fonts.LICENSE_LIBERATION",
-			"source_uri": "https://github.com/mozilla/pdf.js/blob/v5.4.624/standard_fonts/LICENSE_LIBERATION",
+			"source_uri": "https://raw.githubusercontent.com/liberationfonts/liberation-fonts/2.1.5/LICENSE",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "pdfjs-fonts-foxit",
-			"component_ids": ["pdfjs-standard-fonts"],
+			"component_ids": [
+				"pdfjs-standard-fonts"
+			],
 			"kind": "component-notices",
 			"status": "collected",
 			"planned_path": "notices/pdfjs-standard-fonts.LICENSE_FOXIT",
-			"source_uri": "https://github.com/mozilla/pdf.js/blob/v5.4.624/standard_fonts/LICENSE_FOXIT",
+			"source_uri": "https://github.com/mozilla/pdf.js/blob/v6.5.438/standard_fonts/LICENSE_FOXIT",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "tesseract-js-license",
-			"component_ids": ["tesseract-js"],
+			"component_ids": [
+				"tesseract-js"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/tesseract-js.LICENSE",
+			"status": "installed",
 			"source_uri": "https://github.com/naptha/tesseract.js/blob/v7.0.0/LICENSE.md",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/tesseract.js/LICENSE.md": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+			}
 		},
 		{
 			"id": "tesseract-js-core-license",
-			"component_ids": ["tesseract-js-core"],
+			"component_ids": [
+				"tesseract-js-core"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/tesseract-js-core.LICENSE",
-			"source_uri": "https://github.com/naptha/tesseract.js/blob/v7.0.0/LICENSE.md",
+			"status": "installed",
+			"source_uri": "https://registry.npmjs.org/tesseract.js-core/-/tesseract.js-core-7.0.0.tgz",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/tesseract.js-core/LICENSE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+			}
 		},
 		{
 			"id": "tessdata-license",
-			"component_ids": ["tessdata-eng", "tessdata-osd"],
+			"component_ids": [
+				"tessdata-eng",
+				"tessdata-osd"
+			],
 			"kind": "license-and-provenance",
-			"status": "planned",
-			"planned_path": "notices/tessdata.NOTICE",
+			"status": "collected",
+			"planned_path": "notices/tessdata.LICENSE",
 			"source_uri": "https://github.com/tesseract-ocr/tessdata/blob/4.1.0/LICENSE",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "sharp-license",
-			"component_ids": ["sharp", "sharp-linux-x64-addon"],
+			"component_ids": [
+				"sharp",
+				"sharp-linux-x64-addon"
+			],
 			"kind": "license",
-			"status": "planned",
-			"planned_path": "notices/sharp.LICENSE",
-			"source_uri": "https://github.com/lovell/sharp/blob/v0.35.5/LICENSE",
+			"status": "installed",
+			"source_uri": "https://github.com/lovell/sharp/blob/v0.35.6/LICENSE",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/sharp/LICENSE": "73ba74dfaa520b49a401b5d21459a8523a146f3b7518a833eea5efa85130bf68"
+			}
 		},
 		{
 			"id": "sharp-addon-notice",
-			"component_ids": ["sharp-linux-x64-addon"],
+			"component_ids": [
+				"sharp-linux-x64-addon"
+			],
 			"kind": "component-notices",
-			"status": "planned",
-			"planned_path": "notices/sharp-addon.NOTICE",
-			"source_uri": "https://github.com/lovell/sharp/tree/v0.35.5",
+			"status": "installed",
+			"source_uri": "https://github.com/lovell/sharp/tree/v0.35.6",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"lib/node_modules/@img/sharp-linux-x64/LICENSE": "73ba74dfaa520b49a401b5d21459a8523a146f3b7518a833eea5efa85130bf68"
+			}
 		},
 		{
 			"id": "libvips-license",
-			"component_ids": ["sharp-libvips-linux-x64"],
+			"component_ids": [
+				"sharp-libvips-linux-x64"
+			],
 			"kind": "license",
 			"status": "collected",
-			"planned_path": "notices/sharp-libvips-1.3.4.NOTICE.md",
+			"planned_path": "notices/sharp-libvips-1.3.5.NOTICE.md",
 			"source_uri": "https://www.gnu.org/licenses/lgpl-3.0.txt",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "libvips-component-notices",
-			"component_ids": ["sharp-libvips-linux-x64"],
+			"component_ids": [
+				"sharp-libvips-linux-x64"
+			],
 			"kind": "component-notices",
 			"status": "collected",
-			"planned_path": "notices/sharp-libvips-1.3.4.NOTICE.md",
-			"source_uri": "https://raw.githubusercontent.com/lovell/sharp-libvips/ebb95f8add54eee8bed840e3fb587e4cbec857d7/THIRD-PARTY-NOTICES.md",
+			"planned_path": "notices/sharp-libvips-1.3.5.NOTICE.md",
+			"source_uri": "https://raw.githubusercontent.com/lovell/sharp-libvips/2f980c03e4bdb18da89c4761bfd9828d6b4dd158/THIRD-PARTY-NOTICES.md",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "canvas-license",
-			"component_ids": ["canvas", "canvas-linux-x64-gnu"],
+			"component_ids": [
+				"canvas",
+				"canvas-linux-x64-gnu"
+			],
 			"kind": "license",
 			"status": "collected",
-			"planned_path": "notices/canvas-0.1.91.NOTICE.md",
-			"source_uri": "https://raw.githubusercontent.com/Brooooooklyn/canvas/6661e25b9520bfc2df1e4c9820717fee5dd304fd/LICENSE",
+			"planned_path": "notices/canvas-1.2.1.NOTICE.md",
+			"source_uri": "https://raw.githubusercontent.com/Brooooooklyn/canvas/040880ce4d72e7353319657d816536878fd478f8/LICENSE",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "canvas-skia-notices",
-			"component_ids": ["canvas-linux-x64-gnu"],
+			"component_ids": [
+				"canvas-linux-x64-gnu"
+			],
 			"kind": "component-notices",
 			"status": "collected",
-			"planned_path": "notices/canvas-0.1.91.NOTICE.md",
-			"source_uri": "https://github.com/Brooooooklyn/canvas/tree/6661e25b9520bfc2df1e4c9820717fee5dd304fd",
+			"planned_path": "notices/canvas-1.2.1.NOTICE.md",
+			"source_uri": "https://github.com/Brooooooklyn/canvas/tree/040880ce4d72e7353319657d816536878fd478f8",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "pixelmatch-license",
-			"component_ids": ["pixelmatch"],
+			"component_ids": [
+				"pixelmatch"
+			],
 			"kind": "license",
 			"status": "collected",
-			"planned_path": "notices/pixelmatch-7.1.0.LICENSE",
-			"source_uri": "https://github.com/mapbox/pixelmatch/blob/v7.1.0/LICENSE",
+			"planned_path": "notices/pixelmatch-8.0.0.LICENSE",
+			"source_uri": "https://github.com/mapbox/pixelmatch/blob/v8.0.0/LICENSE",
 			"release_required": true,
 			"gate_ids": []
 		},
 		{
 			"id": "sky-cua-license",
-			"component_ids": ["sky-cua"],
+			"component_ids": [
+				"sky-cua"
+			],
 			"kind": "first-party-license",
-			"status": "planned",
-			"planned_path": "notices/sky-cua.LICENSE",
+			"status": "installed",
 			"source_uri": "https://github.com/heliasar/sky-cua",
 			"release_required": true,
-			"gate_ids": []
+			"gate_ids": [],
+			"installed_sha256": {
+				"licenses/packages/heliasar--sky-cua--75bac6d32726/SPDX-LicenseRef-Heliasar-Proprietary.txt": "17f30505ff0432dad2d94f42698d613b5e491b03801a595227f182a5a386a1fe"
+			}
 		}
 	]
 }

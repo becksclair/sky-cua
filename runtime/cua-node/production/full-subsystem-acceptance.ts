@@ -45,7 +45,7 @@ type CliOptions = {
 };
 
 const SCHEMA = "com.heliasar.cua-node.full-subsystem-acceptance" as const;
-const EXPECTED_NODE_VERSION = "v24.14.0";
+const EXPECTED_NODE_VERSION = "v26.15.0";
 const PHRASE = "OFFLINE CUA NODE";
 const CHECK_IDS = [
   "runtime",
@@ -62,6 +62,14 @@ const CHECK_IDS = [
 const PACKAGE_NAMES = [
   "acorn",
   "acorn-walk",
+  "npm",
+  "corepack",
+  "jpeg-js",
+  "pngjs",
+  "semver",
+  "@img/sharp-linux-x64",
+  "@img/sharp-libvips-linux-x64",
+  "@napi-rs/canvas-linux-x64-gnu",
   "@napi-rs/canvas",
   "sharp",
   "pdfjs-dist",
@@ -216,6 +224,14 @@ function verifyRuntime(options: CliOptions): Record<string, EvidenceValue> {
     if (packageJson.name !== name || packageJson.version !== expectedVersion)
       throw new Error(`expected ${name}@${expectedVersion} at ${packageJsonPath}`);
   }
+  for (const [tool, entry] of [["npm", "bin/npm-cli.js"], ["corepack", "dist/corepack.js"]] as const) {
+    const cli = spawnSync(expectedNode, [join(packageRoot(options.runtimeRoot, tool), entry), "--version"], {
+      encoding: "utf8",
+      timeout: 30000,
+    });
+    if (cli.status !== 0 || cli.stdout.trim() !== pin(tool))
+      throw new Error(`${tool} --version failed or drifted: ${cli.error ?? cli.stderr}`);
+  }
   const tessdata = join(options.runtimeRoot, "share/tessdata");
   for (const language of ["eng", "osd"])
     if (!existsSync(join(tessdata, `${language}.traineddata`)))
@@ -229,6 +245,9 @@ function verifyRuntime(options: CliOptions): Record<string, EvidenceValue> {
   return {
     node_version: process.version,
     package_count: PACKAGE_VERSIONS.length,
+    npm: pin("npm"),
+    corepack: pin("corepack"),
+    node_abi: process.versions.modules,
     tessdata: "eng,osd",
     pdfjs_cmap_files: cmapFiles,
     pdfjs_standard_font_files: fontFiles,
@@ -473,8 +492,8 @@ async function executeChecks(options: CliOptions): Promise<AcceptanceReport> {
                 promise: Promise<void>;
               };
             }>;
-            destroy(): Promise<void>;
           }>;
+          destroy(): Promise<void>;
         };
       };
       const cmaps = join(options.runtimeRoot, "share/pdfjs/cmaps/");
@@ -487,8 +506,8 @@ async function executeChecks(options: CliOptions): Promise<AcceptanceReport> {
         useSystemFonts: false,
         disableFontFace: true,
       });
-      const document = await loadingTask.promise;
       try {
+        const document = await loadingTask.promise;
         const page = await document.getPage(1);
         const viewport = page.getViewport({ scale: 1 });
         const canvas = canvasModule.createCanvas(viewport.width, viewport.height);
@@ -509,7 +528,7 @@ async function executeChecks(options: CliOptions): Promise<AcceptanceReport> {
           canvas: "@napi-rs/canvas",
         };
       } finally {
-        await document.destroy();
+        await loadingTask.destroy();
       }
     });
     await add("tesseract", async () => {

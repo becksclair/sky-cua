@@ -22,6 +22,7 @@ from _artifact_helpers import (
 )
 from _cua_node_compliance import (
     _generate_compliance,
+    _verify_production_inputs,
 )
 from _cua_node_inputs import (
     ASSEMBLER_SOURCES,
@@ -40,7 +41,7 @@ from _cua_node_locks import (
 from _cua_node_packages import (
     _import_prepared_packages,
     _install_first_party_packages,
-    _install_libvips_compliance_records,
+    _install_native_compliance_records,
     _remove_wrong_platform_content,
 )
 from _cua_node_seed import (
@@ -296,7 +297,7 @@ def _compose(
     }
     sky_hash, browser_hash = _install_first_party_packages(staging)
     _import_prepared_packages(staging)
-    _install_libvips_compliance_records(staging)
+    _install_native_compliance_records(staging)
     _remove_wrong_platform_content(staging / "lib" / "node_modules")
     _normalize_checkout_text_paths(staging)
     _generate_compliance(
@@ -305,6 +306,7 @@ def _compose(
         browser_hash=browser_hash,
         migration_input=migration_input,
     )
+    _verify_production_inputs(staging)
     source_inventory = _producer_source_inventory()
     attestation_path = staging / "share" / "provenance" / "SKY_CUA_BUILD_ATTESTATION.json"
     attestation_path.parent.mkdir(parents=True, exist_ok=True)
@@ -322,8 +324,7 @@ def _compose(
         )
     )
     _normalize_tree(staging)
-    seed_sha256 = cast(str, migration_input["source_tree_sha256"])
-    runtime_lock, native_lock = _generate_locks(staging, seed_sha256=seed_sha256)
+    runtime_lock, native_lock = _generate_locks(staging)
     locks = staging / "share" / "locks"
     locks.mkdir()
     (locks / "runtime-lock.json").write_bytes(runtime_lock)

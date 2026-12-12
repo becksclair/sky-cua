@@ -1,4 +1,4 @@
-# Linux `cua_node` compliance scaffold
+# Linux `cua_node` compliance
 
 This directory is the compliance/provenance seam for the `linux-x64-glibc`
 `cua_node` runtime. `../runtime-lock.json` and `../native-assets.lock.json`
@@ -14,31 +14,29 @@ still needs to be proven.
 
 ## Settled dispositions
 
-- `routine-notice-clearance`: Node 24.14.0, npm 11.9.0, Corepack 0.34.6,
-  Acorn 8.19.0, Acorn Walk 8.3.5, Playwright 1.57.0 and core, PDF.js
-  5.4.624 plus CMaps/fonts, Tesseract.js and core 7.0.0, pixelmatch 7.1.0,
+- `routine-notice-clearance`: Node 26.15.0, npm 12.2.3, Corepack 0.37.0,
+  Acorn 8.19.0, Acorn Walk 8.3.5, Playwright 1.66.0 and core, PDF.js
+  6.5.438 plus CMaps/fonts, Tesseract.js and core 7.0.0, pixelmatch 8.0.0,
   sharp and its Linux addon, canvas's npm package, and first-party
   `@heliasar/sky-cua`.
-- `provenance-only-gate`: tessdata `eng` and `osd`.
-- `canvas-linux-x64-gnu` 0.1.91 is cleared as routine notice work by the locked,
-  self-built Linux x64 glibc artifact and its exact composition evidence.
+- The tessdata `eng` and `osd` digests match the historical signed Arch evidence.
+- `canvas-linux-x64-gnu` 1.2.1 is cleared as routine notice work by the locked,
+  published Linux x64 glibc artifact and its exact composition evidence.
 
 The policy is currently `clear` with no open release gate. The pinned
 sharp-libvips package is cleared by npm SLSA provenance plus an operational
 corresponding-source record that pins its upstream commit, the Linux build
 scripts, the bundled libvips release, hash-pinned patches, every source
 component, and notices.
-Tessdata `eng` and `osd` provenance is also resolved. Canvas is self-built from
-the exact source and original Skia archives with a preserved Cargo.lock,
-84-package Rust inventory, an LLD link map, full notices, bundled Node 24 raw
-and prepared-package smokes, a GLIBC 2.28 ceiling, and a byte-identical second
-clean build. The accepted final4/final5 builds preserve upstream release
-defaults and do not use the earlier experimental deduplicated archives.
+Canvas 1.2.1 ships a CycloneDX inventory bound to the binary digest.
+The source offer covers 131 Rust and 12 Skia-vendored components. Assembly
+checks the installed addon, inventory and corresponding notice hashes.
+The 0.1.91 self-build records are historical evidence only.
 The Canvas JavaScript package declaration and shipped license are MIT; the
 native lock separately binds the MIT package license plus the complete native,
 Rust, and composition notices. PDF.js CMaps are BSD-3-Clause. The standard
 fonts combine BSD-3-Clause Foxit data with OFL-1.1 Liberation fonts. Pixelmatch
-7.1.0 and its ISC license are pinned in both the production graph and runtime
+8.0.0 and its ISC license are pinned in both the production graph and runtime
 lock.
 
 Upstream `cua_node` ships the Playwright JavaScript packages only. On Linux, a
@@ -54,16 +52,15 @@ project designation in `licenseComments` and extracted licensing information.
 
 ## Files and workflow
 
-- [`notice-inventory.json`](./notice-inventory.json) records planned and
-  collected notices. The collected sharp, Canvas, PDF data, and pixelmatch
+- [`notice-inventory.json`](./notice-inventory.json) records collected notices
+  and hashes of license files delivered with installed packages. The collected sharp, Canvas, PDF data, and pixelmatch
   records live under [`notices/`](./notices/).
 - `sharp-libvips-<version>-source-offer.json` is the operational
   corresponding-source/build/component record for the pinned
   `@img/sharp-libvips-linux-x64` version.
-- [`canvas-0.1.91-evidence.json`](./canvas-0.1.91-evidence.json) inventories the
-  source, Cargo/Yarn inputs, Skia archives/components, binary evidence, notices,
-  and clearance result. The adjacent build record, source offer, Cargo.lock,
-  crate inventory, and notice files preserve the complete rebuild evidence.
+- [`canvas-1.2.1-evidence.json`](./canvas-1.2.1-evidence.json) inventories the
+  publisher tarball, source and Skia revisions, Cargo lock, addon, packaged
+  SBOM, [source offer](canvas-1.2.1-source-offer.json) and collected notices.
 - [`provenance.template.json`](./provenance.template.json) is the per-component
   provenance record template.
 - [`source-offer.template.md`](./source-offer.template.md) and

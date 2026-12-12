@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 import shutil
@@ -15,9 +17,9 @@ from _artifact_helpers import (
 from _cua_node_inputs import (
     ALLOWED_NATIVE_PACKAGES,
     BROWSER_VERSION,
+    CANVAS_RECORDS,
     NODE_VERSION,
     PREPARED_PACKAGE_IMPORTS,
-    SEED_SHARP_LIBVIPS_RECORDS,
     SHARP_LIBVIPS_RECORDS,
     WRONG_PLATFORM_PACKAGE_TOKENS,
     PreparedPackageImport,
@@ -80,15 +82,18 @@ def _import_prepared_packages(root: Path) -> None:
         _copy_tree(source, destination)
 
 
-def _install_libvips_compliance_records(root: Path) -> None:
+def _install_native_compliance_records(root: Path) -> None:
     licenses = root / "licenses"
-    for stale in SEED_SHARP_LIBVIPS_RECORDS:
-        remove_path(licenses / stale)
     compliance = REPO_ROOT / "runtime" / "cua-node" / "compliance"
-    for relative in SHARP_LIBVIPS_RECORDS:
+    for relative in (
+        *SHARP_LIBVIPS_RECORDS,
+        *CANVAS_RECORDS,
+        "notices/tessdata.LICENSE",
+        "notice-inventory.json",
+    ):
         source = compliance / relative
         if source.is_symlink() or not source.is_file():
-            raise AssemblyError(f"sharp-libvips compliance record is missing: {relative}")
+            raise AssemblyError(f"native compliance record is missing: {relative}")
         destination = licenses / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
@@ -101,6 +106,10 @@ def _sanitize_package_json(value: object) -> object:
         return value
     result: dict[str, object] = {}
     for key, item in sorted(value.items()):
+        # Node resolves conditional exports/imports in publisher order, including nested branches.
+        if key in {"exports", "imports"}:
+            result[key] = item
+            continue
         if key == "fsevents":
             continue
         if key == "optionalDependencies" and isinstance(item, dict):
@@ -211,6 +220,12 @@ def _extract_package(tarball: Path, destination: Path) -> None:
 def _install_first_party_packages(root: Path) -> tuple[str, str]:
     modules = root / "lib" / "node_modules"
     sky_tarball = REPO_ROOT / "packages" / "sky-cua-js" / "out" / "sky-cua-0.1.0.tgz"
+    lock = json.loads((REPO_ROOT / "runtime/cua-node/production/package-lock.json").read_bytes())
+    digest = (
+        "sha512-" + base64.b64encode(hashlib.sha512(sky_tarball.read_bytes()).digest()).decode()
+    )
+    if digest != lock["packages"]["node_modules/@heliasar/sky-cua"]["integrity"]:
+        raise AssemblyError("first-party sky-cua tarball integrity drift")
     _extract_package(sky_tarball, modules / "@heliasar" / "sky-cua")
 
     browser_build = REPO_ROOT / "packages" / "browser-use" / "build"

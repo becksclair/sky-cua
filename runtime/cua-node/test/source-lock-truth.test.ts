@@ -49,8 +49,8 @@ test("source lock truth rejects range pins and package-lock node drift", async (
     Record<string, unknown>
   >;
   const lockRoot = lockPackages[""]?.dependencies as Record<string, unknown>;
-  dependencies.sharp = "^0.35.5";
-  lockRoot.sharp = "^0.35.5";
+  dependencies.sharp = "^0.35.6";
+  lockRoot.sharp = "^0.35.6";
   const acornNode = lockPackages["node_modules/acorn"];
   assert.ok(acornNode);
   acornNode.version = "0.0.0-drift";
@@ -73,4 +73,14 @@ test("source lock truth rejects license and notice drift", async () => {
       error.startsWith("notices/pdfjs-cmaps.LICENSE SHA-256 drifted:"),
     ),
   );
+});
+
+test("source locks fail closed for absent direct pins and unsigned transitives", async () => {
+  const snapshot = clone(await loadSourceTruthSnapshot());
+  const packages = snapshot.productionPackageLock.packages as Record<string, Record<string, unknown>>;
+  delete packages["node_modules/playwright"];
+  delete packages["node_modules/node-fetch"]!.integrity;
+  const errors = validateSourceTruth(snapshot);
+  assert.ok(errors.includes("package-lock node playwright missing"));
+  assert.ok(errors.includes("package-lock node_modules/node-fetch requires SHA-512 integrity"));
 });

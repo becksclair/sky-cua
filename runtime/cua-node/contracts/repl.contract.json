@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "serverInfo": { "name": "node_repl", "version": "0.1.0" },
+  "capabilities": { "tools": { "listChanged": true } },
+  "instructions": "Use `js` to run JavaScript in the persistent Node-backed kernel. Use `nodeRepl.write(value)` for text or await `nodeRepl.emitImage(value)` for images. Only explicit output is shown, the value of the last expression in your code is not returned. Bindings persist across calls. Use let for values that change. A later cell can redeclare a name. Earlier closures retain their original bindings. Load packages with await import(name). The default timeout is 30000 ms. Timeout, cancellation and js_reset discard kernel state.",
+  "tools": [
+    {
+      "name": "js",
+      "description": "Evaluate a persistent JavaScript cell with top-level await and explicit output.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": { "type": "string", "minLength": 1 },
+          "timeout_ms": { "type": "integer", "minimum": 1, "default": 30000 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 }
+        },
+        "required": ["code"]
+      }
+    },
+    {
+      "name": "js_reset",
+      "description": "Restart the kernel, clearing bindings and preserving module search roots.",
+      "inputSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+    },
+    {
+      "name": "js_add_node_module_dir",
+      "description": "Add an absolute package search root without granting trust.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "path": { "type": "string", "minLength": 1 } },
+        "required": ["path"]
+      }
+    }
+  ],
+  "hostHook": {
+    "name": "turn_ended",
+    "description": "Finish trusted cleanup for a host turn, retaining the JavaScript session.",
+    "_meta": { "ui": { "visibility": [] } },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hook_event_name": { "type": "string", "minLength": 1 },
+        "session_id": { "type": "string", "minLength": 1 },
+        "turn_id": { "type": "string", "minLength": 1 }
+      },
+      "required": ["hook_event_name", "session_id", "turn_id"]
+    }
+  }
+}

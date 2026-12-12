@@ -63,13 +63,18 @@
 			"purl": "pkg:npm/acorn@8.19.0",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
-			"license": { "spdx_expression": "MIT", "designation": "MIT" },
+			"license": {
+				"spdx_expression": "MIT",
+				"designation": "MIT"
+			},
 			"source": {
 				"uri": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
 				"kind": "npm",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["acorn-license"],
+			"notice_ids": [
+				"acorn-license"
+			],
 			"blocking_gate_ids": [],
 			"notes": "The exact Acorn 8.19.0 prepared package tree, registry integrity, and MIT license are pinned by runtime-lock.json."
 		},
@@ -81,22 +86,27 @@
 			"purl": "pkg:npm/acorn-walk@8.3.5",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
-			"license": { "spdx_expression": "MIT", "designation": "MIT" },
+			"license": {
+				"spdx_expression": "MIT",
+				"designation": "MIT"
+			},
 			"source": {
 				"uri": "https://registry.npmjs.org/acorn-walk/-/acorn-walk-8.3.5.tgz",
 				"kind": "npm",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["acorn-walk-license"],
+			"notice_ids": [
+				"acorn-walk-license"
+			],
 			"blocking_gate_ids": [],
 			"notes": "The exact Acorn Walk 8.3.5 prepared package tree, registry integrity, and MIT license are pinned by runtime-lock.json."
 		},
 		{
 			"id": "node-runtime",
 			"name": "Node.js",
-			"version": "24.14.0",
+			"version": "26.15.0",
 			"kind": "runtime",
-			"purl": "pkg:generic/node@24.14.0",
+			"purl": "pkg:generic/node@26.15.0",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -104,20 +114,22 @@
 				"designation": "Node.js License"
 			},
 			"source": {
-				"uri": "https://nodejs.org/dist/v24.14.0/node-v24.14.0-linux-x64.tar.xz",
+				"uri": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz",
 				"kind": "official-release",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["node-license"],
+			"notice_ids": [
+				"node-license"
+			],
 			"blocking_gate_ids": [],
 			"notes": "Exact Linux x64 glibc archive provenance is resolved; release license and notice clearance remains."
 		},
 		{
 			"id": "npm",
 			"name": "npm",
-			"version": "11.9.0",
+			"version": "12.2.3",
 			"kind": "runtime-tool",
-			"purl": "pkg:npm/npm@11.9.0",
+			"purl": "pkg:npm/npm@12.2.3",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -125,38 +137,45 @@
 				"designation": "Artistic-2.0"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/npm/-/npm-11.9.0.tgz",
+				"uri": "https://registry.npmjs.org/npm/-/npm-12.2.3.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["npm-license"],
+			"notice_ids": [
+				"npm-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Clear the npm license and bundled dependency notices from the exact Node 24.14.0 distribution context."
+			"notes": "Standalone npm release. Its bundled dependencies are inventoried individually during assembly."
 		},
 		{
 			"id": "corepack",
 			"name": "Corepack",
-			"version": "0.34.6",
+			"version": "0.37.0",
 			"kind": "runtime-tool",
-			"purl": "pkg:npm/corepack@0.34.6",
+			"purl": "pkg:npm/corepack@0.37.0",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
-			"license": { "spdx_expression": "MIT", "designation": "MIT" },
-			"source": {
-				"uri": "https://registry.npmjs.org/corepack/-/corepack-0.34.6.tgz",
-				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+			"license": {
+				"spdx_expression": "MIT",
+				"designation": "MIT"
 			},
-			"notice_ids": ["corepack-license"],
+			"source": {
+				"uri": "https://registry.npmjs.org/corepack/-/corepack-0.37.0.tgz",
+				"kind": "npm",
+				"provenance_status": "artifact-provenance-resolved"
+			},
+			"notice_ids": [
+				"corepack-license"
+			],
 			"blocking_gate_ids": [],
 			"notes": "Routine notice clearance for the exact pinned Corepack package."
 		},
 		{
 			"id": "playwright",
 			"name": "Playwright",
-			"version": "1.57.0",
+			"version": "1.66.0",
 			"kind": "npm-package",
-			"purl": "pkg:npm/playwright@1.57.0",
+			"purl": "pkg:npm/playwright@1.66.0",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -164,20 +183,23 @@
 				"designation": "Apache-2.0 plus Playwright third-party notices"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/playwright/-/playwright-1.57.0.tgz",
+				"uri": "https://registry.npmjs.org/playwright/-/playwright-1.66.0.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["playwright-license", "playwright-third-party"],
+			"notice_ids": [
+				"playwright-license",
+				"playwright-third-party"
+			],
 			"blocking_gate_ids": [],
 			"notes": "The shipped payload contains the Playwright JavaScript package only; Linux browser execution uses the external system-browser requirement."
 		},
 		{
 			"id": "playwright-core",
 			"name": "Playwright Core",
-			"version": "1.57.0",
+			"version": "1.66.0",
 			"kind": "npm-package",
-			"purl": "pkg:npm/playwright-core@1.57.0",
+			"purl": "pkg:npm/playwright-core@1.66.0",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -185,20 +207,23 @@
 				"designation": "Apache-2.0 plus Playwright third-party notices"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.57.0.tgz",
+				"uri": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["playwright-license", "playwright-third-party"],
+			"notice_ids": [
+				"playwright-license",
+				"playwright-third-party"
+			],
 			"blocking_gate_ids": [],
 			"notes": "The shipped payload contains the Playwright Core JavaScript package only; no browser or video payload is redistributed."
 		},
 		{
 			"id": "pdfjs-dist",
 			"name": "PDF.js",
-			"version": "5.4.624",
+			"version": "6.5.438",
 			"kind": "npm-package",
-			"purl": "pkg:npm/pdfjs-dist@5.4.624",
+			"purl": "pkg:npm/pdfjs-dist@6.5.438",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -206,20 +231,23 @@
 				"designation": "Apache-2.0 plus PDF.js component notices"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-5.4.624.tgz",
+				"uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["pdfjs-license", "pdfjs-third-party"],
+			"notice_ids": [
+				"pdfjs-license",
+				"pdfjs-third-party"
+			],
 			"blocking_gate_ids": [],
 			"notes": "Routine notice clearance includes the PDF.js distribution and its component notices."
 		},
 		{
 			"id": "pdfjs-cmaps",
 			"name": "PDF.js CMaps",
-			"version": "5.4.624",
+			"version": "6.5.438",
 			"kind": "data",
-			"purl": "pkg:generic/pdfjs-cmaps@5.4.624",
+			"purl": "pkg:generic/pdfjs-cmaps@6.5.438",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -227,20 +255,22 @@
 				"designation": "BSD-3-Clause"
 			},
 			"source": {
-				"uri": "https://github.com/mozilla/pdf.js/tree/v5.4.624/web/cmaps",
+				"uri": "https://github.com/mozilla/pdf.js/tree/v6.5.438/web/cmaps",
 				"kind": "official-release",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["pdfjs-cmaps-notice"],
+			"notice_ids": [
+				"pdfjs-cmaps-notice"
+			],
 			"blocking_gate_ids": [],
 			"notes": "The exact shipped CMap tree is BSD-3-Clause and carries share/pdfjs/cmaps/LICENSE."
 		},
 		{
 			"id": "pdfjs-standard-fonts",
 			"name": "PDF.js standard fonts",
-			"version": "5.4.624",
+			"version": "6.5.438",
 			"kind": "data",
-			"purl": "pkg:generic/pdfjs-standard-fonts@5.4.624",
+			"purl": "pkg:generic/pdfjs-standard-fonts@6.5.438",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -248,13 +278,16 @@
 				"designation": "BSD-3-Clause AND OFL-1.1"
 			},
 			"source": {
-				"uri": "https://github.com/mozilla/pdf.js/tree/v5.4.624/standard_fonts",
+				"uri": "https://github.com/mozilla/pdf.js/tree/v6.5.438/standard_fonts",
 				"kind": "official-release",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["pdfjs-fonts-liberation", "pdfjs-fonts-foxit"],
+			"notice_ids": [
+				"pdfjs-fonts-liberation",
+				"pdfjs-fonts-foxit"
+			],
 			"blocking_gate_ids": [],
-			"notes": "The exact shipped standard-font tree carries the BSD-3-Clause Foxit notice and OFL-1.1 Liberation notice."
+			"notes": "Foxit from PDF.js, Liberation Sans 2.1.5 from Debian fonts-liberation 2.1.5-3 (OFL-1.1)."
 		},
 		{
 			"id": "tesseract-js",
@@ -271,9 +304,11 @@
 			"source": {
 				"uri": "https://registry.npmjs.org/tesseract.js/-/tesseract.js-7.0.0.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["tesseract-js-license"],
+			"notice_ids": [
+				"tesseract-js-license"
+			],
 			"blocking_gate_ids": [],
 			"notes": "Routine notice clearance for the exact Tesseract.js package."
 		},
@@ -292,9 +327,11 @@
 			"source": {
 				"uri": "https://registry.npmjs.org/tesseract.js-core/-/tesseract.js-core-7.0.0.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["tesseract-js-core-license"],
+			"notice_ids": [
+				"tesseract-js-core-license"
+			],
 			"blocking_gate_ids": [],
 			"notes": "Routine notice clearance for the exact Tesseract.js core package."
 		},
@@ -311,13 +348,15 @@
 				"designation": "Apache-2.0"
 			},
 			"source": {
-				"uri": "https://github.com/tesseract-ocr/tessdata/archive/4.1.0/tessdata-4.1.0.tar.gz",
+				"uri": "https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/eng.traineddata",
 				"kind": "official-release",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["tessdata-license"],
+			"notice_ids": [
+				"tessdata-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Resolved by signed Arch package tesseract-data-eng 2:4.1.0-5 (pacman -Qkk: 0 altered) from upstream tessdata 4.1.0 archive SHA-256 990fffb9b7a9b52dc9a2d053a9ef6852ca2b72bd8dfb22988b0b990a700fd3c7."
+			"notes": "Direct upstream traineddata file, verified against the independently recorded Arch package digest."
 		},
 		{
 			"id": "tessdata-osd",
@@ -332,20 +371,22 @@
 				"designation": "Apache-2.0"
 			},
 			"source": {
-				"uri": "https://github.com/tesseract-ocr/tessdata/archive/4.1.0/tessdata-4.1.0.tar.gz",
+				"uri": "https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/osd.traineddata",
 				"kind": "official-release",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["tessdata-license"],
+			"notice_ids": [
+				"tessdata-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Resolved by signed Arch package tesseract-data-osd 2:4.1.0-5 (pacman -Qkk: 0 altered) from upstream tessdata 4.1.0 archive SHA-256 990fffb9b7a9b52dc9a2d053a9ef6852ca2b72bd8dfb22988b0b990a700fd3c7."
+			"notes": "Direct upstream traineddata file, verified against the independently recorded Arch package digest."
 		},
 		{
 			"id": "sharp",
 			"name": "sharp",
-			"version": "0.35.5",
+			"version": "0.35.6",
 			"kind": "npm-package",
-			"purl": "pkg:npm/sharp@0.35.5",
+			"purl": "pkg:npm/sharp@0.35.6",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -353,20 +394,22 @@
 				"designation": "Apache-2.0"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/sharp/-/sharp-0.35.5.tgz",
+				"uri": "https://registry.npmjs.org/sharp/-/sharp-0.35.6.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["sharp-license"],
+			"notice_ids": [
+				"sharp-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Routine notice clearance for the sharp JavaScript package; its native dependency remains separately gated."
+			"notes": "Routine notice clearance for the sharp JavaScript package; its native dependency is inventoried separately."
 		},
 		{
 			"id": "sharp-linux-x64-addon",
 			"name": "sharp Linux x64 native addon",
-			"version": "0.35.5",
+			"version": "0.35.6",
 			"kind": "native-addon",
-			"purl": "pkg:npm/@img/sharp-linux-x64@0.35.5",
+			"purl": "pkg:npm/@img/sharp-linux-x64@0.35.6",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -374,20 +417,23 @@
 				"designation": "Apache-2.0"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz",
+				"uri": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz",
 				"kind": "npm",
-				"provenance_status": "planned-authoritative-source"
+				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["sharp-license", "sharp-addon-notice"],
+			"notice_ids": [
+				"sharp-license",
+				"sharp-addon-notice"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Routine notice clearance for the sharp native addon, conditional on the separately gated libvips dependency."
+			"notes": "Routine notice clearance for the sharp native addon, with separately pinned libvips evidence."
 		},
 		{
 			"id": "sharp-libvips-linux-x64",
 			"name": "sharp bundled libvips Linux x64",
-			"version": "1.3.4",
+			"version": "1.3.5",
 			"kind": "native-library",
-			"purl": "pkg:npm/@img/sharp-libvips-linux-x64@1.3.4",
+			"purl": "pkg:npm/@img/sharp-libvips-linux-x64@1.3.5",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -395,38 +441,46 @@
 				"designation": "LGPL-3.0-or-later plus codec component notices"
 			},
 			"source": {
-				"uri": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.4.tgz",
+				"uri": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.5.tgz",
 				"kind": "npm",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["libvips-license", "libvips-component-notices"],
+			"notice_ids": [
+				"libvips-license",
+				"libvips-component-notices"
+			],
 			"blocking_gate_ids": [],
-			"notes": "npm SLSA binds package 1.3.4 to sharp-libvips commit ebb95f8add54eee8bed840e3fb587e4cbec857d7. The operational source-offer record pins the Linux build, libvips 8.18.7, all 29 notice components, patches, direct source URLs, and notices."
+			"notes": "npm SLSA binds package 1.3.5 to sharp-libvips commit 2f980c03e4bdb18da89c4761bfd9828d6b4dd158. The operational source-offer record pins the Linux build, libvips 8.18.8, all 29 notice components, patches, direct source URLs, and notices."
 		},
 		{
 			"id": "canvas",
 			"name": "@napi-rs/canvas",
-			"version": "0.1.91",
+			"version": "1.2.1",
 			"kind": "npm-package",
-			"purl": "pkg:npm/@napi-rs/canvas@0.1.91",
+			"purl": "pkg:npm/@napi-rs/canvas@1.2.1",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
-			"license": { "spdx_expression": "MIT", "designation": "MIT" },
+			"license": {
+				"spdx_expression": "MIT",
+				"designation": "MIT"
+			},
 			"source": {
-				"uri": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-0.1.91.tgz",
+				"uri": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.2.1.tgz",
 				"kind": "npm",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["canvas-license"],
+			"notice_ids": [
+				"canvas-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "The JavaScript package declares MIT and carries lib/node_modules/@napi-rs/canvas/LICENSE; the Linux native addon is independently self-built and cleared with native and Rust notices."
+			"notes": "MIT wrapper with a separately inventoried Linux x64 native addon."
 		},
 		{
 			"id": "canvas-linux-x64-gnu",
 			"name": "@napi-rs/canvas Linux x64 gnu native addon",
-			"version": "0.1.91",
+			"version": "1.2.1",
 			"kind": "native-addon",
-			"purl": "pkg:npm/@napi-rs/canvas-linux-x64-gnu@0.1.91",
+			"purl": "pkg:npm/@napi-rs/canvas-linux-x64-gnu@1.2.1",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
 			"license": {
@@ -434,31 +488,39 @@
 				"designation": "MIT plus Skia/static component notices"
 			},
 			"source": {
-				"uri": "https://github.com/Brooooooklyn/canvas/tree/6661e25b9520bfc2df1e4c9820717fee5dd304fd",
-				"kind": "authoritative-source-build",
+				"uri": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.2.1.tgz",
+				"kind": "npm",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["canvas-license", "canvas-skia-notices"],
+			"notice_ids": [
+				"canvas-license",
+				"canvas-skia-notices"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Self-built GLIBC 2.28 release addon is byte-reproducible from the locked Rust graph and ten original digest-pinned Skia archives; LLD linker-map composition, exact notices, source offer, and bundled Node 24 raw/prepared-package evidence are recorded."
+			"notes": "The publisher CycloneDX inventory names the exact addon SHA-256 and 143 source components. Matching notices and a versioned source offer accompany the binary."
 		},
 		{
 			"id": "pixelmatch",
 			"name": "pixelmatch",
-			"version": "7.1.0",
+			"version": "8.0.0",
 			"kind": "visual-diff",
-			"purl": "pkg:npm/pixelmatch@7.1.0",
+			"purl": "pkg:npm/pixelmatch@8.0.0",
 			"disposition": "routine-notice-clearance",
 			"release_effect": "notice-clearance-required",
-			"license": { "spdx_expression": "ISC", "designation": "ISC" },
+			"license": {
+				"spdx_expression": "ISC",
+				"designation": "ISC"
+			},
 			"source": {
-				"uri": "https://registry.npmjs.org/pixelmatch/-/pixelmatch-7.1.0.tgz",
+				"uri": "https://registry.npmjs.org/pixelmatch/-/pixelmatch-8.0.0.tgz",
 				"kind": "npm",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["pixelmatch-license"],
+			"notice_ids": [
+				"pixelmatch-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "The exact pixelmatch 7.1.0 prepared package tree and ISC license are pinned by runtime-lock.json."
+			"notes": "The exact pixelmatch 8.0.0 prepared package tree and ISC license are pinned by runtime-lock.json."
 		},
 		{
 			"id": "sky-cua",
@@ -473,13 +535,15 @@
 				"designation": "LicenseRef-Heliasar-Proprietary/UNLICENSED"
 			},
 			"source": {
-				"uri": "https://github.com/heliasar/sky-cua",
+				"uri": "packages/sky-cua-js/out/sky-cua-0.1.0.tgz",
 				"kind": "first-party",
 				"provenance_status": "artifact-provenance-resolved"
 			},
-			"notice_ids": ["sky-cua-license"],
+			"notice_ids": [
+				"sky-cua-license"
+			],
 			"blocking_gate_ids": [],
-			"notes": "Resolved first-party tarball SHA-256 fecb9426aa44de2abdaaf4bc081d9c1a0cba7a2021dfbdc8c9c0d8572f8c86c2; preserve the explicit LicenseRef-Heliasar-Proprietary/UNLICENSED designation in all compliance outputs."
+			"notes": "Resolved first-party tarball SHA-256 3a534bbe3fe4793d645d87ddb6b1c7267a4468002546806e9125a8dc530fc5bd; preserve the explicit LicenseRef-Heliasar-Proprietary/UNLICENSED designation in all compliance outputs."
 		}
 	],
 	"blocking_gates": []

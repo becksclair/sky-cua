@@ -325,7 +325,7 @@ test("@heliasar/sky-cua imports lazily in a package context and connects with re
           resourceUsage: "function",
           stringTag: "[object process]",
           uptime: "function",
-          nodeMajor: "24",
+          nodeMajor: "26",
           version: "string",
           versionsFrozen: true,
         },

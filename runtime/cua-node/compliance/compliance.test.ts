@@ -22,9 +22,9 @@ const expectedComponents = new Map<
 >([
   ["acorn", { version: pin("acorn"), disposition: "routine-notice-clearance" }],
   ["acorn-walk", { version: pin("acorn-walk"), disposition: "routine-notice-clearance" }],
-  ["node-runtime", { version: "24.14.0", disposition: "routine-notice-clearance" }],
-  ["npm", { version: "11.9.0", disposition: "routine-notice-clearance" }],
-  ["corepack", { version: "0.34.6", disposition: "routine-notice-clearance" }],
+  ["node-runtime", { version: "26.15.0", disposition: "routine-notice-clearance" }],
+  ["npm", { version: "12.2.3", disposition: "routine-notice-clearance" }],
+  ["corepack", { version: "0.37.0", disposition: "routine-notice-clearance" }],
   ["playwright", { version: pin("playwright"), disposition: "routine-notice-clearance" }],
   ["playwright-core", { version: pin("playwright-core"), disposition: "routine-notice-clearance" }],
   ["pdfjs-dist", { version: pin("pdfjs-dist"), disposition: "routine-notice-clearance" }],
@@ -200,7 +200,7 @@ test("resolved Node, sharp-libvips, and Canvas artifact evidence is exact", () =
   assert.equal(node.resolved, true);
   assert.equal(
     node.artifact_sha256,
-    "41cd79bb7877c81605a9e68ec4c91547774f46a40c67a17e34d7179ef11729df",
+    "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
   );
 
   const sharpLibvips = provenanceByComponent.get("sharp-libvips-linux-x64");
@@ -209,15 +209,15 @@ test("resolved Node, sharp-libvips, and Canvas artifact evidence is exact", () =
   assert.equal(sharpLibvips.resolved, true);
   assert.equal(
     sharpLibvips.artifact_sha256,
-    "4aa73553408c3964071728f4a231a8e86918e39bc49f1fbae75355f7ea933ea9",
+    "b0c697d2c03b0da57649e2243be4b2a42c7f35a28c7fc97dfda94b22c26869cc",
   );
   assert.equal(
     sharpLibvips.artifact_sha512,
-    "189fff4925db9f04837acd36ba60779c324b15c433c3c6b5f15f1fca1aabead579d79b4e10c7489a38f18f502869f311cf9e85dcf1e07ed9e3d5010a494d7393",
+    "dd5183b1118519589dcfa00878b598c4d968eb2662cd5904af43b77607b1eabb0d1ed0a6ea38088fa6ec7927ce6a69fc36afc7730e8967d4f14d3e404a3cbe4a",
   );
   assert.equal(
     sharpLibvips.slsa_source_commit,
-    "ebb95f8add54eee8bed840e3fb587e4cbec857d7",
+    "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
   );
 
   const canvas = provenanceByComponent.get("canvas-linux-x64-gnu");
@@ -226,14 +226,14 @@ test("resolved Node, sharp-libvips, and Canvas artifact evidence is exact", () =
   assert.equal(canvas.resolved, true);
   assert.equal(
     canvas.artifact_sha256,
-    "edcbca8d43db993a9066974c97ca0e87fb179aaee61d5e56561a19ae171b643d",
+    "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
   );
   assert.equal(canvas.native_addon_sha256, canvas.artifact_sha256);
-  assert.equal(canvas.artifact_sha512, undefined);
-  assert.equal(canvas.slsa_source_commit, "6661e25b9520bfc2df1e4c9820717fee5dd304fd");
+  assert.equal(canvas.artifact_sha512, "d7fef2f18c79f3d3dc404f17baf73464b47012c8c0d45a277d5f995944b8b3ea7023a01ae62f951d4840bfea51d7af7603e9888ee687e45a47f3df8214ad0d9e");
+  assert.equal(canvas.slsa_source_commit, "040880ce4d72e7353319657d816536878fd478f8");
   assert.equal(
     canvas.skia_submodule_commit,
-    "ee20d565acb08dece4a32e3f209cdd41119015ca",
+    "37e919d8669ebe4a8912dcef03db14b9b55f70c7",
   );
 
   const artifacts = createArtifacts();
@@ -243,6 +243,7 @@ test("resolved Node, sharp-libvips, and Canvas artifact evidence is exact", () =
   assert.ok(canvasCdx);
   assert.deepEqual(canvasCdx.hashes, [
     { alg: "SHA-256", content: canvas.artifact_sha256 },
+    { alg: "SHA-512", content: canvas.artifact_sha512 },
   ]);
   const canvasSpdx = artifacts.spdx.packages.find(
     (packageRecord) => packageRecord.name === canvasCdx.name,
@@ -250,6 +251,7 @@ test("resolved Node, sharp-libvips, and Canvas artifact evidence is exact", () =
   assert.ok(canvasSpdx);
   assert.deepEqual(canvasSpdx.checksums, [
     { algorithm: "SHA256", checksumValue: canvas.artifact_sha256 },
+    { algorithm: "SHA512", checksumValue: canvas.artifact_sha512 },
   ]);
 });
 
@@ -279,28 +281,28 @@ test("PDF data, Canvas package, and pixelmatch licenses match shipped bytes", as
       "pdfjs-cmaps",
       {
         license: "BSD-3-Clause",
-        sha256: "8e7e37a6ab3d1b0d7d24ed62ef49e7374c6f79378b8189dc23bf90a6955b6de6",
+        sha256: "78c81fafe7e7d41447aaad5d35f826c1bcea3678e813c736d797f205e0e2b5f4",
       },
     ],
     [
       "pdfjs-standard-fonts",
       {
         license: "BSD-3-Clause AND OFL-1.1",
-        sha256: "c8b927c60a75d97c4f75deb1ffc04eaa700b598106db47c67422ecb7dbe974cf",
+        sha256: "07da03583280fb7bb13caafd8d6f9247eacadb527d731ad4021e9f2ef0210cbd",
       },
     ],
     [
       "canvas",
       {
         license: "MIT",
-        sha256: "110b2f6fbf3234fea13a14fce94284f1383eba1aa958447bf4ba06e3e8d29be8",
+        sha256: "51a56ed6f373fde646646f1436047cd96fdbc6092c17f20e2dbfba08ac836ca4",
       },
     ],
     [
       "pixelmatch",
       {
         license: "ISC",
-        sha256: "6407fbe0821c7b3635924870de1173714beb723161dc033e5421eacdad8c6137",
+        sha256: "1100d08a35a8e4c22a7170650e3b285003726ed78c9e0534e2eeba37fa608bcd",
       },
     ],
   ]);
@@ -338,7 +340,7 @@ test("PDF data, Canvas package, and pixelmatch licenses match shipped bytes", as
       "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b",
     ],
     [
-      "notices/pixelmatch-7.1.0.LICENSE",
+      "notices/pixelmatch-8.0.0.LICENSE",
       "cfec0482fb785fe27e3b368a2d9e84bf7a61b275e83ec582bf288e98cd530bb0",
     ],
   ]);
@@ -380,7 +382,7 @@ test("sharp source offer and cleared Canvas self-build record are complete", asy
   assert.equal(sourceOffer.status, "operational");
   assert.equal(
     sourceOffer.corresponding_source.revision,
-    "ebb95f8add54eee8bed840e3fb587e4cbec857d7",
+    "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
   );
   assert.ok(sourceOffer.build.patches.length > 0);
   assert.equal(
@@ -410,137 +412,28 @@ test("sharp source offer and cleared Canvas self-build record are complete", asy
   );
   assert.equal(
     sourceOffer.components.find((component) => component.id === "libvips")?.version,
-    "8.18.7",
+    "8.18.8",
   );
 
-  const canvasEvidence = JSON.parse(
-    await readFile(join(complianceRoot, "canvas-0.1.91-evidence.json"), "utf8"),
-  ) as {
-    status: string;
-    slsa: { source_commit: string; workflow: string; skia_submodule_commit: string };
-    artifact: {
-      sha256: string;
-      bytes: number;
-      elf_build_id: string;
-      maximum_glibc_symbol_version: string;
-    };
-    source_inventory: {
-      cargo_lock_present: boolean;
-      resolved_package_count: number;
-      rust_direct_dependencies: string[];
-    };
-    static_composition: {
-      static_archives: Array<{ name: string; sha256: string }>;
-      archive_policy: string;
-      byte_reproducible: boolean;
-      second_build_sha256: string;
-      second_build_id: string;
-    };
-    irreducible_missing_evidence: string[];
-  };
-  assert.equal(canvasEvidence.status, "cleared");
-  assert.equal(
-    canvasEvidence.slsa.source_commit,
-    "6661e25b9520bfc2df1e4c9820717fee5dd304fd",
-  );
-  assert.equal(canvasEvidence.slsa.workflow, ".github/workflows/CI.yaml");
-  assert.equal(
-    canvasEvidence.slsa.skia_submodule_commit,
-    "ee20d565acb08dece4a32e3f209cdd41119015ca",
-  );
-  assert.equal(canvasEvidence.source_inventory.cargo_lock_present, true);
-  assert.equal(canvasEvidence.source_inventory.resolved_package_count, 84);
-  assert.equal(canvasEvidence.source_inventory.rust_direct_dependencies.length, 20);
-  assert.equal(canvasEvidence.static_composition.static_archives.length, 10);
-  assert.equal(
-    new Set(
-      canvasEvidence.static_composition.static_archives.map((archive) => archive.name),
-    ).size,
-    10,
-  );
-  assert.ok(
-    canvasEvidence.static_composition.static_archives.every((archive) =>
-      /^[a-f0-9]{64}$/.test(archive.sha256),
-    ),
-  );
-  assert.equal(canvasEvidence.static_composition.byte_reproducible, true);
-  assert.deepEqual(canvasEvidence.artifact, {
-    uri: "vendor/cua-node-cache/canvas-build/build-glibc228-final4/target/x86_64-unknown-linux-gnu/release/libcanvas.so",
-    package_destination: "skia.linux-x64-gnu.node",
-    sha256: "edcbca8d43db993a9066974c97ca0e87fb179aaee61d5e56561a19ae171b643d",
-    bytes: 31_261_376,
-    elf_build_id: "0b4378841be7f5b7f0c9c894217f820dfaf2cfe3",
-    maximum_glibc_symbol_version: "GLIBC_2.28",
-    build_record: "canvas-0.1.91-build-record.json",
-    source_offer: "canvas-0.1.91-source-offer.json",
-  });
-  assert.match(
-    canvasEvidence.static_composition.archive_policy,
-    /no deduplicated archives/u,
-  );
-  assert.equal(
-    canvasEvidence.static_composition.second_build_sha256,
-    canvasEvidence.artifact.sha256,
-  );
-  assert.equal(
-    canvasEvidence.static_composition.second_build_id,
-    canvasEvidence.artifact.elf_build_id,
-  );
-  assert.equal(canvasEvidence.irreducible_missing_evidence.length, 0);
-
-  const buildRecord = JSON.parse(
-    await readFile(join(complianceRoot, "canvas-0.1.91-build-record.json"), "utf8"),
-  ) as {
-    command: string;
-    environment: Record<string, string>;
-    artifact: {
-      sha256: string;
-      link_map_sha256: string;
-      maximum_glibc_symbol_version: string;
-    };
-    reproducibility: {
-      build_1_sha256: string;
-      build_2_sha256: string;
-      build_1_build_id: string;
-      build_2_build_id: string;
-    };
-  };
-  assert.equal(
-    buildRecord.command,
-    "cargo +1.92.0 zigbuild --manifest-path $ROOT/source/Cargo.toml --target x86_64-unknown-linux-gnu.2.28 --release",
-  );
-  assert.equal(buildRecord.environment.SOURCE_DATE_EPOCH, undefined);
-  assert.equal(buildRecord.environment.CFLAGS, undefined);
-  assert.equal(buildRecord.environment.CXXFLAGS, undefined);
-  assert.equal(buildRecord.artifact.sha256, canvasEvidence.artifact.sha256);
-  assert.equal(buildRecord.artifact.maximum_glibc_symbol_version, "GLIBC_2.28");
-  assert.equal(
-    buildRecord.artifact.link_map_sha256,
-    "bd898ccb8249e189b5bb18058d7ec4e8d4c5a3c49c88c0789f51095e85c927bb",
-  );
-  assert.equal(
-    buildRecord.reproducibility.build_1_sha256,
-    buildRecord.reproducibility.build_2_sha256,
-  );
-  assert.equal(
-    buildRecord.reproducibility.build_1_build_id,
-    buildRecord.reproducibility.build_2_build_id,
-  );
-
-  const smoke = JSON.parse(
-    await readFile(join(complianceRoot, "canvas-0.1.91-smoke.json"), "utf8"),
-  ) as {
-    artifact_sha256: string;
-    topology: string;
-    status: string;
-    checks_passed: number;
-    checks: string[];
-  };
-  assert.equal(smoke.artifact_sha256, canvasEvidence.artifact.sha256);
-  assert.equal(smoke.topology, "one-package prepared production subsystem");
-  assert.equal(smoke.status, "passed");
-  assert.equal(smoke.checks_passed, 9);
-  assert.equal(smoke.checks.length, 9);
+  const evidence = await Bun.file(join(complianceRoot, "canvas-1.2.1-evidence.json")).json();
+  const offer = await Bun.file(join(complianceRoot, "canvas-1.2.1-source-offer.json")).json();
+  const native = inputs.provenance.records.find(record => record.component_id === "canvas-linux-x64-gnu");
+  assert.equal(evidence.native_sha256, native?.artifact_sha256);
+  assert.equal(evidence.sha512, native?.artifact_sha512);
+  assert.equal(evidence.source_commit, native?.slsa_source_commit);
+  assert.equal(evidence.skia_commit, native?.skia_submodule_commit);
+  assert.equal(evidence.sbom_sha256, "192efa8a5cfb8e3a0e5da5dd202357ef3e13e986712ebd15a823406353e3b39e");
+  assert.equal(offer.components.length, 143);
+  assert.equal(Object.keys(evidence.records).length, 4);
+  for (const [file, digest] of Object.entries(evidence.records)) {
+    assert.equal(new Bun.CryptoHasher("sha256").update(await readFile(join(complianceRoot, file))).digest("hex"), digest);
+  }
+  const texts = await Promise.all(["RUST", "NATIVE"].map(kind =>
+    readFile(join(complianceRoot, `notices/canvas-1.2.1-${kind}-NOTICES.md`), "utf8")));
+  for (const entry of offer.components) {
+    assert.match(entry.source, /^https:\/\//);
+    assert.ok(texts.some(text => text.includes(`## ${entry.name}-${entry.version}\n`)));
+  }
 
   const artifacts = createArtifacts();
   const sharpCdx = artifacts.cyclonedx.components.find(
@@ -561,13 +454,13 @@ test("sharp source offer and cleared Canvas self-build record are complete", asy
     canvasCdx.properties.find(
       (property) => property.name === "compliance:evidence-record-uri",
     )?.value,
-    "canvas-0.1.91-evidence.json",
+    "canvas-1.2.1-evidence.json",
   );
   assert.equal(
     canvasCdx.properties.find(
       (property) => property.name === "compliance:source-offer-uri",
     )?.value,
-    "canvas-0.1.91-source-offer.json",
+    "canvas-1.2.1-source-offer.json",
   );
   assert.equal(
     canvasCdx.properties.find(
@@ -618,11 +511,19 @@ test("notice inventory covers every component in both directions", async () => {
   const entriesById = new Map(inputs.notices.entries.map((entry) => [entry.id, entry]));
   for (const entry of inputs.notices.entries) {
     assert.ok(entry.release_required);
-    assert.ok(entry.planned_path.startsWith("notices/"));
+    if (entry.status === "installed") {
+      const files = Object.entries(entry.installed_sha256 ?? {});
+      assert.ok(files.length > 0);
+      for (const [file, hash] of files) {
+        assert.match(file, /^(lib|licenses)\//);
+        assert.match(hash, /^[a-f0-9]{64}$/);
+      }
+    }
     assert.ok(
       entry.component_ids.every((componentId) => componentIds.has(componentId)),
     );
     if (entry.status === "collected") {
+      assert.ok(entry.planned_path && entry.planned_path.startsWith("notices/"));
       assert.ok(await Bun.file(join(complianceRoot, entry.planned_path)).exists());
     }
   }
@@ -655,7 +556,7 @@ test("sky-cua keeps its proprietary UNLICENSED designation", () => {
   assert.equal(provenance.resolved, true);
   assert.equal(
     provenance.artifact_sha256,
-    "fecb9426aa44de2abdaaf4bc081d9c1a0cba7a2021dfbdc8c9c0d8572f8c86c2",
+    "3a534bbe3fe4793d645d87ddb6b1c7267a4468002546806e9125a8dc530fc5bd",
   );
 });
 

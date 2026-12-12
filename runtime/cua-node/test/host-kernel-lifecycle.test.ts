@@ -66,7 +66,7 @@ setInterval(() => {}, 1000);
     });
     const state = child as unknown as {
       handlePrivilegedRequest(message: unknown): Promise<void>;
-      moduleDirPending: Map<string, unknown>;
+      controlPending: Map<string, unknown>;
     };
     const originalHandler = state.handlePrivilegedRequest.bind(child);
     const privilegedHandlers: Promise<void>[] = [];
@@ -87,7 +87,7 @@ setInterval(() => {}, 1000);
       true,
     );
     assert.equal(new Set(callbackSignals).size, 1);
-    assert.equal(state.moduleDirPending.size, 0);
+    assert.equal(state.controlPending.size, 0);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

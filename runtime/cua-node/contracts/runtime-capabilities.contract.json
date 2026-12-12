@@ -1,7 +1,7 @@
 {
 	"schema_version": 1,
-	"node_version": "24.14.0",
-	"source": "https://nodejs.org/download/release/v24.14.0/docs/api/globals.html",
+	"node_version": "26.15.0",
+	"source": "https://nodejs.org/download/release/v26.15.0/docs/api/globals.html",
 	"realms": ["model", "package", "trusted-browser"],
 	"node_global_descriptors": {
 		"enumerable_writable_functions": [

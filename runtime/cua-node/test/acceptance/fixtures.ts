@@ -167,7 +167,7 @@ function fileSpecs(): FixtureFile[] {
       bytes: Buffer.from(
         stableJson({
           runtime_version: "fixture-1",
-          node_version: "v24.14.0",
+          node_version: "v26.15.0",
           asset_hashes: assetFiles.map((entry) => ({
             path: entry.path,
             sha256: sha256(entry.bytes),

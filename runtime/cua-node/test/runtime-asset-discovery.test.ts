@@ -25,7 +25,7 @@ const roots: string[] = [];
 
 const manifest: ValidatedRuntimeManifestRecord = {
   manifest_version: 1,
-  node_version: "24.14.0",
+  node_version: "26.15.0",
   node_path: "bin/node",
   node_modules: "lib/node_modules",
   components: {
@@ -88,7 +88,7 @@ describe("runtime asset discovery", () => {
     const result = await discoverRuntimeAssets({ runtimeRoot: root, manifest });
 
     assert.equal(result.root, resolve(root));
-    assert.equal(result.node.version, "24.14.0");
+    assert.equal(result.node.version, "26.15.0");
     assert.equal(result.node.execPath, join(root, "bin/node"));
     assert.equal(result.modules.root, join(root, "lib/node_modules"));
     assert.equal(result.browser.playwrightRoot, join(root, "share/playwright"));

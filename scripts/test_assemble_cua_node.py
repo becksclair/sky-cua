@@ -13,8 +13,8 @@ import pytest
 from _cua_node_compliance import _generate_compliance
 from _cua_node_inputs import (
     ASSEMBLER_SOURCES,
+    CANVAS_RECORDS,
     PREPARED_PACKAGE_IMPORTS,
-    SEED_SHARP_LIBVIPS_RECORDS,
     SHARP_LIBVIPS_RECORDS,
     TARGET,
     PreparedPackageImport,
@@ -23,7 +23,7 @@ from _cua_node_locks import _prepared_package_lock_record, _prepared_runtime_loc
 from _cua_node_packages import (
     _extract_package,
     _import_prepared_packages,
-    _install_libvips_compliance_records,
+    _install_native_compliance_records,
     _remove_wrong_platform_content,
 )
 from _cua_node_seed import _import_seed, _resolve_seed
@@ -46,7 +46,11 @@ def test_assembler_sources_cover_every_assembly_module() -> None:
     scripts = Path(__file__).resolve().parent
     modules = {
         f"scripts/{path.name}"
-        for path in [scripts / "assemble_cua_node.py", *scripts.glob("_cua_node_*.py")]
+        for path in [
+            scripts / "assemble_cua_node.py",
+            scripts / "prepare_cua_node_seed.py",
+            *scripts.glob("_cua_node_*.py"),
+        ]
     }
     assert set(ASSEMBLER_SOURCES) == modules
     assert len(ASSEMBLER_SOURCES) == len(modules)
@@ -64,7 +68,12 @@ def test_prepared_imports_agree_with_bun_and_production_pins() -> None:
         assert bun_pins[name] == production_pins[name], name
     for package in PREPARED_PACKAGE_IMPORTS:
         assert bun_pins.get(package.name) == package.version, package.name
-    for relative in SHARP_LIBVIPS_RECORDS:
+    for relative in (
+        *SHARP_LIBVIPS_RECORDS,
+        *CANVAS_RECORDS,
+        "notices/tessdata.LICENSE",
+        "notice-inventory.json",
+    ):
         assert (runtime / "compliance" / relative).is_file(), relative
 
 
@@ -328,25 +337,30 @@ def test_native_asset_imports_are_excluded_from_runtime_lock_packages(
     assert records[0]["destination"] == "lib/node_modules/plain-package"
 
 
-def test_libvips_compliance_records_replace_stale_seed_records(
+def test_native_compliance_records_are_copied_verbatim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repository = tmp_path / "repo"
     compliance = repository / "runtime" / "cua-node" / "compliance"
-    for relative in SHARP_LIBVIPS_RECORDS:
+    for relative in (
+        *SHARP_LIBVIPS_RECORDS,
+        *CANVAS_RECORDS,
+        "notices/tessdata.LICENSE",
+        "notice-inventory.json",
+    ):
         (compliance / relative).parent.mkdir(parents=True, exist_ok=True)
         (compliance / relative).write_text(f"current {relative}\n", encoding="utf-8")
     staging = tmp_path / "staging"
-    for relative in SEED_SHARP_LIBVIPS_RECORDS:
-        (staging / "licenses" / relative).parent.mkdir(parents=True, exist_ok=True)
-        (staging / "licenses" / relative).write_text("stale\n", encoding="utf-8")
     monkeypatch.setattr("_cua_node_packages.REPO_ROOT", repository)
 
-    _install_libvips_compliance_records(staging)
+    _install_native_compliance_records(staging)
 
-    for relative in SEED_SHARP_LIBVIPS_RECORDS:
-        assert not (staging / "licenses" / relative).exists()
-    for relative in SHARP_LIBVIPS_RECORDS:
+    for relative in (
+        *SHARP_LIBVIPS_RECORDS,
+        *CANVAS_RECORDS,
+        "notices/tessdata.LICENSE",
+        "notice-inventory.json",
+    ):
         assert (staging / "licenses" / relative).read_text(encoding="utf-8") == (
             f"current {relative}\n"
         )
@@ -357,8 +371,8 @@ def test_libvips_compliance_records_require_repository_records(
 ) -> None:
     monkeypatch.setattr("_cua_node_packages.REPO_ROOT", tmp_path / "repo")
 
-    with pytest.raises(AssemblyError, match="sharp-libvips compliance record is missing"):
-        _install_libvips_compliance_records(tmp_path / "staging")
+    with pytest.raises(AssemblyError, match="native compliance record is missing"):
+        _install_native_compliance_records(tmp_path / "staging")
 
 
 def test_resolve_seed_rejects_missing_cache(tmp_path: Path) -> None:
@@ -372,7 +386,7 @@ def test_resolve_seed_rejects_tampered_cached_bytes(
     source = tmp_path / "seed"
     source.mkdir()
     (source / "manifest.json").write_text(
-        json.dumps({"target": TARGET, "node_version": "24.14.0"}), encoding="utf-8"
+        json.dumps({"target": TARGET, "node_version": "26.15.0"}), encoding="utf-8"
     )
     (source / "payload").write_bytes(b"verified")
     digest, size_bytes, file_count = _tree_hash(source)
@@ -391,7 +405,7 @@ def test_resolve_seed_rejects_tampered_cached_bytes(
 def _write_test_seed(source: Path) -> tuple[str, int, int]:
     source.mkdir()
     (source / "manifest.json").write_text(
-        json.dumps({"target": TARGET, "node_version": "24.14.0"}), encoding="utf-8"
+        json.dumps({"target": TARGET, "node_version": "26.15.0"}), encoding="utf-8"
     )
     (source / "payload").write_bytes(b"verified")
     return _tree_hash(source)
@@ -496,11 +510,11 @@ def test_import_seed_rejects_an_unpinned_source(tmp_path: Path) -> None:
     source = tmp_path / "seed"
     source.mkdir()
     (source / "manifest.json").write_text(
-        json.dumps({"target": TARGET, "node_version": "24.14.0"}), encoding="utf-8"
+        json.dumps({"target": TARGET, "node_version": "26.15.0"}), encoding="utf-8"
     )
     (source / "payload").write_bytes(b"not-the-locked-migration-input")
 
-    with pytest.raises(AssemblyError, match="does not match the locked Codex Desktop input"):
+    with pytest.raises(AssemblyError, match="does not match the locked public input"):
         _import_seed(tmp_path / "cache", source)
 
 
@@ -739,11 +753,9 @@ def test_compliance_binds_publisher_declared_license_when_text_is_absent(
         for component in sbom["components"]
         if component["name"].startswith("PDF.js")
     }
-    assert pdf_components["PDF.js cmaps"]["licenses"] == [
-        {"license": {"expression": "BSD-3-Clause"}}
-    ]
+    assert pdf_components["PDF.js cmaps"]["licenses"] == [{"expression": "BSD-3-Clause"}]
     assert pdf_components["PDF.js standard fonts"]["licenses"] == [
-        {"license": {"expression": "BSD-3-Clause AND OFL-1.1"}}
+        {"expression": "BSD-3-Clause AND OFL-1.1"}
     ]
     package_record = inventory["packages"][0]
     for relative, expected in package_record["license_file_sha256s"].items():
@@ -972,8 +984,9 @@ def test_compose_writes_first_party_build_attestation(
         "assemble_cua_node._install_first_party_packages", lambda _root: ("3" * 64, "4" * 64)
     )
     monkeypatch.setattr("assemble_cua_node._import_prepared_packages", lambda _root: None)
-    monkeypatch.setattr("assemble_cua_node._install_libvips_compliance_records", lambda _root: None)
+    monkeypatch.setattr("assemble_cua_node._install_native_compliance_records", lambda _root: None)
     monkeypatch.setattr("assemble_cua_node._remove_wrong_platform_content", lambda _root: None)
+    monkeypatch.setattr("assemble_cua_node._verify_production_inputs", lambda _root: None)
     monkeypatch.setattr("assemble_cua_node._generate_compliance", lambda *_a, **_kw: None)
     source_inventory = [{"path": "runtime/source.ts", "sha256": "5" * 64, "size_bytes": 7}]
     monkeypatch.setattr("assemble_cua_node._producer_source_inventory", lambda: source_inventory)
@@ -1075,3 +1088,61 @@ def test_concurrent_checks_serialize_first_party_build_under_lock(
     assert errors == []
     assert build_calls == 2
     assert concurrent_build is False
+
+
+def test_offline_seed_requires_local_verified_regular_archives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prepare_cua_node_seed import fetch
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *_a, **_kw: pytest.fail("unexpected network")
+    )
+    url = "https://registry.npmjs.org/example/-/example.tgz"
+    archive = tmp_path / "example.tgz"
+    digest = hashlib.sha512(b"package").hexdigest()
+    with pytest.raises(AssemblyError, match="missing regular archive"):
+        fetch(tmp_path, url, digest, True)
+    archive.write_bytes(b"package")
+    assert fetch(tmp_path, url, digest, True) == archive
+    with pytest.raises(AssemblyError, match="integrity mismatch"):
+        fetch(tmp_path, url, "0" * 64, True)
+    archive.rename(tmp_path / "other")
+    archive.symlink_to(tmp_path / "other")
+    with pytest.raises(AssemblyError, match="missing regular archive"):
+        fetch(tmp_path, url, digest, True)
+
+
+def test_publisher_condition_order_survives_sanitization() -> None:
+    from _cua_node_packages import _sanitize_package_json
+
+    conditions = {"node": {"require": "./n.cjs", "default": "./n.js"}, "default": "./all.js"}
+    data = {"exports": {".": conditions}, "imports": {"#dep": conditions}}
+    assert json.dumps(_sanitize_package_json(data)) == json.dumps(data)
+
+
+def test_assembled_package_graph_and_notice_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from _cua_node_compliance import _verify_production_inputs
+
+    monkeypatch.setattr("_cua_node_compliance.REPO_ROOT", tmp_path)
+    runtime = tmp_path / "runtime/cua-node"
+    (runtime / "production").mkdir(parents=True)
+    (runtime / "compliance").mkdir()
+    (runtime / "production/package-lock.json").write_text(
+        json.dumps({"packages": {"node_modules/example": {"version": "1"}}})
+    )
+    modules = tmp_path / "lib/node_modules"
+    for name, version in (("@heliasar/browser-use", "1.0.0"), ("example", "2")):
+        (modules / name).mkdir(parents=True)
+        (modules / name / "package.json").write_text(json.dumps({"name": name, "version": version}))
+    with pytest.raises(AssemblyError, match="production package drift at node_modules/example"):
+        _verify_production_inputs(tmp_path)
+    (modules / "example/package.json").write_text('{"name":"example","version":"1"}')
+    (runtime / "compliance/notice-inventory.json").write_text(
+        json.dumps({"entries": [{"installed_sha256": {"NOTICE": "0" * 64}}]})
+    )
+    (tmp_path / "NOTICE").write_text("changed")
+    with pytest.raises(AssemblyError, match="installed notice drift"):
+        _verify_production_inputs(tmp_path)

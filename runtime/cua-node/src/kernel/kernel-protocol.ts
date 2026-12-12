@@ -29,6 +29,9 @@ async function main() {
     if (!message || typeof message !== 'object' || Array.isArray(message)) { send({ type: 'protocol_error', error: 'kernel control message must be an object' }); return; }
     if (message.version !== PROTOCOL) { send({ type: 'protocol_error', error: 'unsupported kernel control version' }); return; }
     if (message.type === 'exec') void handleExec(message);
+    else if (message.type === 'turn_ended' && typeof message.id === 'string') {
+      void endTurn(message.event).then(() => send({ type: 'turn_ended_result', id: message.id }));
+    }
     else if (message.type === 'add_node_module_dir' && typeof message.id === 'string' && typeof message.path === 'string') {
       const normalized = resolve(cwd, message.path).endsWith('node_modules') ? dirname(resolve(cwd, message.path)) : resolve(cwd, message.path);
       const added = !addedModuleDirSet.has(normalized);

@@ -258,6 +258,11 @@ export class RuntimeManager {
     active.reject(new Error(CANCEL_ERROR));
   }
 
+  public async endTurn(event: Record<string, unknown>): Promise<void> {
+    // Cleanup must never start a replacement generation after reset or cancellation.
+    await this.child?.endTurn(event);
+  }
+
   public cancelActive(): void {
     const active = this.active;
     if (active !== null) this.cancel(active.requestId);

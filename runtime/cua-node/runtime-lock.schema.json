@@ -448,7 +448,7 @@
               "const": "node"
             },
             "version": {
-              "const": "24.14.0"
+              "const": "26.15.0"
             }
           }
         }
@@ -467,7 +467,7 @@
               "const": "npm"
             },
             "version": {
-              "const": "11.9.0"
+              "const": "12.2.3"
             }
           }
         }
@@ -486,7 +486,7 @@
               "const": "corepack"
             },
             "version": {
-              "const": "0.34.6"
+              "const": "0.37.0"
             }
           }
         }

@@ -51,7 +51,7 @@ def _import_seed(cache: Path, source: Path) -> Path:
     source = source.resolve()
     manifest = source / "manifest.json"
     if not manifest.is_file() or manifest.is_symlink():
-        raise AssemblyError("migration seed is missing its legacy manifest.json")
+        raise AssemblyError("migration seed is missing its manifest.json")
     value = json.loads(manifest.read_text(encoding="utf-8"))
     if value.get("target") != TARGET or value.get("node_version") != NODE_VERSION:
         raise AssemblyError("migration seed target or Node version is not the locked input")
@@ -62,7 +62,7 @@ def _import_seed(cache: Path, source: Path) -> Path:
         or file_count != MIGRATION_SEED_FILE_COUNT
     ):
         raise AssemblyError(
-            "migration seed does not match the locked Codex Desktop input: "
+            "migration seed does not match the locked public input: "
             f"sha256={tree_sha256}, size_bytes={size_bytes}, file_count={file_count}"
         )
     destination = cache / "seeds" / tree_sha256

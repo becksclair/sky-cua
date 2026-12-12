@@ -50,7 +50,7 @@ function sorted(values: readonly string[]): string[] {
 
 test("runtime capability contract freezes the Node and VM realm boundary", () => {
   assert.equal(contract.schema_version, 1);
-  assert.equal(contract.node_version, "24.14.0");
+  assert.equal(contract.node_version, "26.15.0");
   assert.deepEqual(contract.realms, ["model", "package", "trusted-browser"]);
   assert.equal(contract.process_facades.model, null);
 

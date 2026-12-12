@@ -8,7 +8,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     process.stdout.write(`node_repl/${NODE_REPL_VERSION}\n`);
     return;
   }
-  const server = createStdioServer();
+  const server = createStdioServer(argv.includes("--host-hooks"));
   const close = (): void => {
     void server.close();
   };

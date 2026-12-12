@@ -13,6 +13,8 @@ from _artifact_helpers import (
     sha256_file,
 )
 from _cua_node_inputs import (
+    BROWSER_VERSION,
+    CANVAS_RECORDS,
     HOST_VERSION,
     MIGRATION_COMMIT,
     NODE_VERSION,
@@ -30,6 +32,55 @@ from _cua_node_tree import (
     _tree_hash,
 )
 from _plugin_bundle import REPO_ROOT, remove_path
+
+
+def _verify_production_inputs(root: Path) -> None:
+    runtime = REPO_ROOT / "runtime/cua-node"
+    compliance = runtime / "compliance"
+    packages = json.loads((runtime / "production/package-lock.json").read_bytes())["packages"]
+    expected = {
+        path: (path.split("node_modules/")[-1], entry["version"])
+        for path, entry in packages.items()
+        if path
+    }
+    expected["node_modules/@heliasar/browser-use"] = ("@heliasar/browser-use", BROWSER_VERSION)
+    actual = {}
+    for package in _package_roots(root / "lib/node_modules"):
+        metadata = json.loads((package / "package.json").read_bytes())
+        actual[package.relative_to(root / "lib").as_posix()] = (
+            metadata["name"],
+            metadata["version"],
+        )
+    for path in sorted(expected.keys() | actual.keys()):
+        if expected.get(path) != actual.get(path):
+            raise AssemblyError(
+                f"production package drift at {path}: expected {expected.get(path)}, got {actual.get(path)}"
+            )
+
+    notices = json.loads((compliance / "notice-inventory.json").read_bytes())
+    for entry in notices["entries"]:
+        for relative, digest in entry.get("installed_sha256", {}).items():
+            if sha256_file(root / relative) != digest:
+                raise AssemblyError(f"installed notice drift: {relative}")
+
+    canvas = root / "lib/node_modules/@napi-rs/canvas-linux-x64-gnu"
+    evidence = json.loads((root / "licenses/canvas-1.2.1-evidence.json").read_bytes())
+    if (
+        sha256_file(canvas / "sbom.cdx.json") != evidence["sbom_sha256"]
+        or sha256_file(canvas / "skia.linux-x64-gnu.node") != evidence["native_sha256"]
+    ):
+        raise AssemblyError("Canvas addon or publisher SBOM differs from clearance evidence")
+    subject, *components = json.loads((canvas / "sbom.cdx.json").read_bytes())["components"]
+    if {"alg": "SHA-256", "content": evidence["native_sha256"]} not in subject["hashes"]:
+        raise AssemblyError("Canvas publisher SBOM does not cover the installed addon")
+    offer = json.loads((root / "licenses/canvas-1.2.1-source-offer.json").read_bytes())
+    if sorted((item["name"], item["version"]) for item in components) != sorted(
+        (item["name"], item["version"]) for item in offer["components"]
+    ):
+        raise AssemblyError("Canvas source offer does not cover the publisher inventory")
+    for relative, digest in evidence["records"].items():
+        if sha256_file(root / "licenses" / relative) != digest:
+            raise AssemblyError(f"Canvas compliance record drift: {relative}")
 
 
 def _generate_compliance(
@@ -64,7 +115,8 @@ def _generate_compliance(
             for path in package_root.iterdir()
             if path.is_file()
             and re.fullmatch(
-                r"(?i)(?:licen[cs]e|copying|notice)(?:[-._][A-Za-z0-9._-]+)?", path.name
+                r"(?i)(?:licen[cs]e|copying|notice|thirdpartynotices)(?:[-._][A-Za-z0-9._-]+)?",
+                path.name,
             )
         )
         path_suffix = hashlib.sha256(package_relative.encode()).hexdigest()[:12]
@@ -81,23 +133,25 @@ def _generate_compliance(
                     f"licenses/{relative}" for relative in SHARP_LIBVIPS_RECORDS
                 ],
                 "@napi-rs/canvas-linux-x64-gnu": [
-                    "licenses/canvas-0.1.91-source-offer.json",
-                    "licenses/canvas-0.1.91-build-record.json",
-                    "licenses/notices/canvas-0.1.91-NATIVE-NOTICES.md",
-                    "licenses/notices/canvas-0.1.91-RUST-NOTICES.md",
-                    "licenses/notices/canvas-0.1.91.NOTICE.md",
+                    f"licenses/{relative}" for relative in CANVAS_RECORDS
                 ],
             }.get(name, [])
             for relative in bound_records:
                 if not (root / relative).is_file():
                     raise AssemblyError(f"compliance record is missing: {relative}")
             relative_files.extend(bound_records)
+        expression = _license_expression(package.get("license"))
+        if name.startswith("@heliasar/"):
+            expression = "LicenseRef-Heliasar-Proprietary"
+        # This bundled npm dependency omits package.json license metadata.
+        if (
+            name == "qrcode-terminal"
+            and version == "0.12.0"
+            and sha256_file(package_root / "LICENSE")
+            == "b3c7a2fadb2515b8106eae58439a4b9c0581a4eaa88d6a265701f8d4dd7dadb8"
+        ):
+            expression = "Apache-2.0"
         if not relative_files:
-            expression = (
-                "LicenseRef-Heliasar-Proprietary"
-                if name.startswith("@heliasar/")
-                else _license_expression(package.get("license"))
-            )
             if expression == "NOASSERTION":
                 raise AssemblyError(f"compliance package has no declared license: {name}")
             license_text = (
@@ -128,11 +182,7 @@ def _generate_compliance(
                 "name": name,
                 "version": version,
                 "package_path": package_relative,
-                "license": (
-                    "LicenseRef-Heliasar-Proprietary"
-                    if name.startswith("@heliasar/")
-                    else _license_expression(package.get("license"))
-                ),
+                "license": expression,
                 "license_files": relative_files,
                 "license_file_sha256s": {
                     relative: sha256_file(root / relative) for relative in relative_files
@@ -159,7 +209,7 @@ def _generate_compliance(
     notices.extend(
         [
             "",
-            "Native Canvas and libvips source-offer/build records are bundled beside this file. Node.js license text is `Node.js-LICENSE.txt`. Playwright uses a system Chrome-family browser; no browser or FFmpeg download is bundled.",
+            "Native Canvas and libvips source offers and evidence are bundled beside this file. Node.js license text is `Node.js-LICENSE.txt`. Tesseract data terms are in `notices/tessdata.LICENSE`. See `notice-inventory.json` for hashes of installed notices, including Playwright and PDF.js sidecars. Playwright uses a system Chrome-family browser; no browser or FFmpeg download is bundled.",
             "",
         ]
     )
@@ -169,7 +219,7 @@ def _generate_compliance(
             "type": "library",
             "name": item["name"],
             "version": item["version"],
-            "licenses": [{"license": {"expression": item["license"]}}],
+            "licenses": [{"expression": item["license"]}],
             "hashes": [{"alg": "SHA-256", "content": item["package_tree_sha256"]}],
             "properties": [{"name": "sky-cua:provenance-status", "value": "verified"}],
         }
@@ -188,6 +238,7 @@ def _generate_compliance(
             "hashes": [{"alg": "SHA-256", "content": sha256_file(root / path)}],
             "properties": [{"name": "sky-cua:provenance-status", "value": "verified"}],
         }
+        component["licenses"] = [{"expression": "Apache-2.0"}]
         if license_path is not None:
             component["licenses"] = [{"license": {"name": "Node.js bundled license notices"}}]
             cast(list[dict[str, str]], component["properties"]).extend(
@@ -200,14 +251,14 @@ def _generate_compliance(
     for name, version, path, license_expression, license_paths in (
         (
             "PDF.js cmaps",
-            "5.4.624",
+            "6.5.438",
             "share/pdfjs/cmaps",
             "BSD-3-Clause",
             ("share/pdfjs/cmaps/LICENSE",),
         ),
         (
             "PDF.js standard fonts",
-            "5.4.624",
+            "6.5.438",
             "share/pdfjs/standard_fonts",
             "BSD-3-Clause AND OFL-1.1",
             (
@@ -239,7 +290,7 @@ def _generate_compliance(
                 "name": name,
                 "version": version,
                 "hashes": [{"alg": "SHA-256", "content": tree_sha256}],
-                "licenses": [{"license": {"expression": license_expression}}],
+                "licenses": [{"expression": license_expression}],
                 "properties": properties,
             }
         )

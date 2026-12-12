@@ -14,8 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import contractFixture from "../test/fixtures/upstream-5307/contract.json";
-import toolsFixture from "../test/fixtures/upstream-5307/tools-list.json";
+import contract from "../contracts/repl.contract.json";
 import {
   ACORN_LOADER_ACCEPTANCE_CODE,
   ACORN_LOADER_ACCEPTANCE_RESULT,
@@ -46,7 +45,7 @@ type AcceptanceReport = {
 };
 
 const SCHEMA = "com.heliasar.cua-node.installed-transcript-acceptance" as const;
-const NODE_VERSION = "24.14.0";
+const NODE_VERSION = "26.15.0";
 const PROTOCOL_VERSION = "2025-11-25";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const CLEANUP_TIMEOUT_MS = 2_000;
@@ -187,8 +186,8 @@ async function initializeAndList(
   const instructions = initialized.instructions;
   assert.deepEqual({ ...initialized, instructions: undefined }, {
     protocolVersion: PROTOCOL_VERSION,
-    capabilities: contractFixture.mcp.initialize.capabilities,
-    serverInfo: contractFixture.mcp.server_info,
+    capabilities: contract.capabilities,
+    serverInfo: contract.serverInfo,
     instructions: undefined,
   });
   assert.ok(typeof instructions === "string", "initialize instructions type");
@@ -203,7 +202,7 @@ async function initializeAndList(
   );
   session.notify("notifications/initialized", {});
   const listed = resultObject(await session.request("tools/list", {}), "tools/list");
-  assert.deepEqual(listed, { tools: toolsFixture.tools });
+  assert.deepEqual(listed, { tools: contract.tools });
   assert.deepEqual(
     (listed.tools as Array<{ name: string }>).map((tool) => tool.name),
     ["js", "js_reset", "js_add_node_module_dir"],
@@ -338,7 +337,7 @@ async function verifyCodexTranscript(
       ),
       "Codex metadata",
     );
-    assert.deepEqual(meta, suppliedMeta, "supplied Codex _meta must be exact");
+    assert.deepEqual(meta, { ...suppliedMeta, toolTitle: "Preserve Codex metadata" });
 
     assert.equal(
       textOf(

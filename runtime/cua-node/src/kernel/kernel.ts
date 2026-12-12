@@ -385,6 +385,38 @@ function createPackageSurface(untrusted) {
   return Object.freeze(packageSurface);
 }
 
+const turnHooks = new Map();
+
+function turnKey(meta) {
+  const identity = meta?.session_id && meta?.turn_id ? meta : meta?.['x-codex-turn-metadata'];
+  if (!identity?.session_id || !identity?.turn_id) return null;
+  return JSON.stringify([identity.session_id, identity.turn_id]);
+}
+
+function addTurnEndedHook(run) {
+  const key = turnKey(activeExecution()?.requestMeta);
+  if (!key || typeof run !== 'function') throw new TypeError('a turn and cleanup callback are required');
+  if (!turnHooks.has(key) && turnHooks.size >= 128) throw new Error('too many unfinished turns');
+  const hooks = turnHooks.get(key) ?? new Set();
+  if (hooks.size >= 128) throw new Error('too many turn callbacks');
+  hooks.add(run);
+  turnHooks.set(key, hooks);
+}
+
+async function endTurn(event) {
+  const key = turnKey(event);
+  const hooks = turnHooks.get(key);
+  if (!hooks) return;
+  turnHooks.delete(key);
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled([...hooks].map(run => Promise.resolve().then(() => run(cloneFreeze(event))))),
+      new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
 function createTrustedSurface(untrusted) {
   const config = Object.freeze({
     readToml: (path) => bridgeRequest({ type: 'privileged_request', op: 'config', config_op: 'readToml', path }),
@@ -396,6 +428,7 @@ function createTrustedSurface(untrusted) {
   });
   const trusted = Object.create(untrusted);
   Object.defineProperties(trusted, {
+    addTurnEndedHook: { value: addTurnEndedHook, enumerable: true },
     addAfterSubmittedCodeHook: { value: (request) => { const exec = activeExecution(); if (!exec) return; if (!request || typeof request.run !== 'function' || !Number.isInteger(request.timeoutMs) || request.timeoutMs < 1) throw new TypeError('invalid submitted-code hook'); exec.hooks.push(request); }, enumerable: true },
     gaasBrowserConfig: { get: () => cloneFreeze(parseConfig(process.env.NODE_REPL_GAAS_BROWSER_CONFIG || '{}')), enumerable: true },
     launchServices: { value: Object.freeze({ openApplication: (target) => { validateLaunchTarget(target); return bridgeRequest({ type: 'privileged_request', op: 'launch_service', target }); } }), enumerable: true },
@@ -467,15 +500,6 @@ function validateBindings(value) {
     }
   }
   return value;
-}
-
-function checkBindingConflicts(declarations) {
-  const local = new Map();
-  for (const declaration of declarations) {
-    const previous = local.get(declaration.name) || bindings.get(declaration.name);
-    if (previous && (previous.kind !== 'var' || declaration.kind !== 'var')) throw new SyntaxError("Identifier '" + declaration.name + "' has already been declared");
-    local.set(declaration.name, declaration);
-  }
 }
 
 function createVmContext(surface, kind) {
@@ -556,11 +580,17 @@ function loadCanvasGlobalValues() {
 
 ${KERNEL_MODULE_LOADING_SOURCE}
 
+function warnConst(name) {
+  outputLine('Warning: ' + name + ' was declared with const. Use let for reassignment.');
+}
+
 async function executeCell(message) {
   const source = String(message.code || '');
   const declarations = validateBindings(message.bindings);
-  checkBindingConflicts(declarations);
   const context = untrustedContext ??= createVmContext(untrustedSurface, null);
+  for (const {name, kind} of declarations) {
+    if (kind === 'const' && bindings.get(name)?.kind === 'const') warnConst(name);
+  }
   const identifier = pathToFileURL(join(cwd, '.node_repl_cell_' + cellCounter++ + '.mjs')).href;
   const module = new vm.SourceTextModule(makeRootSource(source, declarations), {
     context,
@@ -578,8 +608,17 @@ async function executeCell(message) {
       if (!(declaration.name in module.namespace)) continue;
       try {
         const value = module.namespace[declaration.name];
-        bindings.set(declaration.name, { kind: declaration.kind, value });
-        context[declaration.name] = value;
+        const binding = { kind: declaration.kind, value };
+        // Each cell is a module. Replacing the global view leaves old closures intact.
+        Object.defineProperty(context, declaration.name, {
+          configurable: true, enumerable: true,
+          get() { return binding.value; },
+          set(next) {
+            if (binding.kind === 'const') warnConst(declaration.name);
+            binding.value = next;
+          },
+        });
+        bindings.set(declaration.name, binding);
       } catch {
         // A lexical binding whose initializer did not run remains in TDZ.
       }

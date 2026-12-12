@@ -137,9 +137,9 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/canvas",
       "name": "@napi-rs/canvas",
-      "version": "0.1.91",
+      "version": "1.2.1",
       "scope": "required",
-      "purl": "pkg:npm/@napi-rs/canvas@0.1.91",
+      "purl": "pkg:npm/@napi-rs/canvas@1.2.1",
       "licenses": [
         {
           "license": {
@@ -150,7 +150,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "110b2f6fbf3234fea13a14fce94284f1383eba1aa958447bf4ba06e3e8d29be8"
+          "content": "51a56ed6f373fde646646f1436047cd96fdbc6092c17f20e2dbfba08ac836ca4"
         }
       ],
       "properties": [
@@ -180,9 +180,9 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/canvas-linux-x64-gnu",
       "name": "@napi-rs/canvas Linux x64 gnu native addon",
-      "version": "0.1.91",
+      "version": "1.2.1",
       "scope": "required",
-      "purl": "pkg:npm/@napi-rs/canvas-linux-x64-gnu@0.1.91",
+      "purl": "pkg:npm/@napi-rs/canvas-linux-x64-gnu@1.2.1",
       "licenses": [
         {
           "license": {
@@ -193,7 +193,11 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "edcbca8d43db993a9066974c97ca0e87fb179aaee61d5e56561a19ae171b643d"
+          "content": "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188"
+        },
+        {
+          "alg": "SHA-512",
+          "content": "d7fef2f18c79f3d3dc404f17baf73464b47012c8c0d45a277d5f995944b8b3ea7023a01ae62f951d4840bfea51d7af7603e9888ee687e45a47f3df8214ad0d9e"
         }
       ],
       "properties": [
@@ -219,23 +223,23 @@
         },
         {
           "name": "compliance:native-addon-sha256",
-          "value": "edcbca8d43db993a9066974c97ca0e87fb179aaee61d5e56561a19ae171b643d"
+          "value": "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188"
         },
         {
           "name": "compliance:slsa-source-commit",
-          "value": "6661e25b9520bfc2df1e4c9820717fee5dd304fd"
+          "value": "040880ce4d72e7353319657d816536878fd478f8"
         },
         {
           "name": "compliance:skia-submodule-commit",
-          "value": "ee20d565acb08dece4a32e3f209cdd41119015ca"
+          "value": "37e919d8669ebe4a8912dcef03db14b9b55f70c7"
         },
         {
           "name": "compliance:evidence-record-uri",
-          "value": "canvas-0.1.91-evidence.json"
+          "value": "canvas-1.2.1-evidence.json"
         },
         {
           "name": "compliance:source-offer-uri",
-          "value": "canvas-0.1.91-source-offer.json"
+          "value": "canvas-1.2.1-source-offer.json"
         }
       ]
     },
@@ -243,14 +247,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/corepack",
       "name": "Corepack",
-      "version": "0.34.6",
+      "version": "0.37.0",
       "scope": "required",
-      "purl": "pkg:npm/corepack@0.34.6",
+      "purl": "pkg:npm/corepack@0.37.0",
       "licenses": [
         {
           "license": {
             "id": "MIT"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6d6d915f2ff791d251248003ba839842735be525adec278f7058755c51f5ef60"
         }
       ],
       "properties": [
@@ -264,7 +274,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -280,9 +290,9 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/node-runtime",
       "name": "Node.js",
-      "version": "24.14.0",
+      "version": "26.15.0",
       "scope": "required",
-      "purl": "pkg:generic/node@24.14.0",
+      "purl": "pkg:generic/node@26.15.0",
       "licenses": [
         {
           "license": {
@@ -293,7 +303,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "41cd79bb7877c81605a9e68ec4c91547774f46a40c67a17e34d7179ef11729df"
+          "content": "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6"
         }
       ],
       "properties": [
@@ -323,14 +333,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/npm",
       "name": "npm",
-      "version": "11.9.0",
+      "version": "12.2.3",
       "scope": "required",
-      "purl": "pkg:npm/npm@11.9.0",
+      "purl": "pkg:npm/npm@12.2.3",
       "licenses": [
         {
           "license": {
             "id": "Artistic-2.0"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "fa0711dd513fa1386bbad3962a292cb813461cb57dedf07d6eb7efe76dffe897"
         }
       ],
       "properties": [
@@ -344,7 +360,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -360,9 +376,9 @@
       "type": "data",
       "bomRef": "pkg:generic/cua-node-component/pdfjs-cmaps",
       "name": "PDF.js CMaps",
-      "version": "5.4.624",
+      "version": "6.5.438",
       "scope": "required",
-      "purl": "pkg:generic/pdfjs-cmaps@5.4.624",
+      "purl": "pkg:generic/pdfjs-cmaps@6.5.438",
       "licenses": [
         {
           "license": {
@@ -373,7 +389,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8e7e37a6ab3d1b0d7d24ed62ef49e7374c6f79378b8189dc23bf90a6955b6de6"
+          "content": "78c81fafe7e7d41447aaad5d35f826c1bcea3678e813c736d797f205e0e2b5f4"
         }
       ],
       "properties": [
@@ -403,14 +419,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/pdfjs-dist",
       "name": "PDF.js",
-      "version": "5.4.624",
+      "version": "6.5.438",
       "scope": "required",
-      "purl": "pkg:npm/pdfjs-dist@5.4.624",
+      "purl": "pkg:npm/pdfjs-dist@6.5.438",
       "licenses": [
         {
           "license": {
             "id": "Apache-2.0"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7461aefcd27c4ef0dd76f9ca5760f09466eb6b3f934432670c12132e7b3d6faa"
         }
       ],
       "properties": [
@@ -424,7 +446,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -440,9 +462,9 @@
       "type": "data",
       "bomRef": "pkg:generic/cua-node-component/pdfjs-standard-fonts",
       "name": "PDF.js standard fonts",
-      "version": "5.4.624",
+      "version": "6.5.438",
       "scope": "required",
-      "purl": "pkg:generic/pdfjs-standard-fonts@5.4.624",
+      "purl": "pkg:generic/pdfjs-standard-fonts@6.5.438",
       "licenses": [
         {
           "expression": "BSD-3-Clause AND OFL-1.1"
@@ -451,7 +473,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c8b927c60a75d97c4f75deb1ffc04eaa700b598106db47c67422ecb7dbe974cf"
+          "content": "07da03583280fb7bb13caafd8d6f9247eacadb527d731ad4021e9f2ef0210cbd"
         }
       ],
       "properties": [
@@ -481,9 +503,9 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/pixelmatch",
       "name": "pixelmatch",
-      "version": "7.1.0",
+      "version": "8.0.0",
       "scope": "required",
-      "purl": "pkg:npm/pixelmatch@7.1.0",
+      "purl": "pkg:npm/pixelmatch@8.0.0",
       "licenses": [
         {
           "license": {
@@ -494,7 +516,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "6407fbe0821c7b3635924870de1173714beb723161dc033e5421eacdad8c6137"
+          "content": "1100d08a35a8e4c22a7170650e3b285003726ed78c9e0534e2eeba37fa608bcd"
         }
       ],
       "properties": [
@@ -524,14 +546,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/playwright",
       "name": "Playwright",
-      "version": "1.57.0",
+      "version": "1.66.0",
       "scope": "required",
-      "purl": "pkg:npm/playwright@1.57.0",
+      "purl": "pkg:npm/playwright@1.66.0",
       "licenses": [
         {
           "license": {
             "id": "Apache-2.0"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b32ea4c01fcedb2ed06dbb1c220834880fd7429f5f34070430fd44f0d1ea4569"
         }
       ],
       "properties": [
@@ -545,7 +573,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -561,14 +589,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/playwright-core",
       "name": "Playwright Core",
-      "version": "1.57.0",
+      "version": "1.66.0",
       "scope": "required",
-      "purl": "pkg:npm/playwright-core@1.57.0",
+      "purl": "pkg:npm/playwright-core@1.66.0",
       "licenses": [
         {
           "license": {
             "id": "Apache-2.0"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "48c71e982a7bfa578df2dd534f26aab915d19e85ea7aa931ea550da25ef30890"
         }
       ],
       "properties": [
@@ -582,7 +616,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -598,14 +632,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/sharp",
       "name": "sharp",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "scope": "required",
-      "purl": "pkg:npm/sharp@0.35.5",
+      "purl": "pkg:npm/sharp@0.35.6",
       "licenses": [
         {
           "license": {
             "id": "Apache-2.0"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a25cc735c6353da86410bbdbd2d8de88d66f6bf392cb791f2a70c3b784df2022"
         }
       ],
       "properties": [
@@ -619,7 +659,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -635,9 +675,9 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/sharp-libvips-linux-x64",
       "name": "sharp bundled libvips Linux x64",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "scope": "required",
-      "purl": "pkg:npm/@img/sharp-libvips-linux-x64@1.3.4",
+      "purl": "pkg:npm/@img/sharp-libvips-linux-x64@1.3.5",
       "licenses": [
         {
           "license": {
@@ -648,11 +688,11 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "4aa73553408c3964071728f4a231a8e86918e39bc49f1fbae75355f7ea933ea9"
+          "content": "b0c697d2c03b0da57649e2243be4b2a42c7f35a28c7fc97dfda94b22c26869cc"
         },
         {
           "alg": "SHA-512",
-          "content": "189fff4925db9f04837acd36ba60779c324b15c433c3c6b5f15f1fca1aabead579d79b4e10c7489a38f18f502869f311cf9e85dcf1e07ed9e3d5010a494d7393"
+          "content": "dd5183b1118519589dcfa00878b598c4d968eb2662cd5904af43b77607b1eabb0d1ed0a6ea38088fa6ec7927ce6a69fc36afc7730e8967d4f14d3e404a3cbe4a"
         }
       ],
       "properties": [
@@ -678,15 +718,15 @@
         },
         {
           "name": "compliance:slsa-source-commit",
-          "value": "ebb95f8add54eee8bed840e3fb587e4cbec857d7"
+          "value": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158"
         },
         {
           "name": "compliance:evidence-record-uri",
-          "value": "notices/sharp-libvips-1.3.4.NOTICE.md"
+          "value": "notices/sharp-libvips-1.3.5.NOTICE.md"
         },
         {
           "name": "compliance:source-offer-uri",
-          "value": "sharp-libvips-1.3.4-source-offer.json"
+          "value": "sharp-libvips-1.3.5-source-offer.json"
         }
       ]
     },
@@ -694,14 +734,20 @@
       "type": "library",
       "bomRef": "pkg:generic/cua-node-component/sharp-linux-x64-addon",
       "name": "sharp Linux x64 native addon",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "scope": "required",
-      "purl": "pkg:npm/@img/sharp-linux-x64@0.35.5",
+      "purl": "pkg:npm/@img/sharp-linux-x64@0.35.6",
       "licenses": [
         {
           "license": {
             "id": "Apache-2.0"
           }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "30e90ad87be175bfa95d0b4ad0fc787967d0636724a8fec12d99254fadf3ccd5"
         }
       ],
       "properties": [
@@ -715,7 +761,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -724,6 +770,10 @@
         {
           "name": "compliance:blocking-gate-ids",
           "value": ""
+        },
+        {
+          "name": "compliance:native-addon-sha256",
+          "value": "17355ad40b4693e1a743b384211bb807309080d243fb59fd908fb92faab364ab"
         }
       ]
     },
@@ -744,7 +794,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "fecb9426aa44de2abdaaf4bc081d9c1a0cba7a2021dfbdc8c9c0d8572f8c86c2"
+          "content": "3a534bbe3fe4793d645d87ddb6b1c7267a4468002546806e9125a8dc530fc5bd"
         }
       ],
       "properties": [
@@ -870,6 +920,12 @@
           }
         }
       ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9a93bf51c3387f945d10a24bf8b3a4bf2e45c7c7161b8242aafbaf9d3c4b606a"
+        }
+      ],
       "properties": [
         {
           "name": "compliance:disposition",
@@ -881,7 +937,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",
@@ -907,6 +963,12 @@
           }
         }
       ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ba584355515eaff877552022853c0e71f2cb70466e759d1d6940484929718ee0"
+        }
+      ],
       "properties": [
         {
           "name": "compliance:disposition",
@@ -918,7 +980,7 @@
         },
         {
           "name": "compliance:provenance-status",
-          "value": "planned"
+          "value": "artifact-resolved"
         },
         {
           "name": "compliance:notice-ids",

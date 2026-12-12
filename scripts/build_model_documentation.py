@@ -63,7 +63,7 @@ def toolbox_version_drift(pins: dict[str, str]) -> list[str]:
 def locked_versions() -> dict[str, object]:
     pins = production_pins()
     return {
-        "node": "24.14.0",
+        "node": "26.15.0",
         **{key: pins[name] for key, name in LOCKED_NPM_PACKAGES.items()},
         "codecs": ["bmp", "jpeg", "png", "webp", "zlib"],
     }

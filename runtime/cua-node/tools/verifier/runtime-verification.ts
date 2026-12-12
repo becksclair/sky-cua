@@ -204,7 +204,8 @@ function verifyRuntimeFiles(
   });
 
   const forbiddenNames = files.filter((file) =>
-    /(?:^|\/)(?:fsevents|.*musl.*)(?:\/|$)/iu.test(file),
+    // npm bundles Python packaging's _musllinux.py platform detector.
+    /(?:^|\/)node_modules\/(?:@[^/]+\/)?(?:fsevents|[^/]*musl[^/]*)(?:\/|$)/iu.test(file),
   );
   checks.push({
     id: "dependencies:no-forbidden-platform-packages",

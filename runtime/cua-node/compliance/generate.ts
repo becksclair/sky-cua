@@ -97,8 +97,9 @@ export interface NoticeEntry {
   id: string;
   component_ids: string[];
   kind: string;
-  status: "planned" | "provenance-open" | "evidence-open" | "collected";
-  planned_path: string;
+  status: "installed" | "collected";
+  planned_path?: string;
+  installed_sha256?: Record<string, string>;
   source_uri: string;
   release_required: true;
   gate_ids: string[];
@@ -108,7 +109,7 @@ export interface NoticeInventory {
   schema_version: 1;
   policy_id: "linux-cua-node-compliance";
   target: "linux-x64-glibc";
-  status: "pending-clearance";
+  status: "collected";
   notice_root: "notices";
   entries: NoticeEntry[];
 }
@@ -143,7 +144,7 @@ export interface ProvenanceManifest {
   schema_version: 1;
   policy_id: "linux-cua-node-compliance";
   target: "linux-x64-glibc";
-  status: "open";
+  status: "resolved";
   network_access: "not-used";
   records: ProvenanceRecord[];
 }

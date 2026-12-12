@@ -12,8 +12,8 @@
       "version": "4.1.0",
       "source": {
         "type": "official-release",
-        "uri": "https://github.com/tesseract-ocr/tessdata/archive/4.1.0/tessdata-4.1.0.tar.gz",
-        "provenance": "signed Arch tesseract-data-eng 2:4.1.0-5; pacman -Qkk 0 altered; upstream archive sha256 990fffb9b7a9b52dc9a2d053a9ef6852ca2b72bd8dfb22988b0b990a700fd3c7",
+        "uri": "https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/eng.traineddata",
+        "provenance": "Upstream file SHA-256 matches the independently recorded Arch Linux tessdata 4.1.0 bytes",
         "resolved": true
       },
       "sha256": "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047",
@@ -64,8 +64,8 @@
       "version": "4.1.0",
       "source": {
         "type": "official-release",
-        "uri": "https://github.com/tesseract-ocr/tessdata/archive/4.1.0/tessdata-4.1.0.tar.gz",
-        "provenance": "signed Arch tesseract-data-osd 2:4.1.0-5; pacman -Qkk 0 altered; upstream archive sha256 990fffb9b7a9b52dc9a2d053a9ef6852ca2b72bd8dfb22988b0b990a700fd3c7",
+        "uri": "https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/osd.traineddata",
+        "provenance": "Upstream file SHA-256 matches the independently recorded Arch Linux tessdata 4.1.0 bytes",
         "resolved": true
       },
       "sha256": "e19f2ae860792fdf372cf48d8ce70ae5da3c4052962fe22e9de1f680c374bb0e",
@@ -113,14 +113,14 @@
     {
       "id": "pdfjs-cmaps",
       "kind": "cmap",
-      "version": "5.4.624",
+      "version": "6.5.438",
       "source": {
-        "type": "local-cache",
-        "uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/pdfjs-dist",
-        "provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
         "resolved": true
       },
-      "sha256": "8e7e37a6ab3d1b0d7d24ed62ef49e7374c6f79378b8189dc23bf90a6955b6de6",
+      "sha256": "78c81fafe7e7d41447aaad5d35f826c1bcea3678e813c736d797f205e0e2b5f4",
       "sha256_scope": "tree-manifest",
       "size_bytes": 1167747,
       "license": {
@@ -165,16 +165,16 @@
     {
       "id": "pdfjs-standard-fonts",
       "kind": "font",
-      "version": "5.4.624",
+      "version": "6.5.438",
       "source": {
-        "type": "local-cache",
-        "uri": "research/upstream-cua-node/26.707.72221-darwin-arm64/cua_node/lib/node_modules/pdfjs-dist",
-        "provenance": "exact upstream 26.707.72221 JavaScript package tree; target-specific binaries replaced",
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly with OFL Liberation Sans 2.1.5 from Debian fonts-liberation 2.1.5-3",
         "resolved": true
       },
-      "sha256": "c8b927c60a75d97c4f75deb1ffc04eaa700b598106db47c67422ecb7dbe974cf",
+      "sha256": "07da03583280fb7bb13caafd8d6f9247eacadb527d731ad4021e9f2ef0210cbd",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 780306,
+      "size_bytes": 1856998,
       "license": {
         "expression": "BSD-3-Clause AND OFL-1.1",
         "notice_files": [
@@ -219,16 +219,16 @@
     {
       "id": "sharp-linux-x64",
       "kind": "native-addon",
-      "version": "0.35.5",
+      "version": "0.35.6",
       "source": {
         "type": "npm",
-        "uri": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz",
+        "uri": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz",
         "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile",
         "resolved": true
       },
-      "sha256": "7b5668c947ccc68be544233de3f5cccef3b1b809d981a47c70acb1f11ddba6cf",
+      "sha256": "4ae504891d4fba106d38459665fa0f4cdf3bb9cb6c5602c8c285705f19ab33f9",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 427138,
+      "size_bytes": 431242,
       "license": {
         "expression": "Apache-2.0",
         "notice_files": [
@@ -243,19 +243,53 @@
         "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
-        "status": "not-applicable",
+        "status": "passed",
         "abi": {
-          "format": "none",
-          "class": null,
-          "machine": null
+          "format": "node-addon",
+          "class": "ELF64",
+          "machine": "x86-64"
         },
-        "files": [],
-        "needed": [],
-        "rpath": [],
+        "files": [
+          {
+            "path": "lib/node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64-0.35.6.node",
+            "format": "node-addon",
+            "sha256": "17355ad40b4693e1a743b384211bb807309080d243fb59fd908fb92faab364ab",
+            "size_bytes": 419216,
+            "needed": [
+              "ld-linux-x86-64.so.2",
+              "libc.so.6",
+              "libgcc_s.so.1",
+              "libm.so.6",
+              "libpthread.so.0",
+              "libstdc++.so.6",
+              "libvips-cpp.so.8.18.8"
+            ],
+            "rpath": [
+              "$ORIGIN/../../sharp-libvips-linux-x64/lib:$ORIGIN/../../../sharp-libvips-linux-x64/1.3.5/lib:$ORIGIN/../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../../../@img-sharp-libvips-linux-x64-npm-1.3.5-c530f5440e/node_modules/@img/sharp-libvips-linux-x64/lib"
+            ],
+            "runpath": [],
+            "glibc_max_required": "2.17",
+            "ldd": "passed"
+          }
+        ],
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libc.so.6",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "libstdc++.so.6",
+          "libvips-cpp.so.8.18.8"
+        ],
+        "rpath": [
+          "$ORIGIN/../../sharp-libvips-linux-x64/lib:$ORIGIN/../../../sharp-libvips-linux-x64/1.3.5/lib:$ORIGIN/../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../../../@img-sharp-libvips-linux-x64-npm-1.3.5-c530f5440e/node_modules/@img/sharp-libvips-linux-x64/lib"
+        ],
         "runpath": [],
-        "glibc_max_required": null,
-        "ldd": "not-applicable",
-        "notes": []
+        "glibc_max_required": "2.17",
+        "ldd": "passed",
+        "notes": [
+          "Generated from readelf and ldd against the exact assembled bytes."
+        ]
       },
       "redistribution": {
         "status": "approved",
@@ -266,21 +300,44 @@
         "source_offer_required": false,
         "approval": "resolved production provenance"
       },
-      "destination": "lib/node_modules/@img/sharp-linux-x64"
+      "destination": "lib/node_modules/@img/sharp-linux-x64",
+      "native_files": [
+        {
+          "path": "lib/node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64-0.35.6.node",
+          "format": "node-addon",
+          "sha256": "17355ad40b4693e1a743b384211bb807309080d243fb59fd908fb92faab364ab",
+          "size_bytes": 419216,
+          "needed": [
+            "ld-linux-x86-64.so.2",
+            "libc.so.6",
+            "libgcc_s.so.1",
+            "libm.so.6",
+            "libpthread.so.0",
+            "libstdc++.so.6",
+            "libvips-cpp.so.8.18.8"
+          ],
+          "rpath": [
+            "$ORIGIN/../../sharp-libvips-linux-x64/lib:$ORIGIN/../../../sharp-libvips-linux-x64/1.3.5/lib:$ORIGIN/../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../../../@img-sharp-libvips-linux-x64-npm-1.3.5-c530f5440e/node_modules/@img/sharp-libvips-linux-x64/lib"
+          ],
+          "runpath": [],
+          "glibc_max_required": "2.17",
+          "ldd": "passed"
+        }
+      ]
     },
     {
       "id": "sharp-libvips-linux-x64",
       "kind": "native-library",
-      "version": "1.3.4",
+      "version": "1.3.5",
       "source": {
         "type": "npm",
-        "uri": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.4.tgz",
+        "uri": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.5.tgz",
         "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile; corresponding source and notices recorded by compliance source offer",
         "resolved": true
       },
-      "sha256": "f52781f482a141ab8eddfb5946b70bcfbd932afa9fc821e0a93898d0a0ee85e8",
+      "sha256": "3b812e636df69bf9deb1ab34f170cb0076ddb91ed5853a58397c9423348ae34b",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 18711101,
+      "size_bytes": 18903077,
       "license": {
         "expression": "LGPL-3.0-or-later",
         "notice_files": [
@@ -295,19 +352,55 @@
         "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
-        "status": "not-applicable",
+        "status": "passed",
         "abi": {
-          "format": "none",
-          "class": null,
-          "machine": null
+          "format": "elf",
+          "class": "ELF64",
+          "machine": "x86-64"
         },
-        "files": [],
-        "needed": [],
+        "files": [
+          {
+            "path": "lib/node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.8",
+            "format": "elf-shared-object",
+            "sha256": "b0c697d2c03b0da57649e2243be4b2a42c7f35a28c7fc97dfda94b22c26869cc",
+            "size_bytes": 18891264,
+            "needed": [
+              "ld-linux-x86-64.so.2",
+              "libc.so.6",
+              "libdl.so.2",
+              "libgcc_s.so.1",
+              "libm.so.6",
+              "libpthread.so.0",
+              "libresolv.so.2",
+              "libstdc++.so.6"
+            ],
+            "rpath": [],
+            "runpath": [
+              "$ORIGIN/"
+            ],
+            "glibc_max_required": "2.28",
+            "ldd": "passed"
+          }
+        ],
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libc.so.6",
+          "libdl.so.2",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "libresolv.so.2",
+          "libstdc++.so.6"
+        ],
         "rpath": [],
-        "runpath": [],
-        "glibc_max_required": null,
-        "ldd": "not-applicable",
-        "notes": []
+        "runpath": [
+          "$ORIGIN/"
+        ],
+        "glibc_max_required": "2.28",
+        "ldd": "passed",
+        "notes": [
+          "Generated from readelf and ldd against the exact assembled bytes."
+        ]
       },
       "redistribution": {
         "status": "approved",
@@ -318,28 +411,52 @@
         "source_offer_required": false,
         "approval": "resolved production provenance"
       },
-      "destination": "lib/node_modules/@img/sharp-libvips-linux-x64"
+      "destination": "lib/node_modules/@img/sharp-libvips-linux-x64",
+      "native_files": [
+        {
+          "path": "lib/node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.8",
+          "format": "elf-shared-object",
+          "sha256": "b0c697d2c03b0da57649e2243be4b2a42c7f35a28c7fc97dfda94b22c26869cc",
+          "size_bytes": 18891264,
+          "needed": [
+            "ld-linux-x86-64.so.2",
+            "libc.so.6",
+            "libdl.so.2",
+            "libgcc_s.so.1",
+            "libm.so.6",
+            "libpthread.so.0",
+            "libresolv.so.2",
+            "libstdc++.so.6"
+          ],
+          "rpath": [],
+          "runpath": [
+            "$ORIGIN/"
+          ],
+          "glibc_max_required": "2.28",
+          "ldd": "passed"
+        }
+      ]
     },
     {
       "id": "canvas-linux-x64-gnu",
       "kind": "native-addon",
-      "version": "0.1.91",
+      "version": "1.2.1",
       "source": {
-        "type": "authoritative-source-build",
-        "uri": "https://github.com/Brooooooklyn/canvas/tree/6661e25b9520bfc2df1e4c9820717fee5dd304fd",
-        "provenance": "self-built addon sha256 edcbca8d43db993a9066974c97ca0e87fb179aaee61d5e56561a19ae171b643d; Cargo.lock, linker map, notices, and reproducibility evidence recorded by canvas-0.1.91-build-record.json",
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.2.1.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly and matched to canvas-1.2.1-evidence.json",
         "resolved": true
       },
-      "sha256": "7fdac97237efb39e46fa49d65f1ec0cea89018294a02a0e2ab19e5c114d67295",
+      "sha256": "9e10075cc7b1c9ac351234d1c7ebf4a00fd4dd05e9d9670490a653e6c4d3c772",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 31262301,
+      "size_bytes": 35875603,
       "license": {
         "expression": "MIT",
         "notice_files": [
           "lib/node_modules/@napi-rs/canvas/LICENSE",
-          "licenses/notices/canvas-0.1.91-NATIVE-NOTICES.md",
-          "licenses/notices/canvas-0.1.91-RUST-NOTICES.md",
-          "licenses/notices/canvas-0.1.91.NOTICE.md"
+          "licenses/notices/canvas-1.2.1-NATIVE-NOTICES.md",
+          "licenses/notices/canvas-1.2.1-RUST-NOTICES.md",
+          "licenses/notices/canvas-1.2.1.NOTICE.md"
         ],
         "redistribution_status": "approved"
       },
@@ -350,50 +467,179 @@
         "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
-        "status": "not-applicable",
+        "status": "passed",
         "abi": {
-          "format": "none",
-          "class": null,
-          "machine": null
+          "format": "node-addon",
+          "class": "ELF64",
+          "machine": "x86-64"
         },
-        "files": [],
-        "needed": [],
+        "files": [
+          {
+            "path": "lib/node_modules/@napi-rs/canvas-linux-x64-gnu/skia.linux-x64-gnu.node",
+            "format": "node-addon",
+            "sha256": "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
+            "size_bytes": 35780512,
+            "needed": [
+              "ld-linux-x86-64.so.2",
+              "libc.so.6",
+              "libdl.so.2",
+              "libgcc_s.so.1",
+              "libm.so.6",
+              "libpthread.so.0",
+              "librt.so.1"
+            ],
+            "rpath": [],
+            "runpath": [],
+            "glibc_max_required": "2.16",
+            "ldd": "passed"
+          }
+        ],
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libc.so.6",
+          "libdl.so.2",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "librt.so.1"
+        ],
         "rpath": [],
         "runpath": [],
-        "glibc_max_required": null,
-        "ldd": "not-applicable",
-        "notes": []
+        "glibc_max_required": "2.16",
+        "ldd": "passed",
+        "notes": [
+          "Generated from readelf and ldd against the exact assembled bytes."
+        ]
       },
       "redistribution": {
         "status": "approved",
         "allowed": true,
         "notice_files": [
           "lib/node_modules/@napi-rs/canvas/LICENSE",
-          "licenses/notices/canvas-0.1.91-NATIVE-NOTICES.md",
-          "licenses/notices/canvas-0.1.91-RUST-NOTICES.md",
-          "licenses/notices/canvas-0.1.91.NOTICE.md"
+          "licenses/notices/canvas-1.2.1-NATIVE-NOTICES.md",
+          "licenses/notices/canvas-1.2.1-RUST-NOTICES.md",
+          "licenses/notices/canvas-1.2.1.NOTICE.md"
         ],
-        "source_offer_required": false,
+        "source_offer_required": true,
         "approval": "resolved production provenance"
       },
-      "destination": "lib/node_modules/@napi-rs/canvas-linux-x64-gnu"
+      "destination": "lib/node_modules/@napi-rs/canvas-linux-x64-gnu",
+      "native_files": [
+        {
+          "path": "lib/node_modules/@napi-rs/canvas-linux-x64-gnu/skia.linux-x64-gnu.node",
+          "format": "node-addon",
+          "sha256": "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
+          "size_bytes": 35780512,
+          "needed": [
+            "ld-linux-x86-64.so.2",
+            "libc.so.6",
+            "libdl.so.2",
+            "libgcc_s.so.1",
+            "libm.so.6",
+            "libpthread.so.0",
+            "librt.so.1"
+          ],
+          "rpath": [],
+          "runpath": [],
+          "glibc_max_required": "2.16",
+          "ldd": "passed"
+        }
+      ]
     }
   ],
   "native_dependency_audit": {
-    "status": "not-applicable",
+    "status": "passed",
     "abi": {
-      "format": "none",
-      "class": null,
-      "machine": null
+      "format": "elf",
+      "class": "ELF64",
+      "machine": "x86-64"
     },
-    "files": [],
-    "needed": [],
-    "rpath": [],
-    "runpath": [],
-    "glibc_max_required": null,
-    "ldd": "not-applicable",
+    "files": [
+      {
+        "path": "lib/node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64-0.35.6.node",
+        "format": "node-addon",
+        "sha256": "17355ad40b4693e1a743b384211bb807309080d243fb59fd908fb92faab364ab",
+        "size_bytes": 419216,
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libc.so.6",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "libstdc++.so.6",
+          "libvips-cpp.so.8.18.8"
+        ],
+        "rpath": [
+          "$ORIGIN/../../sharp-libvips-linux-x64/lib:$ORIGIN/../../../sharp-libvips-linux-x64/1.3.5/lib:$ORIGIN/../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../../../@img-sharp-libvips-linux-x64-npm-1.3.5-c530f5440e/node_modules/@img/sharp-libvips-linux-x64/lib"
+        ],
+        "runpath": [],
+        "glibc_max_required": "2.17",
+        "ldd": "passed"
+      },
+      {
+        "path": "lib/node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.8",
+        "format": "elf-shared-object",
+        "sha256": "b0c697d2c03b0da57649e2243be4b2a42c7f35a28c7fc97dfda94b22c26869cc",
+        "size_bytes": 18891264,
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libc.so.6",
+          "libdl.so.2",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "libresolv.so.2",
+          "libstdc++.so.6"
+        ],
+        "rpath": [],
+        "runpath": [
+          "$ORIGIN/"
+        ],
+        "glibc_max_required": "2.28",
+        "ldd": "passed"
+      },
+      {
+        "path": "lib/node_modules/@napi-rs/canvas-linux-x64-gnu/skia.linux-x64-gnu.node",
+        "format": "node-addon",
+        "sha256": "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
+        "size_bytes": 35780512,
+        "needed": [
+          "ld-linux-x86-64.so.2",
+          "libc.so.6",
+          "libdl.so.2",
+          "libgcc_s.so.1",
+          "libm.so.6",
+          "libpthread.so.0",
+          "librt.so.1"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": "2.16",
+        "ldd": "passed"
+      }
+    ],
+    "needed": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libdl.so.2",
+      "libgcc_s.so.1",
+      "libm.so.6",
+      "libpthread.so.0",
+      "libresolv.so.2",
+      "librt.so.1",
+      "libstdc++.so.6",
+      "libvips-cpp.so.8.18.8"
+    ],
+    "rpath": [
+      "$ORIGIN/../../sharp-libvips-linux-x64/lib:$ORIGIN/../../../sharp-libvips-linux-x64/1.3.5/lib:$ORIGIN/../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../node_modules/@img/sharp-libvips-linux-x64/lib:$ORIGIN/../../../../../@img-sharp-libvips-linux-x64-npm-1.3.5-c530f5440e/node_modules/@img/sharp-libvips-linux-x64/lib"
+    ],
+    "runpath": [
+      "$ORIGIN/"
+    ],
+    "glibc_max_required": "2.28",
+    "ldd": "passed",
     "notes": [
-      "Exact Linux x64 glibc native packages are present; verifier performs ELF checks."
+      "All native assets were audited from the exact assembled bytes."
     ]
   },
   "redistribution": {
