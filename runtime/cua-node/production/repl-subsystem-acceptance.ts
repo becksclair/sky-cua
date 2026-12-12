@@ -305,7 +305,7 @@ nodeRepl.write(JSON.stringify({ version: pdfjsMedia.version, runtime_version: no
       emittedImages: 2,
       code: String.raw`
 var fsMedia = await import("node:fs/promises");
-var canvasMedia = await import("@napi-rs/canvas");
+var canvasMedia = await nodeRepl.loaders.canvas();
 var canvasGlobals = DOMMatrix === canvasMedia.DOMMatrix && ImageData === canvasMedia.ImageData && Path2D === canvasMedia.Path2D && Image === canvasMedia.Image;
 var canvasPoint = new DOMPoint(3, 4);
 var canvasRect = new DOMRect(1, 2, 20, 10);
@@ -341,7 +341,7 @@ nodeRepl.write(JSON.stringify({ globals: canvasGlobals, point: canvasPoint.x + c
       label: "sharp",
       tool: "js",
       code: String.raw`
-var sharpMedia = (await import("sharp")).default;
+var sharpMedia = (await nodeRepl.loaders.sharp()).default;
 var urlMedia = await import("node:url");
 var sharpPathMeta = await sharpMedia(${JSON.stringify(pngPath)}).metadata();
 var sharpFileUrlPath = urlMedia.fileURLToPath(urlMedia.pathToFileURL(${JSON.stringify(pngPath)}));
@@ -383,8 +383,16 @@ var pdfBytes = await fsMedia.readFile(${JSON.stringify(pdfPath)});
 var pdfFileBytes = await fsMedia.readFile(urlMedia.fileURLToPath(urlMedia.pathToFileURL(${JSON.stringify(pdfPath)})));
 var pdfOptions = { cMapUrl: nodeRepl.runtime.pdfjs.cMapUrl, cMapPacked: true, standardFontDataUrl: nodeRepl.runtime.pdfjs.standardFontDataUrl, wasmUrl: nodeRepl.runtime.pdfjs.wasmUrl || undefined, useSystemFonts: false, disableFontFace: true, disableWorker: true };
 var pdfUrl = loopbackBase + "/fixture.pdf";
+var pdfLoader = await nodeRepl.loaders.pdfjs();
+if (pdfLoader !== pdfjsMedia) throw new Error("PDF.js loader changed module identity");
+var playwrightMedia = await nodeRepl.loaders.playwright();
+var api = await playwrightMedia.request.newContext();
+try {
+  var response = await api.get(pdfUrl);
+  var playwrightPdfDownload = response.ok() && (await response.body()).equals(pdfBytes);
+} finally { await api.dispose(); }
 var pdfTasks = [
-  pdfjsMedia.getDocument({ ...pdfOptions, data: new Uint8Array(pdfBytes) }),
+  pdfLoader.getDocument({ ...pdfOptions, data: new Uint8Array(pdfBytes) }),
   pdfjsMedia.getDocument({ ...pdfOptions, data: new Uint8Array(pdfFileBytes) }),
   pdfjsMedia.getDocument({ ...pdfOptions, url: pdfUrl }),
 ];
@@ -406,13 +414,13 @@ await nodeRepl.emitImage(pdfPngBytes);
 await nodeRepl.emitImage({ bytes: pdfWebpBytes, mimeType: "image/webp" });
 var pdfPages = [pdfFromBytes.numPages, pdfFromFile.numPages, pdfFromUrl.numPages];
 await Promise.all(pdfTasks.map(task => task.destroy()));
-nodeRepl.write(JSON.stringify({ bytes_pages: pdfPages[0], file_pages: pdfPages[1], direct_url_pages: pdfPages[2], direct_pdfjs_url: true, text: pdfText, width: pdfViewport.width, height: pdfViewport.height, image_page: true }));`,
+nodeRepl.write(JSON.stringify({ bytes_pages: pdfPages[0], file_pages: pdfPages[1], direct_url_pages: pdfPages[2], direct_pdfjs_url: true, playwright_pdf_download: playwrightPdfDownload, text: pdfText, width: pdfViewport.width, height: pdfViewport.height, image_page: true }));`,
     },
     {
       label: "tesseract-inputs",
       tool: "js",
       code: String.raw`
-var tesseractMedia = await import("tesseract.js");
+var tesseractMedia = await nodeRepl.loaders.tesseract();
 var ocrBytes = await fsMedia.readFile(${JSON.stringify(pngPath)});
 var ocrDataUrl = "data:image/png;base64," + ocrBytes.toString("base64");
 var ocrOptions = { langPath: nodeRepl.runtime.tesseract.tessdataRoot, gzip: false, cacheMethod: "none", logger: function () {}, errorHandler: function () {} };
@@ -436,7 +444,7 @@ nodeRepl.write(JSON.stringify({ version: tesseractMedia.default && tesseractMedi
       tool: "js",
       emittedImages: 1,
       code: String.raw`
-var pixelmatchMedia = (await import("pixelmatch")).default;
+var pixelmatchMedia = (await nodeRepl.loaders.pixelmatch()).default;
 var pixelLeft = Buffer.alloc(4 * 4 * 4, 255);
 var pixelRight = Buffer.from(pixelLeft);
 var pixelDiff = Buffer.alloc(pixelLeft.length);
@@ -611,6 +619,8 @@ function verifyArtifacts(
   const persistent = cells["persistent-cells"];
   const loopback = cells["loopback-cleanup"];
   const afterReset = cells["after-reset"];
+  if (pdfjs?.playwright_pdf_download !== true)
+    throw new Error("Playwright PDF download mismatch");
   if (
     directPdf?.direct_import !== true ||
     directPdf.runtime_version !== 1 ||
@@ -703,6 +713,7 @@ function verifyArtifacts(
     recognized: OCR_PHRASE,
     pdf_text: "ZERO PREAMBLE PDF",
     pdf_url_contract: "pdfjs-node-direct-url",
+    playwright_pdf_download: pdfjs.playwright_pdf_download,
     pdfjs_version: String(directPdf.version ?? ""),
     sharp_version: String(sharp.version ?? ""),
     tesseract_version: String(tesseract.version ?? ""),
@@ -722,15 +733,10 @@ async function runAcceptance(options: AcceptanceOptions): Promise<AcceptanceRepo
     cwd: tempRoot,
     timeoutMs: options.timeoutMs + 5_000,
     env: {
-      ...process.env,
       HOME: tempRoot,
+      TMPDIR: tempRoot,
+      PATH: "/usr/bin:/bin",
       XDG_CACHE_HOME: join(tempRoot, "cache"),
-      NODE_REPL_NODE_PATH: join(options.runtimeRoot, "bin/node"),
-      NODE_REPL_NODE_MODULE_DIRS: join(options.runtimeRoot, "lib/node_modules"),
-      PLAYWRIGHT_BROWSERS_PATH: "0",
-      TESSDATA_PREFIX: join(options.runtimeRoot, "share/tessdata"),
-      NO_PROXY: "*",
-      no_proxy: "*",
     },
   });
   const child = session.child;

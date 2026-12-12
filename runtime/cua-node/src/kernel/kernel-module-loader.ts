@@ -401,6 +401,12 @@ function createCommonJsRequire(parentFile, context, parentTrusted, parentPackage
       if (specifier === 'module' || specifier === 'node:module') {
         return createPolicyModuleFacade(pathToFileURL(parentFile).href, context, parentTrusted, parentPackage);
       }
+      // Playwright eagerly imports debugger and snippet support. Report no debugger
+      // and leave VM operations unavailable without loading either Node builtin.
+      if ((specifier === 'inspector' || specifier === 'vm') && parentPackage && runtimeMetadata?.modules?.root &&
+          parentFile === join(runtimeMetadata.modules.root, 'playwright-core/lib/coreBundle.js')) {
+        return Object.freeze(specifier === 'inspector' ? { url: () => undefined } : {});
+      }
       assertBuiltinModuleAllowed(specifier);
       return compatibleBuiltinModule(specifier, processFacade);
     }

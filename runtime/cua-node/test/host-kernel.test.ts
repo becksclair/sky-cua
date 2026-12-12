@@ -735,6 +735,34 @@ test("image content matches the v1 PNG transcript and JPEG signature", async () 
   });
 });
 
+test("only bundled Playwright gets inert debugger and VM imports", async () => {
+  const runtimeRoot = await createDiscoverableFakeRuntime();
+  const manager = new RuntimeManager({ nodePath: join(runtimeRoot, "bin/node") });
+  try {
+    const core = join(runtimeRoot, "lib/node_modules/playwright-core");
+    await mkdir(join(core, "lib"), { recursive: true });
+    await writeFile(join(core, "index.js"), `
+      const assert = require("node:assert/strict");
+      for (const name of ["inspector", "vm"])
+        assert.throws(() => require(name), /builtin module is unavailable/);
+      module.exports = require("./lib/coreBundle.js");
+    `);
+    await writeFile(join(core, "lib/coreBundle.js"), `
+      const inspector = require("inspector");
+      module.exports = [inspector.url() === undefined, Object.keys(inspector), Object.keys(require("vm"))];
+    `);
+    const result = await manager.execute(
+      'nodeRepl.write(JSON.stringify((await import("playwright-core")).default))',
+      { requestId: 1, requestMeta: {} },
+    );
+    assert.ok(result.ok, result.error ?? "Playwright fixture failed");
+    assert.deepEqual(JSON.parse(result.output), [true, ["url"], []]);
+  } finally {
+    await manager.close();
+    await rm(runtimeRoot, { recursive: true, force: true });
+  }
+});
+
 test("implicit bundled runtime seeds its normalized module root", async () => {
   const runtimeRoot = await createDiscoverableFakeRuntime();
   const manager = new RuntimeManager({
