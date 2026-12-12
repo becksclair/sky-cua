@@ -1,0 +1,17 @@
+build = ["bash", "scripts/macos_qa/build.sh"]
+stage = [
+    "target/macos-qa",
+    "Cargo.toml",
+    "crates/sky-cua-macos/Cargo.toml",
+    "resources/app-instructions",
+    "scripts/_mcp_stdio.py",
+    "scripts/deploy_freshness.py",
+    "scripts/live_desktop_smoke.py",
+    "scripts/macos_qa/delivery.py",
+    "scripts/macos_qa/probes.py",
+    "scripts/macos_qa/electron.cjs",
+    "scripts/macos_qa/page.html",
+    "scripts/macos_desktop_smoke.py",
+]
+test = ["target/macos-qa/bin/python3.12", "-B", "scripts/macos_desktop_smoke.py"]
+artifacts = ["evidence"]

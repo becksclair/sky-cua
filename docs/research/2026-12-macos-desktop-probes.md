@@ -1,0 +1,144 @@
+# macOS desktop probes and obscured-window clicks
+
+On 2026-12-12 all ten [live probes](https://github.com/becksclair/sky-cua/issues/63)
+passed. A floating cover exposed a wrong-window click even after successful
+activation. The backend now checks the hit window before posting physical
+input. For [Brave and Electron](https://github.com/becksclair/sky-cua/issues/73),
+both coordinate clicks and element presses reached the intended control
+once with the cover and sibling still above the target.
+
+## Reproduce in a disposable guest
+
+Run from the checkout on Apple Silicon with Sky Box, Xcode Command Line
+Tools, cargo-nextest and a uv-managed Python 3.12. Supply a local Chromium
+browser bundle and a Darwin arm64 Electron distribution archive. The run
+used Brave 159.1.101.63 and Electron 45.4.1 on macOS 26.6.2 with one
+1440 × 900 display at 1×. The guest already had all three grants.
+
+```sh
+just verify-macos-smokes preflight
+MACOS_QA_CHROMIUM_APP="/Applications/Brave Browser.app" \
+MACOS_QA_ELECTRON_ZIP="/path/to/electron-v45.4.1-darwin-arm64.zip" \
+just verify-macos-smokes all
+# Set LEASE_ID to the lease_id from this worktree's receipt.
+~/.agents/skills/sky-box/scripts/sky-box release --lease "$LEASE_ID"
+```
+
+The [adapter](../../.sky-box.toml) stages a nextest archive, debug binaries,
+a Swift fixture and the [runner](../../scripts/macos_desktop_smoke.py).
+`probes` and `native` work without either app distribution. Use `chromium`,
+`electron` or `engines` to run a subset with the corresponding binaries.
+Each app gets a new profile and a local page. The client and daemon use a
+private home, XDG directories and socket. No extension or debugging port is
+involved. Keep the receipt's evidence directory private. It contains
+`results.json`, probe logs, images, daemon traces, MCP payloads and
+independently sampled window state.
+
+## Ten ignored tests
+
+Each probe ran in a separate nextest process. The runner requires the
+named test to pass and checks the fixture output.
+
+| Test | Observed result |
+| --- | --- |
+| `live_status_reads_without_prompting` | Accessibility, Screen Recording and Post Event all granted |
+| `live_enumerate_displays` | Primary display resolved to a CoreGraphics display ID at 1× |
+| `live_enumerate_windows` | Target and Sibling appeared with distinct IDs under one PID |
+| `live_front_process_tracks_without_run_loop` | Cover → Target matched GetFrontProcess, lsappinfo, AX and the window list. NSWorkspace in the same process still reported Cover. |
+| `live_ax_dump_window_candidates` | Both standard windows were present, with Target marked main |
+| `live_ax_read_trees` | Exact window match twice, six elements each time, no truncation or timeout |
+| `live_ax_walk_pid` | Eight nodes read, six emitted and 22 round trips on each walk |
+| `live_ax_batch_cost` | Full, core and role-only reads completed over eight elements, plus action names |
+| `live_capture_window_and_display` | Three 510 × 362 Target captures and three 1440 × 900 display captures with verified coordinate mapping |
+| `live_missing_window_is_geometry_missing` | Window 4294967294 returned `CaptureSourceGeometryMissing` |
+
+## Activation and a slow responder
+
+A secondary click forces the foreground path. A separate AppKit process
+covered a counter button and recorded every mouse-down. Before the fix a
+floating cover received the click and incremented its own counter while
+the daemon reported success. After the fix the checks observed the following.
+
+| Initial state | Front app after request | System-wide hit after request | Counter and pointer |
+| --- | --- | --- | --- |
+| Normal cover in front | Target | Target | Target 0 → 1, foreground fallback reported |
+| Floating cover in front | Target | Cover | Refused, no counter or pointer change |
+| Target active under the floating cover | Target | Cover | Refused, no counter or pointer change |
+
+The cover received zero mouse-downs and the sibling stayed unchanged.
+Both refusals returned `ActionRequiresPhysicalInput`. Activation itself
+can change focus before the refusal. The hit test samples the drag origin
+or action point and cannot prevent a later change between check and post.
+
+One fixture stalled its Accessibility label getter for five seconds.
+Daemon traces showed the slow and healthy window reads on their respective
+`sky-cua-ax-<pid>` threads. A second client on the same socket completed
+health in 13 ms while the slow request was outstanding. The observation
+returned one element with `AccessibilityCoverageLimited`, a deadline
+diagnostic and `semantics_complete=false` after 1.28 s. A subsequent
+observation of Target returned its counter by 1.39 s, before the getter
+answered. [Desktop requests serialize](../features/service-desktop-request-lane.md).
+The concurrent request was health.
+
+## Desktop MCP in Brave and Electron
+
+The first walk found no web area in either process. Both exposed one
+after the application role read and activation requests. Brave went from
+58 to 65 nodes despite accepting neither write. Electron went from 12 to
+19 and accepted `AXManualAccessibility`. The first observation exposed
+the `Increment fixture` button at (160, 317) in Brave and (180, 232) in
+Electron, each 225 × 63 desktop points. Both advertised `click` on a fresh
+observation 2.4 s later. The runner never retries an input.
+
+In the final run, both engines went from zero to four web descendants
+in the returned tree. A [unit test](../../crates/sky-cua-macos/src/ax/chromium.rs)
+exercises a separate case where both walks hit the same cap and the
+second returns more web content. The live pages fit within the budget.
+
+The cover left a strip visible during startup. Fully hiding a cold window
+could delay web content or actions. An already-active tree blocks the wake
+check. For every click the cover enclosed the entire target and the
+system-wide hit at the control belonged to the cover.
+
+| Control | State read back independently | Element press | Coordinate click |
+| --- | --- | --- | --- |
+| Brave canvas | Mouse-down, mouse-up and click at (168, 18) | No press action | Background |
+| Brave page button | Page click count | Background | Background |
+| Brave toolbar Back | Page history change count | Background | Background |
+| Electron canvas | Mouse-down, mouse-up and click at (168, 18) | No press action | Background |
+| Electron page button | Page click count | Background | Background |
+| Electron native Close | Intercepted close count, window stayed open | Background | Background |
+
+Each `desktop_pointer` call used a fresh window `observe` and its AppShot
+and snapshot IDs. Coordinates came from measured element bounds and the
+verified image dimensions. A separate process read back the window title
+with the new counter, the sibling and cover state, frontmost PID, ordered
+window IDs, hit PID and physical pointer. Each count advanced by one.
+The sibling, cover contents, foreground app and physical pointer stayed
+unchanged. All six coordinate clicks reported `ProcessTargetedInput`.
+No foreground fallback occurred.
+
+**Background** means stacking and the covering hit also stayed unchanged.
+The cover stayed in front of the same-process sibling and the sibling
+stayed in front of the target. Both overlapped the canvas and page button
+at the requested point. Each app's first click landed three quarters of
+the way across the canvas and one quarter down. The page reported a
+single trusted, unmodified left click with the expected event sequence.
+
+Before the fix, bare window-addressed clicks raised the target on both
+page buttons and on Brave Back. The covering app still had focus.
+Posting a window-specific AppKit activation notice, clicking,
+then posting deactivation kept the order but lost the first content click.
+Posting **both notices before the click** preserved order and delivered
+the click. The backend never reorders a cover to hide a raise.
+
+The runner rejects foreground fallback, a `WindowOrderChanged` diagnostic
+or an independently observed raise. In addition to before and after
+snapshots, a timer in the cover samples its active state, the window
+order and the real pointer through delivery and the settling period.
+The runner requires a sample during the call and another after the
+settling period begins. Four runs of ten clicks yielded 792, 867, 799 and
+789 samples. Every sample showed the original order, an active cover and
+an unchanged pointer. The timer requested a 10 ms interval. The longest
+observed gap within a trace was 54 ms. Changes between samples or later
+are possible. The experiment covers an inactive process on one display.

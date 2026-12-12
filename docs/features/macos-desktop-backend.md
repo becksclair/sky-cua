@@ -2,10 +2,10 @@
 
 ## Status
 
-Partial. The desktop lane is implemented and live-proven on one machine
-(macOS 27.2, Apple Silicon, single built-in Retina display) on 2026-11-11
-from an uncommitted checkout of branch `bex/macos-backend`. The agent cursor
-overlay was ported and live-proven on the same machine on 2026-11-13; it is
+Partial. Live tests cover a Mac with a single built-in Retina display
+(macOS 27.2, Apple Silicon, 2026-11-11) and a disposable guest with a single
+1× display (macOS 26.6.2, Apple Silicon, 2026-12-12). The agent cursor
+overlay was ported and tested on the Retina Mac on 2026-11-13. It is
 documented in [`agent-cursor-overlay.md`](agent-cursor-overlay.md). Session
 presence, application launch, browser-use, the installer, and the CUA action
 surface are not ported; see "Known limitations".
@@ -52,8 +52,10 @@ Diagnostics specific to this backend:
 - `WindowFocusVerified`: a targeted capture's window was already focused.
 - `WindowCapturedInPlace`: a targeted capture's window was not focused and
   was captured where it is.
-- `ProcessTargetedInput`: keyboard input or a left click was posted to the
-  target window's process and the window was not brought to the front.
+- `ProcessTargetedInput` reports keyboard input or a left click posted to
+  the target process without requesting foreground activation.
+- `WindowOrderChanged` means the target was above a previously higher
+  normal-layer window in the sample immediately after a process click.
 - `ProcessTargetedInputUnavailable`: input for a window that is not focused
   was not posted to its process, with the reason in `details`; the window
   was brought to the front instead.
@@ -109,10 +111,17 @@ Attributes are read in batches, with role-specific attributes in a second
 role-gated batch. Scroll bars report their position as a numeric value on
 the unit interval.
 
-Chromium- and Electron-based applications expose no tree until asked. When
-such an application's tree is dormant the backend sets
-`AXManualAccessibility` and `AXEnhancedUserInterface` on the application
-element, once per process, and re-reads.
+A Chromium or Electron window can expose a large toolbar while its web
+content is dormant. A complete walk with no `AXWebArea` or a walk that
+finds an empty one can trigger activation. A cap elsewhere in the tree
+does not invalidate an observed empty area. A timeout skips activation.
+The backend reads the application's `AXRole`, tries
+`AXManualAccessibility` and `AXEnhancedUserInterface`, and re-reads within
+the observation budget. A partial re-read wins if it returns more elements.
+On a tie, a capped re-read can win by returning more web content without
+timing out. An accepted write suppresses further activation
+attempts for that process generation. A role and bounds can appear before
+the renderer advertises a click action. Refresh the observation in that case.
 
 **Capture.** ScreenCaptureKit captures one window's own content (independent
 of occlusion, no shadow, no cursor) or one whole display. The reported
@@ -152,8 +161,14 @@ that location needs `CGEventSetWindowLocation`, which is not public API; it
 is resolved at run time, and without it the click takes the foreground path.
 What else the click needs depends on the application:
 
-- An application that ships a Chromium engine (a Chromium browser or an
-  Electron application) acts on the click as it is.
+- When a Chromium browser or Electron app is in the background, the
+  backend posts an AppKit activation notice naming the window, then a
+  deactivation notice, **both before mouse-down**. This sends one ordinary
+  click without a priming click or a Command modifier. The notices go to
+  the target process. They do not ask macOS to bring it to the front.
+  If the app is already active or the frontmost PID is unknown, the
+  backend skips the notices. If the user activates the app between
+  notices, the backend skips deactivation.
 - Any other application acts on it only while it believes it is active and
   the window is key. The backend sends it an "activated" event, clicks the
   window's `AXActivationPoint` to make the window key, delivers the click,
@@ -164,8 +179,12 @@ What else the click needs depends on the application:
   `ProcessTargetedInputUnavailable` diagnostic. So does a back window of the active application, which the
   final "deactivated" event would leave believing it is inactive.
 
-Neither sequence changes the active application or the window order as the
-window server reports them, and the real pointer does not move.
+These events leave the physical pointer in place. In the
+[Brave and Electron fixtures](../research/2026-12-macos-desktop-probes.md),
+element presses and coordinate clicks both kept the covering app and a
+same-process sibling above the target. Apps can react to activation
+notices or bring a window forward themselves. Check the result of the
+action and any `WindowOrderChanged` diagnostic.
 
 Everything else is posted at the HID event tap after the target window is
 brought forward: secondary clicks, drags, scrolling, pointer moves, the
@@ -174,8 +193,12 @@ window, which goes to the current focus. Bringing an unfocused window
 forward is always reported with `ProcessTargetedInputUnavailable`.
 If the target window is gone the action fails with `SnapshotStale`, and if
 it cannot be brought to the front it fails with
-`ActionRequiresPhysicalInput`; input is never posted to whatever happens to
-be in front instead. For input posted at a point, a window that moved or
+`ActionRequiresPhysicalInput`. When a HID request names a window and a
+point, the backend checks the system-wide Accessibility hit at the start
+point against the exact AX window, even if it is already focused.
+If another window covers the point, the backend refuses the input with
+`ActionRequiresPhysicalInput`. A missing grant or failed AX correlation
+also stops delivery. For input posted at a point, a window that moved or
 was resized since its snapshot's window capture is also `SnapshotStale`,
 because the point was taken from the old frame; keyboard input has no point
 and is not affected. A reply lost after a write was sent is
@@ -269,8 +292,11 @@ it would mark every replacement daemon stale as well. The daemon exits after
 - Linux compile coverage of the shared changes: `cargo check --workspace
   --all-targets` in an arm64 Linux container with the packages
   `.github/workflows/rust.yml` installs.
-- Read-only live probes are unit tests named `live_*`, ignored by default:
-  `cargo nextest run -p sky-cua-macos --run-ignored only <name> --no-capture`.
+- [Disposable guest probes and click results](../research/2026-12-macos-desktop-probes.md)
+  cover the ten ignored `live_*` tests, a slow AX responder, activation
+  under normal and floating windows, and desktop MCP clicks in Brave and
+  Electron. Use the guest runner to supply the fixtures and keep live
+  captures outside the checkout.
 - Live proof, 2026-11-11, through `sky-cua-client mcp` against an isolated
   daemon and a scratch TextEdit document: `doctor`; window listing; `observe`
   with screenshot (about 160-200 ms on a debug build); `desktop_set_value`
@@ -304,7 +330,7 @@ it would mark every replacement daemon stale as well. The daemon exits after
   and the window order did not change.
 
 An isolated daemon for testing uses a private `HOME` and XDG directories and
-a relative `SKY_CUA_SERVICE_SOCKET_PATH`, because an absolute path under a
+a short `SKY_CUA_SERVICE_SOCKET_PATH`, because an absolute path under a
 deep directory exceeds the 104-byte Unix socket path limit. Swap a rebuilt
 service binary into place with a rename, not an in-place overwrite.
 
@@ -336,9 +362,10 @@ service binary into place with a rename, not an in-place overwrite.
 - Process-targeted input is confirmed by transport only. An application
   that ignores posted events while inactive reports success and shows no
   change; observe again to verify.
-- Process-targeted clicks rest on one private symbol and on undocumented
-  event field values, verified on macOS 27.2 only. The Chromium path was
-  verified on web content, not on a browser's own toolbar or tab strip.
+- Process-targeted clicks rely on a private symbol and undocumented event
+  fields. The order diagnostic compares two samples and can miss later
+  changes. The system-wide hit check and HID delivery are also separate
+  operations. A window that moves between them can change the recipient.
 - The priming check reads only the accessibility action names of the
   element under the activation point. A view that handles clicks without
   exposing an accessibility action passes it and would receive the priming
@@ -364,8 +391,9 @@ service binary into place with a rename, not an in-place overwrite.
 - A tree stopped by its deadline is reported as
   `AccessibilityCoverageLimited`, which the AppShot path treats as no
   accessibility text.
-- The Chromium and Electron tree wake-up has unit coverage only; no dormant
-  application was available to trigger it live.
+- The guest verified dormant Chromium and Electron trees with part of the
+  window visible during initialization. A fully obscured window can lack
+  web content or actions on its first observation.
 - Not exercised: multiple displays, mixed display scale factors, and the
   missing-permission paths (all three grants were present).
 - The permission grant belongs to the host application, so a daemon started

@@ -2,10 +2,9 @@
 //!
 //! Chromium-based applications build their web-content accessibility tree
 //! only once an assistive technology announces itself. On macOS that signal
-//! is an attribute write on the application element: `AXManualAccessibility`
-//! (Electron's documented switch) or `AXEnhancedUserInterface` (what
-//! VoiceOver sets, honoured by Chromium). Until then a window reports only
-//! its native frame and an empty `AXWebArea`.
+//! can be a read of the application's `AXRole`. Brave exposes its toolbar
+//! but no web area until that read, even when both attribute writes report
+//! failure. Electron also supports `AXManualAccessibility`.
 //!
 //! `AXEnhancedUserInterface` has side effects in some native applications
 //! (window moves animate), so the write is limited to processes whose bundle
@@ -20,11 +19,7 @@ use sky_cua_platform::process::darwin::ProcessGeneration;
 
 use super::element::{AxElement, cf_string};
 use super::lane::JobGuard;
-use super::tree::WalkStats;
-
-/// A walk that read at most this many elements is treated as a dormant
-/// Chromium window (a woken Chromium window has hundreds).
-pub(crate) const SHALLOW_TREE_ELEMENTS: usize = 16;
+use super::tree::WalkOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Engine {
@@ -84,9 +79,30 @@ pub(crate) fn engine(executable: &str) -> Option<Engine> {
     detected
 }
 
-/// Whether a walk looks like an unbuilt Chromium tree.
-pub(crate) fn looks_dormant(stats: &WalkStats) -> bool {
-    stats.read <= SHALLOW_TREE_ELEMENTS || stats.empty_web_areas > 0
+/// A cap can hide a web area, but it does not invalidate an empty one
+/// already observed elsewhere in the tree. Never write after a timeout.
+pub(super) fn should_activate(first: &WalkOutput) -> bool {
+    !first.tree.timed_out
+        && (first.stats.empty_web_areas > 0
+            || (!first.tree.truncated && first.stats.web_areas == 0))
+}
+
+/// Compare emitted elements because reads include pruned wrappers. Only a
+/// complete walk with populated web content can justify a smaller tree.
+pub(super) fn prefer_reread(first: &WalkOutput, second: &WalkOutput) -> bool {
+    let before = first.tree.elements.len();
+    let after = second.tree.elements.len();
+    if after > before {
+        return true;
+    }
+    if second.tree.timed_out {
+        return false;
+    }
+    if second.tree.truncated {
+        // A newly exposed page can fill the same element budget as the toolbar.
+        return after == before && second.stats.web_elements > first.stats.web_elements;
+    }
+    second.stats.web_areas > 0 && second.stats.empty_web_areas == 0
 }
 
 /// Processes that accepted an activation write, plus any whose activation is
@@ -114,10 +130,12 @@ impl ActivationAttempts {
     }
 }
 
-/// Writes both activation attributes on the application element. Returns
-/// which writes the application accepted. A write is skipped once the
-/// caller has stopped waiting.
+/// Announce the reader to the application, then request full accessibility.
+/// Only a subsequent observation establishes what the renderer exposed.
 pub(crate) fn activate(app: &AxElement, guard: &JobGuard<'_>) -> Vec<&'static str> {
+    if !guard.is_abandoned() {
+        let _ = app.copy_attribute(&cf_string("AXRole"));
+    }
     ["AXManualAccessibility", "AXEnhancedUserInterface"]
         .into_iter()
         .filter(|attribute| {
@@ -129,6 +147,7 @@ pub(crate) fn activate(app: &AxElement, guard: &JobGuard<'_>) -> Vec<&'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ax::{AxTree, tree::WalkStats, vocab};
 
     fn names(entries: &[(&str, bool)]) -> Vec<(String, bool)> {
         entries
@@ -205,23 +224,80 @@ mod tests {
         );
     }
 
+    fn walk(read: usize, web_areas: usize) -> WalkOutput {
+        let node =
+            vocab::draft(&vocab::RawAttrs::default(), None).into_node(0, None, String::new());
+        WalkOutput {
+            tree: AxTree {
+                elements: vec![node; read],
+                truncated: false,
+                timed_out: false,
+            },
+            handles: Vec::new(),
+            stats: WalkStats {
+                read,
+                web_areas,
+                ..WalkStats::default()
+            },
+        }
+    }
+
     #[test]
-    fn dormancy_is_a_shallow_walk_or_an_empty_web_area() {
-        let shallow = WalkStats {
-            read: 6,
-            ..WalkStats::default()
-        };
-        assert!(looks_dormant(&shallow));
-        let woken = WalkStats {
-            read: 400,
-            ..WalkStats::default()
-        };
-        assert!(!looks_dormant(&woken));
-        let empty_web = WalkStats {
-            read: 120,
-            empty_web_areas: 1,
-            ..WalkStats::default()
-        };
-        assert!(looks_dormant(&empty_web));
+    fn truncation_can_hide_a_web_area_but_does_not_invalidate_an_empty_one() {
+        let mut toolbar = walk(58, 0);
+        assert!(should_activate(&toolbar));
+
+        toolbar.tree.truncated = true;
+        assert!(!should_activate(&toolbar));
+        toolbar.stats.web_areas = 1;
+        assert!(!should_activate(&toolbar));
+
+        toolbar.stats.empty_web_areas = 1;
+        assert!(should_activate(&toolbar));
+        toolbar.tree.timed_out = true;
+        assert!(!should_activate(&toolbar));
+    }
+
+    #[test]
+    fn a_smaller_populated_web_tree_must_be_complete_to_replace_the_toolbar() {
+        let first = walk(58, 0);
+        let mut second = walk(12, 1);
+        assert!(!should_activate(&second));
+        assert!(prefer_reread(&first, &second));
+
+        second.tree.timed_out = true;
+        assert!(!prefer_reread(&first, &second));
+        second.tree.timed_out = false;
+        second.tree.truncated = true;
+        assert!(!prefer_reread(&first, &second));
+
+        // Reading extra unnamed wrappers does not add useful elements.
+        second.stats.read = 65;
+        assert!(!prefer_reread(&first, &second));
+
+        let mut larger = walk(65, 1);
+        larger.tree.truncated = true;
+        assert!(prefer_reread(&first, &larger));
+    }
+
+    #[test]
+    fn web_content_breaks_a_tie_between_capped_walks() {
+        let mut first = walk(58, 1);
+        first.tree.truncated = true;
+        first.stats.empty_web_areas = 1;
+        assert!(should_activate(&first));
+
+        let mut second = walk(58, 1);
+        second.tree.truncated = true;
+        // The cap may stop the walk before it reaches any page controls.
+        assert!(!prefer_reread(&first, &second));
+        second.stats.web_elements = 1;
+        assert!(prefer_reread(&first, &second));
+
+        second.tree.timed_out = true;
+        assert!(!prefer_reread(&first, &second));
+        second.tree.timed_out = false;
+        second.tree.elements.pop();
+        assert!(!prefer_reread(&first, &second));
     }
 }

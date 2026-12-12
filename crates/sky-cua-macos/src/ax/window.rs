@@ -160,6 +160,36 @@ pub(crate) fn receives_keys(
     Ok(as_element(focused).is_some_and(|focused| focused == element))
 }
 
+fn belongs_to(under: &AxElement, window: &AxElement) -> bool {
+    under == window
+        || under
+            .copy_attribute(&cf_string("AXWindow"))
+            .ok()
+            .and_then(as_element)
+            .is_some_and(|owner| owner == *window)
+}
+
+/// Check the system-wide hit, including panels above the normal window layer.
+/// An application-scoped hit test would see through another app's cover.
+pub(crate) fn receives_pointer(
+    context: &LaneContext,
+    guard: &JobGuard<'_>,
+    window: &MacWindow,
+    app_windows: &[MacWindow],
+    point: (f64, f64),
+) -> Result<bool, BackendError> {
+    if !contains(&window.bounds, point) {
+        return Ok(false);
+    }
+    let element = find_window(context, guard, &Names::new(), window, app_windows)?;
+    guard.ensure_wanted()?;
+    let under = AxElement::system_wide()
+        .element_at_position(point.0, point.1)
+        .map_err(|error| ax_error(error, "failed to hit-test the physical input point"))?;
+    guard.ensure_wanted()?;
+    Ok(belongs_to(&under, &element))
+}
+
 /// Actions an element may offer and still do nothing when left-clicked.
 const INERT_ACTIONS: &[&str] = &["AXRaise", "AXShowMenu", "AXScrollToVisible", "AXCancel"];
 
@@ -194,13 +224,7 @@ pub(crate) fn priming_point(
     };
     // The hit-test covers every window of the application, so a sibling
     // window in front would be checked instead of this one.
-    let in_window = under == element
-        || under
-            .copy_attribute(&cf_string("AXWindow"))
-            .ok()
-            .and_then(as_element)
-            .is_some_and(|owner| owner == element);
-    if !in_window {
+    if !belongs_to(&under, &element) {
         return Ok(None);
     }
     let actions = under

@@ -7,13 +7,13 @@
 //! resolved at run time and the whole route reports itself unavailable when
 //! the symbol is missing.
 //!
-//! An AppKit application also has to believe it is active before a view
-//! acts on a click, and its window has to be key. [`Activation::Primed`]
+//! For an inactive Chromium app, [`Activation::Chromium`] posts both notices
+//! before mouse-down. Other AppKit applications need to believe they are
+//! active and their window has to be key. [`Activation::Primed`]
 //! sends the application an "activated" event, clicks a point of the window
 //! that does nothing, which makes the window key, delivers the real click,
-//! and then sends "deactivated". None of this changes the active application
-//! or the window order as the window server sees them. See
-//! `docs/research/2026-11-macos-per-window-targeting.md` for the evidence.
+//! and then sends "deactivated". The receiving app can still raise a window
+//! independently of activation. See the macOS desktop probe report.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -59,8 +59,9 @@ pub struct WindowAddress {
 /// What a window needs before a click posted to its process takes effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Activation {
-    /// The application acts on window-addressed clicks as it is.
-    None,
+    /// Balance the activation notices before the click so the window
+    /// stays behind the foreground application. No priming click.
+    Chromium,
     /// The application must believe it is active and the window must be key.
     /// `at` is a point of the window where a click does nothing.
     Primed { at: (f64, f64) },
@@ -125,7 +126,10 @@ pub fn click(
             ))
         };
         let primed = match activation {
-            Activation::None => None,
+            Activation::Chromium => {
+                prepare_chromium_click(address, windows::front_process_pid, post)?;
+                None
+            }
             Activation::Primed { at: inert } => Some((
                 application_event(APPLICATION_ACTIVATED, address.window_id)?,
                 click_pair(inert, 1)?,
@@ -163,6 +167,30 @@ pub fn click(
         }
         clicked
     })
+}
+
+/// In Brave and Electron, a bare mouse-down can raise the window. Leaving
+/// the application activated consumes that click instead. Name the window
+/// in an activation notice, then end it *before* posting any mouse events.
+/// These are posted to the app's queue, never to the session event tap.
+fn prepare_chromium_click(
+    address: &WindowAddress,
+    mut front_pid: impl FnMut() -> Option<i32>,
+    mut send: impl FnMut(Retained<CGEvent>, i32),
+) -> Result<(), BackendError> {
+    let pid = address.pid;
+    let activate = application_event(APPLICATION_ACTIVATED, address.window_id)?;
+    let deactivate = application_event(APPLICATION_DEACTIVATED, 0)?;
+
+    // A sibling of the user's active window can be the target. Leave the
+    // real activation alone, including if focus changes during delivery.
+    if front_pid().is_some_and(|front| front != pid) {
+        send(activate, pid);
+        if front_pid() != Some(pid) {
+            send(deactivate, pid);
+        }
+    }
+    Ok(())
 }
 
 fn post(event: Retained<CGEvent>, pid: i32) {
@@ -301,9 +329,44 @@ mod tests {
         }
     }
 
+    fn chromium_notices(front: &[Option<i32>]) -> Vec<(i16, isize)> {
+        let mut current = front.iter().copied();
+        let mut sent = Vec::new();
+        prepare_chromium_click(
+            &ADDRESS,
+            || current.next().unwrap(),
+            |event, pid| {
+                assert_eq!(pid, ADDRESS.pid);
+                let notice = NSEvent::eventWithCGEvent(&event).unwrap();
+                assert_eq!(notice.r#type(), NSEventType::AppKitDefined);
+                sent.push((notice.subtype().0, notice.windowNumber()));
+            },
+        )
+        .unwrap();
+        sent
+    }
+
+    #[test]
+    fn chromium_preparation_balances_both_notices_without_a_priming_click() {
+        assert_eq!(
+            chromium_notices(&[Some(8), Some(8)]),
+            [(APPLICATION_ACTIVATED, 4242), (APPLICATION_DEACTIVATED, 0)]
+        );
+    }
+
+    #[test]
+    fn chromium_preparation_leaves_real_activation_alone() {
+        assert!(chromium_notices(&[Some(ADDRESS.pid)]).is_empty());
+        assert!(chromium_notices(&[None]).is_empty());
+        assert_eq!(
+            chromium_notices(&[Some(8), Some(ADDRESS.pid)]),
+            [(APPLICATION_ACTIVATED, 4242)]
+        );
+    }
+
     #[test]
     fn a_zero_click_count_is_rejected_before_anything_is_posted() {
-        let error = click(&ADDRESS, Activation::None, (0.0, 0.0), 0).unwrap_err();
+        let error = click(&ADDRESS, Activation::Chromium, (0.0, 0.0), 0).unwrap_err();
         assert_eq!(error.code, "InvalidRequest");
     }
 }

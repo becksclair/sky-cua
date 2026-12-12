@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 80px; font: 20px system-ui; }
+  button { padding: 18px 36px; font: inherit; }
+  canvas { display: block; margin-top: 16px; background: #e4ecfc; }
+</style>
+<button type="button">Increment fixture</button>
+<output></output>
+<canvas width="224" height="72" role="img" aria-label="Coordinate surface"></canvas>
+<script>
+  const label = new URLSearchParams(location.search).get("label");
+  if (window.opener) {
+    // The browser's startup geometry can also be applied to new popups.
+    window.resizeTo(580, 350);
+    window.moveTo(220, 180);
+  }
+  // Listen on the document so the canvas itself exposes no AX press.
+  const surface = document.querySelector("canvas");
+  const events = [];
+  for (const type of ["mousedown", "mouseup", "click", "auxclick", "contextmenu"]) {
+    document.addEventListener(type, event => {
+      if (label === "SkySibling") {
+        document.title = label + " unexpected " + type;
+        return;
+      }
+      if (event.target !== surface) return;
+      const plain = event.isTrusted && !event.altKey && !event.ctrlKey &&
+        !event.metaKey && !event.shiftKey && event.button === 0 &&
+        event.buttons === (type === "mousedown" ? 1 : 0);
+      events.push(plain ? type + event.detail : "unexpected");
+      document.title = label + " " + events.join(",") + " at " + event.offsetX + "," + event.offsetY;
+    });
+  }
+  let clicks = 0, backs = 0;
+  function render() {
+    document.title = document.querySelector("output").textContent =
+      label + " clicks=" + clicks + " backs=" + backs;
+  }
+  if (new URLSearchParams(location.search).has("popup")) {
+    window.open("?label=SkySibling", "sibling", "popup,width=630,height=360,left=190,top=140");
+  }
+  document.querySelector("button").onclick = () => {
+    ++clicks;
+    // Keep a second entry so an accidental double Back is also visible.
+    history.pushState(clicks, "", "#before" + clicks);
+    history.pushState(clicks, "", "#click" + clicks);
+    render();
+  };
+  addEventListener("popstate", () => { ++backs; render(); });
+  render();
+</script>

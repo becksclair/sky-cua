@@ -128,9 +128,12 @@ struct Visited {
 pub(crate) struct WalkStats {
     pub read: usize,
     pub round_trips: usize,
+    pub web_areas: usize,
     /// `AXWebArea` elements with no children: the signature of a Chromium
     /// web view whose accessibility tree has not been built.
     pub empty_web_areas: usize,
+    /// Informative descendants of web areas retained in the output.
+    pub web_elements: usize,
 }
 
 pub(crate) struct WalkOutput {
@@ -154,8 +157,7 @@ pub(crate) fn walk(
     budget: TreeBudget,
 ) -> Result<WalkOutput, BackendError> {
     let mut visited: Vec<Visited> = Vec::new();
-    let mut queue: VecDeque<(AxElement, Option<usize>, usize)> = VecDeque::new();
-    queue.push_back((root.clone(), None, 0));
+    let mut queue = VecDeque::from([(root.clone(), None::<usize>, 0, false)]);
     let read_cap = budget.max_elements.saturating_mul(READ_FACTOR);
     let mut kept = 0usize;
     let mut truncated = false;
@@ -163,7 +165,7 @@ pub(crate) fn walk(
     let mut stats = WalkStats::default();
     let mut window_frame = None;
 
-    while let Some((element, parent, depth)) = queue.pop_front() {
+    while let Some((element, parent, depth, in_web_area)) = queue.pop_front() {
         if kept >= budget.max_elements || visited.len() >= read_cap {
             truncated = true;
             break;
@@ -197,12 +199,15 @@ pub(crate) fn walk(
         if parent.is_none() {
             window_frame = vocab::desktop_frame(&attrs);
         }
-        if children.is_empty() && attrs.role.as_deref() == Some("AXWebArea") {
-            stats.empty_web_areas += 1;
+        let is_web_area = attrs.role.as_deref() == Some("AXWebArea");
+        if is_web_area {
+            stats.web_areas += 1;
+            stats.empty_web_areas += usize::from(children.is_empty());
         }
         let draft = vocab::draft(&attrs, window_frame);
         if parent.is_none() || draft.is_informative() {
             kept += 1;
+            stats.web_elements += usize::from(in_web_area);
         }
         let index = visited.len();
         if let Some(parent) = parent {
@@ -219,7 +224,7 @@ pub(crate) fn walk(
                 truncated = true;
             } else {
                 for child in children {
-                    queue.push_back((child, Some(index), depth + 1));
+                    queue.push_back((child, Some(index), depth + 1, in_web_area || is_web_area));
                 }
             }
         }

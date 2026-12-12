@@ -1,0 +1,62 @@
+"""Run macOS desktop probes in the disposable Sky Box guest only."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import re
+import shutil
+import sys
+from pathlib import Path
+
+from macos_qa.delivery import run_delivery
+from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
+
+
+def main() -> None:
+    run_id = os.environ.get("SKY_BOX_RUN_ID")
+    if not (
+        __debug__
+        and os.environ.get("SKY_BOX") == "1"
+        and ROOT.parent == Path("/Users/admin/sky-box")
+        and run_id == ROOT.name
+    ):
+        sys.exit("Run this check through sky-box test, never on a personal desktop")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "suite",
+        nargs="?",
+        choices=("preflight", "probes", "native", "engines", "chromium", "electron", "all"),
+        default="all",
+    )
+    suite = parser.parse_args().suite
+    EVIDENCE.mkdir(mode=0o700)
+    print(platform.platform(), sys.version, flush=True)
+    report = Results()
+    output = probe("status_reads_without_prompting")
+    status = dict(re.findall(r"(accessibility|screen_capture|post_event): (true|false)", output))
+    assert len(status) == 3, output
+    report.record("status_reads_without_prompting", "PASS")
+    print(status, flush=True)
+    missing = {key for key, value in status.items() if value == "false"}
+    if suite == "preflight":
+        if missing:
+            sys.exit(f"Missing guest grants: {', '.join(sorted(missing))}")
+        return
+    CONTROL.mkdir(mode=0o700)
+    try:
+        with fixture("Target") as target:
+            bring_forward("Target", target)
+            if suite in ("probes", "all"):
+                probes(report, target, missing)
+            if suite != "probes":
+                run_delivery(report, suite, target, missing)
+    finally:
+        shutil.rmtree(CONTROL)
+    if any(v.startswith(("FAIL", "BLOCKED")) for v in report.results.values()):
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,13 +1,13 @@
 //! Choosing how one physical input reaches the window its request names.
 //!
 //! Input that takes effect in an application that is not active is posted
-//! straight to the window's process, so the user's frontmost application and
-//! pointer are left alone: key events to the process, and left clicks
-//! addressed to the window. Everything else brings the window to the front
+//! straight to the window's process. This can still raise a window without
+//! changing the frontmost application. Key events go to the process and left
+//! clicks name the window. Everything else brings the window to the front
 //! first and goes through the HID tap. The choice is reported as a
 //! diagnostic on the action outcome.
 
-use sky_cua_platform::diagnostics::BackendError;
+use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{ActionRequest, DiagnosticEntry};
 
 use super::actions::{Background, PhysicalInput};
@@ -17,8 +17,7 @@ use crate::input::window_events::{self, Activation, WindowAddress};
 use crate::types::MacWindow;
 use crate::windows;
 
-/// Diagnostic code: the input was posted to the target process and its
-/// window was not brought to the front.
+/// The input was posted directly to the target process.
 pub(super) const PROCESS_TARGETED_INPUT: &str = "ProcessTargetedInput";
 /// Diagnostic code: the input was not posted to the target process, so the
 /// window was brought to the front instead; `details` says why.
@@ -61,20 +60,22 @@ pub(super) async fn prepare(
     request: &ActionRequest,
     input: &PhysicalInput,
 ) -> Result<Delivery, BackendError> {
-    let hid = |diagnostics| Delivery {
-        route: DeliveryRoute::Hid,
-        diagnostics,
-    };
     let Some(window_id) = focus::request_window_id(request) else {
-        return Ok(hid(Vec::new()));
+        return Ok(Delivery {
+            route: DeliveryRoute::Hid,
+            diagnostics: Vec::new(),
+        });
     };
     let windows_front_to_back = windows::enumerate_windows();
+    let point = input.snapshot_point();
     let window = match focus::physical_input_focus_need(
         window_id,
         &windows_front_to_back,
-        focus::captured_window_frame(request).filter(|_| input.uses_snapshot_point()),
+        focus::captured_window_frame(request).filter(|_| point.is_some()),
     )? {
-        FocusNeed::AlreadyFocused => return Ok(hid(Vec::new())),
+        FocusNeed::AlreadyFocused(window) => {
+            return foreground(ax, window, &windows_front_to_back, point, Vec::new()).await;
+        }
         FocusNeed::Activate(window) => window,
     };
 
@@ -89,10 +90,10 @@ pub(super) async fn prepare(
             "Pointer",
             "CGEventSetWindowLocation is not available on this macOS version".to_string(),
         )),
-        // A Chromium engine acts on window-addressed clicks while inactive,
-        // and loses the first one when told it was activated.
+        // Chromium needs no click at an AX activation point. Its AppKit
+        // notices must finish before the requested mouse-down.
         Background::LeftClick if ax::hosts_chromium_engine(window) => {
-            Ok(click_delivery(window, Activation::None))
+            Ok(click_delivery(window, Activation::Chromium))
         }
         // The application is active, so the synthetic deactivation that
         // ends a primed click would leave the user's own application
@@ -115,12 +116,48 @@ pub(super) async fn prepare(
         Err(diagnostic) => diagnostic,
     };
     let attempt = focus::focus_window(ax, window, &windows_front_to_back).await;
-    match focus::physical_input_focus_result(window_id, attempt) {
-        Ok(focus_diagnostics) => Ok(hid(std::iter::once(unavailable)
-            .chain(focus_diagnostics)
-            .collect())),
-        Err(error) => Err(with_process_route_reason(error, &unavailable)),
+    let diagnostics = focus::physical_input_focus_result(window_id, attempt)
+        .map_err(|error| with_process_route_reason(error, &unavailable))?;
+    let mut delivery = foreground(ax, window, &windows_front_to_back, point, diagnostics)
+        .await
+        .map_err(|error| with_process_route_reason(error, &unavailable))?;
+    delivery.diagnostics.insert(0, unavailable);
+    Ok(delivery)
+}
+
+/// The frontmost app's focused window can still be under a floating panel.
+/// Check the actual recipient after any activation, before moving the pointer.
+async fn foreground(
+    ax: &AxRuntime,
+    window: &MacWindow,
+    windows: &[MacWindow],
+    point: Option<(f64, f64)>,
+    diagnostics: Vec<DiagnosticEntry>,
+) -> Result<Delivery, BackendError> {
+    if let Some(point) = point {
+        // Raising a window can change its frame and which of several
+        // same-frame siblings is first in the window list used for AX matching.
+        let refreshed = (!window.focused).then(windows::enumerate_windows);
+        let windows = refreshed.as_deref().unwrap_or(windows);
+        let window = focus::pointer_recipient(window, windows)?;
+        let app_windows = focus::app_windows(windows, window.pid);
+        let hit = ax
+            .window_receives_pointer(window, &app_windows, point)
+            .await?;
+        if !hit {
+            return Err(BackendError::new(
+                BackendErrorCode::ActionRequiresPhysicalInput,
+                format!(
+                    "the pointer would miss macOS window {} at ({}, {}), so physical input was not sent",
+                    window.window_id, point.0, point.1
+                ),
+            ));
+        }
     }
+    Ok(Delivery {
+        route: DeliveryRoute::Hid,
+        diagnostics,
+    })
 }
 
 /// Why input other than keys and left clicks is not posted to the process.
@@ -213,11 +250,32 @@ fn delivered(window: &MacWindow, kind: &str) -> DiagnosticEntry {
     DiagnosticEntry {
         code: PROCESS_TARGETED_INPUT.to_string(),
         message: format!(
-            "{kind} input was posted to the process of macOS window {} (pid {}) without bringing the window to the front",
+            "{kind} input for macOS window {} was posted to pid {} without requesting foreground activation",
             window.window_id, window.pid
         ),
         details: None,
     }
+}
+
+/// The recipient can order its window forward even when its app stays
+/// inactive. Only report a change relative to a window seen in both samples.
+pub(super) fn raised_after_click(
+    target: u32,
+    before: &[u32],
+    after: &[u32],
+) -> Option<DiagnosticEntry> {
+    let old = before.iter().position(|&id| id == target)?;
+    let new = after.iter().position(|&id| id == target)?;
+    before[..old]
+        .iter()
+        .any(|id| after[new + 1..].contains(id))
+        .then(|| DiagnosticEntry {
+            code: "WindowOrderChanged".to_string(),
+            message: format!(
+                "macOS window {target} was above a previously higher window after the click"
+            ),
+            details: None,
+        })
 }
 
 fn unavailable(window: &MacWindow, kind: &str, details: String) -> DiagnosticEntry {
@@ -237,8 +295,6 @@ fn error_details(error: &BackendError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sky_cua_platform::diagnostics::BackendErrorCode;
-
     use super::*;
     use crate::coords::desktop_rect;
 
@@ -263,6 +319,18 @@ mod tests {
             BackendErrorCode::AccessibilityCoverageLimited,
             "no Accessibility window matches",
         )
+    }
+
+    #[test]
+    fn a_process_click_can_raise_its_window_past_the_cover_and_a_sibling() {
+        let before = [10, 31, 30];
+        let raised = raised_after_click(30, &before, &[30, 10, 31]).unwrap();
+        assert_eq!(raised.code, "WindowOrderChanged");
+        assert!(raised_after_click(30, &before, &[10, 30, 31]).is_some());
+        assert!(raised_after_click(30, &before, &before).is_none());
+        assert!(raised_after_click(30, &before, &[31, 30]).is_none());
+        assert!(raised_after_click(30, &before, &[31, 10]).is_none());
+        assert!(raised_after_click(30, &[10], &[30, 10]).is_none());
     }
 
     #[test]
