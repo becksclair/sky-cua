@@ -58,11 +58,9 @@ host.
   `python3 scripts/install_mcp_server.py --host claude-code --restart-runtime --kwin-effect`.
   KWin updates use rotating generated effect ids, verify the stable DBus
   `BuildId()`, clean older ids after success, and never restart KWin.
-- Screenshot delivery is host-portable rather than Claude-specific:
-  `browser_screenshot` attaches an MCP image content block and persists the
-  capture to `screenshot_path`; `get_app_state` accepts
-  `screenshot_delivery: "inline"` for sessions that cannot read files by
-  path.
+- Desktop clients call `observe(surface="desktop")` for a window AppShot or
+  `capture_desktop` for a screenshot. Delivery depends on the tool and the
+  session's image capability (see below).
 
 The canonical standalone `python3 install.py install` additionally registers
 both `sky-cua` and `node_repl` in existing `~/.claude.json` and Linux Claude
@@ -91,16 +89,44 @@ The plugin lane loads skills from the plugin's `skills/` directory and starts
 the MCP server from the plugin root. The installer lane copies platform
 binaries to the install target, then registers the server at user scope so
 every project sees the `computer-use` tools. Both lanes run the same
-`sky-cua-client mcp` entrypoint and the same long-lived service. Image content
-is attached only when the MCP initialize request explicitly reports image
-support, the configured `SKY_CUA_MODEL_SUPPORTS_IMAGES` fallback says true, or
-the model identity is in the runtime's conservative known-capable set. Missing
-or unknown capability metadata fails closed and keeps observation output
-text/structured-only. For text-only observation sessions, the MCP text includes
-a compact canonical semantic projection bounded to 32 KiB so hosts that do not
-put `structuredContent` in model context still expose actionable accessibility
-state; the complete projection remains in structured content and the AppShot
-artifact.
+`sky-cua-client mcp` entrypoint and the same long-lived service. Image support
+can be declared at initialization or in turn metadata,
+configured with `SKY_CUA_MODEL_SUPPORTS_IMAGES`, or inferred for known models.
+Unknown capability defaults to text and structured data.
+
+### Desktop observation and screenshot delivery
+
+- `observe(surface="desktop")` returns the AppShot under
+  `structuredContent.result`. Its image reference includes MIME type and byte
+  count. The service keeps the image path private. The selected accessibility
+  elements (200 by default) retain their original indices and bounds. Coverage
+  counts refer to this selection, before the text renderer shortens it.
+- Every desktop AppShot summary includes the app ID, action `snapshot_id`,
+  image dimensions and MIME type. Supply that snapshot ID when targeting a
+  point in the image.
+- A text-only client also gets diagnostic codes and a semantic JSON projection
+  in `content[0].text`.
+  **32 KiB (32,768 UTF-8 bytes)** applies to the JSON substring after decoding
+  the JSON-RPC response. The heading, summary, truncation notice, structured
+  data and wire escaping are outside that budget. The renderer reduces the
+  element or node list first. If it still exceeds the limit, long strings in
+  the remaining tree become previews before other arrays lose entries.
+  A JSON object containing `projection_prefix` from the reduced tree is the
+  last fallback. These reductions leave the structured result unchanged.
+- An image-capable client normally gets the AppShot image inline. An
+  accessibility timeout also includes the partial text projection. If the
+  image cannot be read, `AppShotImageAttachmentFailed` accompanies the text
+  fallback.
+- `capture_desktop` returns `capture.inspection_image_path` when available.
+  Image-capable clients can request `screenshot_delivery: "inline"` to also
+  receive those exact bytes. With no inspection path there is no image block.
+  Linux, macOS and Windows report the encoded `pixel_size` separately from
+  `original_pixel_size`. For a known positive logical width,
+  `logical_to_pixel_scale` is the encoded width divided by that logical width.
+  The raw capture path stays out of the response.
+- A browser screenshot from `capture_screen(surface="browser")` can supply
+  inline bytes without a persisted path. A text-only client needs a saved
+  screenshot path for that call to succeed.
 
 ## Source paths
 
@@ -114,6 +140,11 @@ artifact.
 - `CLAUDE.md` (imports `AGENTS.md` for Claude Code sessions in this repo)
 
 ## Verification
+
+- `crates/sky-cua-client/tests/staged_mcp.rs` launches the staged Unix wrapper
+  with the built client and a private fixture service. It checks JSON lines
+  through EOF, Unicode compaction and WebP/JPEG delivery. These are protocol
+  checks with synthetic service replies, independent of Claude or OS grants.
 
 - Installer follow-up verification covers 23 config tests and actual CLI
   interoperation with 2.1.317 and 2.1.318, including a writer waiting on the
@@ -139,9 +170,9 @@ artifact.
   name for the Codex Desktop contract, so Claude Code sessions in this repo
   skip it with a reserved-name warning and use the user-scope `sky-cua`
   registration (or the plugin) instead.
-- Claude Code caps MCP tool output tokens (`MAX_MCP_OUTPUT_TOKENS`); prefer
-  compact `get_app_state` snapshots with `element_query`/`element_limit`, and
-  `browser_snapshot` element filters on dense pages.
+- Claude Code caps MCP tool output tokens (`MAX_MCP_OUTPUT_TOKENS`). Use
+  `element_query` and `element_limit` on `observe(surface="desktop")` to
+  narrow the selection for dense windows.
 
 ## Related
 

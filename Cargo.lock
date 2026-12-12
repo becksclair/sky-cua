@@ -2645,6 +2645,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "sky-cua-capture",
  "sky-cua-model-client",
  "sky-cua-platform",
  "tokio",

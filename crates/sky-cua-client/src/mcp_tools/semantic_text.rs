@@ -36,7 +36,7 @@ pub(super) fn append_semantic_value(text: &mut String, label: &str, projection: 
     text.push_str(" (bounded JSON):\n");
     text.push_str(&serialized);
     if truncated {
-        text.push_str("\n[Semantic projection truncated at 32768 bytes; structuredContent and the AppShot artifact retain the complete bounded projection.]");
+        text.push_str("\n[Semantic projection truncated at 32768 bytes; structuredContent retains the selected projection.]");
     }
 }
 
@@ -47,14 +47,50 @@ fn bounded_semantic_json(projection: &Value) -> serde_json::Result<(String, bool
     }
 
     let mut bounded = projection.clone();
-    while shrink_largest_array(&mut bounded, true) || shrink_largest_array(&mut bounded, false) {
+    while shrink_largest_array(&mut bounded, true) {
         let candidate = serde_json::to_string(&bounded)?;
         if candidate.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES {
             return Ok((candidate, true));
         }
     }
 
-    Ok((bounded_prefix_envelope(&serialized)?, true))
+    // Large readbacks also occur in phone nodes, nested labels and window
+    // metadata. Preserve actions and state before resorting to shorter arrays.
+    if bounded.is_object() || bounded.is_array() {
+        shorten_readbacks(&mut bounded);
+    }
+    loop {
+        let candidate = serde_json::to_string(&bounded)?;
+        if candidate.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES {
+            return Ok((candidate, true));
+        }
+        if !shrink_largest_array(&mut bounded, false) {
+            return Ok((bounded_prefix_envelope(&candidate)?, true));
+        }
+    }
+}
+
+fn shorten_readbacks(value: &mut Value) {
+    const PREVIEW_BYTES: usize = 1024;
+    const ELLIPSIS: char = '…';
+    match value {
+        Value::String(text) if text.len() > PREVIEW_BYTES => {
+            text.truncate(text.floor_char_boundary(PREVIEW_BYTES - ELLIPSIS.len_utf8()));
+            text.push(ELLIPSIS);
+        }
+        Value::Array(values) => values.iter_mut().for_each(shorten_readbacks),
+        Value::Object(fields) => {
+            for (field, flag) in [("content", "truncated"), ("text", "textTruncated")] {
+                if matches!(fields.get(field), Some(Value::String(s)) if s.len() > PREVIEW_BYTES)
+                    && let Some(truncated @ (Value::Bool(_) | Value::Null)) = fields.get_mut(flag)
+                {
+                    *truncated = Value::Bool(true);
+                }
+            }
+            fields.values_mut().for_each(shorten_readbacks);
+        }
+        _ => {}
+    }
 }
 
 fn shrink_largest_array(value: &mut Value, semantic_arrays_only: bool) -> bool {
@@ -227,6 +263,100 @@ mod tests {
         let nodes = parsed["nodes"].as_array().unwrap();
         assert!(!nodes.is_empty());
         assert!(nodes.len() < 500);
+    }
+
+    #[test]
+    fn oversized_nested_text_preserves_actionable_fields_across_surfaces() {
+        let huge = "界🦀\n".repeat(9000);
+        let phone = serde_json::json!({"nodes": [{
+            "node_index": 17, "text": huge, "content_description": huge,
+            "bounds": {"x": 40, "y": 2}, "clickable": true
+        }]});
+        let browser = serde_json::json!({
+            "page": {"title": huge}, "nodes": [{
+                "ref": "e12", "aria": {"label": huge}, "actions": ["focus", "click"]
+            }]
+        });
+        let desktop = serde_json::json!({
+            "focused_app": {"app_id": "editor", "name": huge},
+            "elements": [{
+                "element_index": 3, "bounds": {"width": 120},
+                "semantic_actions": ["focus", "set_value"], "state_flags": ["ax", "focused"]
+            }]
+        });
+        for (projection, text_path, retained_fields) in [
+            (
+                phone,
+                "/nodes/0/content_description",
+                &[
+                    "/nodes/0/node_index",
+                    "/nodes/0/bounds",
+                    "/nodes/0/clickable",
+                ][..],
+            ),
+            (
+                browser,
+                "/nodes/0/aria/label",
+                &["/nodes/0/ref", "/nodes/0/actions"],
+            ),
+            (
+                desktop,
+                "/focused_app/name",
+                &["/focused_app/app_id", "/elements"],
+            ),
+        ] {
+            let (encoded, truncated) = bounded_semantic_json(&projection).unwrap();
+            assert!(truncated && encoded.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES);
+            let clipped: Value = serde_json::from_str(&encoded).unwrap();
+            for path in retained_fields {
+                assert_eq!(clipped.pointer(path), projection.pointer(path), "{path}");
+            }
+            assert!(
+                clipped
+                    .pointer(text_path)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .ends_with('…')
+            );
+            assert_eq!(projection.pointer(text_path).unwrap(), &huge);
+        }
+    }
+
+    #[test]
+    fn browser_preview_marks_only_clipped_page_text_as_truncated() {
+        let huge = "🦀".repeat(9000);
+        for flag in [Value::Bool(false), Value::Null] {
+            let projection = serde_json::json!({
+                "text": huge, "textCharCount": 9000, "textTruncated": flag,
+                "section": {"title": huge, "text": "Short", "textTruncated": false}
+            });
+            let (encoded, _) = bounded_semantic_json(&projection).unwrap();
+            let clipped: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(clipped["textTruncated"], true);
+            assert_eq!(clipped["textCharCount"], 9000);
+            assert_eq!(clipped["section"]["textTruncated"], false);
+            assert_eq!(projection["textTruncated"], flag);
+        }
+    }
+
+    #[test]
+    fn preview_includes_ellipsis_in_byte_budget_before_dropping_state() {
+        for len in [1025, 1026] {
+            let mut projection = serde_json::json!({
+                "title": "x".repeat(len), "state_flags": vec!["s".repeat(1024); 30], "name": ""
+            });
+            // A one-byte saving is enough to preserve every state entry.
+            let size = serde_json::to_string(&projection).unwrap().len();
+            projection["name"] =
+                Value::String("n".repeat(MODEL_SEMANTIC_TEXT_MAX_BYTES + 1 - size));
+            let (encoded, _) = bounded_semantic_json(&projection).unwrap();
+            let clipped: Value = serde_json::from_str(&encoded).unwrap();
+            let preview = clipped["title"].as_str().unwrap();
+            assert!(preview.ends_with('…') && preview.len() <= 1024);
+            assert_eq!(clipped["state_flags"].as_array().unwrap().len(), 30);
+            assert!(encoded.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES);
+        }
     }
 
     #[test]

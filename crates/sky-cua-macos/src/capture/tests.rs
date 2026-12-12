@@ -19,6 +19,67 @@ fn empty_capture_reports_no_image() {
     assert!(capture.pixel_size.is_none());
 }
 
+#[tokio::test]
+async fn model_capture_parity_for_a_synthetic_screen_capture_kit_frame() {
+    use objc2_core_foundation::CFData;
+    use objc2_core_graphics::{
+        CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+        CGImageAlphaInfo, CGImageByteOrderInfo,
+    };
+
+    let dir = std::env::temp_dir().join(sky_cua_platform::new_snapshot_id());
+    std::fs::create_dir(&dir).unwrap();
+    let raw = dir.join("source.png");
+    let rgb = image::RgbImage::from_fn(1600, 100, |x, y| {
+        image::Rgb([x as u8, y as u8, (x ^ y) as u8])
+    });
+    rgb.save(&raw).unwrap();
+    let expected = sky_cua_capture::prepare_model_capture(&dir, "reference", &raw).unwrap();
+    let bgra: Vec<u8> = rgb.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let provider = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(&bgra))).unwrap();
+    let space = CGColorSpace::new_device_rgb().unwrap();
+    // SAFETY: null selects the default decode array. The provider owns a copy
+    // of the opaque BGRA pixels with the specified dimensions and stride.
+    let image = unsafe {
+        CGImage::new(
+            1600,
+            100,
+            8,
+            32,
+            6400,
+            Some(&space),
+            CGBitmapInfo::from_bits_retain(
+                CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0,
+            ),
+            Some(&provider),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+    .unwrap();
+    let frame = sck::CapturedFrame {
+        image,
+        logical_rect: crate::coords::desktop_rect(100.0, 50.0, 800.0, 50.0),
+        requested_width: 1600,
+        requested_height: 100,
+        point_pixel_scale: 2.0,
+        timings: sck::CaptureTimings::default(),
+    };
+    let capture = build_capture_info(&dir, "model", frame, CaptureScope::Window, None)
+        .await
+        .unwrap();
+    assert_exact_mapping(2.0, &capture);
+    assert_eq!(capture.pixel_size, expected.pixel_size);
+    assert_eq!(capture.original_pixel_size, expected.original_pixel_size);
+    assert!(capture.original_screenshot_path.is_none());
+    assert_eq!(
+        std::fs::read(capture.screenshot_path.unwrap()).unwrap(),
+        std::fs::read(expected.path).unwrap()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn probe_dir() -> PathBuf {
     std::env::var_os("SKY_CUA_MACOS_CAPTURE_PROBE_DIR").map_or_else(
         || std::env::temp_dir().join("sky-cua-macos-capture-probe"),

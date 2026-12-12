@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use ashpd::desktop::screenshot::Screenshot;
 // The model-image preparation core (downscale, encode, format/quality/bounds
-// resolution) is shared with the Windows backend via `sky-cua-capture`. This
+// resolution) is shared with the other desktop backends via `sky-cua-capture`. This
 // module keeps the portal-specific raw capture and crop logic, plus thin
 // wrappers that supply the Linux captures directory.
 pub use sky_cua_capture::{ModelCaptureImage, ModelScreenshotFormat, pixel_size_from_path};
@@ -153,7 +153,7 @@ pub(crate) fn prepare_model_capture_from_image(
         &captures_dir(),
         snapshot_id,
         image,
-        source_path,
+        Some(source_path),
         original_pixel_size,
     )
 }

@@ -1,11 +1,11 @@
 //! Shared model-facing screenshot preparation for the desktop backends.
 //!
-//! Both the Linux portal backend and the Windows GDI backend acquire raw
-//! captures in platform-specific ways, but the bounded, re-encoded image handed
+//! Linux, Windows GDI and macOS ScreenCaptureKit acquire raw captures in
+//! platform-specific ways, but the bounded, re-encoded image handed
 //! to the model must be identical: downscaled (never upscaled) to fit the model
 //! bounds, encoded as WebP by default, and described with honest pixel and
 //! encoding metadata so action coordinates can be mapped back to the underlying
-//! display. That platform-agnostic core lives here so neither backend drifts.
+//! display. All three backends use the same encoder and metadata mapping.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use sky_cua_platform::config::{
     MODEL_SCREENSHOT_WEBP_QUALITY_ENV,
 };
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
-use sky_cua_platform::model::{CaptureInfo, PixelSize};
+use sky_cua_platform::model::{CaptureInfo, CoordinateSpace, ModelImageFormat, PixelSize};
 
 const MODEL_SCREENSHOT_MAX_WIDTH: u32 = 1440;
 const MODEL_SCREENSHOT_MAX_HEIGHT: u32 = 900;
@@ -56,6 +56,27 @@ pub struct ModelCaptureImage {
     pub encode_ms: u64,
 }
 
+impl ModelCaptureImage {
+    /// Apply the encoded image after the backend has determined the captured
+    /// logical rectangle. The raw display scale no longer applies after resize.
+    pub fn apply_to(self, capture: &mut CaptureInfo) {
+        capture.coordinate_space = Some(CoordinateSpace::StreamPixels);
+        capture.pixel_size = self.pixel_size;
+        capture.original_pixel_size = self.original_pixel_size;
+        capture.screenshot_path = Some(self.path.display().to_string());
+        capture.original_screenshot_path =
+            self.original_path.map(|path| path.display().to_string());
+        capture.model_image_format = Some(match self.format {
+            ModelScreenshotFormat::Jpeg => ModelImageFormat::Jpeg,
+            ModelScreenshotFormat::Webp => ModelImageFormat::Webp,
+        });
+        capture.model_image_quality = Some(self.quality);
+        capture.model_image_bytes = self.bytes;
+        capture.model_image_encode_ms = Some(self.encode_ms);
+        update_model_capture_scale(capture);
+    }
+}
+
 /// Encoding container for the model-facing capture image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelScreenshotFormat {
@@ -91,8 +112,7 @@ pub fn model_capture_output_path_for_format(
     captures_dir.join(format!("{snapshot_id}.{}", format.extension()))
 }
 
-/// Prepare a model image from a raw capture file, using the environment-resolved
-/// format, bounds, and quality.
+/// Prepare a model image from a raw capture file using the configured settings.
 pub fn prepare_model_capture(
     captures_dir: &Path,
     snapshot_id: &str,
@@ -105,42 +125,32 @@ pub fn prepare_model_capture(
         model_screenshot_format(),
         model_screenshot_bounds(),
         None,
-        None,
-        None,
     )
 }
 
-/// Prepare a model image from an already-decoded capture, using the
-/// environment-resolved format, bounds, and quality.
+/// Prepare an already-decoded capture. Pass a raw path only when the backend
+/// actually retained the source image.
 pub fn prepare_model_capture_from_image(
     captures_dir: &Path,
     snapshot_id: &str,
     image: image::DynamicImage,
-    source_path: &Path,
+    source_path: Option<&Path>,
     original_pixel_size: Option<PixelSize>,
 ) -> Result<ModelCaptureImage, BackendError> {
-    prepare_model_capture_with_format(
+    let mut model = encode_model_capture(
         captures_dir,
         snapshot_id,
-        source_path,
+        image,
         model_screenshot_format(),
         model_screenshot_bounds(),
         None,
-        Some(image),
-        original_pixel_size,
-    )
+    )?;
+    model.original_path = source_path.map(Path::to_path_buf);
+    model.original_pixel_size = original_pixel_size.or(model.original_pixel_size);
+    Ok(model)
 }
 
-/// Prepare a model image with explicit format, bounds, and optional quality.
-///
-/// The image is only ever downscaled to fit `bounds`; a capture already within
-/// the bounds is written at native size rather than upscaled. The result is
-/// re-encoded into `format` and described with honest pixel/byte/timing metadata.
-///
-/// This is the flexible core behind the thin `prepare_model_capture*` wrappers;
-/// the argument count reflects the knobs those wrappers default, not a missing
-/// abstraction.
-#[allow(clippy::too_many_arguments)]
+/// Prepare a raw file with explicit format, bounds and optional quality.
 pub fn prepare_model_capture_with_format(
     captures_dir: &Path,
     snapshot_id: &str,
@@ -148,11 +158,47 @@ pub fn prepare_model_capture_with_format(
     format: ModelScreenshotFormat,
     bounds: (u32, u32),
     quality_override: Option<u8>,
-    image: Option<image::DynamicImage>,
-    original_pixel_size_override: Option<PixelSize>,
 ) -> Result<ModelCaptureImage, BackendError> {
-    let original_pixel_size =
-        original_pixel_size_override.or_else(|| pixel_size_from_path(source_path));
+    let image = image::ImageReader::open(source_path)
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                format!(
+                    "failed to open raw capture {} for model image preparation: {error}",
+                    source_path.display()
+                ),
+            )
+        })?
+        .decode()
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                format!(
+                    "failed to decode raw capture {} for model image preparation: {error}",
+                    source_path.display()
+                ),
+            )
+        })?;
+    let mut model = encode_model_capture(
+        captures_dir,
+        snapshot_id,
+        image,
+        format,
+        bounds,
+        quality_override,
+    )?;
+    model.original_path = Some(source_path.to_owned());
+    Ok(model)
+}
+
+fn encode_model_capture(
+    captures_dir: &Path,
+    snapshot_id: &str,
+    image: image::DynamicImage,
+    format: ModelScreenshotFormat,
+    bounds: (u32, u32),
+    quality_override: Option<u8>,
+) -> Result<ModelCaptureImage, BackendError> {
     let quality = quality_override.unwrap_or_else(|| model_screenshot_quality(format));
     let target_path = model_capture_output_path_for_format(captures_dir, snapshot_id, format);
     if let Some(parent) = target_path.parent() {
@@ -167,29 +213,10 @@ pub fn prepare_model_capture_with_format(
         })?;
     }
 
-    let image = match image {
-        Some(image) => image,
-        None => image::ImageReader::open(source_path)
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!(
-                        "failed to open raw capture {} for model image preparation: {error}",
-                        source_path.display()
-                    ),
-                )
-            })?
-            .decode()
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!(
-                        "failed to decode raw capture {} for model image preparation: {error}",
-                        source_path.display()
-                    ),
-                )
-            })?,
-    };
+    let original_pixel_size = Some(PixelSize {
+        width: image.width(),
+        height: image.height(),
+    });
 
     // Only ever downscale. A capture that already fits within the model bounds is
     // handed through untouched: upscaling would invent detail and inflate the
@@ -277,7 +304,7 @@ pub fn prepare_model_capture_with_format(
             height: rgb.height(),
         }),
         path: target_path,
-        original_path: Some(source_path.to_path_buf()),
+        original_path: None,
         original_pixel_size,
         format,
         quality,
@@ -288,8 +315,7 @@ pub fn prepare_model_capture_with_format(
 
 /// Derive `logical_to_pixel_scale` from the model image and logical rect on a
 /// capture, so action coordinates expressed in model-image pixels map back to the
-/// underlying display. Both backends call this after populating `pixel_size` and
-/// `logical_rect` so the downscale stays coordinate-safe.
+/// underlying display.
 pub fn update_model_capture_scale(capture_info: &mut CaptureInfo) {
     capture_info.logical_to_pixel_scale = None;
     if let (Some(pixel_size), Some(logical_rect)) = (
@@ -370,7 +396,7 @@ mod tests {
     use super::{
         ModelScreenshotFormat, model_screenshot_bound_from_value,
         model_screenshot_format_from_value, model_screenshot_quality_from_value,
-        prepare_model_capture, prepare_model_capture_with_format,
+        prepare_model_capture, prepare_model_capture_from_image, prepare_model_capture_with_format,
     };
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -380,6 +406,29 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp dir should be created");
         dir
+    }
+
+    #[test]
+    fn model_capture_parity_with_and_without_a_raw_file() {
+        let dir = temp_dir("parity");
+        let raw = dir.join("source.png");
+        let pixels = image::RgbImage::from_fn(1600, 100, |x, y| {
+            image::Rgb([x as u8, y as u8, (x ^ y) as u8])
+        });
+        pixels.save(&raw).unwrap();
+        let from_file = prepare_model_capture(&dir, "file", &raw).unwrap();
+        let expected = image::open(&from_file.path).unwrap().to_rgb8();
+        assert_eq!(expected.dimensions(), (1440, 90));
+        for path in [Some(raw.as_path()), None] {
+            let model =
+                prepare_model_capture_from_image(&dir, "memory", pixels.clone().into(), path, None)
+                    .unwrap();
+            assert_eq!(image::open(&model.path).unwrap().to_rgb8(), expected);
+            assert_eq!(model.pixel_size, from_file.pixel_size);
+            assert_eq!(model.original_pixel_size, from_file.original_pixel_size);
+            assert_eq!(model.original_path.as_deref(), path);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -429,8 +478,6 @@ mod tests {
             ModelScreenshotFormat::Jpeg,
             (1440, 900),
             Some(85),
-            None,
-            None,
         )
         .expect("capture should scale");
         let pixel_size = prepared.pixel_size.expect("pixel size should be known");
@@ -465,8 +512,6 @@ mod tests {
             ModelScreenshotFormat::Webp,
             (1440, 900),
             Some(80),
-            None,
-            None,
         )
         .expect("capture should scale");
         let pixel_size = prepared.pixel_size.expect("pixel size should be known");
@@ -503,8 +548,6 @@ mod tests {
             ModelScreenshotFormat::Webp,
             (1440, 900),
             Some(85),
-            None,
-            None,
         )
         .expect("capture should pass through");
         let pixel_size = prepared.pixel_size.expect("pixel size should be known");

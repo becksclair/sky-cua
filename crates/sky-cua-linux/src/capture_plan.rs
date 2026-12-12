@@ -1,7 +1,7 @@
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{
     CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, CoordinateSpace, DisplayRef,
-    EnvironmentInfo, InputBackendKind, ModelImageFormat, PixelSize, RectF, SessionKind,
+    EnvironmentInfo, InputBackendKind, PixelSize, RectF, SessionKind,
 };
 
 use crate::coords::{logical_to_pixel, rect_contains_rect};
@@ -389,28 +389,10 @@ async fn apply_model_capture(
             })??
         }
     };
-    capture_info.coordinate_space = Some(CoordinateSpace::StreamPixels);
-    capture_info.screenshot_path = Some(model_capture.path.display().to_string());
-    let model_pixel_size = model_capture.pixel_size.clone();
-    capture_info.pixel_size = model_capture.pixel_size;
-    capture_info.original_screenshot_path = model_capture
-        .original_path
-        .map(|path| path.display().to_string());
-    capture_info.original_pixel_size = if region_target.is_some() {
-        model_capture
-            .original_pixel_size
-            .or_else(|| model_pixel_size.clone())
-    } else {
-        raw_pixel_size.or(model_capture.original_pixel_size)
-    };
-    capture_info.model_image_format = Some(match model_capture.format {
-        screenshot::ModelScreenshotFormat::Jpeg => ModelImageFormat::Jpeg,
-        screenshot::ModelScreenshotFormat::Webp => ModelImageFormat::Webp,
-    });
-    capture_info.model_image_quality = Some(model_capture.quality);
-    capture_info.model_image_bytes = model_capture.bytes;
-    capture_info.model_image_encode_ms = Some(model_capture.encode_ms);
-    sky_cua_capture::update_model_capture_scale(capture_info);
+    model_capture.apply_to(capture_info);
+    if region_target.is_none() && raw_pixel_size.is_some() {
+        capture_info.original_pixel_size = raw_pixel_size;
+    }
     Ok(())
 }
 

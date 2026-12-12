@@ -10,7 +10,6 @@ use std::time::Instant;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     CaptureBackendKind, CaptureInfo, CaptureScope, CoordinateSpace, DisplayInfo, DisplayRef,
-    ModelImageFormat, PixelSize,
 };
 
 use crate::permissions::{self, Permission};
@@ -162,15 +161,12 @@ async fn build_capture_info(
             ));
         }
         let convert_ms = convert_started.elapsed().as_millis();
-        // The raw path is never written; the explicit original pixel size
-        // keeps `sky-cua-capture` from probing it.
-        let raw_path = captures_dir.join(format!("{snapshot}.png"));
         let model = sky_cua_capture::prepare_model_capture_from_image(
             &captures_dir,
             &snapshot,
             image::DynamicImage::ImageRgb8(rgb),
-            &raw_path,
-            Some(PixelSize { width, height }),
+            None,
+            None,
         )?;
         Ok((model, convert_ms))
     })
@@ -192,32 +188,14 @@ async fn build_capture_info(
     );
 
     let mut capture = CaptureInfo {
-        backend: CaptureBackendKind::ScreenCaptureKit,
         image_backend: Some(CaptureBackendKind::ScreenCaptureKit),
         capture_scope,
         display,
-        coordinate_space: Some(CoordinateSpace::StreamPixels),
-        stream_id: None,
-        source_type: None,
-        mapping_id: None,
         source_logical_rect: Some(logical_rect.clone()),
         logical_rect: Some(logical_rect),
-        pixel_size: model.pixel_size,
-        original_pixel_size: model.original_pixel_size,
-        // Derived below from the model pixel size and logical rect; the model
-        // image may be downscaled, so the scale is not the backing scale.
-        logical_to_pixel_scale: None,
-        screenshot_path: Some(model.path.display().to_string()),
-        original_screenshot_path: None,
-        model_image_format: Some(match model.format {
-            sky_cua_capture::ModelScreenshotFormat::Jpeg => ModelImageFormat::Jpeg,
-            sky_cua_capture::ModelScreenshotFormat::Webp => ModelImageFormat::Webp,
-        }),
-        model_image_quality: Some(model.quality),
-        model_image_bytes: model.bytes,
-        model_image_encode_ms: Some(model.encode_ms),
+        ..empty_capture()
     };
-    sky_cua_capture::update_model_capture_scale(&mut capture);
+    model.apply_to(&mut capture);
     Ok(capture)
 }
 

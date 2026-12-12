@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
@@ -169,11 +171,22 @@ pub(super) fn handle_desktop_observe_appshot(
                 anyhow!("desktop AppShot response omitted its canonical envelope")
             })?;
             project_desktop_appshot(&mut appshot, &element_options);
+            let AppShotCapture::Desktop {
+                app_id, window_id, ..
+            } = &appshot.capture
+            else {
+                return Err(anyhow!(
+                    "desktop AppShot response contained a non-desktop capture"
+                ));
+            };
             let mut text = format!(
-                "Desktop AppShot {} for window {}; consistency={:?}",
+                "Desktop AppShot {} for window {window_id}, app_id={app_id}, consistency={:?}\nsnapshot_id={} pixel_size={}x{} {}",
                 appshot.appshot_id,
-                desktop_window_id(&appshot).unwrap_or("unknown"),
-                appshot.consistency
+                appshot.consistency,
+                appshot.action_snapshot.snapshot_id,
+                result.image.dimensions.width,
+                result.image.dimensions.height,
+                result.image.mime_type,
             );
             let timed_out = appshot
                 .diagnostics
@@ -181,9 +194,6 @@ pub(super) fn handle_desktop_observe_appshot(
                 .any(|entry| entry.code == "AccessibilityTreeTimedOut");
             if timed_out {
                 text.push_str("\nAccessibility timed out. The following tree is partial.");
-            }
-            if timed_out || !model.can_receive_images() {
-                append_appshot_semantics(&mut text, &appshot);
             }
             let mut image_content = None;
             if model.can_receive_images() {
@@ -197,7 +207,7 @@ pub(super) fn handle_desktop_observe_appshot(
                         }));
                     }
                     Err(error) => {
-                        let message = format!("{}: {error}", result.image.path);
+                        let message = error.to_string();
                         appshot.diagnostics.push(DiagnosticEntry {
                             code: "AppShotImageAttachmentFailed".to_string(),
                             message: message.clone(),
@@ -207,6 +217,12 @@ pub(super) fn handle_desktop_observe_appshot(
                         text.push_str(&message);
                     }
                 }
+            }
+            if timed_out || image_content.is_none() {
+                for diagnostic in &appshot.diagnostics {
+                    let _ = write!(text, " [{}]", diagnostic.code);
+                }
+                append_appshot_semantics(&mut text, &appshot);
             }
             let mut structured_content = serde_json::to_value(&appshot)?;
             let structured_object = structured_content.as_object_mut().ok_or_else(|| {
@@ -244,13 +260,6 @@ pub(super) fn handle_desktop_observe_appshot(
         other => Err(anyhow!(
             "unexpected response for desktop observe AppShot: {other:?}"
         )),
-    }
-}
-
-fn desktop_window_id(appshot: &AppShotEnvelope) -> Option<&str> {
-    match &appshot.capture {
-        AppShotCapture::Desktop { window_id, .. } => Some(window_id),
-        _ => None,
     }
 }
 

@@ -517,12 +517,11 @@ pub(crate) fn prepare_inline_image(
     png: &[u8],
 ) -> (PhoneImage, PixelSize, Vec<DiagnosticEntry>) {
     let dir = phone_model_captures_dir();
-    let source_path = dir.join(format!("{snapshot_id}-device.png"));
     let prepared = sky_cua_capture::prepare_model_capture_from_image(
         &dir,
         snapshot_id,
         image,
-        &source_path,
+        None,
         Some(device_size.clone()),
     );
     match prepared {
