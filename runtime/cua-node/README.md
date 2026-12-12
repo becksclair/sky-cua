@@ -1,7 +1,7 @@
 # sky-cua `node_repl` runtime
 
 This package is the sky-cua-owned source for the Linux x86-64 glibc
-`node_repl` MCP server. Bun builds the first-party TypeScript host and Node
+and Apple Silicon `node_repl` MCP server. Bun builds the first-party TypeScript host and Node
 26.15.0 runs the built host plus its private persistent VM kernel child.
 
 The public MCP surface is exactly `js`, `js_reset`, and
@@ -28,6 +28,11 @@ module root, and trusted Browser hashes. Release, Node, module-root, and Browser
 client environment variables are optional diagnostic or development overrides,
 not normal startup requirements.
 
+Build on the target machine. Linux locks live here and Apple Silicon locks
+under `darwin-arm64/`. Each target pins its own Node archive, native npm
+packages, dependency audit and notices. See the [seed and offline build
+instructions](../../docs/operations/cua-node-dependency-bumps.md).
+
 Pinned lazy loaders are available through `nodeRepl.loaders` for `acorn`,
 `acornWalk`, `canvas`, `pdfjs`, `pixelmatch`, `playwright`, `sharp`, and
 `tesseract`. The Acorn pair is intended for structural inspection of generated
@@ -39,8 +44,14 @@ Run the focused source gates from this directory:
     bun install --frozen-lockfile
     bun run verify
 
-Runtime verification and live acceptance require an assembled immutable
-runtime generation and explicit paths:
+Verify an assembled Apple Silicon component from this directory.
+
+    bun run verify:runtime -- --root=/absolute/path/to/cua_node \
+      --target=darwin-arm64 \
+      --enforce-lock=darwin-arm64/runtime-lock.json \
+      --enforce-lock=darwin-arm64/native-assets.lock.json
+
+For Linux x86-64 glibc, use the Linux locks and acceptance commands.
 
     bun run verify:runtime -- --root=/absolute/path/to/cua_node \
       --enforce-lock=runtime-lock.json \

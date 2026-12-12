@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
@@ -99,6 +100,90 @@ def verify_denied(report: dict[str, Any], identifier: str) -> None:
     assert identifier in report["readiness"]["recommended_next_step"]
 
 
+def verify_node(install: Path, launcher: Path) -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp") as work:
+        env = {"HOME": work, "TMPDIR": work, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": work}
+        node = install / "bin/node"
+        assert launcher.resolve() == install / "bin/node_repl"
+        identity = subprocess.check_output(
+            [
+                node,
+                "-p",
+                "JSON.stringify([process.platform,process.arch,process.version,process.versions.modules,process.execPath])",
+            ],
+            cwd=work,
+            env=env,
+            text=True,
+            timeout=15,
+        )
+        assert json.loads(identity) == ["darwin", "arm64", "v26.15.0", "147", str(node)], identity
+
+        # The REPL uses newline-delimited JSON-RPC, unlike the desktop client's framing.
+        code = """
+            const {createCanvas} = await import('@napi-rs/canvas');
+            const {default: sharp} = await import('sharp');
+            const image = createCanvas(3, 2).toBuffer('image/png');
+            const info = await sharp(image).metadata();
+            nodeRepl.write(JSON.stringify([info.format, info.width, info.height, sharp.versions.vips]));
+        """
+        with subprocess.Popen(
+            [launcher], cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ) as proc:
+            assert proc.stdin and proc.stdout
+            requests = [
+                {
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "sky-qa", "version": "1"},
+                    },
+                },
+                {"method": "notifications/initialized", "params": {}},
+                {
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "js",
+                        "arguments": {"title": "Load installed native packages", "code": code},
+                    },
+                },
+            ]
+            try:
+                for request in requests:
+                    print(json.dumps({"jsonrpc": "2.0", **request}), file=proc.stdin, flush=True)
+                    if "id" not in request:
+                        continue
+                    index = request["id"]
+                    assert select.select([proc.stdout], [], [], 30)[0], (
+                        "node_repl response timed out"
+                    )
+                    reply = json.loads(proc.stdout.readline())
+                    assert reply["id"] == index and "result" in reply, reply
+                    result = reply["result"]
+                    if index == 1:
+                        assert result["serverInfo"]["name"] == "node_repl"
+                        assert executable(proc.pid) == node
+                    else:
+                        assert not result["isError"], result
+                        assert json.loads(result["content"][0]["text"]) == [
+                            "png",
+                            3,
+                            2,
+                            "8.18.8",
+                        ], result
+                proc.stdin.close()
+                assert proc.wait(timeout=10) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        print(
+            "Installed darwin-arm64 Node 26.15.0 ABI 147: MCP Canvas PNG decoded by sharp",
+            flush=True,
+        )
+
+
 def verify_package() -> None:
     with tempfile.TemporaryDirectory(dir="/tmp") as work:
         root = Path(work).resolve()
@@ -150,6 +235,7 @@ def verify_package() -> None:
                         validate_darwin_runtime(runtime)
                         plist.write_bytes(original)
                     subprocess.run(installer, cwd=root, env=env, check=True, timeout=30)
+                    verify_node(install, launcher.parent / "node_repl")
                     assert not (install / "target").exists()
                     validate_darwin_runtime(runtime)
                     for name in RUNTIME_BINARY_BASE_NAMES:

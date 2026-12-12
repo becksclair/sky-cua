@@ -50,6 +50,7 @@ export function checkNativeFile(
   checks: VerificationCheck[],
   allowFixtureValues: boolean,
   observeCommand?: NativeCommandObserver,
+  darwin = false,
 ): void {
   const fileResult = runCommand("file", ["-b"], path, observeCommand);
   if (!fileResult.ok) {
@@ -61,6 +62,16 @@ export function checkNativeFile(
     return;
   }
   const description = fileResult.output;
+  if (darwin) {
+    const arm64 = /^Mach-O 64-bit .*\barm64\b/u.test(description);
+    const signature = arm64 && runCommand("codesign", ["--verify", "--strict"], path, observeCommand);
+    checks.push({
+      id: `native-audit:${relativePath}`,
+      status: signature && signature.ok ? "passed" : "failed",
+      detail: signature ? (signature.output || "signed arm64 Mach-O") : `expected arm64 Mach-O, got ${description.trim()}`,
+    });
+    return;
+  }
   if (!/ELF 64-bit/iu.test(description) || !/x86-64/iu.test(description)) {
     if (
       allowFixtureValues &&

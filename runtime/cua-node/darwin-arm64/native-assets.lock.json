@@ -1,0 +1,677 @@
+{
+  "schema_version": 1,
+  "lock_version": 1,
+  "target": "darwin-arm64",
+  "local_assembly_ready": true,
+  "release_ready": true,
+  "release_blockers": [],
+  "assets": [
+    {
+      "id": "tessdata-eng",
+      "kind": "language-data",
+      "version": "4.1.0",
+      "source": {
+        "type": "official-release",
+        "uri": "https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/eng.traineddata",
+        "provenance": "Upstream file SHA-256 matches the independently recorded Arch Linux tessdata 4.1.0 bytes",
+        "resolved": true
+      },
+      "sha256": "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047",
+      "sha256_scope": "artifact",
+      "size_bytes": 23466654,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "share/tessdata/eng.traineddata"
+    },
+    {
+      "id": "tessdata-osd",
+      "kind": "language-data",
+      "version": "4.1.0",
+      "source": {
+        "type": "official-release",
+        "uri": "https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/osd.traineddata",
+        "provenance": "Upstream file SHA-256 matches the independently recorded Arch Linux tessdata 4.1.0 bytes",
+        "resolved": true
+      },
+      "sha256": "e19f2ae860792fdf372cf48d8ce70ae5da3c4052962fe22e9de1f680c374bb0e",
+      "sha256_scope": "artifact",
+      "size_bytes": 10562874,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "share/tessdata/osd.traineddata"
+    },
+    {
+      "id": "pdfjs-cmaps",
+      "kind": "cmap",
+      "version": "6.5.438",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly",
+        "resolved": true
+      },
+      "sha256": "78c81fafe7e7d41447aaad5d35f826c1bcea3678e813c736d797f205e0e2b5f4",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 1167747,
+      "license": {
+        "expression": "BSD-3-Clause",
+        "notice_files": [
+          "share/pdfjs/cmaps/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "share/pdfjs/cmaps/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "share/pdfjs/cmaps"
+    },
+    {
+      "id": "pdfjs-standard-fonts",
+      "kind": "font",
+      "version": "6.5.438",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.5.438.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly with OFL Liberation Sans 2.1.5 from Debian fonts-liberation 2.1.5-3",
+        "resolved": true
+      },
+      "sha256": "07da03583280fb7bb13caafd8d6f9247eacadb527d731ad4021e9f2ef0210cbd",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 1856998,
+      "license": {
+        "expression": "BSD-3-Clause AND OFL-1.1",
+        "notice_files": [
+          "share/pdfjs/standard_fonts/LICENSE_FOXIT",
+          "share/pdfjs/standard_fonts/LICENSE_LIBERATION"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "share/pdfjs/standard_fonts/LICENSE_FOXIT",
+          "share/pdfjs/standard_fonts/LICENSE_LIBERATION"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "share/pdfjs/standard_fonts"
+    },
+    {
+      "id": "sharp-darwin-arm64",
+      "kind": "native-addon",
+      "version": "0.35.6",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.35.6.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile",
+        "resolved": true
+      },
+      "sha256": "49db8e1fce2ea11a4ab2484ede433feebf4e546a72f0f3d74baa346d0ca57fde",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 292247,
+      "license": {
+        "expression": "Apache-2.0",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "passed",
+        "abi": {
+          "format": "node-addon",
+          "class": "Mach-O64",
+          "machine": "arm64"
+        },
+        "files": [
+          {
+            "path": "lib/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.6.node",
+            "format": "node-addon",
+            "sha256": "c70d340c4cf655da4ec2a78d1def4ce3bc7b54054d8bd60a5a5dd75dd31aadc7",
+            "size_bytes": 280272,
+            "needed": [
+              "@rpath/libvips-cpp.8.18.8.dylib",
+              "/usr/lib/libc++.1.dylib",
+              "/usr/lib/libSystem.B.dylib"
+            ],
+            "rpath": [
+              "@loader_path/../../sharp-libvips-darwin-arm64/lib",
+              "@loader_path/../../../sharp-libvips-darwin-arm64/1.3.5/lib",
+              "@loader_path/../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+              "@loader_path/../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+              "@loader_path/../../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+              "@loader_path/../../../../../@img-sharp-libvips-darwin-arm64-npm-1.3.5-cd339a39f2/node_modules/@img/sharp-libvips-darwin-arm64/lib"
+            ],
+            "runpath": [],
+            "glibc_max_required": null,
+            "ldd": "not-applicable"
+          }
+        ],
+        "needed": [
+          "/usr/lib/libSystem.B.dylib",
+          "/usr/lib/libc++.1.dylib",
+          "@rpath/libvips-cpp.8.18.8.dylib"
+        ],
+        "rpath": [
+          "@loader_path/../../../../../@img-sharp-libvips-darwin-arm64-npm-1.3.5-cd339a39f2/node_modules/@img/sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../../sharp-libvips-darwin-arm64/1.3.5/lib",
+          "@loader_path/../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../node_modules/@img/sharp-libvips-darwin-arm64/lib"
+        ],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": [
+          "Generated from Mach-O load commands against the exact assembled bytes."
+        ]
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/@img/sharp-darwin-arm64",
+      "native_files": [
+        {
+          "path": "lib/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.6.node",
+          "format": "node-addon",
+          "sha256": "c70d340c4cf655da4ec2a78d1def4ce3bc7b54054d8bd60a5a5dd75dd31aadc7",
+          "size_bytes": 280272,
+          "needed": [
+            "@rpath/libvips-cpp.8.18.8.dylib",
+            "/usr/lib/libc++.1.dylib",
+            "/usr/lib/libSystem.B.dylib"
+          ],
+          "rpath": [
+            "@loader_path/../../sharp-libvips-darwin-arm64/lib",
+            "@loader_path/../../../sharp-libvips-darwin-arm64/1.3.5/lib",
+            "@loader_path/../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+            "@loader_path/../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+            "@loader_path/../../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+            "@loader_path/../../../../../@img-sharp-libvips-darwin-arm64-npm-1.3.5-cd339a39f2/node_modules/@img/sharp-libvips-darwin-arm64/lib"
+          ],
+          "runpath": [],
+          "glibc_max_required": null,
+          "ldd": "not-applicable"
+        }
+      ]
+    },
+    {
+      "id": "sharp-libvips-darwin-arm64",
+      "kind": "native-library",
+      "version": "1.3.5",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile; corresponding source and notices recorded by compliance source offer",
+        "resolved": true
+      },
+      "sha256": "be9765007fec5f637b4a905aebeb857aa99d506af70af40027d5438e7928b6a6",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 18393550,
+      "license": {
+        "expression": "LGPL-3.0-or-later",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "passed",
+        "abi": {
+          "format": "mach-o",
+          "class": "Mach-O64",
+          "machine": "arm64"
+        },
+        "files": [
+          {
+            "path": "lib/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.8.dylib",
+            "format": "mach-o-dylib",
+            "sha256": "0aaeafbb19b24bf98807ce6e850b22bfb8bc3c118bd251ba01a896f5e8e6722b",
+            "size_bytes": 18381736,
+            "needed": [
+              "/usr/lib/libSystem.B.dylib",
+              "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+              "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+              "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+              "/usr/lib/libiconv.2.dylib",
+              "/usr/lib/libresolv.9.dylib",
+              "/usr/lib/libhvf.dylib",
+              "/usr/lib/libc++.1.dylib",
+              "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+              "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+              "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+              "/usr/lib/libobjc.A.dylib"
+            ],
+            "rpath": [],
+            "runpath": [],
+            "glibc_max_required": null,
+            "ldd": "not-applicable"
+          }
+        ],
+        "needed": [
+          "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+          "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+          "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+          "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+          "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+          "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+          "/usr/lib/libSystem.B.dylib",
+          "/usr/lib/libc++.1.dylib",
+          "/usr/lib/libhvf.dylib",
+          "/usr/lib/libiconv.2.dylib",
+          "/usr/lib/libobjc.A.dylib",
+          "/usr/lib/libresolv.9.dylib"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": [
+          "Generated from Mach-O load commands against the exact assembled bytes."
+        ]
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": true,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/@img/sharp-libvips-darwin-arm64",
+      "native_files": [
+        {
+          "path": "lib/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.8.dylib",
+          "format": "mach-o-dylib",
+          "sha256": "0aaeafbb19b24bf98807ce6e850b22bfb8bc3c118bd251ba01a896f5e8e6722b",
+          "size_bytes": 18381736,
+          "needed": [
+            "/usr/lib/libSystem.B.dylib",
+            "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+            "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+            "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+            "/usr/lib/libiconv.2.dylib",
+            "/usr/lib/libresolv.9.dylib",
+            "/usr/lib/libhvf.dylib",
+            "/usr/lib/libc++.1.dylib",
+            "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+            "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+            "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+            "/usr/lib/libobjc.A.dylib"
+          ],
+          "rpath": [],
+          "runpath": [],
+          "glibc_max_required": null,
+          "ldd": "not-applicable"
+        }
+      ]
+    },
+    {
+      "id": "canvas-darwin-arm64",
+      "kind": "native-addon",
+      "version": "1.2.1",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.2.1.tgz",
+        "provenance": "Public npm tarball verified against production/package-lock.json before offline assembly and matched to canvas-1.2.1-evidence.json",
+        "resolved": true
+      },
+      "sha256": "1965f1ec96ee2f17011940b7b20a8c5230ac75eb346f9fa047bea03a8d58ebe9",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 29257912,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "lib/node_modules/@napi-rs/canvas/LICENSE",
+          "licenses/notices/canvas-1.2.1-NATIVE-NOTICES.md",
+          "licenses/notices/canvas-1.2.1-RUST-NOTICES.md",
+          "licenses/notices/canvas-1.2.1.NOTICE.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "passed",
+        "abi": {
+          "format": "node-addon",
+          "class": "Mach-O64",
+          "machine": "arm64"
+        },
+        "files": [
+          {
+            "path": "lib/node_modules/@napi-rs/canvas-darwin-arm64/skia.darwin-arm64.node",
+            "format": "node-addon",
+            "sha256": "b50f36d7edf5612f49dab3b172db235a47ba615f85a5bab0bbad405423ec440c",
+            "size_bytes": 29162864,
+            "needed": [
+              "/usr/lib/libc++.1.dylib",
+              "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+              "/usr/lib/libiconv.2.dylib",
+              "/usr/lib/libSystem.B.dylib",
+              "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+              "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+              "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+              "/usr/lib/libobjc.A.dylib"
+            ],
+            "rpath": [],
+            "runpath": [],
+            "glibc_max_required": null,
+            "ldd": "not-applicable"
+          }
+        ],
+        "needed": [
+          "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+          "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+          "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+          "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+          "/usr/lib/libSystem.B.dylib",
+          "/usr/lib/libc++.1.dylib",
+          "/usr/lib/libiconv.2.dylib",
+          "/usr/lib/libobjc.A.dylib"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": [
+          "Generated from Mach-O load commands against the exact assembled bytes."
+        ]
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/@napi-rs/canvas/LICENSE",
+          "licenses/notices/canvas-1.2.1-NATIVE-NOTICES.md",
+          "licenses/notices/canvas-1.2.1-RUST-NOTICES.md",
+          "licenses/notices/canvas-1.2.1.NOTICE.md"
+        ],
+        "source_offer_required": true,
+        "approval": "resolved production provenance"
+      },
+      "destination": "lib/node_modules/@napi-rs/canvas-darwin-arm64",
+      "native_files": [
+        {
+          "path": "lib/node_modules/@napi-rs/canvas-darwin-arm64/skia.darwin-arm64.node",
+          "format": "node-addon",
+          "sha256": "b50f36d7edf5612f49dab3b172db235a47ba615f85a5bab0bbad405423ec440c",
+          "size_bytes": 29162864,
+          "needed": [
+            "/usr/lib/libc++.1.dylib",
+            "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+            "/usr/lib/libiconv.2.dylib",
+            "/usr/lib/libSystem.B.dylib",
+            "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+            "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+            "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+            "/usr/lib/libobjc.A.dylib"
+          ],
+          "rpath": [],
+          "runpath": [],
+          "glibc_max_required": null,
+          "ldd": "not-applicable"
+        }
+      ]
+    }
+  ],
+  "native_dependency_audit": {
+    "status": "passed",
+    "abi": {
+      "format": "mach-o",
+      "class": "Mach-O64",
+      "machine": "arm64"
+    },
+    "files": [
+      {
+        "path": "lib/node_modules/@img/sharp-darwin-arm64/lib/sharp-darwin-arm64-0.35.6.node",
+        "format": "node-addon",
+        "sha256": "c70d340c4cf655da4ec2a78d1def4ce3bc7b54054d8bd60a5a5dd75dd31aadc7",
+        "size_bytes": 280272,
+        "needed": [
+          "@rpath/libvips-cpp.8.18.8.dylib",
+          "/usr/lib/libc++.1.dylib",
+          "/usr/lib/libSystem.B.dylib"
+        ],
+        "rpath": [
+          "@loader_path/../../sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../../sharp-libvips-darwin-arm64/1.3.5/lib",
+          "@loader_path/../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+          "@loader_path/../../../../../@img-sharp-libvips-darwin-arm64-npm-1.3.5-cd339a39f2/node_modules/@img/sharp-libvips-darwin-arm64/lib"
+        ],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable"
+      },
+      {
+        "path": "lib/node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips-cpp.8.18.8.dylib",
+        "format": "mach-o-dylib",
+        "sha256": "0aaeafbb19b24bf98807ce6e850b22bfb8bc3c118bd251ba01a896f5e8e6722b",
+        "size_bytes": 18381736,
+        "needed": [
+          "/usr/lib/libSystem.B.dylib",
+          "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+          "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+          "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+          "/usr/lib/libiconv.2.dylib",
+          "/usr/lib/libresolv.9.dylib",
+          "/usr/lib/libhvf.dylib",
+          "/usr/lib/libc++.1.dylib",
+          "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+          "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+          "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+          "/usr/lib/libobjc.A.dylib"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable"
+      },
+      {
+        "path": "lib/node_modules/@napi-rs/canvas-darwin-arm64/skia.darwin-arm64.node",
+        "format": "node-addon",
+        "sha256": "b50f36d7edf5612f49dab3b172db235a47ba615f85a5bab0bbad405423ec440c",
+        "size_bytes": 29162864,
+        "needed": [
+          "/usr/lib/libc++.1.dylib",
+          "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+          "/usr/lib/libiconv.2.dylib",
+          "/usr/lib/libSystem.B.dylib",
+          "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+          "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+          "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+          "/usr/lib/libobjc.A.dylib"
+        ],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable"
+      }
+    ],
+    "needed": [
+      "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit",
+      "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices",
+      "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+      "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
+      "/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices",
+      "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+      "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
+      "/usr/lib/libSystem.B.dylib",
+      "/usr/lib/libc++.1.dylib",
+      "/usr/lib/libhvf.dylib",
+      "/usr/lib/libiconv.2.dylib",
+      "/usr/lib/libobjc.A.dylib",
+      "/usr/lib/libresolv.9.dylib",
+      "@rpath/libvips-cpp.8.18.8.dylib"
+    ],
+    "rpath": [
+      "@loader_path/../../../../../@img-sharp-libvips-darwin-arm64-npm-1.3.5-cd339a39f2/node_modules/@img/sharp-libvips-darwin-arm64/lib",
+      "@loader_path/../../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+      "@loader_path/../../../sharp-libvips-darwin-arm64/1.3.5/lib",
+      "@loader_path/../../node_modules/@img/sharp-libvips-darwin-arm64/lib",
+      "@loader_path/../../sharp-libvips-darwin-arm64/lib",
+      "@loader_path/../node_modules/@img/sharp-libvips-darwin-arm64/lib"
+    ],
+    "runpath": [],
+    "glibc_max_required": null,
+    "ldd": "not-applicable",
+    "notes": [
+      "All native assets were audited from the exact assembled bytes."
+    ]
+  },
+  "redistribution": {
+    "status": "approved",
+    "allowed": true,
+    "notice_files": [
+      "licenses/THIRD_PARTY_NOTICES.md"
+    ],
+    "source_offer_required": false,
+    "approval": "resolved production provenance"
+  }
+}

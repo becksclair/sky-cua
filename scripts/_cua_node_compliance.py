@@ -14,8 +14,12 @@ from _artifact_helpers import (
 )
 from _cua_node_inputs import (
     BROWSER_VERSION,
+    CANVAS_PACKAGE,
+    CANVAS_PLATFORM,
     CANVAS_RECORDS,
     HOST_VERSION,
+    INPUTS,
+    LIBVIPS_PACKAGE,
     MIGRATION_COMMIT,
     NODE_VERSION,
     SHARP_LIBVIPS_RECORDS,
@@ -35,9 +39,8 @@ from _plugin_bundle import REPO_ROOT, remove_path
 
 
 def _verify_production_inputs(root: Path) -> None:
-    runtime = REPO_ROOT / "runtime/cua-node"
-    compliance = runtime / "compliance"
-    packages = json.loads((runtime / "production/package-lock.json").read_bytes())["packages"]
+    compliance = INPUTS / "compliance"
+    packages = json.loads((INPUTS / "production/package-lock.json").read_bytes())["packages"]
     expected = {
         path: (path.split("node_modules/")[-1], entry["version"])
         for path, entry in packages.items()
@@ -63,11 +66,20 @@ def _verify_production_inputs(root: Path) -> None:
             if sha256_file(root / relative) != digest:
                 raise AssemblyError(f"installed notice drift: {relative}")
 
-    canvas = root / "lib/node_modules/@napi-rs/canvas-linux-x64-gnu"
+    offer_path = root / "licenses" / SHARP_LIBVIPS_RECORDS[0]
+    artifact = json.loads(offer_path.read_bytes())["artifact"]
+    library = Path(artifact["native_library_scope"]).relative_to("package")
+    if (
+        sha256_file(root / "lib/node_modules" / LIBVIPS_PACKAGE / library)
+        != artifact["native_library_sha256"]
+    ):
+        raise AssemblyError("installed libvips does not match the reviewed source offer")
+
+    canvas = root / "lib/node_modules" / CANVAS_PACKAGE
     evidence = json.loads((root / "licenses/canvas-1.2.1-evidence.json").read_bytes())
     if (
         sha256_file(canvas / "sbom.cdx.json") != evidence["sbom_sha256"]
-        or sha256_file(canvas / "skia.linux-x64-gnu.node") != evidence["native_sha256"]
+        or sha256_file(canvas / f"skia.{CANVAS_PLATFORM}.node") != evidence["native_sha256"]
     ):
         raise AssemblyError("Canvas addon or publisher SBOM differs from clearance evidence")
     subject, *components = json.loads((canvas / "sbom.cdx.json").read_bytes())["components"]
@@ -181,12 +193,8 @@ def _generate_compliance(
             relative_files.append(target.relative_to(root).as_posix())
         if not relative_files:
             bound_records = {
-                "@img/sharp-libvips-linux-x64": [
-                    f"licenses/{relative}" for relative in SHARP_LIBVIPS_RECORDS
-                ],
-                "@napi-rs/canvas-linux-x64-gnu": [
-                    f"licenses/{relative}" for relative in CANVAS_RECORDS
-                ],
+                LIBVIPS_PACKAGE: [f"licenses/{relative}" for relative in SHARP_LIBVIPS_RECORDS],
+                CANVAS_PACKAGE: [f"licenses/{relative}" for relative in CANVAS_RECORDS],
             }.get(name, [])
             for relative in bound_records:
                 if not (root / relative).is_file():

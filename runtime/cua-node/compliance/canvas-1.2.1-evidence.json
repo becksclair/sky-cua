@@ -9,7 +9,7 @@
   "native_sha256": "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
   "sbom_sha256": "192efa8a5cfb8e3a0e5da5dd202357ef3e13e986712ebd15a823406353e3b39e",
   "records": {
-    "canvas-1.2.1-source-offer.json": "fcdccfcc1b6e4a49ab70f05558016e60278e750840f498c76a34ddbb61d76ed5",
+    "canvas-1.2.1-source-offer.json": "086b6f57ac0bbef8cbc33bbb3501eee18bf582f70ae31e61690d4cfe1e1304d3",
     "notices/canvas-1.2.1-NATIVE-NOTICES.md": "551fa8b1129ecea5cb64fe4ce42ed9752c04198014b8d52c585af70fad55dd53",
     "notices/canvas-1.2.1-RUST-NOTICES.md": "fe01029d1538f6d78cd2588537d6388656654d77fb4a2158145aba3f0be3a581",
     "notices/canvas-1.2.1.NOTICE.md": "978f6a07ac3f80cb1bd479cbe2fe405c33e1a27d64fd942f9e2b2e9b737629bb"

@@ -48,8 +48,9 @@ The [December baseline](cua-node-2026-12.md) supersedes the July seed.
 The legacy migration commit identifies the original project import. No file
 from a ChatGPT or Codex installation is needed for this build.
 
-Use Python 3.14, GNU binutils (including `ar`), a C compiler, Git, Bun 1.4.5
-and Node 26.15.0 on Linux x86-64 glibc. Start in a clean checkout. Use a
+Build natively on Linux x86-64 glibc (GNU binutils and a C compiler) or
+Apple Silicon (Xcode Command Line Tools, including clang, otool and codesign).
+Use Python 3.14, Git, Bun 1.4.5 and Node 26.15.0. Start in a clean checkout. Use a
 fresh directory outside it for each candidate. Only preparation needs network
 access. Retain the verified archives for future offline builds.
 
@@ -65,6 +66,19 @@ python scripts/prepare_cua_node_seed.py --offline --archives "$work/archives" --
 python scripts/assemble_cua_node.py --seed-runtime "$work/replay" --output-root "$work/installed" --json
 python scripts/assemble_cua_node.py --check --output-root "$work/installed" --json
 ```
+
+The seed and assembly commands select the running machine. An explicit
+`--target darwin-arm64` or `--target linux-x64-glibc` must match it.
+Keep `SKY_CUA_CUA_NODE_CACHE_ROOT` set when running `python install.py build`
+or `just verify-macos-smokes packaging`. Each platform has a separate cache
+pointer. The Mac smoke installs the archive in a disposable guest and runs
+the installed launcher with a fresh home and only system tools on PATH.
+
+For shared dependency changes repeat the update on both platforms. Keep
+Linux inputs in `runtime/cua-node/` and Darwin inputs in its `darwin-arm64/`
+subdirectory. Check the target's Canvas, sharp and libvips npm subjects,
+native file hashes and corresponding source offers. Shared Canvas notices
+cover the common publisher SBOM dependency graph.
 
 For a bump, update the Node release archive SHA-256 from the release checksums,
 Node version and launcher, toolchain, engines, contracts and acceptance pins

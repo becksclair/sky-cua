@@ -41,7 +41,7 @@ function parseArgs(argv: string[]): VerifyCuaNodeOptions & { json: boolean } {
     } else if (arg === "--allow-fixture-values") continue;
     else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: bun tools/verify-cua-node.ts [--root=PATH] [--target linux-x64] [--enforce-lock=PATH] [--allow-fixture-values] [--json]",
+        "Usage: bun tools/verify-cua-node.ts [--root=PATH] [--target linux-x64|darwin-arm64] [--enforce-lock=PATH] [--allow-fixture-values] [--json]",
       );
       process.exit(0);
     } else throw new Error(`unknown argument ${arg}`);

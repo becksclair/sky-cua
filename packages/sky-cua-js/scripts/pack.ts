@@ -68,6 +68,8 @@ const entries = [
   ...filesUnder("dist", "package/dist")
 ];
 const archive = gzipSync(deterministicTar(entries), { level: 9, mtime: 0 });
+// Normalize the gzip OS byte to Unix on both Linux and macOS.
+archive[9] = 3;
 const output = "out/sky-cua-0.1.0.tgz";
 writeFileSync(output, archive);
 const sha256 = createHash("sha256").update(archive).digest("hex");

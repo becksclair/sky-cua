@@ -1,4 +1,4 @@
-"""Desktop-only Apple Silicon packaging, exercised without a macOS host."""
+"""Desktop and native Node Apple Silicon packaging, exercised without a macOS host."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import install_mcp_server
 import install_plugin
 import package_runtime_artifact
 import standalone_release as standalone
+from _cua_fixture import write_cua_node
 
 DARWIN = "darwin-arm64"
 NAMES = ("sky-cua-client", "sky-cua-service", "sky-cua-overlay-host")
@@ -140,7 +141,13 @@ def desktop_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return core
 
 
-def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None:
+def test_desktop_build_and_reinstall(
+    desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(standalone, "REPO_ROOT", tmp_path)
+    for folder in ("scripts", "resources"):
+        (tmp_path / folder).symlink_to(bundle.REPO_ROOT / folder)
+    shutil.copy2(bundle.REPO_ROOT / "install.py", tmp_path / "install.py")
     assert bundle.runtime_binary_names() == list(NAMES)
     assert bundle.chrome_extension_host_path(DARWIN) is None
     assert not (desktop_core / "resources/plugins/openai-bundled").exists()
@@ -156,7 +163,16 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
     assert info["CFBundleIdentifier"] == bundle.DARWIN_ID + ".local"
     assert info["CFBundleExecutable"] == "sky-cua-service"
 
-    def plugin_only(command: Sequence[str]) -> None:
+    def build(command: Sequence[str]) -> None:
+        if command[0] == "bun":
+            assert "--frozen-lockfile" in command
+            return
+        if Path(command[1]).name == "assemble_cua_node.py":
+            assert command[command.index("--target") + 1] == DARWIN
+            component = Path(command[command.index("--output-root") + 1])
+            assert component.name == "cua-node-darwin-arm64"
+            write_cua_node(component, DARWIN)
+            return
         assert Path(command[1]).name == "build_plugin.py"
         assert "--portable-x86-64-v3" not in command
         shutil.copytree(desktop_core, command[command.index("--dist-root") + 1])
@@ -165,7 +181,7 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
         tmp_path / "dist",
         create_archive=True,
         portable_x86_64_v3=True,
-        runner=plugin_only,
+        runner=build,
         stage_companion=lambda: pytest.fail("unexpected Android build"),
     )
     assert archive and archive.name == "sky-cua-darwin-arm64.tar.gz"
@@ -177,9 +193,11 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
     assert set(manifest["paths"].values()) == {
         "skills",
         "browser/browser-client.mjs",
+        "bin/node",
+        "bin/node_repl",
         *(f"bin/{name}" for name in NAMES),
     }
-    assert not (extracted / "bin/node").exists()
+    assert (extracted / "bin/node").is_file()
     assert {path.name for path in (extracted / "browser").iterdir()} == {"browser-client.mjs"}
     assert (extracted / "skills/browser-use/SKILL.md").is_file()
     home = tmp_path / "home"
@@ -189,7 +207,11 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
     os.utime(extracted / service_path, (1, 1))
     for attempt in range(2):
         report = standalone.install_payload(extracted, home=home, env=env)
-        assert report["launchers"] == [str(home / ".local/bin" / name) for name in NAMES]
+        assert report["launchers"] == [
+            str(home / ".local/bin" / name) for name in (*NAMES, "node_repl")
+        ]
+        assert (home / ".local/bin/node_repl").resolve() == (installed / "bin/node_repl").resolve()
+        assert not (home / ".local/bin/node").exists()
         for name in NAMES:
             assert (home / ".local/bin" / name).resolve() == (installed / "bin" / name).resolve()
             relative = bundle.runtime_binary_path(DARWIN, name)
@@ -203,19 +225,39 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    "damage", ["missing", "linux", "intel", "swapped", "target", "wrapper", "identity", "seal"]
+    "damage",
+    [
+        "missing",
+        "linux",
+        "intel",
+        "swapped",
+        "target",
+        "wrapper",
+        "identity",
+        "seal",
+        "node",
+        "host",
+    ],
 )
 def test_failed_upgrade_keeps_installed_runtime(
     desktop_core: Path, tmp_path: Path, damage: str
 ) -> None:
     payload = tmp_path / "payload"
-    standalone.assemble_payload(payload, core_root=desktop_core)
+    standalone.assemble_payload(
+        payload,
+        core_root=desktop_core,
+        cua_node_root=write_cua_node(tmp_path / "component", DARWIN),
+    )
     home = tmp_path / "home"
     standalone.install_payload(payload, home=home, env={})
     relative = bundle.runtime_binary_path(DARWIN, "sky-cua-service")
     service = payload / relative
     original = service.read_bytes()
-    if damage == "missing":
+    if damage == "node":
+        (payload / "bin/node").write_bytes(b"intel")
+    elif damage == "host":
+        (payload / "lib/node_repl/cli.js").unlink()
+    elif damage == "missing":
         service.unlink()
     elif damage == "linux":
         service.write_bytes(b"\x7fELF" + original[4:])
@@ -351,3 +393,27 @@ def test_raw_mcp_signs_before_replacing_the_installation(
     with pytest.raises(ValueError, match="fingerprint"):
         install_mcp_server.install_binaries(target)
     assert client.read_bytes() == b"existing"
+
+
+def test_darwin_requires_matching_component(desktop_core: Path, tmp_path: Path) -> None:
+    payload = tmp_path / "payload"
+    with pytest.raises(ValueError, match="requires cua-node"):
+        standalone.assemble_payload(payload, core_root=desktop_core)
+    linux = write_cua_node(tmp_path / "linux", "linux-x64-glibc")
+    with pytest.raises(ValueError, match="expected darwin-arm64"):
+        standalone.assemble_payload(payload, core_root=desktop_core, cua_node_root=linux)
+    manifest = linux / "manifest.json"
+    manifest.write_text(manifest.read_text().replace("linux-x64-glibc", DARWIN))
+    with pytest.raises(ValueError, match="expected executable cua-node darwin-arm64"):
+        standalone.assemble_payload(payload, core_root=desktop_core, cua_node_root=linux)
+
+
+def test_darwin_rejects_unlisted_native_addon(tmp_path: Path) -> None:
+    component = write_cua_node(tmp_path / "component", DARWIN)
+    manifest = component / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    files = data["checksums"]["files"]
+    files[:] = [entry for entry in files if not entry["path"].endswith(".node")]
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=r"incompatible cua-node native file: .*addon\.node"):
+        standalone._validate_cua_node(component, DARWIN)

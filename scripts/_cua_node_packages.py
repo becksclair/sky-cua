@@ -16,9 +16,13 @@ from _artifact_helpers import (
 )
 from _cua_node_inputs import (
     ALLOWED_NATIVE_PACKAGES,
+    ARCH,
     BROWSER_VERSION,
     CANVAS_RECORDS,
+    INPUTS,
+    LIBC,
     NODE_VERSION,
+    PLATFORM,
     PREPARED_PACKAGE_IMPORTS,
     SHARP_LIBVIPS_RECORDS,
     WRONG_PLATFORM_PACKAGE_TOKENS,
@@ -85,13 +89,19 @@ def _import_prepared_packages(root: Path) -> None:
 def _install_native_compliance_records(root: Path) -> None:
     licenses = root / "licenses"
     compliance = REPO_ROOT / "runtime" / "cua-node" / "compliance"
+    shared = {
+        "notices/tessdata.LICENSE",
+        "canvas-1.2.1-source-offer.json",
+        "notices/canvas-1.2.1-NATIVE-NOTICES.md",
+        "notices/canvas-1.2.1-RUST-NOTICES.md",
+    }
     for relative in (
         *SHARP_LIBVIPS_RECORDS,
         *CANVAS_RECORDS,
         "notices/tessdata.LICENSE",
         "notice-inventory.json",
     ):
-        source = compliance / relative
+        source = (compliance if relative in shared else INPUTS / "compliance") / relative
         if source.is_symlink() or not source.is_file():
             raise AssemblyError(f"native compliance record is missing: {relative}")
         destination = licenses / relative
@@ -164,9 +174,9 @@ def _remove_wrong_platform_content(modules: Path) -> None:
         name = package.get("name")
         has_native_addon = any(path.is_file() for path in package_root.rglob("*.node"))
         incompatible = (
-            not _package_constraint_allows(package.get("os"), "linux")
-            or not _package_constraint_allows(package.get("cpu"), "x64")
-            or not _package_constraint_allows(package.get("libc"), "glibc")
+            not _package_constraint_allows(package.get("os"), PLATFORM)
+            or not _package_constraint_allows(package.get("cpu"), ARCH)
+            or not _package_constraint_allows(package.get("libc"), LIBC or "none")
             or (
                 isinstance(name, str)
                 and has_native_addon
@@ -220,7 +230,7 @@ def _extract_package(tarball: Path, destination: Path) -> None:
 def _install_first_party_packages(root: Path) -> tuple[str, str]:
     modules = root / "lib" / "node_modules"
     sky_tarball = REPO_ROOT / "packages" / "sky-cua-js" / "out" / "sky-cua-0.1.0.tgz"
-    lock = json.loads((REPO_ROOT / "runtime/cua-node/production/package-lock.json").read_bytes())
+    lock = json.loads((INPUTS / "production/package-lock.json").read_bytes())
     digest = (
         "sha512-" + base64.b64encode(hashlib.sha512(sky_tarball.read_bytes()).digest()).decode()
     )

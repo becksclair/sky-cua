@@ -3,7 +3,7 @@ import type { JsonRecord } from "./types";
 
 export type WrongPlatformOptionalDependency = {
   dependency: string;
-  platform: "darwin" | "windows" | "arm" | "musl";
+  platform: "darwin" | "linux" | "x64" | "windows" | "arm" | "musl";
 };
 
 function dependencyNameTokens(dependency: string): string[] {
@@ -15,11 +15,14 @@ function dependencyNameTokens(dependency: string): string[] {
 
 function wrongPlatform(
   dependency: string,
+  darwin: boolean,
 ): WrongPlatformOptionalDependency["platform"] | null {
   const tokens = dependencyNameTokens(dependency);
-  if (tokens.includes("darwin")) return "darwin";
+  if (darwin && tokens.includes("linux")) return "linux";
+  if (darwin && tokens.includes("x64")) return "x64";
+  if (!darwin && tokens.includes("darwin")) return "darwin";
   if (tokens.includes("win32") || tokens.includes("windows")) return "windows";
-  if (tokens.some((token) => /^arm(?:64|v\d+l?)?$/u.test(token))) return "arm";
+  if (tokens.some((token) => !(darwin && token === "arm64") && /^arm(?:64|v\d+l?)?$/u.test(token))) return "arm";
   if (
     tokens.some(
       (token) =>
@@ -33,6 +36,7 @@ function wrongPlatform(
 export function findWrongPlatformOptionalDependencies(
   packageJson: JsonRecord,
   label: string,
+  darwin = false,
 ): WrongPlatformOptionalDependency[] {
   if (packageJson.optionalDependencies === undefined) return [];
   const optionalDependencies = record(
@@ -41,7 +45,7 @@ export function findWrongPlatformOptionalDependencies(
   );
   return Object.keys(optionalDependencies)
     .map((dependency): WrongPlatformOptionalDependency | null => {
-      const platform = wrongPlatform(dependency);
+      const platform = wrongPlatform(dependency, darwin);
       return platform === null ? null : { dependency, platform };
     })
     .filter((issue): issue is WrongPlatformOptionalDependency => issue !== null)

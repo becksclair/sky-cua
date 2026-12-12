@@ -16,6 +16,7 @@ import pytest
 
 import _opencode_config
 import standalone_release
+from _cua_fixture import write_cua_node
 from _skill_projection import PUBLIC_SKILLS_ROOT_MARKER, PUBLIC_SKILLS_ROOT_MARKER_CONTENT
 from standalone_release import (
     assemble_payload,
@@ -275,13 +276,7 @@ def _fixture_repo(root: Path) -> tuple[Path, Path]:
     _write(core / "resources/chrome-extension/codex/1_0/manifest.json", "{}\n")
     _write(core / "resources/pi/sky-cua-image-capability.ts", "export default () => {};\n")
 
-    cua_node = root / "cua-node"
-    for name in ("node", "node_repl"):
-        _write(cua_node / f"bin/{name}", executable=True)
-    _write(cua_node / "lib/node_modules/package/index.js")
-    _write(cua_node / "share/playwright/README")
-    _write(cua_node / "manifest.json", "{}\n")
-    _write(cua_node / "sbom.cdx.json", "{}\n")
+    cua_node = write_cua_node(root / "cua-node", "linux-x64-glibc")
     return core, cua_node
 
 

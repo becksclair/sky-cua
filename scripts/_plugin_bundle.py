@@ -87,6 +87,15 @@ def current_runtime_platform() -> str:
     raise RuntimeError(f"unsupported sky-cua runtime platform: {sys.platform}/{machine}")
 
 
+def cua_node_target() -> str:
+    platform_id = current_runtime_platform()
+    if platform_id == LINUX_X64:
+        return "linux-x64-glibc"
+    if platform_id == DARWIN_ARM64:
+        return DARWIN_ARM64
+    raise RuntimeError(f"unsupported sky-cua standalone target: {platform_id}")
+
+
 def _codesign(*args: str | Path) -> None:
     subprocess.run(["/usr/bin/codesign", *args], check=True)
 

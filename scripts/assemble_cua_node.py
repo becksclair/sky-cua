@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble the sky-cua-owned Linux x64 glibc cua_node component offline."""
+"""Assemble the sky-cua-owned native cua_node component offline."""
 
 from __future__ import annotations
 
@@ -25,12 +25,16 @@ from _cua_node_compliance import (
     _verify_production_inputs,
 )
 from _cua_node_inputs import (
+    ARCH,
     ASSEMBLER_SOURCES,
     BROWSER_VERSION,
+    DARWIN,
     FIRST_PARTY_BUILD_COMMANDS,
     HOST_VERSION,
+    LIBC,
     MIGRATION_COMMIT,
     NODE_VERSION,
+    PLATFORM,
     SEED_MEMBERS,
     SKY_CUA_VERSION,
     TARGET,
@@ -158,6 +162,22 @@ def _producer_source_inventory() -> list[dict[str, object]]:
 
 def _compile_launcher(root: Path) -> None:
     destination = root / "bin" / "node_repl"
+    if DARWIN:
+        subprocess.run(
+            [
+                "cc",
+                "-Os",
+                "-arch",
+                "arm64",
+                "-mmacosx-version-min=14.0",
+                "-Wl,-adhoc_codesign",
+                "-o",
+                str(destination),
+                str(REPO_ROOT / "runtime/cua-node/native/node_repl_darwin.c"),
+            ],
+            check=True,
+        )
+        return
     subprocess.run(
         [
             "cc",
@@ -193,9 +213,9 @@ def _write_manifest(
         "schema_version": 2,
         "manifest_version": 1,
         "runtime_name": "cua_node",
-        "platform": "linux",
-        "arch": "x64",
-        "libc": "glibc",
+        "platform": PLATFORM,
+        "arch": ARCH,
+        "libc": LIBC,
         "target": TARGET,
         "node_version": NODE_VERSION,
         "node_path": "bin/node",
@@ -503,7 +523,7 @@ def assemble(
         first_party_build = _rebuild_first_party_outputs()
         seed = _resolve_seed(cache, seed_argument)
         workspace = Path(tempfile.mkdtemp(prefix="cua-node-assemble-", dir=output.parent))
-        staging = workspace / "cua-node-linux-x64-glibc"
+        staging = workspace / f"cua-node-{TARGET}"
         staging.mkdir()
         try:
             runtime_lock, native_lock = _compose(
@@ -609,7 +629,9 @@ def _assert_producer_sources(commit: str, *, allow_development_dirty: bool) -> b
         "runtime/cua-node/src/cli.ts",
         "runtime/cua-node/src/host/runtime-manager.ts",
         "runtime/cua-node/src/kernel/kernel.ts",
-        "runtime/cua-node/native/node_repl.c",
+        "runtime/cua-node/native/node_repl_darwin.c"
+        if DARWIN
+        else "runtime/cua-node/native/node_repl.c",
         "packages/browser-use/src/index.ts",
         "packages/sky-cua-js/src/index.ts",
     )
@@ -682,7 +704,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPO_ROOT / "out" / "components" / "cua-node-linux-x64-glibc",
+        default=REPO_ROOT / "out" / "components" / f"cua-node-{TARGET}",
     )
     parser.add_argument("--producer-commit")
     parser.add_argument("--target", default=TARGET)
@@ -695,7 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.target != TARGET:
-        raise SystemExit(f"unsupported target: {args.target}; only {TARGET} is complete")
+        raise SystemExit(f"unsupported target: {args.target}; native build requires {TARGET}")
     try:
         result = assemble(
             cache=_cache_root(args.cache_root),

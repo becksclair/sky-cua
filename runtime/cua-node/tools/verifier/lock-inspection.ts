@@ -57,7 +57,7 @@ function unresolvedProductionLockReasons(lock: JsonRecord): string[] {
   return reasons;
 }
 
-export function inspectCuaNodeLock(path: string): CuaNodeLockInspection {
+export function inspectCuaNodeLock(path: string, expectedTarget?: string): CuaNodeLockInspection {
   const absolutePath = resolve(path);
   const definition = lockDefinition(absolutePath);
   const kind = definition?.kind ?? "unknown";
@@ -138,6 +138,29 @@ export function inspectCuaNodeLock(path: string): CuaNodeLockInspection {
       blockers,
       detail: `lock is explicitly blocked by ${blockers.length} unresolved input(s)`,
     };
+  }
+  const darwin = lock.target === "darwin-arm64";
+  const audit = record(lock.native_dependency_audit, "native_dependency_audit");
+  const abi = record(audit.abi, "abi");
+  const entries = (lock.assets ?? [lock.runtime, lock.node, lock.npm, lock.corepack,
+    ...(lock.packages as JsonRecord[]), ...(lock.outputs as JsonRecord[])]) as JsonRecord[];
+  if (
+    (expectedTarget !== undefined && lock.target !== expectedTarget) ||
+    abi.format !== (darwin ? "mach-o" : "elf") ||
+    abi.class !== (darwin ? "Mach-O64" : "ELF64") ||
+    abi.machine !== (darwin ? "arm64" : "x86-64") ||
+    audit.ldd !== (darwin ? "not-applicable" : "passed") ||
+    (audit.files as JsonRecord[]).some(file =>
+      (file.format !== "node-addon" && !String(file.format).startsWith(darwin ? "mach-o-" : "elf-")) ||
+      file.ldd !== (darwin ? "not-applicable" : "passed")
+    ) ||
+    entries.some(entry => {
+      const platform = record(entry.platform, "platform");
+      return platform.os !== (darwin ? "darwin" : "linux");
+    })
+  ) {
+    const detail = `lock target or native platform mismatch: expected ${expectedTarget ?? lock.target}`;
+    return {path: absolutePath, kind, status: "failed", sha256: digest, blockers: [detail], detail};
   }
   const unresolvedReasons = unresolvedProductionLockReasons(lock);
   if (unresolvedReasons.length > 0) {

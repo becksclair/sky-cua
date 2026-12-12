@@ -1,5 +1,4 @@
 {
-  "component_id": "canvas-linux-x64-gnu",
   "source": "https://github.com/Brooooooklyn/canvas/tree/040880ce4d72e7353319657d816536878fd478f8",
   "skia": "https://skia.googlesource.com/skia/+/37e919d8669ebe4a8912dcef03db14b9b55f70c7",
   "components": [
@@ -1584,5 +1583,9 @@
         }
       ]
     }
+  ],
+  "component_ids": [
+    "canvas-linux-x64-gnu",
+    "canvas-darwin-arm64"
   ]
 }
