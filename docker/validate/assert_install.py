@@ -28,7 +28,7 @@ def check_shape() -> None:
         "browser/browser-client.mjs",
         "codex/openai-bundled/.agents/plugins/marketplace.json",
         "codex/openai-bundled/plugins/computer-use/.mcp.json",
-        "codex/openai-bundled/plugins/browser-use/.mcp.json",
+        "codex/openai-bundled/plugins/browser/.mcp.json",
         "skills/computer-use/SKILL.md",
         "skills/browser-use/SKILL.md",
         "skills/phone-use/SKILL.md",
@@ -43,6 +43,13 @@ def check_shape() -> None:
     release = json.loads((TARGET_DIR / "RELEASE.json").read_text(encoding="utf-8"))
     if release.get("target") != "linux-x64-glibc":
         fail(f"unexpected release target: {release}")
+    for root in (PACKAGE_ROOT, TARGET_DIR):
+        if (
+            any(root.rglob("sky-cua-chrome-host"))
+            or any(root.rglob("chrome-extension"))
+            or (root / "browser/extension").exists()
+        ):
+            fail("retired external browser assets in distribution")
     print("ok: one complete fixed install tree")
 
 
@@ -50,7 +57,7 @@ def check_projections() -> None:
     launcher = Path("/root/.local/bin/sky-cua-client")
     if not launcher.is_symlink() or launcher.resolve() != CLIENT.resolve():
         fail(f"stable client launcher is incorrect: {launcher}")
-    if (Path.home() / ".config/google-chrome/NativeMessagingHosts").exists():
+    if any((Path.home() / ".config").rglob("NativeMessagingHosts")):
         fail("installation unexpectedly registered a browser host")
 
 
