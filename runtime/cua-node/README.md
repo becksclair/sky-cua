@@ -44,8 +44,14 @@ Run the focused source gates from this directory:
     bun install --frozen-lockfile
     bun run verify
 
-Runtime verification and live acceptance require an assembled immutable
-runtime generation and explicit paths:
+Verify an assembled Apple Silicon component from this directory.
+
+    bun run verify:runtime -- --root=/absolute/path/to/cua_node \
+      --target=darwin-arm64 \
+      --enforce-lock=darwin-arm64/runtime-lock.json \
+      --enforce-lock=darwin-arm64/native-assets.lock.json
+
+For Linux x86-64 glibc, use the Linux locks and acceptance commands.
 
     bun run verify:runtime -- --root=/absolute/path/to/cua_node \
       --enforce-lock=runtime-lock.json \
