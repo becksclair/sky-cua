@@ -109,8 +109,10 @@ Unknown capability defaults to text and structured data.
   **32 KiB (32,768 UTF-8 bytes)** applies to the JSON substring after decoding
   the JSON-RPC response. The heading, summary, truncation notice, structured
   data and wire escaping are outside that budget. The renderer reduces the
-  element list first, then shortens oversized readbacks before reducing other
-  arrays. A JSON object containing `projection_prefix` is the last fallback.
+  element or node list first. If it still exceeds the limit, long strings in
+  the remaining tree become previews before other arrays lose entries.
+  A JSON object containing `projection_prefix` from the reduced tree is the
+  last fallback. These reductions leave the structured result unchanged.
 - An image-capable client normally gets the AppShot image inline. An
   accessibility timeout also includes the partial text projection. If the
   image cannot be read, `AppShotImageAttachmentFailed` accompanies the text
