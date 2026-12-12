@@ -34,6 +34,7 @@ if args[1] == "sample" || args[1] == "front" {
         exit(0)
     }
     var sample: [String: Any] = [
+        "buttons": NSEvent.pressedMouseButtons,
         "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
         "windows": visibleWindows().map { row -> [String: Any] in
             return ["id": row["kCGWindowNumber"]!, "pid": row["kCGWindowOwnerPID"]!,
@@ -71,6 +72,11 @@ final class TestWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             emit(["down": label, "button": event.buttonNumber, "window": windowNumber])
+        }
+        if event.type == .keyDown && event.charactersIgnoringModifiers == "k" {
+            count += 1
+            title = "\(label) key \(count)"
+            return
         }
         super.sendEvent(event)
     }
@@ -139,7 +145,7 @@ if role == "Cover", args.count == 5, let target = Int32(args[4]) {
             return row["kCGWindowNumber"] as? Int
         }
         let point = CGEvent(source: nil)!.location
-        emit(["order": order, "active": app.isActive, "pointer": [point.x, point.y],
+        emit(["order": order, "active": app.isActive, "buttons": NSEvent.pressedMouseButtons, "pointer": [point.x, point.y],
               "time": Date().timeIntervalSince1970])
     }
 }
@@ -150,6 +156,8 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     try? FileManager.default.removeItem(at: request)
     if command == "full" {
         main.setFrame(main.frameRect(forContentRect: screen), display: true)
+    } else if command == "partial" {
+        main.setFrame(main.frameRect(forContentRect: partial), display: true)
     }
     main.level = command == "float" ? .floating : .normal
     main.makeKeyAndOrderFront(nil)

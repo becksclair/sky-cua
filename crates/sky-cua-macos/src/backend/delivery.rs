@@ -2,8 +2,8 @@
 //!
 //! Input that takes effect in an application that is not active is posted
 //! straight to the window's process. This can still raise a window without
-//! changing the frontmost application. Key events go to the process and left
-//! clicks name the window. Everything else brings the window to the front
+//! changing the frontmost application. Key events go to the process and supported
+//! pointer events name the window. Everything else brings the window to the front
 //! first and goes through the HID tap. The choice is reported as a
 //! diagnostic on the action outcome.
 
@@ -13,7 +13,7 @@ use sky_cua_platform::model::{ActionRequest, DiagnosticEntry};
 use super::actions::{Background, PhysicalInput};
 use super::focus::{self, FocusNeed};
 use crate::ax::{self, AxRuntime};
-use crate::input::window_events::{self, Activation, WindowAddress};
+use crate::input::window_events::{self, Activation, GestureTarget, WindowAddress};
 use crate::types::MacWindow;
 use crate::windows;
 
@@ -30,6 +30,7 @@ pub(super) enum DeliveryRoute {
     Hid,
     /// Key events to the process with this pid.
     ProcessKeys(i32),
+    WindowGesture(GestureTarget),
     /// Left clicks addressed to one window of a process.
     WindowClick {
         address: WindowAddress,
@@ -85,11 +86,45 @@ pub(super) async fn prepare(
             let receives_keys = ax.window_receives_keys(window, &app_windows()).await;
             keys_route(window, receives_keys)
         }
-        Background::LeftClick if !window_events::is_available() => Err(unavailable(
+        Background::LeftClick | Background::Gesture(_) if !window_events::is_available() => {
+            Err(unavailable(
+                window,
+                "Pointer",
+                "CGEventSetWindowLocation is not available on this macOS version".to_string(),
+            ))
+        }
+        Background::Move => Err(unavailable(
             window,
             "Pointer",
-            "CGEventSetWindowLocation is not available on this macOS version".to_string(),
+            "a posted mouse move does not reliably trigger hover in a covered window".to_string(),
         )),
+        Background::Gesture(gesture) => {
+            if !ax::hosts_chromium_engine(window)
+                || app_is_active(&windows_front_to_back, window.pid)
+            {
+                Err(unavailable(
+                    window,
+                    "Pointer",
+                    "background gestures require an inactive Chromium or Electron application"
+                        .to_string(),
+                ))
+            } else {
+                let target = GestureTarget::new(window, gesture)?;
+                if !ax
+                    .gesture_in_document(window, &app_windows(), gesture)
+                    .await?
+                {
+                    return Err(BackendError::new(
+                        BackendErrorCode::ActionUnsupportedForEnvironment,
+                        "background gestures require points inside one visible Chromium document",
+                    ));
+                }
+                Ok(Delivery {
+                    route: DeliveryRoute::WindowGesture(target),
+                    diagnostics: vec![delivered(window, "Pointer")],
+                })
+            }
+        }
         // Chromium needs no click at an AX activation point. Its AppKit
         // notices must finish before the requested mouse-down.
         Background::LeftClick if ax::hosts_chromium_engine(window) => {
@@ -160,8 +195,8 @@ async fn foreground(
     })
 }
 
-/// Why input other than keys and left clicks is not posted to the process.
-const NO_PROCESS_ROUTE: &str = "only keyboard input without a Command or Control shortcut and left clicks can be posted to an application that is not active";
+/// Fallback for inputs without a process-targeted implementation.
+const NO_PROCESS_ROUTE: &str = "no background route for this input (including Command or Control shortcuts and repeated secondary clicks)";
 
 /// Whether `pid` is the active application, whose front window the window
 /// list marks as focused.
@@ -272,7 +307,7 @@ pub(super) fn raised_after_click(
         .then(|| DiagnosticEntry {
             code: "WindowOrderChanged".to_string(),
             message: format!(
-                "macOS window {target} was above a previously higher window after the click"
+                "macOS window {target} was above a previously higher window after the pointer input"
             ),
             details: None,
         })

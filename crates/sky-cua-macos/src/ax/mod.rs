@@ -10,6 +10,7 @@
 mod actions;
 mod chromium;
 mod element;
+mod gesture;
 mod lane;
 mod refs;
 mod tree;

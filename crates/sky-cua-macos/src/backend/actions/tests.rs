@@ -721,7 +721,7 @@ fn capture_with_rect(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Cap
 }
 
 #[test]
-fn only_keys_without_a_menu_shortcut_and_left_clicks_have_a_background_delivery() {
+fn background_candidates_exclude_shortcuts_and_repeated_secondary_clicks() {
     let keys =
         |keys: &[&str]| PhysicalInput::PressKeys(keys.iter().map(ToString::to_string).collect());
     let background = |input: PhysicalInput| input.background().unwrap();
@@ -745,19 +745,26 @@ fn only_keys_without_a_menu_shortcut_and_left_clicks_have_a_background_delivery(
         Background::LeftClick
     );
 
-    // Each of these needs its window in front: delivery must bring it
-    // forward, or the input would land on whatever is in front instead.
+    assert_eq!(
+        background(PhysicalInput::Move { at: (1.0, 2.0) }),
+        Background::Move
+    );
     for input in [
-        PhysicalInput::Move { at: (1.0, 2.0) },
         click(MouseButton::Right, 1),
+        PhysicalInput::Drag {
+            from: (1.0, 2.0),
+            to: (3.0, 4.0),
+        },
+    ] {
+        assert!(matches!(background(input), Background::Gesture(_)));
+    }
+
+    for input in [
+        click(MouseButton::Right, 2),
         PhysicalInput::Scroll {
             at: None,
             delta_x: 0,
             delta_y: 3,
-        },
-        PhysicalInput::Drag {
-            from: (1.0, 2.0),
-            to: (3.0, 4.0),
         },
         PhysicalInput::SetValue {
             at: None,
@@ -771,4 +778,71 @@ fn only_keys_without_a_menu_shortcut_and_left_clicks_have_a_background_delivery(
 
     let invalid = keys(&["Shift", "Nope"]).background();
     assert_eq!(invalid.unwrap_err().code, "InvalidRequest");
+}
+
+fn fixture_request(action: ActionName) -> ActionRequest {
+    assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let window_id: u32 = std::env::var("GESTURE_WINDOW").unwrap().parse().unwrap();
+    let window = windows::enumerate_windows()
+        .into_iter()
+        .find(|w| {
+            w.window_id == window_id
+                && !w.focused
+                && w.title
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("SkyTarget "))
+        })
+        .unwrap();
+    let arguments = serde_json::from_str(&std::env::var("GESTURE_POINT").unwrap()).unwrap();
+    let mut request = action_request(action, arguments, None, None);
+    request.resolved_focused_app = Some(windows::window_to_focused_app(&window, &[]));
+    request
+}
+
+/// The grouped desktop MCP pointer tool has no move operation. Exercise the
+/// same window-targeted backend entry point directly in the disposable guest.
+#[tokio::test]
+#[ignore = "Sky Box gesture fixture only"]
+async fn live_covered_move() {
+    use crate::backend::MacosDesktopBackend;
+    use sky_cua_platform::backend::DesktopBackend;
+
+    let request = fixture_request(ActionName::Move);
+    let outcome = MacosDesktopBackend::new()
+        .execute_action(request)
+        .await
+        .unwrap();
+    assert!(
+        outcome
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "ProcessTargetedInputUnavailable"
+                && d.details
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("hover"))),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Sky Box gesture fixture only"]
+async fn live_cancel_drag() {
+    use crate::backend::MacosDesktopBackend;
+    use sky_cua_platform::backend::DesktopBackend;
+
+    let request = fixture_request(ActionName::Drag);
+    let id = crate::backend::focus::request_window_id(&request).unwrap();
+    let backend = MacosDesktopBackend::new();
+    tokio::select! {
+        result = backend.execute_action(request) => panic!("drag ended before cancellation: {result:?}"),
+        () = async {
+            while !windows::enumerate_windows().iter().any(|w| {
+                w.window_id == id && w.title.as_deref() == Some("SkyTarget hold cancel")
+            }) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    // Dropping execute_action must cause a prompt release, not completion
+    // of the drag. The fixture records the release point independently.
 }

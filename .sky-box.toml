@@ -13,6 +13,8 @@ stage = [
     "scripts/macos_qa/packaging.py",
     "scripts/macos_qa/electron.cjs",
     "scripts/macos_qa/page.html",
+    "scripts/macos_qa/gestures.js",
+    "scripts/macos_qa/gestures.py",
     "scripts/macos_desktop_smoke.py",
 ]
 test = ["target/macos-qa/bin/python3.12", "-B", "scripts/macos_desktop_smoke.py"]

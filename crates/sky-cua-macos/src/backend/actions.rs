@@ -15,6 +15,7 @@ use sky_cua_platform::model::{
 
 use super::delivery::{self, DeliveryRoute};
 use crate::coords::{action_point_to_desktop, desktop_rect};
+use crate::input::window_events::Gesture;
 use crate::input::{self, Route, window_events};
 use crate::types::MouseButton;
 use crate::windows;
@@ -76,10 +77,7 @@ impl PhysicalInput {
     }
 
     /// How the input can reach its window while another application stays
-    /// active. Only keyboard input without a menu shortcut and left clicks
-    /// can; the `set_value` fallback sends a menu shortcut, and the other
-    /// pointer inputs have no proven background delivery. An unparseable
-    /// chord is an error here, before anything is focused.
+    /// active. Reject an unparseable chord before anything is focused.
     pub(super) fn background(&self) -> Result<Background, BackendError> {
         Ok(match self {
             Self::TypeText(_) => Background::Keys,
@@ -90,11 +88,19 @@ impl PhysicalInput {
                 button: MouseButton::Left,
                 ..
             } => Background::LeftClick,
+            Self::Click {
+                at,
+                button: MouseButton::Right,
+                count: 1,
+            } => Background::Gesture(Gesture::Secondary(*at)),
+            Self::Move { .. } => Background::Move,
+            Self::Drag { from, to } => Background::Gesture(Gesture::Drag {
+                from: *from,
+                to: *to,
+            }),
             Self::PressKeys(_)
-            | Self::Move { .. }
             | Self::Click { .. }
             | Self::Scroll { .. }
-            | Self::Drag { .. }
             | Self::SetValue { .. } => Background::None,
         })
     }
@@ -102,12 +108,14 @@ impl PhysicalInput {
 
 /// The kind of delivery that leaves the user's frontmost application alone,
 /// if the input has one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Background {
     /// Key events posted to the window's process.
     Keys,
     /// A click addressed to the window.
     LeftClick,
+    Gesture(Gesture),
+    Move,
     /// The window has to be brought to the front.
     None,
 }
@@ -205,8 +213,22 @@ fn accepts_typed_value(element: &ElementNode) -> bool {
 pub(super) fn perform(
     input: PhysicalInput,
     route: DeliveryRoute,
+    cancelled: impl Fn() -> bool,
 ) -> Result<ActionOutcome, BackendError> {
     let keys = match route {
+        DeliveryRoute::WindowGesture(target) => {
+            let before = windows::application_window_order();
+            target.post(cancelled)?;
+            let after = windows::application_window_order();
+            let mut outcome =
+                success("Window gesture posted. Effect unverified. Observe before further input.");
+            outcome.diagnostics.extend(delivery::raised_after_click(
+                target.address.window_id,
+                &before,
+                &after,
+            ));
+            return Ok(outcome);
+        }
         DeliveryRoute::ProcessKeys(pid) => Route::Process(pid),
         DeliveryRoute::Hid | DeliveryRoute::WindowClick { .. } => Route::HidTap,
     };

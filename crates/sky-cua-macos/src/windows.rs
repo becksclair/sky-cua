@@ -30,6 +30,13 @@ pub(crate) fn application_window_order() -> Vec<u32> {
         .collect()
 }
 
+/// Check a held gesture without querying metadata for every running app.
+pub(crate) fn matches_gesture_window(pid: i32, id: u32, bounds: [f64; 4]) -> bool {
+    list::read_window_list().iter().any(|w| {
+        w.pid == pid && w.window_id == id && w.bounds == bounds && list::is_application_window(w)
+    })
+}
+
 /// Enumerates on-screen, normal-layer application windows in front-to-back
 /// order. Never requires Accessibility; titles are `None` without Screen
 /// Recording permission.
