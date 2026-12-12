@@ -1933,12 +1933,15 @@ async fn service_runtime_browser_status_defers_a_hung_doctor_probe() {
 }
 
 #[cfg(unix)]
-fn daemon_with_stalled_browse(dir: &Path) -> ServiceDaemon {
+const STALLED_BROWSE: &str = "#!/bin/sh\n: > \"$0.started\"\nexec sleep 15\n";
+
+#[cfg(unix)]
+fn daemon_with_browse(dir: &Path, program: &str) -> ServiceDaemon {
     use std::os::unix::fs::PermissionsExt;
 
     let binary = dir.join("browse");
     let config = dir.join("sky.toml");
-    std::fs::write(&binary, "#!/bin/sh\n: > \"$0.started\"\nexec sleep 15\n").unwrap();
+    std::fs::write(&binary, program).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(&config, format!(
         "[browser_control]\nbrowse_binary = {binary:?}\nbrowse_id = 'test'\nbrowse_name = 'Fixture'\n"
@@ -1958,7 +1961,7 @@ fn daemon_with_stalled_browse(dir: &Path) -> ServiceDaemon {
 async fn doctor_releases_desktop_lane_during_browse() {
     unsafe { std::env::set_var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS", "750") };
     let dir = unique_temp_dir("doctor-browse");
-    let daemon = daemon_with_stalled_browse(&dir);
+    let daemon = daemon_with_browse(&dir, STALLED_BROWSE);
     let doctor = daemon.handle(ServiceRequest::Doctor);
     tokio::pin!(doctor);
     tokio::select! {
@@ -1998,11 +2001,60 @@ async fn doctor_releases_desktop_lane_during_browse() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
+    let dir = unique_temp_dir("slow-browse");
+    let daemon = daemon_with_browse(
+        &dir,
+        include_str!("../browser/control_plane/integration/browse/fixture.py"),
+    );
+    std::fs::write(
+        dir.join("state"),
+        r#"{"tabs":[],"relay":"starting","hold":"status"}"#,
+    )
+    .unwrap();
+    // Both clients must wait longer than a local bridge status request.
+    let (status, doctor, ()) = tokio::join!(
+        daemon.handle(browser_status_request()),
+        daemon.handle(ServiceRequest::Doctor),
+        async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            std::fs::write(dir.join("released"), "").unwrap();
+        }
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    let ServiceResponse::Doctor { report } = doctor else {
+        panic!("lost the desktop report");
+    };
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|c| c.name == "opencode_browse" && c.ok)
+    );
+    let ServiceResponse::Browser {
+        response: BrowserResponse::Status { report },
+    } = status
+    else {
+        panic!("lost the browser report");
+    };
+    assert!(
+        report
+            .available_targets
+            .iter()
+            .any(|target| target.available),
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(report.control_plane.is_some_and(|snapshot| snapshot.ready));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn browse_status_uses_request_deadline() {
     let dir = unique_temp_dir("status-browse");
-    let daemon = daemon_with_stalled_browse(&dir);
+    let daemon = daemon_with_browse(&dir, STALLED_BROWSE);
     let response = tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(7),
         daemon.handle(browser_status_request()),
     )
     .await;

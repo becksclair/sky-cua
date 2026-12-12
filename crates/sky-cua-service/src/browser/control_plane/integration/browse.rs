@@ -21,6 +21,8 @@ mod page;
 use mcp::Client;
 use page::Observation;
 
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 static MATRIX: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -349,13 +351,17 @@ impl Adapter {
     }
 
     async fn connect(&self) -> Result<Session> {
-        tokio::time::timeout(Duration::from_secs(5), Session::connect(self.config()?))
+        tokio::time::timeout(CONNECT_TIMEOUT, Session::connect(self.config()?))
             .await
             .context("Browse status timed out")?
     }
 
-    pub(super) async fn status(&self) -> BrowserStatusReport {
-        let result = self.connect().await;
+    // The runtime bounds this probe and its control-plane snapshot together.
+    pub(super) async fn probe_status(&self) -> BrowserStatusReport {
+        let result = match self.config() {
+            Ok(config) => Session::connect(config).await,
+            Err(error) => Err(error),
+        };
         let mut diagnostics = Vec::new();
         let detail = match &result {
             Ok(session) => session.info().to_string(),

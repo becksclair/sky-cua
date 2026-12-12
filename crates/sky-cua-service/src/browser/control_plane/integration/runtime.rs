@@ -337,14 +337,24 @@ impl BrowserControlRuntime {
         deferred_reason: Option<&str>,
     ) -> BrowserStatusReport {
         if let Some(adapter) = self.shared.browse.get() {
-            let mut report = adapter.status().await;
-            let mut snapshot = self.control_plane_snapshot().await;
-            snapshot.ready = report
-                .available_targets
-                .iter()
-                .any(|target| target.available);
-            report.control_plane = Some(Box::new(snapshot));
-            return report;
+            // Both Doctor and browser status start a fresh MCP client. Bound
+            // the entire report, including scheduler access, with one timer.
+            return tokio::time::timeout(browse::CONNECT_TIMEOUT, async {
+                let mut report = adapter.probe_status().await;
+                let mut snapshot = self.control_plane_snapshot().await;
+                snapshot.ready = report
+                    .available_targets
+                    .iter()
+                    .any(|target| target.available);
+                report.control_plane = Some(Box::new(snapshot));
+                report
+            })
+            .await
+            .unwrap_or_else(|_| {
+                crate::browser::browser_status_deadline_exceeded(
+                    "Browse did not complete discovery and status within the connection deadline.",
+                )
+            });
         }
         let mut diagnostics = Vec::new();
         let bridge_ready = match self.ready_actors().await {
