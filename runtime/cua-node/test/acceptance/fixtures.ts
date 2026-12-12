@@ -1,9 +1,8 @@
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
+import transcript from "../fixtures/repl-v1/transcript.json";
 import { fileURLToPath } from "node:url";
 import {
-  isObject,
-  requireString,
   sha256,
   stableJson,
   writeBytes,
@@ -40,43 +39,8 @@ export type ExpectedMcpImageContent = {
   _meta: { "codex/imageDetail": string };
 };
 
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!isObject(value)) {
-    throw new Error(`${label} must be an object`);
-  }
-  return value;
-}
-
 export function expectedMcpImageContent(): ExpectedMcpImageContent {
-  const metadataPath = join(FIXTURE_ROOT, "../upstream-5307/output-metadata.json");
-  const metadata = record(
-    JSON.parse(readFileSync(metadataPath, "utf8")) as unknown,
-    "output metadata",
-  );
-  const images = record(metadata.images, "output metadata images");
-  if (!Array.isArray(images.sniff_cases) || images.sniff_cases.length === 0) {
-    throw new Error("output metadata image sniff cases are missing");
-  }
-  const sniffCase = record(images.sniff_cases[0], "first image sniff case");
-  const dataUrl = requireString(sniffCase.data_url, "first image sniff data_url");
-  const separator = dataUrl.indexOf(",");
-  if (separator < 0) {
-    throw new Error("first image sniff data_url has no payload separator");
-  }
-  const mapping = record(metadata.mcp_image_mapping, "MCP image mapping");
-  const shape = record(mapping.shape, "MCP image mapping shape");
-  const meta = record(shape._meta, "MCP image mapping metadata");
-  return {
-    type: requireString(shape.type, "MCP image content type"),
-    data: dataUrl.slice(separator + 1),
-    mimeType: requireString(sniffCase.mimeType, "MCP image content mimeType"),
-    _meta: {
-      "codex/imageDetail": requireString(
-        meta["codex/imageDetail"],
-        "MCP image content detail",
-      ),
-    },
-  };
+  return structuredClone(transcript.sky.image);
 }
 
 function pdfFixture(): Uint8Array {

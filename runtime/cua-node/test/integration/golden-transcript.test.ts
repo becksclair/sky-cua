@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import contract from "../../contracts/repl.contract.json";
-import transcriptFixture from "../../test/fixtures/upstream-5307/mcp-transcripts.json";
+import transcript from "../fixtures/repl-v1/transcript.json";
 import { TEST_NODE_PATH } from "../test-node-path.ts";
 
 interface JsonRpcMessage {
@@ -66,15 +66,15 @@ test("built host reproduces the golden initialize, tools, and js transcript", as
         );
       });
     const initialize = await request(1, "initialize", {
-      protocolVersion: "2025-11-25",
+      ...transcript.initialize,
       clientInfo: { name: "OpenCode", version: "1.0" },
     });
-    const canonicalInitialize = transcriptFixture.modern_canonical.initialize.response;
-    const { instructions_fixture: _fixtureMarker, ...expectedInitializeResult } =
-      canonicalInitialize.result;
-    const { instructions: _instructions, ...actualInitializeResult } =
-      initialize.result ?? {};
-    assert.deepEqual(actualInitializeResult, expectedInitializeResult);
+    assert.deepEqual(initialize.result, {
+      protocolVersion: transcript.initialize.protocolVersion,
+      capabilities: contract.capabilities,
+      serverInfo: contract.serverInfo,
+      instructions: contract.instructions,
+    });
     const instructions = String(
       (initialize.result as Record<string, unknown> | undefined)?.instructions ?? "",
     );
