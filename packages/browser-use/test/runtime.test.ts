@@ -802,30 +802,30 @@ describe("canonical Browser runtime", () => {
     assert.equal(expressions.filter((expression) => expression.includes("document.readyState")).length >= 3, true);
   });
 
-  // Real-DOM acceptance needs the assembled cua-node component (bundled
-  // Playwright) and system Google Chrome. Headless CI has neither, so the test
-  // skips there and runs wherever the artifacts exist (dev hosts, the release
-  // pipeline). The skip is reported loudly rather than silently passing.
+  // Use the assembled component's Playwright and a fresh headless Chrome.
+  // An explicit Chrome path opts into the check even on a non-Linux host.
+  const component = process.platform === "darwin" ? "darwin-arm64" : "linux-x64-glibc";
   const realDomPlaywrightPath = resolve(
     import.meta.dir,
-    "../../../out/components/cua-node-linux-x64-glibc/lib/node_modules/playwright/index.js",
+    `../../../out/components/cua-node-${component}/lib/node_modules/playwright/index.js`,
   );
-  const realDomChromePath = "/usr/bin/google-chrome-stable";
+  const realDomChromePath = process.env.SKY_CUA_TEST_CHROME ?? "/usr/bin/google-chrome-stable";
   const realDomMissing = [
     existsSync(realDomPlaywrightPath) ? null : `bundled Playwright at ${realDomPlaywrightPath}`,
     existsSync(realDomChromePath) ? null : `system Chrome at ${realDomChromePath}`,
   ].filter((entry): entry is string => entry !== null);
-  if (realDomMissing.length > 0) {
+  const skipRealDom = !process.env.SKY_CUA_TEST_CHROME && realDomMissing.length > 0;
+  if (skipRealDom) {
     console.warn(`skipping real-DOM acceptance; missing: ${realDomMissing.join("; ")}`);
   }
 
-  test.skipIf(realDomMissing.length > 0)("generated locator programs execute against a real Chrome DOM", async () => {
+  test.skipIf(skipRealDom)("generated locator programs execute against a real Chrome DOM", async () => {
     const playwrightPath = realDomPlaywrightPath;
     const chromePath = realDomChromePath;
     assert.equal(await Bun.file(playwrightPath).exists(), true, "bundled Playwright is required for real-DOM acceptance");
     assert.equal(await Bun.file(chromePath).exists(), true, "system Chrome is required for real-DOM acceptance");
     const { chromium } = await import(pathToFileURL(playwrightPath).href) as any;
-    const chrome = await chromium.launch({ executablePath: chromePath, headless: true, args: ["--no-sandbox"] });
+    const chrome = await chromium.launch({ executablePath: chromePath, headless: true });
     try {
       const page = await chrome.newPage();
       await page.setContent(`

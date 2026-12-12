@@ -234,3 +234,52 @@ action to lend a user tab and continue a pending handoff. Release left
 the page visible and the relay reported no tabs. The earlier desktop-only
 archive passed health checks before upgrade and after rollback, with the
 same Browse profile still paired.
+
+### Ref input and caller recovery
+
+The connected acceptance run for #64 used the same macOS, Chrome and Browse
+versions above. The guest derived the extension onboarding origin from its
+manifest key. Sky's wire `getInfo` and structured browser status agreed with
+Browse on the paired browser id, profile name, extension version and relay.
+They identified provider `browse` and transport `opencode_browse`. After
+[#104](https://github.com/becksclair/sky-cua/pull/104), there is no native
+host or primary extension connection to select. The saved pairing stays
+selected across connection order changes. The
+[migration guide](../operations/browser-control-plane-migration.md)
+explains why legacy mode now fails validation.
+
+An installed MCP ref click incremented the counter once and focused Decoy.
+Browse's `type(ref, text)` then moved focus to Message before one input
+event. A fresh observation and the page's independent HTTP receipt agreed
+on the active field, its value `Q` and the unchanged decoy. Replaying
+either consumed ref failed. The Rust fixture in `just verify-rust` checks
+the preceding snapshot, tab, resolved ref and exact tool arguments.
+
+Three protocol clients ran against the installed service and real relay.
+One used the Codex pipe and two used service IPC with OpenCode and Pi
+caller metadata. The fixtures spoke the protocols directly.
+Concurrent tab lists returned only each owner's tab. Each cross-owner
+navigation failed and the server saw just the three original page loads.
+The same tabs and Chrome targets survived new connections and a deliberate
+Sky restart. Only the restart changed daemon generation. Pipe `ping` returned
+`pong` before and after each pass. Sky handles this heartbeat locally.
+There is no periodic extension heartbeat over the per-operation stdio
+connection. The tab reads exercise Browse separately.
+
+To repeat the protocol checks with a synthetic relay, run
+`cargo build --locked -p sky-cua-service -p sky-cua-client` followed by
+`uv run pytest -q scripts/test_browser_control_acceptance.py`. The suite
+covers omitted mode and explicit `browse`. For the separate IAB locator
+check, omit `--output-root` from `scripts/assemble_cua_node.py` so Playwright
+lands under `out/components/cua-node-<target>`. Set the Chrome path explicitly
+to fail the test if either dependency is missing.
+
+```sh
+SKY_CUA_TEST_CHROME="/path/to/Chrome executable" \
+  bun test packages/browser-use/test/runtime.test.ts \
+  -t 'generated locator programs execute against a real Chrome DOM'
+```
+
+With bundled Playwright and fresh headless Chrome, the generated programs
+matched one filtered button and filled the labeled input. This exercised
+a real DOM with a fixture IAB connection. No host IAB session was used.

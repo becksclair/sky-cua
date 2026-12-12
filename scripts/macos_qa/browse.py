@@ -18,10 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
+from _browser_control_acceptance import selected_browser, verify_callers
 from _mcp_stdio import McpClient
 from live_desktop_smoke import grouped_structured_result
 from macos_qa.packaging import executable, service_pid, verify_node
-from macos_qa.probes import BUILD, EVIDENCE, ROOT
+from macos_qa.probes import BUILD, EVIDENCE, ROOT, wait_for
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -30,6 +31,8 @@ class Fixture(BaseHTTPRequestHandler):
     marked: ClassVar[set[str]] = set()
     brave_pages: ClassVar[list[str]] = []
     clicks = 0
+    inputs: ClassVar[list[str]] = []
+    visits: ClassVar[list[str]] = []
     locator_hits: ClassVar[list[str]] = []
     visible = 0
     lost = False
@@ -45,6 +48,10 @@ class Fixture(BaseHTTPRequestHandler):
             return
         if self.path == "/click":
             Fixture.clicks += 1
+        if self.path.startswith("/typed/"):
+            Fixture.inputs.append(self.path)
+        if self.path.startswith("/owner/") or self.path == "/foreign":
+            Fixture.visits.append(self.path)
         if self.path == "/visible":
             Fixture.visible += 1
         if self.path == "/hidden":
@@ -93,8 +100,21 @@ class Fixture(BaseHTTPRequestHandler):
               <iframe srcdoc="<button onclick=&quot;fetch('/hit/frame')&quot;>Save</button>"></iframe>""")
         if self.path == "/counter":
             self.wfile.write(b"""<title>Sky counter</title><h1 id="output">Counter 0</h1>
-              <button onclick="output.innerText='Counter '+(++window.count);fetch('/click')">Increment</button>
-              <script>window.count=0</script>""")
+              <button onclick="output.innerText='Counter '+(++window.count);decoy.focus();fetch('/click')">Increment</button>
+              <input aria-label="Decoy" id="decoy" value="untouched">
+              <input aria-label="Message" id="message">
+              <h2 id="receipt">Waiting</h2>
+              <script>
+              window.count = 0;
+              const events = [];
+              decoy.onfocus = () => events.push("decoy");
+              message.onfocus = () => events.push("message");
+              document.oninput = event => {
+                events.push("input", event.target.id, document.activeElement.id, message.value, decoy.value);
+                receipt.innerText = events.join(" ");
+                fetch("/typed/" + events.join("/"));
+              };
+              </script>""")
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -142,7 +162,7 @@ def verify_browse() -> None:
         server = stack.enter_context(closing_server())
         url = f"http://127.0.0.1:{server.server_port}"
 
-        def relay_status(*, tools: bool = False, close_fixture_tab: str | None = None):
+        def relay_status(*, tools: bool = False, close_tabs: dict[str, str] | None = None):
             with subprocess.Popen(
                 [browse, "mcp", "--tools", "plain"],
                 env=env,
@@ -184,19 +204,23 @@ def verify_browse() -> None:
                     )
                 result = rpc(3, "tools/call", {"name": "status", "arguments": {}})
                 status = json.loads(result["content"][0]["text"])
-                if close_fixture_tab is not None:
-                    # The public Sky MCP catalog has no close tool. Only clean up
-                    # the single agent tab created by this guest's counter test.
-                    (tab,) = status["tabs"]
-                    assert tab["lent"] is False and tab["url"] == url + "/counter"
-                    assert tab["browser"] == profile["id"] and tab["id"].startswith("sky-")
-                    assert close_fixture_tab.rsplit("-", 1)[0] == tab["id"]
-                    closed = rpc(
-                        4,
-                        "tools/call",
-                        {"name": "tabs", "arguments": {"action": "close", "tab": tab["id"]}},
-                    )
-                    assert json.loads(closed["content"][0]["text"])["closed"] == [tab["tab"]]
+                if close_tabs is not None:
+                    # The public Sky MCP catalog has no close tool. Verify every
+                    # guest agent handle and URL before closing anything.
+                    expected = {
+                        key.rsplit("-", 1)[0]: url + path for key, path in close_tabs.items()
+                    }
+                    assert len(status["tabs"]) == len(expected)
+                    for tab in status["tabs"]:
+                        assert tab["lent"] is False and tab["url"] == expected[tab["id"]]
+                        assert tab["browser"] == profile["id"] and tab["id"].startswith("sky-")
+                    for i, tab in enumerate(status["tabs"], 4):
+                        closed = rpc(
+                            i,
+                            "tools/call",
+                            {"name": "tabs", "arguments": {"action": "close", "tab": tab["id"]}},
+                        )
+                        assert json.loads(closed["content"][0]["text"])["closed"] == [tab["tab"]]
                 peer.stdin.close()
                 return status
 
@@ -262,6 +286,7 @@ def verify_browse() -> None:
         status = relay_status()
         (profile,) = status["extension"]["browsers"]
         assert profile["connected"] and profile["driver"] == "cdp-extension"
+        assert profile["version"] == manifest["version"]
         print(
             "Browse CLI and extension", status["relay"]["version"], profile["version"], flush=True
         )
@@ -321,7 +346,7 @@ def verify_browse() -> None:
         ]
 
         @contextmanager
-        def desktop():
+        def desktop(expected=profile):
             with closing(
                 McpClient([str(sky), "mcp"], base_env=env, cwd=root, gate_deploy=False)
             ) as client:
@@ -331,8 +356,11 @@ def verify_browse() -> None:
                 pid = service_pid(service)
                 assert executable(pid).is_relative_to(install)
                 try:
-                    assert not result.get("isError") and "opencode_browse" in json.dumps(result), (
-                        "Sky Browse discovery failed"
+                    assert not result.get("isError"), "Sky Browse discovery failed"
+                    selected_browser(
+                        grouped_structured_result(result),
+                        expected,
+                        relay_status()["relay"]["instanceId"],
                     )
                     assert (
                         executable(client.proc.pid)
@@ -406,7 +434,7 @@ def verify_browse() -> None:
             before = Fixture.visible
             tab_id = verify_mcp_click(client, url + "/counter")
             assert Fixture.clicks == 2 and Fixture.visible > before and not Fixture.lost
-            relay_status(close_fixture_tab=tab_id)
+            relay_status(close_tabs={tab_id: "/counter"})
             assert not relay_status()["tabs"]
             print(
                 "PASS installed MCP ref click, stale refusal and one independent increment",
@@ -441,6 +469,35 @@ def verify_browse() -> None:
             time.sleep(0.5)
             assert Fixture.visible > before and not relay_status()["tabs"]
             print("PASS user tab still visible, no leftover Browse tabs", flush=True)
+
+            def connect(previous=None):
+                return verify_callers(
+                    service,
+                    Path(env["SKY_CUA_CODEX_BROWSER_SOCKET_PATH"]),
+                    url,
+                    profile,
+                    status["relay"]["instanceId"],
+                    previous,
+                )
+
+            def targets():
+                return {tab["id"]: tab["targetId"] for tab in relay_status()["tabs"]}
+
+            generation, owners = connect()
+            original_targets = targets()
+            assert connect(owners)[0] == generation
+            assert targets() == original_targets and service_pid(service) == second_pid
+        with desktop() as (third_pid, _):
+            assert third_pid != second_pid and connect(owners)[0] != generation
+            assert targets() == original_targets
+            paths = {tab: "/owner/" + name for name, tab in owners.items()}
+            assert sorted(Fixture.visits) == sorted(paths.values())
+            relay_status(close_tabs=paths)
+            assert not relay_status()["tabs"] and not Fixture.lost
+            print(
+                "PASS three owners, foreign refusals, ping, reconnect and Sky-only restart",
+                flush=True,
+            )
         if previous.exists():
             previous_desktop()
             assert relay_status()["extension"]["browsers"][0]["id"] == profile["id"]
@@ -474,10 +531,27 @@ def verify_mcp_click(client: McpClient, url: str) -> str:
     replay = client.tools_call(8, "browser_input", click)
     assert replay.get("isError") and "AppShotRequired" in json.dumps(replay)
     after = client.tools_call(9, "observe", observe)
-    assert (
-        not after.get("isError")
-        and "Counter 1" in grouped_structured_result(after)["semantic_snapshot"]["text"]
-    )
+    assert not after.get("isError")
+    shot = grouped_structured_result(after)
+    assert "Counter 1" in shot["semantic_snapshot"]["text"]
+    if url.endswith("/counter"):
+        (field,) = [e for e in shot["semantic_snapshot"]["elements"] if e["name"] == "Message"]
+        typing = {
+            **target,
+            "operation": "type_text",
+            "appshot_id": shot["appshot_id"],
+            "ref": field["ref"],
+            "text": "Q",
+        }
+        assert not client.tools_call(10, "browser_input", typing).get("isError"), "MCP type failed"
+        replay = client.tools_call(11, "browser_input", typing)
+        assert replay.get("isError") and "AppShotRequired" in json.dumps(replay)
+        result = grouped_structured_result(client.tools_call(12, "observe", observe))
+        events = "decoy message input message message Q untouched"
+        assert events in result["semantic_snapshot"]["text"]
+        wait_for(lambda: bool(Fixture.inputs), "input event")
+        assert Fixture.inputs == ["/typed/" + events.replace(" ", "/")]
+        print("PASS ref type focused Message before one input, decoy unchanged", flush=True)
     return tab_id
 
 

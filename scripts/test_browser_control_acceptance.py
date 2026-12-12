@@ -15,6 +15,7 @@ from _browser_control_acceptance import (
     BrowserControlHarness,
     browser_request,
     debug_service_binary,
+    verify_callers,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -165,3 +166,22 @@ def test_live_profile_edits_require_restart_without_dispatch(
     assert start().returncode == 0
     with harness.codex_client() as fresh:
         assert fresh.call("getInfo", _raw_params("fresh"))["result"]["id"] == "browse:test"
+
+
+def test_three_callers_reconnect_and_recover(harness: BrowserControlHarness) -> None:
+    def connect(tabs: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+        return verify_callers(
+            harness.service_socket,
+            harness.codex_socket,
+            "http://127.0.0.1:8080",
+            {"id": "test", "name": "Fixture", "version": "0.4.0"},
+            "initial",
+            tabs,
+        )
+
+    generation, tabs = connect()
+    assert connect(tabs)[0] == generation
+    restarted = harness.restart_service()["daemon_generation"]
+    assert restarted != generation and connect(tabs)[0] == restarted
+    calls = (harness.runtime_dir / "calls").read_text().splitlines()
+    assert calls.count("tabs.new") == 3 and "navigate" not in calls
