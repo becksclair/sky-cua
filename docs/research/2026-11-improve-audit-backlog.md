@@ -49,8 +49,8 @@ duplicated `NOTES.md` bullet was removed later.
   can still double-press a chord after plan 009's post-injection error. Needs
   its own fix.
 - Close Dependabot PR #22 (zbus 6); plan 010 only ignores semver-major.
-- The prebuilt cosmic-helper binaries under `opencode/bin` still embed the old
-  GPL `cosmic-protocols` rev until rebuilt.
+- Resolved with the retirement of the tracked OpenCode runtime snapshots.
+  The Linux build compiles cosmic-helper from source.
 - Plan 009's regression test needs XKB keymap data on the host.
 - No live smokes were run on the plan batch.
 
