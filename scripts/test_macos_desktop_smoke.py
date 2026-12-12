@@ -7,6 +7,7 @@ import pytest
 
 import macos_desktop_smoke
 from macos_qa.delivery import coordinates, verify_click, verify_trace
+from macos_qa.gestures import verify_drop
 
 
 def test_guest_checks_refuse_a_personal_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,6 +30,16 @@ def test_click_maps_observed_bounds_using_the_model_image(
         (-55, 55),
         {"x": 67.5, "y": 52.5},
     )
+
+
+def test_drag_destination_uses_the_same_scaled_image_space() -> None:
+    track = {"space": "stream_pixels", "x": 510, "width": 360}
+    token = {"space": "stream_pixels", "x": 780, "width": 90}
+    verify_drop(track, token)
+    with pytest.raises(AssertionError):
+        verify_drop(track, {**token, "x": 690})
+    with pytest.raises(AssertionError):
+        verify_drop(track, {**token, "space": "desktop_logical"})
 
 
 def sample() -> dict[str, Any]:

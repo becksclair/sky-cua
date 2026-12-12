@@ -1,4 +1,4 @@
-//! Left clicks addressed to one window of an application that is not active.
+//! Pointer events addressed to one window of an application that is not active.
 //!
 //! A mouse event posted to a process is ignored unless it names one of that
 //! process's windows: the window number, the two "window under the pointer"
@@ -14,6 +14,10 @@
 //! that does nothing, which makes the window key, delivers the real click,
 //! and then sends "deactivated". The receiving app can still raise a window
 //! independently of activation. See the macOS desktop probe report.
+
+mod gestures;
+
+pub(crate) use gestures::{Gesture, GestureTarget};
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -89,6 +93,18 @@ pub fn is_available() -> bool {
     set_window_location().is_some()
 }
 
+fn pointer_delivery() -> Result<SetWindowLocation, BackendError> {
+    if !permissions::status().post_event {
+        return Err(permissions::missing_permission_error(Permission::PostEvent));
+    }
+    set_window_location().ok_or_else(|| {
+        BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "CGEventSetWindowLocation is not available on this macOS version",
+        )
+    })
+}
+
 /// Left-clicks `count` times at a desktop point of `address`'s window
 /// without making its application active. Blocks.
 pub fn click(
@@ -103,15 +119,7 @@ pub fn click(
             "click count must be at least 1",
         ));
     }
-    if !permissions::status().post_event {
-        return Err(permissions::missing_permission_error(Permission::PostEvent));
-    }
-    let set_location = set_window_location().ok_or_else(|| {
-        BackendError::new(
-            BackendErrorCode::ActionUnsupportedForEnvironment,
-            "CGEventSetWindowLocation is not available on this macOS version",
-        )
-    })?;
+    let set_location = pointer_delivery()?;
     // The activation sequence is built before anything is posted, and each
     // click's pair before that click, so a failure never leaves the
     // application activated or a button held.
@@ -253,7 +261,11 @@ fn mouse_event(
     let set = |field, value| CGEvent::set_integer_value_field(Some(&event), field, value);
     CGEvent::set_flags(Some(&event), CGEventFlags::empty());
     CGEvent::set_location(Some(&event), CGPoint { x, y });
-    set(CGEventField::MouseEventButtonNumber, 0);
+    let right = matches!(
+        event_type,
+        NSEventType::RightMouseDown | NSEventType::RightMouseUp
+    );
+    set(CGEventField::MouseEventButtonNumber, i64::from(right));
     set(CGEventField::MouseEventSubtype, MOUSE_SUBTYPE);
     set(CGEventField::MouseEventClickState, click_state);
     set(CGEventField::MouseEventWindowUnderMousePointer, window_id);

@@ -15,6 +15,10 @@ app.whenReady().then(async () => {
       win.setTitle(label + " closes=" + ++closes);
       console.log(label, "native close", closes);
     });
+    win.on("page-title-updated", (_event, title) => {
+      if (title === "SkyTarget hold move") win.setPosition(x + 10, 120, false);
+      if (title === "SkyTarget hold close") win.destroy();
+    });
     await win.loadFile(path.join(__dirname, "page.html"), { query: { label } });
   }
 });
