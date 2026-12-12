@@ -284,6 +284,85 @@ fn context(session: &str) -> BrowserRequestContext {
 }
 
 #[tokio::test]
+async fn browse_mcp_resolves_and_revalidates_refs_before_click_and_type() {
+    let fixture = Fixture::new();
+    fixture.save(json!({
+        "tabs": [], "relay": "initial", "trace_inputs": true,
+        "body": "- textbox \"Decoy\" [ref=e2]\n- textbox \"Message\" [ref=e17]"
+    }));
+    let send = |request| fixture.runtime.high_level(request, context("owner"));
+    let BrowserResponse::Open { response } = send(BrowserRequest::Open {
+        target: None,
+        url: None,
+    })
+    .await
+    .unwrap() else {
+        panic!("expected open")
+    };
+    let tab_id = response.tab.unwrap().tab_id;
+    let handle = fixture.state()["tabs"][0]["id"].clone();
+    let mut shot = response.destination_appshot.unwrap();
+    for (name, tool) in [("Increment", "click"), ("Message", "type")] {
+        let AppShotCapture::Browser {
+            semantic_snapshot, ..
+        } = &shot.capture
+        else {
+            panic!("expected browser AppShot")
+        };
+        let element = semantic_snapshot["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|element| element["name"] == name)
+            .unwrap();
+        let element_ref = field(element, "ref").unwrap().to_owned();
+        let appshot_id = Some(shot.appshot_id);
+        let request = if tool == "click" {
+            BrowserRequest::ClickElement {
+                target: None,
+                tab_id: tab_id.clone(),
+                element_ref,
+                appshot_id,
+            }
+        } else {
+            BrowserRequest::TypeTextElement {
+                target: None,
+                tab_id: tab_id.clone(),
+                element_ref,
+                appshot_id,
+                text: " Q ".into(),
+            }
+        };
+        let response = send(request.clone()).await.unwrap();
+        assert!(matches!(
+            (tool, response),
+            ("click", BrowserResponse::Click { .. }) | ("type", BrowserResponse::TypeText { .. })
+        ));
+        let BrowserResponse::AppShotRequired { rejection } = send(request).await.unwrap() else {
+            panic!("replaying a consumed ref must not dispatch")
+        };
+        assert_eq!(rejection.reason, AppShotRejectionReason::Stale);
+        shot = rejection.fresh_appshot;
+    }
+
+    // Browse focuses the target inside type(ref, text). A separate click or
+    // a bare type would risk sending the text to the previously focused field.
+    let trace = fs::read_to_string(fixture.root.join("inputs")).unwrap();
+    let calls: Vec<Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let snapshot = json!(["snapshot", {"tab":handle}]);
+    assert_eq!(
+        calls,
+        [
+            json!([snapshot, "click", {"tab":handle, "ref":"e1", "button":"left", "clickCount":1}]),
+            json!([snapshot, "type", {"tab":handle, "ref":"e17", "text":" Q "}]),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn browse_mcp_appshot_cancellation_and_stale_ref() {
     let fixture = Fixture::new();
     let runtime = &fixture.runtime;

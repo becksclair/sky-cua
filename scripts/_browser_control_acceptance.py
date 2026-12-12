@@ -1,8 +1,4 @@
-"""Deterministic process harness for the service browser control plane.
-
-The real service speaks both ordinary IPC and framed Browser requests to a
-disposable Browse stdio fixture. No user browser or installed relay is involved.
-"""
+"""Browser control-plane fixtures for hermetic service tests and the Browse guest."""
 
 from __future__ import annotations
 
@@ -16,12 +12,17 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import AbstractContextManager, suppress
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, ExitStack, suppress
 from pathlib import Path
 from types import TracebackType
 from typing import Any, BinaryIO, Self, cast
+from uuid import uuid4
 
 JsonObject = dict[str, Any]
+
+# Any caller can wait behind the other owners on the Browse queue.
+_BROWSER_SOCKET_TIMEOUT = 20.0
 
 
 def debug_service_binary(repo_root: Path) -> Path:
@@ -57,11 +58,13 @@ def _read_frame(stream: socket.socket) -> JsonObject:
 class Transcript:
     """Thread-safe JSONL evidence recorder."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path | None) -> None:
         self.path = path
         self._lock = threading.Lock()
 
     def append(self, lane: str, direction: str, message: JsonObject) -> None:
+        if self.path is None:
+            return
         record = {
             "monotonic_ns": time.monotonic_ns(),
             "lane": lane,
@@ -79,6 +82,7 @@ class ServiceClient(AbstractContextManager["ServiceClient"]):
         self.name = name
         self.transcript = transcript
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._socket.settimeout(_BROWSER_SOCKET_TIMEOUT)
         self._socket.connect(str(socket_path))
         self._file = self._socket.makefile("rwb", buffering=0)
         self._lock = threading.Lock()
@@ -116,7 +120,7 @@ class RawCodexClient(AbstractContextManager["RawCodexClient"]):
     def __init__(self, socket_path: Path, transcript: Transcript) -> None:
         self.transcript = transcript
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._socket.settimeout(5)
+        self._socket.settimeout(_BROWSER_SOCKET_TIMEOUT)
         self._socket.connect(str(socket_path))
         self._next_id = 1
 
@@ -144,8 +148,7 @@ class RawCodexClient(AbstractContextManager["RawCodexClient"]):
         self.transcript.append("codex", "sent", message)
         _write_frame(self._socket, message)
 
-    def receive(self, timeout: float = 5.0) -> JsonObject:
-        self._socket.settimeout(timeout)
+    def receive(self) -> JsonObject:
         message = _read_frame(self._socket)
         self.transcript.append("codex", "received", message)
         return message
@@ -229,6 +232,8 @@ class BrowserControlHarness(AbstractContextManager["BrowserControlHarness"]):
             environment["SKY_CUA_BROWSER_CONTROL_MODE"] = self.mode
         environment.update(
             {
+                "SKY_CUA_PHONE_DIRECT": "0",
+                "SKY_CUA_SURFACES": "browser",
                 "SKY_CUA_SERVICE_SOCKET_PATH": str(self.service_socket),
                 "SKY_CUA_CODEX_BROWSER_SOCKET_PATH": str(self.codex_socket),
                 "SKY_CUA_CONFIG_PATH": str(self.runtime_dir / "machine-config.toml"),
@@ -394,3 +399,117 @@ def browser_request(
             },
         },
     }
+
+
+def selected_browser(report: JsonObject, profile: JsonObject, relay: str) -> JsonObject:
+    (target,) = report["available_targets"]
+    assert target["available"] and target["target"] == "user_chrome"
+    info = json.loads(target["detail"])
+    assert info["id"] == "browse:" + profile["id"] and info["type"] == "extension"
+    meta = info["metadata"]
+    assert meta["provider"] == "browse" and meta["skyCuaBridgeTransport"] == "opencode_browse"
+    assert meta["browserInstanceId"] == profile["id"] and meta["profile"] == profile["name"]
+    assert meta["relayInstanceId"] == relay and meta["extensionVersion"] == profile["version"]
+    return info
+
+
+def verify_callers(
+    service_socket: Path,
+    codex_socket: Path,
+    origin: str,
+    profile: JsonObject,
+    relay: str,
+    previous: dict[str, str] | None = None,
+) -> tuple[str, dict[str, str]]:
+    """Use new connections and stable logical owners on each pass. Never log live frames."""
+    trace = Transcript(None)
+    callers = ("codex_cli", "open_code", "pi")
+    urls = {name: f"{origin}/owner/{name}" for name in callers}
+    with ExitStack() as stack:
+        codex = stack.enter_context(RawCodexClient(codex_socket, trace))
+        peers = {
+            name: stack.enter_context(ServiceClient(service_socket, trace, str(uuid4())))
+            for name in callers[1:]
+        }
+
+        def ordinary(name: str, action: str, **args: str) -> JsonObject:
+            peer = peers[name]
+            return peer.call(
+                browser_request(
+                    name, peer.name, str(uuid4()), {"type": action, **args}, session_id=f"qa-{name}"
+                )
+            )
+
+        params = {
+            "caller_provenance": "codex_cli",
+            "session_id": "qa-codex",
+            "turn_id": "acceptance",
+        }
+        assert codex.call("ping", params)["result"] == "pong"
+        info = codex.call("getInfo", params)["result"]
+        params["browser_id"] = info["id"]
+
+        def status() -> str:
+            report = ordinary("open_code", "status")["response"]["report"]
+            assert selected_browser(report, profile, relay) == info
+            plane = report["control_plane"]
+            assert plane["ready"] and plane["migration_mode"] == "browse"
+            connected = {(c["caller"], c["ingress"]) for c in plane["clients"]}
+            assert {
+                ("codex_cli", "raw_native_pipe"),
+                ("pi", "mcp"),
+                ("open_code", "mcp"),
+            } <= connected
+            assert plane["daemon_generation"]
+            return str(plane["daemon_generation"])
+
+        pi_report = ordinary("pi", "status")["response"]["report"]
+        assert selected_browser(pi_report, profile, relay) == info
+        generation = status()
+        assert pi_report["control_plane"]["daemon_generation"] == generation
+        if previous is None:
+            opened = codex.call(
+                "createTab", {**params, "type": "create_tab", "url": urls["codex_cli"]}
+            )
+            tabs = {"codex_cli": opened["result"]["id"]}
+            for name in peers:
+                reply = ordinary(name, "open", url=urls[name])
+                tabs[name] = reply["response"]["response"]["tab"]["tab_id"]
+            assert len(set(tabs.values())) == 3
+        else:
+            tabs = previous
+
+        # Synchronize reads on three independent sockets, then try a foreign mutation
+        # from each owner. The scheduler may serialize the Browse operations.
+        ready = threading.Barrier(len(callers), timeout=10)
+
+        def check(name: str, other: str) -> None:
+            foreign = tabs[other]
+            ready.wait()
+            if name == "codex_cli":
+                (tab,) = codex.call("getTabs", {**params, "type": "list_tabs"})["result"]
+                assert (tab["id"], tab["url"]) == (tabs[name], urls[name])
+                refusal = codex.call(
+                    "browseCommand",
+                    {
+                        **params,
+                        "type": "navigate_tab_url",
+                        "tab_id": foreign,
+                        "url": origin + "/foreign",
+                    },
+                )
+                assert "another logical browser group" in refusal["error"]["message"]
+            else:
+                (tab,) = ordinary(name, "list_tabs")["response"]["response"]["tabs"]
+                assert (tab["tab_id"], tab["url"]) == (tabs[name], urls[name])
+                refusal = ordinary(name, "navigate", tab_id=foreign, url=origin + "/foreign")
+                assert refusal["code"] == "BrowserOwnershipRejected"
+
+        with ThreadPoolExecutor(max_workers=len(callers)) as pool:
+            list(pool.map(check, callers, callers[1:] + callers[:1]))
+        assert codex.call("ping", params)["result"] == "pong"
+        assert status() == generation
+        for peer in peers.values():
+            reply = peer.call({"type": "browser_client_disconnected", "connection_id": peer.name})
+            assert reply["code"] == "BrowserClientDisconnectAcknowledged"
+        return generation, tabs

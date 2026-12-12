@@ -52,6 +52,7 @@ tools = [
     "navigate",
     "handoff",
 ]
+previous = None
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
@@ -83,6 +84,10 @@ for line in sys.stdin:
         }
     else:
         tool, args = params["name"], params["arguments"]
+        if state.get("trace_inputs") and tool in ("click", "type"):
+            with (root / "inputs").open("a") as log:
+                print(json.dumps([previous, tool, args]), file=log)
+        previous = (tool, args)
         with (root / "calls").open("a") as log:
             print(tool, file=log)
             if tool == "tabs":

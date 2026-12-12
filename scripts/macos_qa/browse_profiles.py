@@ -168,7 +168,7 @@ def verify_profiles(
 
     def click(expected, side):
         before = list(Fixture.profile_clicks)
-        with desktop() as (_, client):
+        with desktop(expected) as (_, client):
             subprocess.run(
                 [*js, "profile"],
                 env={**env, "QA_EXPECTED_PROFILE": expected["id"]},
