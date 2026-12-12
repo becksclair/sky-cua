@@ -12,6 +12,7 @@ mod chromium;
 mod element;
 mod lane;
 mod refs;
+mod scroll;
 mod tree;
 mod vocab;
 mod window;
@@ -31,6 +32,7 @@ use actions::Executed;
 use element::AxElement;
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 use refs::RefStore;
+pub use scroll::BackgroundScroll;
 use tree::{Names, WalkOutput};
 
 /// Limits for one tree read.

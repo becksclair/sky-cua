@@ -11,6 +11,7 @@ mod actions;
 mod app_state;
 mod delivery;
 mod focus;
+mod scroll;
 
 use async_trait::async_trait;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
@@ -390,13 +391,18 @@ impl DesktopBackend for MacosDesktopBackend {
         if !status.post_event {
             return Err(permissions::missing_permission_error(Permission::PostEvent));
         }
+        let scroll_fallback = match scroll::background(&self.ax, &request, &input).await? {
+            scroll::Route::Done(outcome) => return Ok(outcome),
+            scroll::Route::Physical(reason) => reason,
+        };
 
         let delivery = delivery::prepare(&self.ax, &request, &input).await?;
         let route = delivery.route;
         let mut outcome = tokio::task::spawn_blocking(move || actions::perform(input, route))
             .await
             .map_err(join_error)??;
-        let mut diagnostics = delivery.diagnostics;
+        let mut diagnostics: Vec<_> = scroll_fallback.into_iter().collect();
+        diagnostics.extend(delivery.diagnostics);
         diagnostics.append(&mut outcome.diagnostics);
         if let Some(reference) = ax_fallback_ref {
             diagnostics.push(DiagnosticEntry {

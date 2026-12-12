@@ -13,6 +13,7 @@ from pathlib import Path
 from macos_qa.delivery import run_delivery
 from macos_qa.overlay import stacking
 from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
+from macos_qa.scroll import run_scroll
 
 
 def main() -> None:
@@ -37,6 +38,7 @@ def main() -> None:
             "chromium",
             "electron",
             "overlay",
+            "scroll",
             "all",
         ),
         default="all",
@@ -69,7 +71,9 @@ def main() -> None:
                 bring_forward("Target", target)
                 if suite in ("probes", "all"):
                     probes(report, target, missing)
-                if suite != "probes":
+                if suite == "scroll":
+                    run_scroll(report, missing)
+                elif suite != "probes":
                     run_delivery(report, suite, target, missing)
     finally:
         shutil.rmtree(CONTROL)

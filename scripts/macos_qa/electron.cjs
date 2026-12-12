@@ -15,7 +15,7 @@ app.whenReady().then(async () => {
       win.setTitle(label + " closes=" + ++closes);
       console.log(label, "native close", closes);
     });
-    await win.loadFile(path.join(__dirname, "page.html"), { query: { label } });
+    await win.loadFile(path.join(__dirname, process.env.SKY_QA_PAGE || "page.html"), { query: { label } });
   }
 });
 process.on("SIGTERM", () => app.exit());
