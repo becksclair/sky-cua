@@ -36,9 +36,10 @@ impl MacosDesktopBackend {
         selector: Option<AppSelector>,
         capture_screen: CaptureScreenMode,
     ) -> Result<AppStateSnapshot, BackendError> {
-        let windows_front_to_back = windows::enumerate_windows();
-        let selected = select_app_window(&windows_front_to_back, selector.as_ref())?;
-        self.snapshot_for(selected, &windows_front_to_back, capture_screen)
+        let inventory = self.ax.windows().await;
+        let windows_front_to_back = &inventory.rows;
+        let selected = select_app_window(windows_front_to_back, selector.as_ref())?;
+        self.snapshot_for(selected, &inventory, capture_screen)
             .await
     }
 
@@ -59,10 +60,16 @@ impl MacosDesktopBackend {
                 ),
             )
         })?;
-        let windows_front_to_back = windows::enumerate_windows();
+        let inventory = self.ax.windows().await;
+        let windows_front_to_back = &inventory.rows;
         let selected = windows_front_to_back
             .iter()
-            .find(|candidate| candidate.window_id == window_id)
+            .find(|candidate| {
+                candidate.window_id == window_id
+                    && window
+                        .pid
+                        .is_none_or(|pid| u32::try_from(candidate.pid) == Ok(pid))
+            })
             .cloned()
             .ok_or_else(|| {
                 BackendError::new(
@@ -70,7 +77,7 @@ impl MacosDesktopBackend {
                     format!("macOS window {window_id} is no longer on screen"),
                 )
             })?;
-        self.snapshot_for(Some(selected), &windows_front_to_back, capture_screen)
+        self.snapshot_for(Some(selected), &inventory, capture_screen)
             .await
     }
 
@@ -79,7 +86,7 @@ impl MacosDesktopBackend {
     async fn snapshot_for(
         &self,
         selected: Option<MacWindow>,
-        windows_front_to_back: &[MacWindow],
+        inventory: &crate::ax::Inventory,
         capture_screen: CaptureScreenMode,
     ) -> Result<AppStateSnapshot, BackendError> {
         let snapshot_id = new_snapshot_id();
@@ -96,7 +103,18 @@ impl MacosDesktopBackend {
         }
 
         let capture_source = match selected.as_ref() {
-            Some(window) => Some((CaptureSource::Window(window.clone()), CaptureScope::Window)),
+            Some(window) => {
+                let child = self
+                    .ax
+                    .remember(&snapshot_id, window, inventory, &mut diagnostics);
+                Some((
+                    CaptureSource::Window {
+                        owner: window.clone(),
+                        child,
+                    },
+                    CaptureScope::Window,
+                ))
+            }
             None => displays::primary_display(&environment.displays).map(|display| {
                 (
                     CaptureSource::Display(display),
@@ -131,7 +149,7 @@ impl MacosDesktopBackend {
                     retried_after: None,
                 });
             }
-            Some(read_tree_with_retry(&self.ax, window, windows_front_to_back).await)
+            Some(read_tree_with_retry(&self.ax, window, &inventory.rows).await)
         };
         let (capture_result, tree_read) = tokio::join!(capture_future, tree_future);
 
@@ -181,7 +199,7 @@ impl MacosDesktopBackend {
 
 /// The window a `get_app_state` selector names. A supplied selector that
 /// matches nothing is an error, never another application; with no selector
-/// the focused window, then the front-most, is used.
+/// use only verified focus.
 fn select_app_window(
     windows_front_to_back: &[MacWindow],
     selector: Option<&AppSelector>,
@@ -202,7 +220,6 @@ fn select_app_window(
     Ok(windows_front_to_back
         .iter()
         .find(|window| window.focused)
-        .or_else(|| windows_front_to_back.first())
         .cloned())
 }
 
@@ -248,10 +265,10 @@ async fn read_tree_with_retry(
             };
         }
     };
-    let fresh = windows::enumerate_windows();
+    let fresh = ax.windows().await.rows;
     let Some(fresh_window) = fresh
         .iter()
-        .find(|candidate| candidate.window_id == window.window_id)
+        .find(|candidate| candidate.window_id == window.window_id && candidate.pid == window.pid)
     else {
         return TreeRead {
             result: Err(error),
@@ -652,6 +669,7 @@ mod tests {
             assert_eq!(selected.map(|window| window.window_id), Some(77));
         }
 
+        assert!(select_app_window(&windows[..1], None).unwrap().is_none());
         let selected = select_app_window(&[], None).unwrap();
         assert!(selected.is_none());
     }

@@ -121,7 +121,7 @@ def probe(name: str, **env: str) -> str:
     return output
 
 
-def front_process(target: int, cover: int) -> None:
+def front_process(target: int, cover: int, *, accessibility: bool) -> None:
     name = "front_process_tracks_without_run_loop"
     log = EVIDENCE / f"live_{name}.log"
     bring_forward("Cover", cover)
@@ -135,7 +135,11 @@ def front_process(target: int, cover: int) -> None:
     for index, pid in enumerate((cover, target)):
         line = next(s for s in output.splitlines() if s.startswith(f"sample {index}:"))
         assert f"lsappinfo=Some({pid}) GetFrontProcess=Some({pid})" in line, line
-        assert f"top_window_owner=Some(({pid}," in line, line
+        # A floating panel can stack above the key window without owning focus.
+        if accessibility:
+            assert f"AX=Some({pid})" in line and f"focused_pid=Some({pid})" in line, line
+        else:
+            assert "focused_pid=None" in line, line
 
 
 class Results:
@@ -195,4 +199,7 @@ def probes(report: Results, target: int, missing: set[str]) -> None:
         )
 
     with fixture("Cover") as cover:
-        report.check("front_process_tracks_without_run_loop", lambda: front_process(target, cover))
+        report.check(
+            "front_process_tracks_without_run_loop",
+            lambda: front_process(target, cover, accessibility="accessibility" not in missing),
+        )

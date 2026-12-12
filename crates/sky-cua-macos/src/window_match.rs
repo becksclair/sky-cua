@@ -4,9 +4,9 @@
 //! element. This module does the correlation with public data only: both the
 //! CoreGraphics window list and AX report a window's frame in the same global
 //! point space, so an exact frame match within one process is the identity
-//! key. Ties are broken by title, then by the application's main-window flag.
+//! key. Only a distinguishing title can break a frame tie.
 //! The frame is only a key when no other CoreGraphics window of the process
-//! shares it; a frame twin demands the same title or main-window proof.
+//! shares it. AXMain can differ from both the front and key window.
 //! Anything still ambiguous fails closed; a title alone is never identity.
 //!
 //! The CoreGraphics list and the AX read are taken at different instants, so a
@@ -46,8 +46,7 @@ pub enum WindowMatch {
 /// Finds the AX candidate that is `target`.
 ///
 /// `app_windows_front_to_back` is every CoreGraphics window of the target's
-/// process in front-to-back order (it includes `target`); it is used only to
-/// decide whether `target` is the application's front-most window.
+/// process, including `target`, used to detect frame twins.
 #[must_use]
 pub fn match_ax_window(
     target: &MacWindow,
@@ -74,17 +73,6 @@ pub fn match_ax_window(
         }
     }
 
-    if matches.len() > 1 && is_front_most_of_app(target, app_windows_front_to_back) {
-        let main: Vec<usize> = matches
-            .iter()
-            .copied()
-            .filter(|&index| candidates[index].main)
-            .collect();
-        if main.len() == 1 {
-            matches = main;
-        }
-    }
-
     match matches.as_slice() {
         [] => WindowMatch::NotFound,
         // Correlation runs from the CoreGraphics window to AX candidates, so a
@@ -92,14 +80,7 @@ pub fn match_ax_window(
         // window of the process shares the frame. Otherwise the candidate may
         // belong to that twin (for example a borderless overlay the
         // application does not list in `AXWindows`).
-        [index]
-            if has_frame_twin(target, app_windows_front_to_back)
-                && !distinguishes_from_twins(
-                    target,
-                    app_windows_front_to_back,
-                    &candidates[*index],
-                ) =>
-        {
+        [index] if !unique_owner(target, app_windows_front_to_back, &candidates[*index]) => {
             WindowMatch::Ambiguous(matches)
         }
         [index] => WindowMatch::Exact(*index),
@@ -107,63 +88,29 @@ pub fn match_ax_window(
     }
 }
 
-fn frame_twins<'a>(
-    target: &'a MacWindow,
-    app_windows_front_to_back: &'a [MacWindow],
-) -> impl Iterator<Item = &'a MacWindow> {
-    app_windows_front_to_back.iter().filter(move |window| {
-        window.pid == target.pid
-            && window.window_id != target.window_id
-            && (window.bounds.x - target.bounds.x).abs() <= FRAME_TOLERANCE
-            && (window.bounds.y - target.bounds.y).abs() <= FRAME_TOLERANCE
-            && (window.bounds.width - target.bounds.width).abs() <= FRAME_TOLERANCE
-            && (window.bounds.height - target.bounds.height).abs() <= FRAME_TOLERANCE
+fn unique_owner(target: &MacWindow, windows: &[MacWindow], candidate: &AxWindowCandidate) -> bool {
+    windows.iter().all(|other| {
+        other.pid != target.pid
+            || other.window_id == target.window_id
+            || !frame_matches(other, candidate)
+            || target.title.as_deref().is_some_and(|title| {
+                !title.is_empty()
+                    && candidate.title.as_deref() == Some(title)
+                    && other.title.as_deref() != Some(title)
+            })
     })
 }
 
-fn has_frame_twin(target: &MacWindow, app_windows_front_to_back: &[MacWindow]) -> bool {
-    frame_twins(target, app_windows_front_to_back)
-        .next()
-        .is_some()
-}
-
-/// True when `candidate` is tied to `target` by more than the shared frame:
-/// a title no frame twin carries, or the main-window flag on the
-/// application's front-most window.
-fn distinguishes_from_twins(
-    target: &MacWindow,
-    app_windows_front_to_back: &[MacWindow],
-    candidate: &AxWindowCandidate,
-) -> bool {
-    let by_title = target
-        .title
-        .as_deref()
-        .filter(|title| !title.is_empty())
-        .is_some_and(|title| {
-            candidate.title.as_deref() == Some(title)
-                && frame_twins(target, app_windows_front_to_back)
-                    .all(|twin| twin.title.as_deref() != Some(title))
-        });
-    by_title || (candidate.main && is_front_most_of_app(target, app_windows_front_to_back))
-}
-
-fn frame_matches(target: &MacWindow, candidate: &AxWindowCandidate) -> bool {
+pub(crate) fn frame_matches(target: &MacWindow, candidate: &AxWindowCandidate) -> bool {
     let (Some((x, y)), Some((width, height))) = (candidate.position, candidate.size) else {
         return false;
     };
+    // A one-point border on both sides changes the size by two points.
     let bounds = &target.bounds;
     (bounds.x - x).abs() <= FRAME_TOLERANCE
         && (bounds.y - y).abs() <= FRAME_TOLERANCE
-        && (bounds.width - width).abs() <= FRAME_TOLERANCE
-        && (bounds.height - height).abs() <= FRAME_TOLERANCE
-}
-
-fn is_front_most_of_app(target: &MacWindow, app_windows_front_to_back: &[MacWindow]) -> bool {
-    app_windows_front_to_back
-        .iter()
-        .filter(|window| window.pid == target.pid)
-        .min_by_key(|window| window.z_index)
-        .is_some_and(|front| front.window_id == target.window_id)
+        && (bounds.right() - (x + width)).abs() <= FRAME_TOLERANCE
+        && (bounds.bottom() - (y + height)).abs() <= FRAME_TOLERANCE
 }
 
 #[cfg(test)]
@@ -228,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn identical_frames_and_titles_use_main_only_for_the_front_window() {
+    fn main_does_not_disambiguate_same_title_and_frame() {
         let front = window(8, 0, Some("Untitled"), A);
         let back = window(7, 1, Some("Untitled"), A);
         let app = [front.clone(), back.clone()];
@@ -238,7 +185,7 @@ mod tests {
         ];
         assert_eq!(
             match_ax_window(&front, &app, &candidates),
-            WindowMatch::Exact(1)
+            WindowMatch::Ambiguous(vec![0, 1])
         );
         assert_eq!(
             match_ax_window(&back, &app, &candidates),
@@ -300,6 +247,21 @@ mod tests {
                 &[minimized, frameless]
             ),
             WindowMatch::NotFound
+        );
+    }
+
+    #[test]
+    fn one_point_borders_are_allowed_but_competing_insets_are_ambiguous() {
+        let target = window(7, 0, None, [99.0, 79.0, 642.0, 482.0]);
+        let inset = window(8, 1, None, [101.0, 81.0, 638.0, 478.0]);
+        let candidates = [candidate(None, A, true)];
+        assert_eq!(
+            match_ax_window(&target, std::slice::from_ref(&target), &candidates),
+            WindowMatch::Exact(0)
+        );
+        assert_eq!(
+            match_ax_window(&target, &[target.clone(), inset], &candidates),
+            WindowMatch::Ambiguous(vec![0])
         );
     }
 

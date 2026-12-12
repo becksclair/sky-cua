@@ -5,25 +5,25 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::RectF;
 
 use super::element::{
-    AxElement, AxErr, as_bool, as_element, as_elements, as_point, as_size, as_string, cf_string,
+    AxElement, AxErr, as_bool, as_element, as_elements_capped, as_point, as_size, as_string,
+    cf_string,
 };
 use super::lane::{JobGuard, LaneContext};
 use super::tree::{Names, ax_error};
 use crate::types::MacWindow;
 use crate::window_match::{self, AxWindowCandidate, WindowMatch};
 
-/// Finds the AX element of exactly `window` among its application's
-/// `AXWindows`. Fails closed with `AccessibilityCoverageLimited` when the
-/// correlation is not exact. Stops between windows once the caller has
-/// stopped waiting, so an abandoned lane does not keep querying an
-/// application that is already slow.
-pub(crate) fn find_window(
+pub(super) struct Candidates {
+    pub elements: Vec<AxElement>,
+    pub frames: Vec<AxWindowCandidate>,
+    pub modal: Vec<AxElement>,
+}
+
+pub(super) fn candidates(
     context: &LaneContext,
     guard: &JobGuard<'_>,
     names: &Names,
-    window: &MacWindow,
-    app_windows: &[MacWindow],
-) -> Result<AxElement, BackendError> {
+) -> Result<Candidates, BackendError> {
     let windows = context
         .app
         .copy_attribute(&names.windows)
@@ -33,7 +33,14 @@ pub(crate) fn find_window(
                 &format!("failed to read AXWindows of pid {}", context.pid),
             )
         })?;
-    let elements = as_elements(&windows, usize::MAX);
+    let (elements, capped) = as_elements_capped(&windows, 64);
+    if capped {
+        return Err(BackendError::new(
+            BackendErrorCode::AccessibilityCoverageLimited,
+            "too many AX windows to disambiguate safely",
+        ));
+    }
+    let mut modal = Vec::new();
     let mut candidates = Vec::with_capacity(elements.len());
     for element in &elements {
         guard.ensure_wanted()?;
@@ -47,6 +54,9 @@ pub(crate) fn find_window(
             Err(error) => return Err(ax_error(error, "failed to read an AX window's frame")),
         };
         let get = |index: usize| values.get(index).and_then(|value| value.as_ref().ok());
+        if get(5).and_then(|v| as_bool(v)) == Some(true) {
+            modal.push(element.clone());
+        }
         candidates.push(AxWindowCandidate {
             title: get(0).and_then(|value| as_string(value)),
             position: get(1).and_then(|value| as_point(value)),
@@ -55,6 +65,30 @@ pub(crate) fn find_window(
             main: get(4).and_then(|value| as_bool(value)).unwrap_or(false),
         });
     }
+    Ok(Candidates {
+        elements,
+        frames: candidates,
+        modal,
+    })
+}
+
+/// Finds the AX element of exactly `window` among its application's
+/// `AXWindows`. Fails closed with `AccessibilityCoverageLimited` when the
+/// correlation is not exact. Stops between windows once the caller has
+/// stopped waiting, so an abandoned lane does not keep querying an
+/// application that is already slow.
+pub(crate) fn find_window(
+    context: &LaneContext,
+    guard: &JobGuard<'_>,
+    names: &Names,
+    window: &MacWindow,
+    app_windows: &[MacWindow],
+) -> Result<AxElement, BackendError> {
+    let Candidates {
+        elements,
+        frames: candidates,
+        ..
+    } = candidates(context, guard, names)?;
     let target = || {
         format!(
             "CoreGraphics window {} of {} (pid {}) at ({}, {}) {}x{}",
@@ -172,22 +206,23 @@ fn belongs_to(under: &AxElement, window: &AxElement) -> bool {
 /// Check the system-wide hit, including panels above the normal window layer.
 /// An application-scoped hit test would see through another app's cover.
 pub(crate) fn receives_pointer(
-    context: &LaneContext,
     guard: &JobGuard<'_>,
-    window: &MacWindow,
-    app_windows: &[MacWindow],
+    scope: &super::ownership::Scope,
+    bounds: &RectF,
     point: (f64, f64),
 ) -> Result<bool, BackendError> {
-    if !contains(&window.bounds, point) {
-        return Ok(false);
-    }
-    let element = find_window(context, guard, &Names::new(), window, app_windows)?;
     guard.ensure_wanted()?;
     let under = AxElement::system_wide()
         .element_at_position(point.0, point.1)
         .map_err(|error| ax_error(error, "failed to hit-test the physical input point"))?;
     guard.ensure_wanted()?;
-    Ok(belongs_to(&under, &element))
+    Ok(match &scope.attached {
+        Some(child) => {
+            contains(&child.surface.bounds, point)
+                && super::ownership::descends_from(&under, &child.element, guard)
+        }
+        None => contains(bounds, point) && belongs_to(&under, &scope.root),
+    })
 }
 
 /// Actions an element may offer and still do nothing when left-clicked.
@@ -233,7 +268,7 @@ pub(crate) fn priming_point(
     Ok(only_inert(&actions).then_some((x, y)))
 }
 
-fn contains(bounds: &RectF, (x, y): (f64, f64)) -> bool {
+pub(super) fn contains(bounds: &RectF, (x, y): (f64, f64)) -> bool {
     x >= bounds.x && x < bounds.right() && y >= bounds.y && y < bounds.bottom()
 }
 

@@ -439,10 +439,15 @@ impl ServiceDaemon {
                     return response;
                 }
                 let arrival_deadline = tokio::time::Instant::now() + ACTION_VISUAL_ARRIVAL_TIMEOUT;
-                let request = match self.enrich_action_request(request).await {
+                let visual_snapshot = request.snapshot_id.clone();
+                let mut request = match self.enrich_action_request(request).await {
                     Ok(request) => request,
                     Err((code, message)) => return error_response(code, message),
                 };
+                // Raw desktop points stay raw for the overlay. Only the backend
+                // needs the verified AppShot identity to recheck its window.
+                let dispatch = request.clone();
+                request.snapshot_id = visual_snapshot;
                 // Publish the target and gesture first, then hold physical
                 // input until the host confirms that arrival-gated feedback
                 // has begun. This keeps the real click/drag from overtaking
@@ -513,7 +518,7 @@ impl ServiceDaemon {
                         }
                     }
                 }
-                let mut outcome = route_action(self.backend.as_ref(), request.clone()).await;
+                let mut outcome = route_action(self.backend.as_ref(), dispatch).await;
                 outcome.diagnostics.extend(pre_dispatch_diagnostics);
                 let cursor_diagnostics = self
                     .overlay
@@ -560,6 +565,9 @@ impl ServiceDaemon {
                         ),
                     )
                 })?;
+                if self.backend.action_targeting() == ActionTargeting::RequestWindow {
+                    request.snapshot_id = Some(snapshot.snapshot_id);
+                }
                 request.environment = Some(snapshot.environment);
                 request.resolved_focused_app = snapshot.focused_app;
             } else {

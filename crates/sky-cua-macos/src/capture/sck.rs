@@ -151,6 +151,70 @@ pub(super) async fn capture_window(
     finish(request, started.elapsed(), content_reused).await
 }
 
+/// A desktop-independent window omits separate sheet and popover surfaces.
+/// Include only the two verified IDs, keeping the capture in global points
+/// even when a popover protrudes beyond its owner's left or top edge.
+pub(super) async fn capture_attached(
+    owner: &crate::types::MacWindow,
+    child: &crate::types::MacWindow,
+    display_id: u32,
+) -> Result<CapturedFrame, BackendError> {
+    let started = Instant::now();
+    let content = shareable_content().await?;
+    let request = autoreleasepool(|_| {
+        // SAFETY: immutable SCK objects from this content snapshot and
+        // setters on a fresh configuration, as in window_request.
+        unsafe {
+            let display = lookup_display(&content.0, display_id).ok_or_else(dialog_changed)?;
+            let parent = find_window(&content.0, owner.window_id, owner.pid)?;
+            let popup = find_window(&content.0, child.window_id, owner.pid)?;
+            let a = parent.frame();
+            let b = popup.frame();
+            if cg_rect_to_desktop(a) != owner.bounds
+                || cg_rect_to_desktop(b) != child.bounds
+                || !content_cache::window_matches(owner.window_id, owner.pid, a)
+                || !content_cache::window_matches(child.window_id, owner.pid, b)
+            {
+                return Err(dialog_changed());
+            }
+            let mut rect = objc2_core_graphics::CGRectUnion(a, b);
+            let logical_rect = cg_rect_to_desktop(rect);
+            let screen = display.frame();
+            if !objc2_core_graphics::CGRectContainsRect(screen, rect) {
+                return Err(dialog_changed());
+            }
+            rect.origin.x -= screen.origin.x;
+            rect.origin.y -= screen.origin.y;
+            let filter = SCContentFilter::initWithDisplay_includingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&[parent, popup]),
+            );
+            let scale = f64::from(filter.pointPixelScale());
+            let (width, height) = output_size(rect, scale, || "macOS dialog".into())?;
+            let config = base_configuration(width, height);
+            config.setSourceRect(rect);
+            config.setIgnoreShadowsDisplay(true);
+            config.setShouldBeOpaque(true);
+            Ok(CaptureRequest {
+                objects: Sendable((filter, config)),
+                logical_rect,
+                scale,
+                width,
+                height,
+            })
+        }
+    })?;
+    finish(request, started.elapsed(), false).await
+}
+
+fn dialog_changed() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::CaptureSourceGeometryMissing,
+        "macOS dialog and owner must still share a display and match their observed frames",
+    )
+}
+
 /// Captures one whole display, including the menu bar, desktop, and Dock.
 pub(super) async fn capture_display(display_id: u32) -> Result<CapturedFrame, BackendError> {
     let started = Instant::now();
@@ -331,7 +395,7 @@ fn ensure_window_server_connection() {
 /// Fetches the shareable on-screen windows and displays. Desktop-level
 /// windows are excluded and off-screen windows are skipped, which keeps the
 /// enumeration as small as the capture targets allow (the backend only
-/// targets on-screen, normal-layer windows).
+/// targets on-screen windows).
 async fn shareable_content() -> Result<Sendable<Retained<SCShareableContent>>, BackendError> {
     ensure_window_server_connection();
     let receiver = {

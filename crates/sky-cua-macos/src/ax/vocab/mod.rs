@@ -535,7 +535,8 @@ impl NodeDraft {
     /// value, readback, action, or focus carries no information and its
     /// children are re-parented to the nearest kept ancestor.
     pub(crate) fn is_informative(&self) -> bool {
-        self.name.is_some()
+        matches!(self.role.as_str(), "dialog" | "popover")
+            || self.name.is_some()
             || self.value.is_some()
             || self.text.is_some()
             || self.numeric_value.is_some()
@@ -571,7 +572,7 @@ impl NodeDraft {
 }
 
 /// Builds the contract-facing draft for one element. `window_frame` is the
-/// root window's frame, used for the `offscreen` flag.
+/// containing surface's frame, used for the `offscreen` flag.
 pub(crate) fn draft(attrs: &RawAttrs, window_frame: Option<(f64, f64, f64, f64)>) -> NodeDraft {
     let role = role_name(
         attrs.role.as_deref().unwrap_or("AXUnknown"),

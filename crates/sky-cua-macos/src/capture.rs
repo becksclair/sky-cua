@@ -20,7 +20,10 @@ use crate::types::MacWindow;
 #[derive(Debug, Clone)]
 pub enum CaptureSource {
     /// One window's own content, independent of occlusion.
-    Window(MacWindow),
+    Window {
+        owner: MacWindow,
+        child: Option<MacWindow>,
+    },
     /// One whole display.
     Display(DisplayInfo),
 }
@@ -42,15 +45,31 @@ pub async fn capture(
             Permission::ScreenCapture,
         ));
     }
+    let mut owner_rect = None;
     let (frame, display) = match source {
-        CaptureSource::Window(window) => {
-            let display =
-                crate::windows::window_to_model(&window, &crate::displays::enumerate_displays())
-                    .display;
-            (
-                sck::capture_window(window.window_id, window.pid).await?,
-                display,
-            )
+        CaptureSource::Window { owner, child } => {
+            let displays = crate::displays::enumerate_displays();
+            let display = crate::windows::window_to_model(&owner, &displays).display;
+            let frame = if let Some(child) = child {
+                let screen = displays
+                    .iter()
+                    .find(|d| {
+                        display
+                            .as_ref()
+                            .is_some_and(|r| r.display_id == d.display_id)
+                    })
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::CaptureSourceGeometryMissing,
+                            "no display for attached macOS dialog",
+                        )
+                    })?;
+                owner_rect = Some(owner.bounds.clone());
+                sck::capture_attached(&owner, &child, crate::displays::display_id(screen)?).await?
+            } else {
+                sck::capture_window(owner.window_id, owner.pid).await?
+            };
+            (frame, display)
         }
         CaptureSource::Display(display) => {
             let display_id = crate::displays::display_id(&display)?;
@@ -60,7 +79,12 @@ pub async fn capture(
             )
         }
     };
-    build_capture_info(&captures_dir()?, snapshot_id, frame, scope, display).await
+    let mut info = build_capture_info(&captures_dir()?, snapshot_id, frame, scope, display).await?;
+    if let Some(owner) = owner_rect {
+        // Point conversion uses the union. Movement checks use the document.
+        info.source_logical_rect = Some(owner);
+    }
+    Ok(info)
 }
 
 /// A `CaptureInfo` describing "no image" for snapshots taken with capture

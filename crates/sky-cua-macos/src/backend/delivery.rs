@@ -15,7 +15,6 @@ use super::focus::{self, FocusNeed};
 use crate::ax::{self, AxRuntime};
 use crate::input::window_events::{self, Activation, WindowAddress};
 use crate::types::MacWindow;
-use crate::windows;
 
 /// The input was posted directly to the target process.
 pub(super) const PROCESS_TARGETED_INPUT: &str = "ProcessTargetedInput";
@@ -35,6 +34,18 @@ pub(super) enum DeliveryRoute {
         address: WindowAddress,
         activation: Activation,
     },
+}
+
+impl DeliveryRoute {
+    /// After activation and the last AX read, key focus must still point to
+    /// the recipient. Only a window-addressed click can ignore key focus.
+    pub(super) fn accepts_focus(self, key_pid: Option<i32>, front: Option<i32>) -> bool {
+        match self {
+            Self::WindowClick { .. } => true,
+            Self::ProcessKeys(pid) => key_pid == Some(pid),
+            Self::Hid => key_pid.is_some() && key_pid == front,
+        }
+    }
 }
 
 /// The route one input is posted on, with the diagnostics of choosing it.
@@ -66,21 +77,31 @@ pub(super) async fn prepare(
             diagnostics: Vec::new(),
         });
     };
-    let windows_front_to_back = windows::enumerate_windows();
+    let inventory = ax.windows().await;
+    let windows_front_to_back = &inventory.rows;
     let point = input.snapshot_point();
     let window = match focus::physical_input_focus_need(
         window_id,
-        &windows_front_to_back,
+        windows_front_to_back,
         focus::captured_window_frame(request).filter(|_| point.is_some()),
     )? {
         FocusNeed::AlreadyFocused(window) => {
-            return foreground(ax, window, &windows_front_to_back, point, Vec::new()).await;
+            return foreground(ax, window, &inventory, point, Vec::new()).await;
         }
         FocusNeed::Activate(window) => window,
     };
 
-    let app_windows = || focus::app_windows(&windows_front_to_back, window.pid);
+    let app_windows = || focus::app_windows(windows_front_to_back, window.pid);
+    let attached = inventory
+        .scopes
+        .get(&window_id)
+        .is_some_and(|s| s.attached.is_some());
     let background = match input.background()? {
+        Background::LeftClick if attached => Err(unavailable(
+            window,
+            "Pointer",
+            "the target has an attached dialog".into(),
+        )),
         Background::Keys => {
             let receives_keys = ax.window_receives_keys(window, &app_windows()).await;
             keys_route(window, receives_keys)
@@ -98,7 +119,7 @@ pub(super) async fn prepare(
         // The application is active, so the synthetic deactivation that
         // ends a primed click would leave the user's own application
         // believing it is not.
-        Background::LeftClick if app_is_active(&windows_front_to_back, window.pid) => {
+        Background::LeftClick if app_is_active(windows_front_to_back, window.pid) => {
             Err(unavailable(
                 window,
                 "Pointer",
@@ -115,10 +136,10 @@ pub(super) async fn prepare(
         Ok(delivery) => return Ok(delivery),
         Err(diagnostic) => diagnostic,
     };
-    let attempt = focus::focus_window(ax, window, &windows_front_to_back).await;
+    let attempt = focus::focus_window(ax, window, windows_front_to_back).await;
     let diagnostics = focus::physical_input_focus_result(window_id, attempt)
         .map_err(|error| with_process_route_reason(error, &unavailable))?;
-    let mut delivery = foreground(ax, window, &windows_front_to_back, point, diagnostics)
+    let mut delivery = foreground(ax, window, &inventory, point, diagnostics)
         .await
         .map_err(|error| with_process_route_reason(error, &unavailable))?;
     delivery.diagnostics.insert(0, unavailable);
@@ -130,20 +151,20 @@ pub(super) async fn prepare(
 async fn foreground(
     ax: &AxRuntime,
     window: &MacWindow,
-    windows: &[MacWindow],
+    inventory: &ax::Inventory,
     point: Option<(f64, f64)>,
     diagnostics: Vec<DiagnosticEntry>,
 ) -> Result<Delivery, BackendError> {
     if let Some(point) = point {
-        // Raising a window can change its frame and which of several
-        // same-frame siblings is first in the window list used for AX matching.
-        let refreshed = (!window.focused).then(windows::enumerate_windows);
-        let windows = refreshed.as_deref().unwrap_or(windows);
-        let window = focus::pointer_recipient(window, windows)?;
-        let app_windows = focus::app_windows(windows, window.pid);
-        let hit = ax
-            .window_receives_pointer(window, &app_windows, point)
-            .await?;
+        let refreshed;
+        let current = if window.focused {
+            inventory
+        } else {
+            refreshed = ax.windows().await;
+            &refreshed
+        };
+        let window = focus::pointer_recipient(window, &current.rows)?;
+        let hit = ax.window_receives_pointer(window, current, point).await?;
         if !hit {
             return Err(BackendError::new(
                 BackendErrorCode::ActionRequiresPhysicalInput,
@@ -319,6 +340,17 @@ mod tests {
             BackendErrorCode::AccessibilityCoverageLimited,
             "no Accessibility window matches",
         )
+    }
+
+    #[test]
+    fn focus_changes_cancel_unaddressed_input() {
+        let hid = DeliveryRoute::Hid;
+        assert!(hid.accepts_focus(Some(1), Some(1)));
+        assert!(!hid.accepts_focus(Some(1), Some(2)));
+        assert!(!hid.accepts_focus(None, None));
+        let keys = DeliveryRoute::ProcessKeys(1);
+        assert!(keys.accepts_focus(Some(1), Some(2)));
+        assert!(!keys.accepts_focus(None, Some(1)));
     }
 
     #[test]

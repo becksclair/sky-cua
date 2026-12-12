@@ -1,0 +1,263 @@
+"""Window identity checks using real AppKit dialogs and a disposable TextEdit file."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time
+
+from live_desktop_smoke import appshot_action_fences
+from macos_qa.delivery import Desktop, Payload, control, daemon, save
+from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, process, sample, wait_for
+
+DIALOGS = BUILD / "Dialogs"
+
+
+def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[int]) -> Payload:
+    state = sample()
+    save(label, state)
+    assert state["front"] == pid, (label, state["front"], pid)
+    if label == "tiny":
+        assert any(
+            w["pid"] == pid and w["layer"] == 0 and not w["title"] and w["bounds"]["Width"] < 100
+            for w in state["windows"]
+        )
+    axes = subprocess.check_output([DIALOGS, "inspect", str(pid)], text=True, timeout=5)
+    (EVIDENCE / f"{label}.ax").write_text(axes)
+    if label == "modal":
+        assert "AXFocusedWindow AXWindow AXDialog modal 1" in axes
+    elif label == "sheet":
+        assert "AXFocusedWindow AXSheet " in axes
+    else:
+        assert "AXFocusedWindow AXWindow AXStandardWindow " in axes
+    if label in ("popover", "tiny", "rename"):
+        assert "AXFocusedUIElement AXPopover " in axes
+    listing = desktop.call("list_resources", surface="desktop", resource="windows")
+    windows = {int(w["window_id"]): w for w in listing["windows"] if w["pid"] == pid}
+    focus = [key for key, w in windows.items() if w["focused"]]
+    print(label, list(windows), focus, flush=True)
+    assert windows.keys() == expected and focus == [owner]
+    shot = desktop.observe(owner)
+    source = desktop.runtime / "sky-cua/appshots" / shot["image"]["filename"]
+    shutil.copyfile(source, EVIDENCE / (label + source.suffix))
+    assert shot["elements"][0]["role"] == "window"
+    assert sample()["front"] == pid
+    return shot
+
+
+def show(kind: str) -> None:
+    command = CONTROL / "dialog"
+    command.write_text(kind)
+    wait_for(lambda: not command.exists(), kind)
+    time.sleep(0.55)
+
+
+def click(
+    desktop: Desktop, shot: Payload, name: str, error: str | None = None, *, physical: bool = False
+) -> None:
+    button = control(shot, "button", name)
+    args = (
+        desktop.point(shot, button)[1] if physical else {"element_index": button["element_index"]}
+    )
+    desktop.call(
+        "desktop_pointer",
+        operation="click",
+        expected_error=error,
+        **appshot_action_fences(shot),
+        **args,
+    )
+
+
+def pixel(desktop: Desktop, shot: Payload, x: float, y: float) -> list[int]:
+    point = {"bounds": {"x": x, "y": y, "width": 1, "height": 1, "space": "desktop_logical"}}
+    _, coords = desktop.point(shot, point)
+    image = desktop.runtime / "sky-cua/appshots" / shot["image"]["filename"]
+    return json.loads(
+        subprocess.check_output(
+            [DIALOGS, "pixel", image, str(int(coords["x"])), str(int(coords["y"]))], timeout=5
+        )
+    )
+
+
+def panels() -> None:
+    with process("dialogs", [str(DIALOGS), str(CONTROL / "dialog")]) as pid, daemon() as desktop:
+        wait_for(
+            lambda: any(w["pid"] == pid and w["title"] == "Owner" for w in sample()["windows"]),
+            "fixture windows",
+        )
+        wait_for(lambda: sample()["front"] == pid, "fixture focus")
+        time.sleep(0.5)
+        owner = desktop.window(pid, "Owner")
+        sibling = desktop.window(pid, "Sibling")
+        pair = {owner, sibling}
+        assert len(pair) == 2
+        before = inspect(desktop, pid, owner, "before", pair)
+        frame = before["bounds"]
+        events = EVIDENCE / "dialogs.log"
+
+        def pressed() -> list[str]:
+            return events.read_text().splitlines()
+
+        click(desktop, before, "Owner")
+        wait_for(lambda: pressed() == ["Owner"], "initial button")
+        sibling_shot = desktop.observe(sibling)
+        assert sibling_shot["bounds"] != frame
+        (x, y), _ = desktop.point(sibling_shot, control(sibling_shot, "button", "Sibling"))
+        red, green, blue = pixel(desktop, sibling_shot, x, y - 45)
+        assert green > max(red, blue) + 100
+        click(desktop, sibling_shot, "Sibling")
+        wait_for(lambda: pressed() == ["Owner", "Sibling"], "independent sibling")
+        pending = desktop.observe(owner)
+        show("move")
+        click(desktop, pending, "Owner", "SnapshotStale", physical=True)
+        desktop.call(
+            "desktop_keyboard", operation="press_key", key="Enter", **appshot_action_fences(pending)
+        )
+        wait_for(lambda: pressed() == ["Owner", "Sibling", "Owner"], "moved document key")
+        frame = desktop.observe(owner)["bounds"]
+        for kind in ("sheet", "popover", "modal", "tiny"):
+            pending = desktop.observe(owner)
+            show(kind)
+            click(desktop, pending, "Owner", "SnapshotStale")
+            target = desktop.window(pid, kind) if kind == "modal" else owner
+            shot = inspect(desktop, pid, target, kind, pair | {target})
+            if kind != "modal":
+                role = "dialog" if kind == "sheet" else "popover"
+                assert any(e["role"] == role for e in shot["elements"])
+            button = control(shot, "button", kind)
+            (x, y), _ = desktop.point(shot, button)
+            color = pixel(desktop, shot, x, y - 45)
+            print(kind, x, y, color, flush=True)
+            assert color[0] > 180 and color[2] > 180 and color[1] < 80, color
+            if kind == "popover":
+                (right, _), _ = desktop.point(shot, button, offset=(1.0, 0.5))
+                assert right < frame["x"]
+                assert "offscreen" not in button["state_flags"], button["state_flags"]
+            if kind == "modal":
+                click(desktop, desktop.observe(sibling), "Sibling", "ActionRequiresPhysicalInput")
+            click(desktop, desktop.observe(owner), "Owner", "ActionRequiresPhysicalInput")
+            pending = desktop.observe(target)
+            previous = pressed()
+            if kind == "sheet":
+                show("overlap")
+                listing = desktop.call("list_resources", surface="desktop", resource="windows")
+                twins = [w for w in listing["windows"] if w["pid"] == pid and w["title"] == "Owner"]
+                assert len(twins) == 2 and not any(w["focused"] for w in twins)
+                click(desktop, pending, kind, "SnapshotStale")
+                show("separate")
+                pending = desktop.observe(target)
+                show("dismiss")
+                show(kind)
+                click(desktop, pending, kind, "SnapshotStale")
+                pending = desktop.observe(target)
+            click(desktop, pending, kind, physical=kind == "popover")
+            wait_for(lambda expected=[*previous, kind]: pressed() == expected, kind)
+            time.sleep(0.55)
+            click(
+                desktop,
+                pending,
+                kind,
+                "AppShotRequired" if kind == "modal" else "SnapshotStale",
+                physical=kind == "popover",
+            )
+            after = inspect(desktop, pid, owner, "after-" + kind, pair)
+            assert after["bounds"] == frame
+            red, green, blue = pixel(desktop, after, frame["x"] + 200, frame["y"] + 200)
+            assert blue > max(red, green) + 100
+            assert not any(e.get("name") == kind for e in after["elements"])
+            click(desktop, after, "Owner")
+            wait_for(
+                lambda expected=[*previous, kind, "Owner"]: pressed() == expected,
+                "owner after dismissal",
+            )
+        assert pressed() == [
+            "Owner",
+            "Sibling",
+            "Owner",
+            "sheet",
+            "Owner",
+            "popover",
+            "Owner",
+            "modal",
+            "Owner",
+            "tiny",
+            "Owner",
+        ]
+
+
+def rename() -> None:
+    file = CONTROL / "Disposable.txt"
+    file.write_text("Synthetic text\n")
+    with daemon() as desktop:
+        subprocess.run(["open", "-n", "-b", "com.apple.TextEdit", file], check=True, timeout=5)
+
+        def documents() -> list[Payload]:
+            return [
+                w
+                for w in sample()["windows"]
+                if w["owner"] == "TextEdit" and "Disposable" in w["title"]
+            ]
+
+        wait_for(lambda: len(documents()) == 1, "TextEdit")
+        pid = documents()[0]["pid"]
+        try:
+            owner = desktop.window(pid, "Disposable")
+            before = inspect(desktop, pid, owner, "original", {owner})
+            subprocess.run([DIALOGS, "rename", str(pid)], check=True, timeout=5)
+
+            # TextEdit can resize the popover while the location picker loads.
+            # Sample only after the same server window has settled.
+            def settled() -> bool:
+                def popovers() -> list[Payload]:
+                    return [
+                        w
+                        for w in sample()["windows"]
+                        if w["pid"] == pid and w["layer"] == 0 and not w["title"]
+                    ]
+
+                first = popovers()
+                time.sleep(0.4)
+                return len(first) == 1 and first == popovers()
+
+            wait_for(settled, "stable TextEdit popover")
+            desktop.call(
+                "desktop_keyboard",
+                operation="press_key",
+                key="Escape",
+                expected_error="SnapshotStale",
+                appshot_id=before["appshot_id"],
+            )
+            shot = inspect(desktop, pid, owner, "rename", {owner})
+            (popup,) = [e for e in shot["elements"] if e["role"] == "popover"]
+            desktop.point(shot, popup, offset=(0.02, 0.5))
+            assert shot["bounds"]["x"] <= before["bounds"]["x"]
+            desktop.call(
+                "desktop_keyboard",
+                operation="type_text",
+                text="Renamed.txt",
+                appshot_id=shot["appshot_id"],
+            )
+            time.sleep(0.3)
+            edited = desktop.observe(owner)
+            assert any(e.get("value") == "Renamed.txt" for e in edited["elements"])
+            desktop.call(
+                "desktop_keyboard",
+                operation="press_key",
+                key="Enter",
+                **appshot_action_fences(edited),
+            )
+            renamed = CONTROL / "Renamed.txt"
+            wait_for(renamed.exists, "renamed file")
+            assert not file.exists() and renamed.read_text() == "Synthetic text\n"
+            time.sleep(0.55)
+            after = inspect(desktop, pid, owner, "renamed", {owner})
+            assert after["bounds"] == before["bounds"] and desktop.window(pid, "Renamed") == owner
+            assert not any(e["role"] == "popover" for e in after["elements"])
+        finally:
+            os.kill(pid, signal.SIGTERM)
+
+
+def run_dialogs(report: Results, missing: set[str]) -> None:
+    report.check("dialogs", panels, ", ".join(sorted(missing)))
+    report.check("rename", rename, ", ".join(sorted(missing)))

@@ -83,29 +83,33 @@ when a pixel mapping exists. The origin is the captured rectangle, which
 can differ from the target window frame. Without a mapping, bounds stay in
 `desktop_logical` points. The AppShot's top-level bounds remain in points.
 
-**Windows and applications.** Windows come from the CoreGraphics window list:
-on-screen, normal layer, non-zero alpha. Untitled windows smaller than
-100 x 60 points are treated as transient popups (text-suggestion bubbles,
-tooltips) and omitted, so they cannot take the focused flag or make an
-application selector ambiguous. The application list is derived from window
-owner process ids. An application selector must match on every field it
-supplies; a `name` that equals an application's name, bundle identifier, or
+**Windows and applications.** CoreGraphics supplies visible normal-layer
+windows and candidate floating and modal panels. Accessibility must confirm
+an independent panel. Small untitled helper surfaces remain available for
+ownership checks and are omitted from the document list. Application
+entries use the window owner's process ID. A selector must match every
+field it supplies. A `name` that equals an application's name, bundle ID or
 executable name outranks one that is only contained in them, a `name` matches
 a window title only when no window matches it by application identity, a
 `window_title` matches as a case-insensitive substring, and a
 selector that matches no on-screen window is an
-`InvalidRequest`, never a fallback to the focused application. The focused window is the front-most listed window of the
-front process, determined without AppKit run-loop state, which goes stale in
-a daemon that has no main run loop.
+`InvalidRequest`, never a fallback to the focused application. Focus requires the
+front process and its AXFocusedWindow to agree. A focused sheet belongs
+to its verified parent. Without Accessibility, frontmost observation
+returns `PermissionRequired`.
 
-**Window identity.** macOS has no public call that maps an Accessibility
-window to a `CGWindowID`, and the backend uses no private symbols. A window
-is correlated by exact frame within one process, then by title, then by the
-application's main-window flag for the front window. A frame is only a key
-when no other window of the process shares it; a frame twin requires the
-title or main-window proof. Anything still ambiguous fails closed with `AccessibilityCoverageLimited`; a title alone is
-never identity. A window that moved between the two reads is retried once
-against a fresh window list.
+**Window identity.** The backend correlates a `CGWindowID` with an AX window
+by matching all four frame edges within one point in one process. A
+distinguishing title can resolve a frame tie. Stacking order and AXMain
+cannot. A tree read retries once with a fresh window list if correlation
+fails. Unresolved ownership gives `AccessibilityCoverageLimited`.
+
+A sheet or popover must have a bounded AXParent path to the owner and
+a unique same-process server surface. Action checks compare the retained
+AX identities, current window IDs, attachment bounds and modal state.
+An attached dialog restricts actions to its own controls. An independent
+app-modal panel blocks other windows of the process. Reobserve after a
+dialog appears, changes or closes.
 
 **Accessibility.** Every AX call is synchronous IPC into the target
 application, so none runs on a tokio runtime thread. Each target process has
@@ -135,9 +139,11 @@ attempts for that process generation. A role and bounds can appear before
 the renderer advertises a click action. Refresh the observation in that case.
 
 **Capture.** ScreenCaptureKit captures one window's own content (independent
-of occlusion, no shadow, no cursor) or one whole display. The reported
-`logical_rect` is the frame ScreenCaptureKit captured. Shareable content is
-reused for up to 5 s, and only when a fresh CoreGraphics read confirms the
+of occlusion, no shadow, no cursor) or one whole display. A window with
+an attachment uses a filter including just those two IDs. The reported
+`logical_rect` covers their union, while `source_logical_rect` records the
+owner frame for movement checks. The single-window path reuses shareable
+content for up to 5 s when a fresh CoreGraphics read confirms the
 window is still on screen, owned by the same process, and at the same frame.
 A capture never activates its window or changes the window order.
 
@@ -353,14 +359,9 @@ service binary into place with a rename, not an in-place overwrite.
   system pointer, and by a deliberate decision it is left out of every screen
   capture, the user's own screenshots and recordings included. Both are
   described in [`agent-cursor-overlay.md`](agent-cursor-overlay.md).
-- The window model is the CoreGraphics normal layer only. An untitled child
-  window of 100 x 60 points or more that an application attaches to a
-  document (a rename or suggestion popover, a sheet) is listed as its own
-  window and takes the focused flag from its parent, and it has no entry in
-  the application's AX window list to correlate with. App-modal panels and
-  floating panels live on other window levels and are not listed at all, so
-  they are visible only through a display capture. Observed live with a
-  TextEdit rename popover on 2026-11-11.
+- [Dialog capture](../research/2026-12-macos-dialogs.md) supports one
+  verified sheet or popover on the same display as its owner. Multiple
+  attachments or ambiguous ownership prevent window-scoped actions.
 - `activate_window` reports success with a `WindowFocusUnverified`
   diagnostic when macOS accepts the request but the window does not become
   focused.

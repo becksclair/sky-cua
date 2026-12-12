@@ -5,7 +5,7 @@ use sky_cua_platform::model::RectF;
 /// Backend label reported in `WindowInfo.backend` and `DisplayInfo.backend`.
 pub const WINDOW_BACKEND: &str = "macos-coregraphics";
 
-/// One on-screen, normal-layer window from the CoreGraphics window list.
+/// One on-screen window from the CoreGraphics window list.
 ///
 /// `bounds` is in global points with a top-left origin (`DesktopLogical`),
 /// the same space AX and CGEvent use.
@@ -24,7 +24,7 @@ pub struct MacWindow {
     pub bounds: RectF,
     pub layer: i32,
     pub on_screen: bool,
-    /// True for the front-most window of the front-most application.
+    /// True for the frontmost app’s AX-focused window or its verified owner.
     pub focused: bool,
     /// Front-to-back position in the window list; 0 is front-most.
     pub z_index: usize,

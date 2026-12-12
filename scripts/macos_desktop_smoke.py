@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from macos_qa.delivery import run_delivery
+from macos_qa.dialogs import run_dialogs
 from macos_qa.observation import observation
 from macos_qa.overlay import stacking
 from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
@@ -32,6 +33,7 @@ def main() -> None:
         choices=(
             "packaging",
             "preflight",
+            "dialogs",
             "probes",
             "native",
             "observation",
@@ -71,7 +73,9 @@ def main() -> None:
                 bring_forward("Target", target)
                 if suite in ("probes", "all"):
                     probes(report, target, missing)
-                if suite != "probes":
+                if suite in ("dialogs", "all"):
+                    run_dialogs(report, missing)
+                if suite not in ("probes", "dialogs"):
                     run_delivery(report, suite, target, missing)
         if suite in ("observation", "all"):
             report.check("observation", observation, ", ".join(sorted(missing)))

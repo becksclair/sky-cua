@@ -9,6 +9,7 @@ stage = [
     "scripts/_plugin_bundle.py",
     "scripts/live_desktop_smoke.py",
     "scripts/macos_qa/delivery.py",
+    "scripts/macos_qa/dialogs.py",
     "scripts/macos_qa/probes.py",
     "scripts/macos_qa/packaging.py",
     "scripts/macos_qa/observation.py",

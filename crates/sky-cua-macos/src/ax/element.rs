@@ -307,6 +307,7 @@ pub(crate) fn as_element(value: CFRetained<CFType>) -> Option<AxElement> {
 }
 
 /// The elements of an `AXChildren`/`AXWindows`-style array value, capped.
+#[cfg(test)]
 pub(crate) fn as_elements(value: &CFType, cap: usize) -> Vec<AxElement> {
     as_elements_capped(value, cap).0
 }
