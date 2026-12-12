@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 24px; font: 16px system-ui; }
+  p { margin: 0; height: 24px; }
+  #inner { height: 180px; width: 320px; overflow: auto; border: 1px solid #889; margin: 12px 0; }
+</style>
+<div id="top"></div>
+<div id="inner" role="region" aria-label="Inner list"></div>
+<div id="page"></div>
+<script>
+  // Reports scroll offsets only. Delivery never runs page script.
+  const params = new URLSearchParams(location.search);
+  const label = params.get("label");
+  if (window.opener) {
+    window.resizeTo(560, 420);
+    window.moveTo(260, 200);
+  }
+  const rows = (id, prefix, count) => {
+    const host = document.getElementById(id);
+    for (let i = 1; i <= count; ++i) {
+      const p = document.createElement("p");
+      p.textContent = `${prefix} row ${String(i).padStart(3, "0")}`;
+      host.append(p);
+    }
+  };
+  rows("top", "Lead", 3);
+  rows("inner", "Inner", 120);
+  rows("page", "Page", 200);
+  const inner = document.getElementById("inner");
+  const render = () => {
+    document.title = `${label} page=${Math.round(scrollY)} inner=${Math.round(inner.scrollTop)}`;
+  };
+  addEventListener("scroll", render);
+  inner.addEventListener("scroll", render);
+  if (params.has("popup")) {
+    window.open("?label=SkySibling", "sibling", "popup,width=560,height=420,left=260,top=200");
+  }
+  render();
+</script>

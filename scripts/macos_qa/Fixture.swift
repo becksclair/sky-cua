@@ -78,6 +78,9 @@ final class TestWindow: NSWindow {
             title = "\(label) key \(count)"
             return
         }
+        if event.type == .scrollWheel {
+            emit(["wheel": label, "window": windowNumber])
+        }
         super.sendEvent(event)
     }
 }

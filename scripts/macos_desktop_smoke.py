@@ -15,6 +15,7 @@ from macos_qa.dialogs import run_dialogs
 from macos_qa.observation import observation
 from macos_qa.overlay import stacking
 from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
+from macos_qa.scroll import run_scroll
 
 
 def main() -> None:
@@ -41,6 +42,7 @@ def main() -> None:
             "chromium",
             "electron",
             "overlay",
+            "scroll",
             "all",
         ),
         default="all",
@@ -75,7 +77,9 @@ def main() -> None:
                     probes(report, target, missing)
                 if suite in ("dialogs", "all"):
                     run_dialogs(report, missing)
-                if suite not in ("probes", "dialogs"):
+                if suite == "scroll":
+                    run_scroll(report, missing)
+                elif suite not in ("probes", "dialogs"):
                     run_delivery(report, suite, target, missing)
         if suite in ("observation", "all"):
             report.check("observation", observation, ", ".join(sorted(missing)))

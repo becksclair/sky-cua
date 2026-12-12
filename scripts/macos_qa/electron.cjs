@@ -19,7 +19,7 @@ app.whenReady().then(async () => {
       if (title === "SkyTarget hold move") win.setPosition(x + 10, 120, false);
       if (title === "SkyTarget hold close") win.destroy();
     });
-    await win.loadFile(path.join(__dirname, "page.html"), { query: { label } });
+    await win.loadFile(path.join(__dirname, process.env.SKY_QA_PAGE || "page.html"), { query: { label } });
   }
 });
 process.on("SIGTERM", () => app.exit());

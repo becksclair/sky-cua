@@ -14,6 +14,7 @@ mod gesture;
 mod lane;
 mod ownership;
 mod refs;
+mod scroll;
 mod target;
 mod tree;
 mod vocab;
@@ -35,6 +36,7 @@ use element::AxElement;
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 pub(crate) use ownership::Inventory;
 use refs::RefStore;
+pub use scroll::BackgroundScroll;
 use tree::{Names, WalkOutput};
 
 /// Limits for one tree read.
