@@ -51,16 +51,20 @@ from _kwin_effect import (
 )
 from _openclaw_install import DEFAULT_OPENCLAW_DIR
 from _plugin_bundle import (
+    DARWIN_ARM64,
     LINUX_ARM64,
     LINUX_X64,
+    SUPPORTED_RUNTIME_PLATFORMS,
     WINDOWS_X64,
     current_runtime_platform,
+    mark_darwin_service_installed,
     platform_runtime_binary_base_names,
     remove_path,
     runtime_binary_path,
     runtime_binary_source_name,
     stop_unix_runtime_processes,
     stop_windows_cache_processes,
+    validate_darwin_runtime,
 )
 from deploy_freshness import STAMP_SUFFIX
 
@@ -310,6 +314,8 @@ def install_binaries(target_dir: Path) -> Path:
     """Copy runtime binaries into target_dir and return the client entrypoint path."""
     platform_id = current_platform()
     installed_client: Path | None = None
+    if platform_id == DARWIN_ARM64:
+        validate_darwin_runtime(source_binary_path("sky-cua-client").parent)
 
     for name in platform_runtime_binary_base_names(platform_id):
         src = find_built_binary(name)
@@ -322,10 +328,9 @@ def install_binaries(target_dir: Path) -> Path:
         if name == "sky-cua-client":
             installed_client = dst
 
-    # Also copy cross-platform binaries if they exist in the repo (e.g. from a
-    # prior build on another machine or from CI artifacts).
+    # Never label a native Mac build as one of the Linux variants.
     for foreign_platform in (LINUX_X64, LINUX_ARM64, WINDOWS_X64):
-        if foreign_platform == platform_id:
+        if platform_id in {DARWIN_ARM64, foreign_platform}:
             continue
         for name in platform_runtime_binary_base_names(foreign_platform):
             foreign_src = (
@@ -342,6 +347,8 @@ def install_binaries(target_dir: Path) -> Path:
     if installed_client is None:
         raise RuntimeError("sky-cua-client binary was not installed")
 
+    if platform_id == DARWIN_ARM64:
+        mark_darwin_service_installed(target_dir / "bin")
     install_app_instructions(target_dir, None)
     return installed_client
 
@@ -355,6 +362,8 @@ def install_bundle_binaries(bundle_root: Path, target_dir: Path) -> Path:
     """
     platform_id = current_platform()
     installed_client: Path | None = None
+    if platform_id == DARWIN_ARM64:
+        validate_darwin_runtime(bundle_root / "bin/runtimes" / platform_id)
 
     for name in platform_runtime_binary_base_names(platform_id):
         src = bundle_root / runtime_binary_path(platform_id, name)
@@ -367,7 +376,7 @@ def install_bundle_binaries(bundle_root: Path, target_dir: Path) -> Path:
         if name == "sky-cua-client":
             installed_client = dst
 
-    for foreign_platform in (LINUX_X64, LINUX_ARM64, WINDOWS_X64):
+    for foreign_platform in SUPPORTED_RUNTIME_PLATFORMS:
         if foreign_platform == platform_id:
             continue
         for name in platform_runtime_binary_base_names(foreign_platform):
@@ -379,6 +388,8 @@ def install_bundle_binaries(bundle_root: Path, target_dir: Path) -> Path:
     if installed_client is None:
         raise RuntimeError("sky-cua-client binary was not installed")
 
+    if platform_id == DARWIN_ARM64:
+        mark_darwin_service_installed(target_dir / "bin")
     install_app_instructions(target_dir, runtime_resource_root(bundle_root))
     return installed_client
 

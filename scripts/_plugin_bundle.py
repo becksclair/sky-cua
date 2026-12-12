@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -38,7 +39,9 @@ INSTALLED_PLUGIN_ROOT = (
 LINUX_X64 = "linux-x64"
 LINUX_ARM64 = "linux-arm64"
 WINDOWS_X64 = "windows-x64"
+DARWIN_ARM64 = "darwin-arm64"
 REQUIRED_RUNTIME_PLATFORMS = (LINUX_X64, LINUX_ARM64, WINDOWS_X64)
+SUPPORTED_RUNTIME_PLATFORMS = (*REQUIRED_RUNTIME_PLATFORMS, DARWIN_ARM64)
 RUNTIME_BINARY_BASE_NAMES = ("sky-cua-client", "sky-cua-service", "sky-cua-overlay-host")
 BUILD_STAMP_SUFFIX = ".buildstamp.json"
 LINUX_RUNTIME_BINARY_BASE_NAMES = (
@@ -60,21 +63,38 @@ def executable_name(name: str) -> str:
     return name
 
 
-def platform_runtime_binary_names(*, windows: bool) -> list[str]:
-    suffix = ".exe" if windows else ""
-    base_names = RUNTIME_BINARY_BASE_NAMES if windows else LINUX_RUNTIME_BINARY_BASE_NAMES
-    return [f"{name}{suffix}" for name in base_names]
-
-
 def current_runtime_platform() -> str:
-    if sys.platform == "win32":
-        return WINDOWS_X64
     machine = platform.machine().lower()
     if machine in {"x86_64", "amd64"}:
-        return LINUX_X64
+        if sys.platform == "win32":
+            return WINDOWS_X64
+        if sys.platform == "linux":
+            return LINUX_X64
     if machine in {"aarch64", "arm64"}:
-        return LINUX_ARM64
+        if sys.platform == "darwin":
+            return DARWIN_ARM64
+        if sys.platform == "linux":
+            return LINUX_ARM64
     raise RuntimeError(f"unsupported sky-cua runtime platform: {sys.platform}/{machine}")
+
+
+def validate_darwin_runtime(directory: Path) -> None:
+    """Check all three thin arm64 Mach-O executables before replacing an install."""
+    for name in RUNTIME_BINARY_BASE_NAMES:
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise FileNotFoundError(f"bundle binary not found: {path}")
+        with path.open("rb") as binary:
+            header = binary.read(32)
+        # mach_header_64: magic, CPU type, CPU subtype, file type.
+        if len(header) != 32 or struct.unpack_from("<II4xI", header) != (0xFEEDFACF, 0x0100000C, 2):
+            raise ValueError(f"expected a darwin-arm64 Mach-O executable: {path}")
+
+
+def mark_darwin_service_installed(directory: Path) -> None:
+    # copy2 preserves build time, which can predate the running daemon. The
+    # macOS client compares this mtime with the socket peer's start time.
+    os.utime(directory / "sky-cua-service")
 
 
 def runtime_binary_path(platform_id: str, binary_name: str) -> Path:
@@ -82,9 +102,7 @@ def runtime_binary_path(platform_id: str, binary_name: str) -> Path:
         raise ValueError(f"unknown runtime binary: {binary_name}")
     if platform_id == WINDOWS_X64:
         return Path("bin") / f"{binary_name}.exe"
-    if platform_id in {LINUX_X64, LINUX_ARM64}:
-        return Path("bin") / "runtimes" / platform_id / binary_name
-    raise ValueError(f"unknown runtime platform: {platform_id}")
+    return Path("bin") / "runtimes" / platform_id / binary_name
 
 
 def runtime_binary_source_name(platform_id: str, binary_name: str) -> str:
@@ -120,7 +138,7 @@ def chrome_extension_host_path(platform_id: str) -> Path | None:
 def platform_runtime_binary_base_names(platform_id: str) -> tuple[str, ...]:
     if platform_id in {LINUX_X64, LINUX_ARM64}:
         return LINUX_RUNTIME_BINARY_BASE_NAMES
-    if platform_id == WINDOWS_X64:
+    if platform_id in {WINDOWS_X64, DARWIN_ARM64}:
         return RUNTIME_BINARY_BASE_NAMES
     raise ValueError(f"unknown runtime platform: {platform_id}")
 
@@ -135,7 +153,7 @@ def platform_runtime_binary_paths(platform_id: str) -> list[Path]:
 def all_runtime_binary_paths() -> list[Path]:
     return [
         path
-        for platform_id in REQUIRED_RUNTIME_PLATFORMS
+        for platform_id in SUPPORTED_RUNTIME_PLATFORMS
         for path in platform_runtime_binary_paths(platform_id)
     ]
 
@@ -145,7 +163,7 @@ def all_runtime_binary_names() -> list[str]:
 
 
 def runtime_binary_names() -> list[str]:
-    return platform_runtime_binary_names(windows=sys.platform == "win32")
+    return [path.name for path in platform_runtime_binary_paths(current_runtime_platform())]
 
 
 def runtime_entrypoint_paths() -> list[Path]:
@@ -153,6 +171,8 @@ def runtime_entrypoint_paths() -> list[Path]:
 
 
 def bundle_entrypoint_paths() -> list[Path]:
+    if sys.platform == "darwin":
+        return list(UNIX_RUNTIME_ENTRYPOINT_PATHS)
     return sorted(
         {
             *UNIX_RUNTIME_ENTRYPOINT_PATHS,
@@ -192,8 +212,12 @@ def merge_runtime_artifacts(bundle_root: Path, artifacts_root: Path) -> None:
     future multi-platform/Windows package would.
     """
     missing: list[str] = []
-    for platform_id in REQUIRED_RUNTIME_PLATFORMS:
+    for platform_id in SUPPORTED_RUNTIME_PLATFORMS:
         platform_root = artifacts_root / platform_id
+        if platform_id == DARWIN_ARM64:
+            if not platform_root.exists():
+                continue
+            validate_darwin_runtime(platform_root)
         for binary_name in platform_runtime_binary_base_names(platform_id):
             source = platform_root / runtime_binary_source_name(platform_id, binary_name)
             destination = bundle_root / runtime_binary_path(platform_id, binary_name)
@@ -499,19 +523,22 @@ def _terminate_process(pid: int) -> None:
 
 
 def ensure_bundle_structure(root: Path) -> None:
+    platform_id = current_runtime_platform()
+    if platform_id == DARWIN_ARM64:
+        validate_darwin_runtime(root / "bin/runtimes" / platform_id)
+    skills = ("computer-use",) if platform_id == DARWIN_ARM64 else SKY_CUA_SKILLS
     required = [
         root / ".claude-plugin" / "plugin.json",
         root / ".claude-plugin" / "marketplace.json",
         root / ".codex-plugin" / "plugin.json",
         root / ".mcp.json",
-        *(root / "skills" / skill_name / "SKILL.md" for skill_name in SKY_CUA_SKILLS),
-        root / "docs" / "operations" / "testing-vm-desktop-smokes.md",
+        *(root / "skills" / skill_name / "SKILL.md" for skill_name in skills),
         root / "resources" / "app-instructions" / "index.json",
     ]
+    if platform_id != DARWIN_ARM64:
+        required.append(root / "docs/operations/testing-vm-desktop-smokes.md")
     required.extend(root / path for path in bundle_entrypoint_paths())
-    required.extend(
-        root / path for path in platform_runtime_binary_paths(current_runtime_platform())
-    )
+    required.extend(root / path for path in platform_runtime_binary_paths(platform_id))
     missing = [str(path) for path in required if not path.exists()]
     if missing:
         raise FileNotFoundError(f"plugin bundle is missing required paths: {missing}")

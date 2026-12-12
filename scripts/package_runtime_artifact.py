@@ -17,17 +17,21 @@ from pathlib import Path
 
 from _plugin_bundle import (
     BUILD_STAMP_SUFFIX,
+    DARWIN_ARM64,
     REPO_ROOT,
     current_runtime_platform,
     ensure_executable,
     platform_runtime_binary_base_names,
     runtime_binary_source_name,
+    validate_darwin_runtime,
 )
 from deploy_freshness import write_build_stamp
 
 
 def package_runtime_artifact(platform_id: str, output_root: Path) -> Path:
     binary_names = platform_runtime_binary_base_names(platform_id)
+    if platform_id == DARWIN_ARM64:
+        validate_darwin_runtime(REPO_ROOT / "target/release")
     artifact_root = output_root / platform_id
     if artifact_root.exists():
         shutil.rmtree(artifact_root)
@@ -54,7 +58,7 @@ def main() -> int:
     parser.add_argument(
         "--platform",
         default=current_runtime_platform(),
-        help="Runtime platform id: linux-x64, linux-arm64, or windows-x64.",
+        help="Runtime platform id: linux-x64, linux-arm64, darwin-arm64, or windows-x64.",
     )
     parser.add_argument(
         "--output-root",

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from _plugin_bundle import DARWIN_ARM64
 from _skill_projection import (
     PUBLIC_SKILLS_ROOT_MARKER,
     PUBLIC_SKILLS_ROOT_MARKER_CONTENT,
@@ -58,7 +59,9 @@ def _validated_installed_root(
         return False
     required = (
         "bin/sky-cua-client",
-        "codex/openai-bundled/.agents/plugins/marketplace.json",
+        "bin/runtimes/darwin-arm64/sky-cua-service"
+        if target == DARWIN_ARM64
+        else "codex/openai-bundled/.agents/plugins/marketplace.json",
         *(f"skills/{name}/SKILL.md" for name in skill_names),
     )
     return all((path / relative).is_file() for relative in required)

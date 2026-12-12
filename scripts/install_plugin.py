@@ -9,22 +9,22 @@ from pathlib import Path
 
 from _install_shared import enabled_skill_names as durable_enabled_skill_names
 from _plugin_bundle import (
+    DARWIN_ARM64,
     DEFAULT_CODEX_HOME,
     DIST_PLUGIN_ROOT,
     compat_plugin_targets_payload,
     copytree_replace_preserving_platform_binaries,
     current_runtime_platform,
     ensure_bundle_structure,
-    ensure_executable,
     installed_plugin_root,
-    platform_runtime_binary_base_names,
+    mark_darwin_service_installed,
     remove_path,
-    runtime_binary_path,
     update_codex_config,
 )
 
 
 def install_bundle(bundle_root: Path, destination: Path, symlink: bool) -> None:
+    ensure_bundle_structure(bundle_root)
     destination.parent.mkdir(parents=True, exist_ok=True)
     if symlink:
         remove_path(destination)
@@ -32,9 +32,8 @@ def install_bundle(bundle_root: Path, destination: Path, symlink: bool) -> None:
     else:
         copytree_replace_preserving_platform_binaries(bundle_root, destination)
     ensure_bundle_structure(destination)
-    platform_id = current_runtime_platform()
-    for binary_name in platform_runtime_binary_base_names(platform_id):
-        ensure_executable(destination / runtime_binary_path(platform_id, binary_name))
+    if current_runtime_platform() == DARWIN_ARM64:
+        mark_darwin_service_installed(destination / "bin/runtimes" / DARWIN_ARM64)
 
 
 def run_browser_preflight(destination: Path, codex_home: Path) -> None:
@@ -73,7 +72,6 @@ def main() -> int:
     args = parser.parse_args()
 
     bundle_root = args.bundle_root.resolve()
-    ensure_bundle_structure(bundle_root)
 
     destination = installed_plugin_root(args.codex_home)
     install_bundle(bundle_root, destination, args.symlink)

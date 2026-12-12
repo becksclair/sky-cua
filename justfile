@@ -88,4 +88,4 @@ verify-cosmic-smokes:
 # See docs/research/2026-12-macos-desktop-probes.md for the two engine runtimes.
 [macos]
 verify-macos-smokes suite="all":
-    ~/.agents/skills/sky-box/scripts/sky-box test -- {{quote(suite)}}
+    MACOS_QA_SUITE={{quote(suite)}} ~/.agents/skills/sky-box/scripts/sky-box test -- {{quote(suite)}}
