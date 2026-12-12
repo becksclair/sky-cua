@@ -40,7 +40,10 @@ if (phase === "profile") {
     const nodes = await tab.dom_cua.get_visible_dom();
     const button = nodes.find((n) => n.role === "button" && n.text === "Increment");
     assert.ok(button);
-    await tab.dom_cua.click({ node_id: button.node_id });
+    const increment = tab.playwright.getByRole("button", { name: "Increment", exact: true });
+    assert.equal(await increment.count(), 1);
+    await increment.click();
+    await assert.rejects(() => tab.dom_cua.click({ node_id: button.node_id }), /stale|ref/i);
     assert.match(await tab.playwright.domSnapshot(), /Counter 1\b/);
   } finally {
     await tab.close();
