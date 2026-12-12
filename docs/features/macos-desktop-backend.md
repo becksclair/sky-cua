@@ -239,9 +239,12 @@ An element's action point is the centre of the part of it that is visible in
 the capture. AX reports a scrolled view's full document frame, so the raw
 centre can lie far outside the window; an element with no visible part is
 rejected with `InvalidRequest` instead of acting on whatever is at that
-point. The same holds for a scroll that names an element or a point: only a
-scroll that names neither is posted at the current pointer position. The
-physical `set_value` fallback clicks its target first, so the select-all and
+point. A scroll that names neither an element nor a point uses the current
+pointer position. For a window target, the backend samples the pointer once
+and checks that position against the window and any attached dialog before
+posting the wheel at the same point.
+
+The physical `set_value` fallback clicks its target first, so the select-all and
 typing that follow replace that element's content and not the content of
 whatever control already held key focus. When the request names an element,
 the fallback runs only if that element is a text field, text area, combo

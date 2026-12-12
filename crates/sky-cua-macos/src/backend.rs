@@ -389,7 +389,7 @@ impl DesktopBackend for MacosDesktopBackend {
         }
 
         let status = permissions::status();
-        let input = match actions::plan_action(&request)? {
+        let mut input = match actions::plan_action(&request)? {
             ActionPlan::Physical(input) => input,
             ActionPlan::RequiresAccessibility => {
                 return Err(if status.accessibility {
@@ -406,6 +406,14 @@ impl DesktopBackend for MacosDesktopBackend {
             return Err(permissions::missing_permission_error(Permission::PostEvent));
         }
 
+        // A wheel with no explicit target follows the pointer, not key focus.
+        // Pin it once so both hit tests and dispatch use the same point.
+        if let actions::PhysicalInput::Scroll { at, .. } = &mut input
+            && at.is_none()
+            && focus::request_window_id(&request).is_some()
+        {
+            *at = Some(crate::input::pointer_position()?);
+        }
         self.ax
             .validate_action(&request, input.snapshot_point())
             .await?;

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import Iterator
@@ -199,6 +200,41 @@ def panels() -> None:
         ]
 
 
+def dialog_scroll() -> None:
+    with fixture("dialog-scroll") as (desktop, pid, owner, sibling):
+        # The daemon also accepts actions without the MCP selector constraint.
+        def dispatch(shot: Payload, action: str, **args: object) -> Payload:
+            request = {"action": action, "arguments": args, **appshot_action_fences(shot)}
+            with socket.socket(socket.AF_UNIX) as stream:
+                stream.settimeout(10)
+                stream.connect(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"])
+                stream.sendall(
+                    json.dumps({"type": "execute_action", "request": request}).encode() + b"\n"
+                )
+                return json.loads(stream.makefile().readline())["outcome"]
+
+        before = desktop.observe(owner)
+        point, coords = desktop.point(before, control(before, "button", "Owner"))
+        assert dispatch(before, "move", **coords)["success"]
+        events = EVIDENCE / "dialog-scroll.log"
+        for kind in ("modal", "popover"):
+            show(kind)
+            target = desktop.window(pid, kind) if kind == "modal" else owner
+            shot = inspect(desktop, pid, target, kind, {owner, sibling, target})
+            state = sample(*point)
+            assert state["hit"] == pid and all(
+                abs(x - y) < 2 for x, y in zip(point, state["pointer"], strict=True)
+            )
+            outcome = dispatch(shot, "scroll", direction="down")
+            assert outcome["code"] == "ActionRequiresPhysicalInput", outcome["code"]
+            show("dismiss")
+            assert not events.read_text().strip()
+        assert dispatch(shot, "scroll", direction="down")["code"] == "SnapshotStale"
+        after = desktop.observe(owner)
+        assert dispatch(after, "scroll", direction="down")["success"]
+        wait_for(lambda: events.read_text().splitlines() == [f"wheel {owner}"], "owner wheel")
+
+
 def edge_case(kind: str) -> None:
     with fixture(kind) as (desktop, pid, owner, sibling):
         events = EVIDENCE / (kind + ".log")
@@ -313,6 +349,7 @@ def rename() -> None:
 
 
 def run_dialogs(report: Results, missing: set[str]) -> None:
+    report.check("dialog_scroll", dialog_scroll, ", ".join(sorted(missing)))
     for kind in ("deep", "partial", "double", "many"):
         report.check(kind, lambda k=kind: edge_case(k), ", ".join(sorted(missing)))
     report.check("dialogs", panels, ", ".join(sorted(missing)))

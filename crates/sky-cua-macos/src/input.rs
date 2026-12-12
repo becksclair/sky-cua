@@ -126,6 +126,13 @@ pub fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), BackendError> {
     dragged.and(released)
 }
 
+/// Current pointer in the same desktop points as a CGEvent location.
+pub(crate) fn pointer_position() -> Result<(f64, f64), BackendError> {
+    let event = CGEvent::new(None).ok_or_else(|| null_event("CGEventCreate"))?;
+    let point = CGEvent::location(Some(&event));
+    Ok((point.x, point.y))
+}
+
 /// Scrolls at an optional point, in wheel lines, using the CGEvent wheel
 /// convention: positive `delta_y` moves the content down (the view scrolls
 /// toward the top) and positive `delta_x` moves the content right (the view

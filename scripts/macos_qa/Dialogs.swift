@@ -178,6 +178,11 @@ let handler = Handler()
 let sibling = document("Sibling", 745, .green)
 let siblingFrame = sibling.frame
 let owner = document("Owner", 95, .blue)
+NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+    print("wheel", event.windowNumber)
+    fflush(stdout)
+    return event
+}
 let timer = Timer(timeInterval: 0.05, target: handler, selector: #selector(Handler.command),
                   userInfo: nil, repeats: true)
 RunLoop.main.add(timer, forMode: .common)
