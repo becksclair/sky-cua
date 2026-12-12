@@ -45,7 +45,6 @@ if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
         rm -f "$stage/Brave.tar"
     fi
     cp "$browse" "$stage/bin/browse"
-    cp "$(node -p 'process.execPath')" "$stage/bin/node"
     COPYFILE_DISABLE=1 tar -cf "$stage/Browse.tar" -C "$MACOS_QA_BROWSE_EXTENSION" .
 fi
 if [[ ${MACOS_QA_SUITE:-} == packaging || ${MACOS_QA_SUITE:-} == browse ]]; then

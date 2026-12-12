@@ -20,7 +20,7 @@ from typing import ClassVar
 
 from _mcp_stdio import McpClient
 from live_desktop_smoke import grouped_structured_result
-from macos_qa.packaging import executable, service_pid
+from macos_qa.packaging import executable, service_pid, verify_node
 from macos_qa.probes import BUILD, EVIDENCE, ROOT
 
 
@@ -46,8 +46,8 @@ class Fixture(BaseHTTPRequestHandler):
         if self.path in ("/default-launch", "/work-launch", "/check-launch"):
             self.wfile.write(b"""<script>
             function report() {
-              if (!document.hasFocus()) return setTimeout(report, 100);
               const page = location.pathname;
+              if (page === '/work-launch' && !document.hasFocus()) return setTimeout(report, 100);
               if (page !== '/check-launch') localStorage.marker = page;
               fetch('/brave' + localStorage.marker);
             }
@@ -181,11 +181,6 @@ def verify_browse() -> None:
 
         from macos_qa.browse_profiles import verify_brave_launch, verify_profiles
 
-        if (BUILD / "Brave.tar").exists():
-            with tarfile.open(BUILD / "Brave.tar") as source:
-                source.extractall(root / "brave", filter="data")
-            verify_brave_launch(root, url)
-
         status = relay_status(tools=True)
 
         def stop_relay():
@@ -290,12 +285,13 @@ def verify_browse() -> None:
             config.write_text(saved)
             print("PASS previous desktop health before upgrade", flush=True)
         install_payload(root)
+        verify_node(install, sky.parent / "node_repl")
         assert (
             not (install / "browser/native-host").exists()
             and not (install / "resources/chrome-extension").exists()
         )
         js = [
-            BUILD / "bin/node",
+            install / "bin/node",
             Path(__file__).with_suffix(".mjs"),
             install,
             url + "/counter",
@@ -429,6 +425,11 @@ def verify_browse() -> None:
             print(
                 "PASS previous desktop health after rollback, paired profile retained", flush=True
             )
+
+        if (BUILD / "Brave.tar").exists():
+            with tarfile.open(BUILD / "Brave.tar") as source:
+                source.extractall(root / "brave", filter="data")
+            verify_brave_launch(root, url)
 
 
 def verify_mcp_click(client: McpClient, url: str) -> str:

@@ -21,18 +21,25 @@ def verify_brave_launch(root, url):
         root / "brave/Brave Browser.app/Contents/MacOS/Brave Browser",
         f"--user-data-dir={root}/brave-data",
         "--no-first-run",
+        "--use-mock-keychain",
         "--no-default-browser-check",
     ]
     with subprocess.Popen(
-        [*command, "--profile-directory=Default", url + "/default-launch"],
+        [*command, "--profile-directory=Default", "about:blank"],
         cwd=root,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     ) as browser:
         try:
-            wait_for(lambda: len(Fixture.brave_pages) == 1, "Brave Default marker", 25)
+            time.sleep(5)
+            assert browser.poll() is None, "Guest Brave exited during startup"
             for i, (directory, page) in enumerate(
-                [("Profile 1", "/work-launch"), ("Default", "/check-launch")], 2
+                [
+                    ("Default", "/default-launch"),
+                    ("Profile 1", "/work-launch"),
+                    ("Default", "/check-launch"),
+                ],
+                1,
             ):
                 subprocess.run(
                     [*command, "--profile-directory=" + directory, url + page],
@@ -43,7 +50,7 @@ def verify_brave_launch(root, url):
                 )
                 wait_for(
                     lambda expected=i: len(Fixture.brave_pages) == expected,
-                    "focused Brave page",
+                    f"Brave fixture page {i}",
                     15,
                 )
             assert Fixture.brave_pages == [

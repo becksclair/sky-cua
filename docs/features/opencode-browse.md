@@ -6,9 +6,10 @@ The Apple Silicon archive includes the Sky service, browser-use skill and
 and a paired Chromium extension. The supported interface is
 `browse mcp --tools plain` over standard input and output. Sky starts a client
 for each scheduled operation and leaves the shared relay and pairing intact.
-The Darwin archive ships no Chrome native host, native-messaging manifest,
-ChatGPT extension or Node runtime. An existing MCP host can use the installed
-client directly. JS callers supply their usual trusted native pipe.
+The Darwin archive ships no Chrome native host, native-messaging manifest
+or ChatGPT extension. It includes a native `cua_node` runtime. An existing
+MCP host can use the installed client directly. JS callers supply their
+usual trusted native pipe.
 
 ## Select one profile
 
@@ -122,10 +123,11 @@ these files private. Never share pairing output or copy it into config.
   Browse's human handoff when advertised. The user completes the step and
   chooses Continue within 12 seconds. A timeout does not imply consent.
   After handoff, restart or navigation, re-list and observe again. Call
-  `setupBrowserRuntime()` again after a broken Sky socket. Recovery requires the same caller and exact
-  live targets. Sky drops confirmed closures and refuses changed targets. A stale
-  AppShot refusal includes a fresh observation when available. After a lost
-  mutation reply, verify page state independently and never replay the action.
+  `setupBrowserRuntime()` again after a broken Sky socket. Recovery requires
+  the same caller and exact live targets. Sky drops confirmed closures and
+  refuses changed targets. A stale AppShot refusal includes a fresh observation
+  when available. After a lost mutation reply, verify page state independently
+  and never replay the action.
 - If Browse confirms a new tab but Sky cannot register it, Sky checks the
   original relay, profile, tab and target again before closing it. When
   cleanup is uncertain, check the reported tab id in the paired profile.
@@ -163,7 +165,9 @@ desktop health after rollback.
 
 ## Disposable acceptance
 
-Build the upstream v0.4.0 extension with its frozen lockfile and set
+Prepare the [Darwin runtime](../operations/cua-node-dependency-bumps.md)
+and keep `SKY_CUA_CUA_NODE_CACHE_ROOT` set. Build the upstream v0.4.0
+extension with its frozen lockfile and set
 `MACOS_QA_BROWSE_EXTENSION` to its unpacked dist directory and
 `MACOS_QA_CHROMIUM_APP` to Chrome for Testing. Run
 `just verify-macos-smokes browse` on macOS with Node and the standalone
