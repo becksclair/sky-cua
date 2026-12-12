@@ -97,8 +97,7 @@ class Desktop:
     def point(
         self, shot: Payload, element: Payload, *, offset: tuple[float, float] = (0.5, 0.5)
     ) -> tuple[tuple[float, float], dict[str, float]]:
-        # AppShot samples AX separately in desktop points. Use the actual image's
-        # model dimensions, which need not equal screen backing pixels.
+        # Use the actual model dimensions, which may differ from backing pixels.
         image = shot["image"]
         source = self.runtime / "sky-cua/appshots" / image["filename"]
         assert hashlib.sha256(source.read_bytes()).hexdigest() == image["sha256"]
@@ -146,7 +145,7 @@ def control(shot: Payload, role: str, name: str) -> Payload:
 
 
 @contextmanager
-def daemon() -> Iterator[Desktop]:
+def daemon(*, model_width: int | None = None) -> Iterator[Desktop]:
     # Own the service process and its socket. A second client tests concurrency
     # without using the first client's serial stdin or starting another service.
     with ExitStack() as stack:
@@ -173,6 +172,9 @@ def daemon() -> Iterator[Desktop]:
             SKY_CUA_PHONE_DIRECT="0",
             RUST_LOG="info,sky_cua_macos::ax=debug",
         )
+        if model_width is not None:
+            env["SKY_CUA_MODEL_SCREENSHOT_MAX_WIDTH"] = str(model_width)
+            env["SKY_CUA_MODEL_SUPPORTS_IMAGES"] = "true"
         stack.enter_context(process("daemon", [service, "daemon"], env=env, cwd=root))
         wait_for(socket.is_socket, "private daemon socket")
         identity = socket.stat().st_ino
@@ -213,7 +215,7 @@ def slow_read(desktop: Desktop, target: int) -> None:
         assert in_flight and elapsed < 4 and not (CONTROL / "answered").exists()
         assert not partial["coverage"]["semantics_complete"]
         assert any(
-            d["code"] == "AccessibilityCoverageLimited" and "deadline" in d["message"]
+            d["code"] == "AccessibilityTreeTimedOut" and "deadline" in d["message"]
             for d in partial["diagnostics"]
         ), partial["diagnostics"]
         log = daemon_log()

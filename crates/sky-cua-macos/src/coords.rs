@@ -11,7 +11,7 @@
 //! `logical_to_pixel_scale` by `sky_cua_capture::update_model_capture_scale`.
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
-use sky_cua_platform::model::{CaptureInfo, CoordinateSpace, RectF};
+use sky_cua_platform::model::{CaptureInfo, CoordinateSpace, ElementNode, RectF};
 
 /// The mapping between one capture's model-image pixels and desktop points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +103,24 @@ pub fn element_bounds(
         Some(Some(geometry)) => Ok(geometry.desktop_rect_to_stream(desktop)),
         _ => Ok(desktop.clone()),
     }
+}
+
+/// Project an AX read once, whether the capture arrived with the tree or separately.
+pub fn project_element_bounds(
+    elements: &mut [ElementNode],
+    capture: &CaptureInfo,
+) -> Result<(), BackendError> {
+    let Some(geometry) = CaptureGeometry::from_capture(capture)? else {
+        return Ok(());
+    };
+    for element in elements {
+        if let Some(bounds) = &mut element.bounds
+            && bounds.space == CoordinateSpace::DesktopLogical
+        {
+            *bounds = geometry.desktop_rect_to_stream(bounds);
+        }
+    }
+    Ok(())
 }
 
 /// Converts an action point expressed in the snapshot's coordinate space back

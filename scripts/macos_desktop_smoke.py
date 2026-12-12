@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from macos_qa.delivery import run_delivery
+from macos_qa.observation import observation
 from macos_qa.overlay import stacking
 from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
 
@@ -33,6 +34,7 @@ def main() -> None:
             "preflight",
             "probes",
             "native",
+            "observation",
             "engines",
             "chromium",
             "electron",
@@ -64,13 +66,15 @@ def main() -> None:
     try:
         if suite == "overlay":
             report.check("overlay_stacking", stacking)
-        else:
+        elif suite != "observation":
             with fixture("Target") as target:
                 bring_forward("Target", target)
                 if suite in ("probes", "all"):
                     probes(report, target, missing)
                 if suite != "probes":
                     run_delivery(report, suite, target, missing)
+        if suite in ("observation", "all"):
+            report.check("observation", observation, ", ".join(sorted(missing)))
     finally:
         shutil.rmtree(CONTROL)
     if any(v.startswith(("FAIL", "BLOCKED")) for v in report.results.values()):

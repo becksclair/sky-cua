@@ -27,6 +27,8 @@ use sky_cua_platform::model::{
 use tokio::sync::Notify;
 
 mod appshot_fence;
+#[cfg(target_os = "macos")]
+mod macos_observe;
 
 use super::capture_reuse::reuse_unchanged_capture;
 use super::desktop::action_requires_snapshot_context;
