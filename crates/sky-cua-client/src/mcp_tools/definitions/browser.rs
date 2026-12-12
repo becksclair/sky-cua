@@ -11,7 +11,7 @@ pub(super) fn browser_target_schema() -> Value {
     json!({
         "type": "string",
         "enum": ["user_chrome"],
-        "description": "Browser bridge target. Defaults to user_chrome."
+        "description": "External browser target. Defaults to user_chrome."
     })
 }
 
@@ -20,7 +20,7 @@ pub(super) fn browser_tab_id_schema() -> Value {
         "type": "string",
         "minLength": 1,
         "pattern": ".*\\S.*",
-        "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting."
+        "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab."
     })
 }
 
@@ -81,7 +81,7 @@ pub(super) fn browser_element_ref_schema() -> Value {
     json!({
         "type": "string",
         "minLength": 1,
-        "description": "An opaque element reference from observe(surface=browser). Prefer it over x/y for reliable clicks on dynamic pages; the service re-resolves the element's live position. Do not construct or parse it."
+        "description": "An opaque element reference from the latest browser AppShot. Observe again when the page changes."
     })
 }
 

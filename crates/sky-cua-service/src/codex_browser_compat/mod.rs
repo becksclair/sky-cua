@@ -2,7 +2,7 @@
 //!
 //! Codex speaks the upstream framed JSON-RPC protocol here without a typed
 //! BrowserControl hello. This module owns wire validation and normalization;
-//! the eventual persistent bridge/control-plane adapter implements
+//! the Browse adapter implements
 //! [`CodexBrowserBackend`] without changing this compatibility surface.
 
 use std::{
@@ -145,7 +145,7 @@ pub(crate) struct CodexNormalizedRequest {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Result is produced by the forthcoming live bridge backend.
+#[allow(dead_code)] // Reserved reply variant in the shared caller protocol.
 pub(crate) enum CodexBackendReply {
     Result(Value),
     Error(Value),
@@ -186,9 +186,7 @@ pub(crate) trait CodexBrowserBackend: Send + Sync + 'static {
     async fn connection_closed(&self, connection_id: &str);
 }
 
-/// Startup placeholder until the persistent bridge package implements the
-/// backend trait. It deliberately does not discover or connect to a legacy
-/// native-host socket.
+/// Reject requests when the browser runtime is unavailable.
 pub(crate) struct UnavailableCodexBrowserBackend {
     generation: String,
 }
@@ -855,8 +853,7 @@ mod tests {
         // Neither env nor machine config is set: the resolver now derives the
         // documented default socket path (XDG_RUNTIME_DIR/sky-cua/codex-browser.sock)
         // rather than disabling the compat listener, so it works without the
-        // MCP host forwarding the path explicitly. No native-host directory or
-        // legacy discovery input is consulted.
+        // MCP host forwarding the path explicitly.
         let old = std::env::var_os(CODEX_BROWSER_SOCKET_PATH_ENV);
         let old_config = std::env::var_os(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV);
         unsafe {

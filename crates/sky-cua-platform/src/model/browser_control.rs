@@ -6,44 +6,6 @@ use super::browser::{
 };
 
 pub const BROWSER_CONTROL_PROTOCOL_VERSION: u32 = 1;
-pub const BROWSER_CONTROL_CANONICAL_SESSION_ID: &str = "sky-cua-control-plane-v1";
-pub const BROWSER_CONTROL_CANONICAL_TURN_ID: &str = "control-plane-lease-v1";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BrowserInstanceIdentity {
-    pub browser_instance_id: String,
-    pub browser_family: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_discriminator: Option<String>,
-    pub boot_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BrowserBridgeConnectionIdentity {
-    pub bridge_connection_id: String,
-    pub browser_instance_id: String,
-    pub host_instance_id: String,
-    pub peer_pid: u32,
-    pub peer_start_ticks: u64,
-    pub actor_generation: u64,
-    pub daemon_generation: String,
-    pub role: BrowserBridgeRole,
-    pub canonical_session_id: String,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserBridgeRole {
-    ControlPlane,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserInstanceStability {
-    Stable,
-    ConnectionOnly,
-    Unavailable,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BrowserTabKey {
@@ -89,33 +51,6 @@ pub enum BrowserLeaseState {
     Released,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserBridgeState {
-    Discovered,
-    Probing,
-    Connecting,
-    HostHandshake,
-    ExtensionHandshake,
-    Ready,
-    Reconnecting,
-    Quarantined,
-    Lost,
-}
-
-/// Concrete browser transport identity.
-///
-/// Daemon-owned Chrome-family actors currently use the extension/native-host
-/// relay. A host-provided IAB is a separate native transport whose lifecycle
-/// remains owned by the host. Keeping transport separate from caller-facing
-/// surface prevents compatibility adapters from conflating the two.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserBridgeTransport {
-    ExtensionNativeHost,
-    HostProvidedIab,
-}
-
 /// Browser API surface used by a control-plane client.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -129,9 +64,6 @@ pub enum BrowserClientSurface {
 #[serde(rename_all = "snake_case")]
 pub enum BrowserMigrationMode {
     Browse,
-    Legacy,
-    Hybrid,
-    Strict,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,10 +77,6 @@ pub struct BrowserControlPlaneSnapshot {
     pub clients: Vec<BrowserControlClientSummary>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub clients_omitted: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub actors: Vec<BrowserControlActorSnapshot>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub actors_omitted: u32,
     pub scheduler: BrowserControlSchedulerSnapshot,
     pub events: BrowserControlEventWindow,
 }
@@ -243,34 +171,6 @@ impl<'de> Deserialize<'de> for BrowserControlClientSummary {
             client_info: wire.client_info,
         })
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BrowserControlActorSnapshot {
-    pub state: BrowserBridgeState,
-    #[serde(default = "default_browser_bridge_transport")]
-    pub transport: BrowserBridgeTransport,
-    pub socket_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bridge_connection_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_instance_id: Option<String>,
-    pub browser_instance_stability: BrowserInstanceStability,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_instance_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_pid: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_start_ticks: Option<u64>,
-    pub actor_generation: u64,
-    pub protocol_capable: bool,
-    pub selected: bool,
-    pub canonical: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_heartbeat_rtt_ms: Option<u64>,
-    pub reconnect_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quarantine_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -463,9 +363,6 @@ pub enum BrowserControlEventKind {
         #[serde(default = "legacy_browser_control_client_summary")]
         client: BrowserControlClientSummary,
     },
-    BridgeState {
-        state: BrowserBridgeState,
-    },
     LeaseState {
         state: BrowserLeaseState,
     },
@@ -493,10 +390,6 @@ pub enum BrowserControlEventKind {
     MigrationDiagnostic {
         code: String,
     },
-}
-
-const fn default_browser_bridge_transport() -> BrowserBridgeTransport {
-    BrowserBridgeTransport::ExtensionNativeHost
 }
 
 fn legacy_browser_control_client_summary() -> BrowserControlClientSummary {
@@ -527,29 +420,6 @@ pub enum BrowserControlServerFrame {
     HelloOk(BrowserControlHelloOk),
     Response(BrowserControlResponse),
     Event(BrowserControlEvent),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BrowserHostHello {
-    pub protocol_version: u32,
-    pub client_role: BrowserBridgeRole,
-    pub daemon_generation: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BrowserHostHelloOk {
-    pub protocol_version: u32,
-    pub host_instance_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_instance_id: Option<String>,
-    pub browser_instance_stability: BrowserInstanceStability,
-    pub browser_family: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_discriminator: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
 }
 
 #[cfg(test)]
@@ -593,26 +463,6 @@ mod tests {
 
     #[allow(dead_code)]
     #[derive(Debug, Deserialize)]
-    struct OldV1ActorSnapshot {
-        state: BrowserBridgeState,
-        socket_path: String,
-        bridge_connection_id: Option<String>,
-        browser_instance_id: Option<String>,
-        browser_instance_stability: BrowserInstanceStability,
-        host_instance_id: Option<String>,
-        peer_pid: Option<u32>,
-        peer_start_ticks: Option<u64>,
-        actor_generation: u64,
-        protocol_capable: bool,
-        selected: bool,
-        canonical: bool,
-        last_heartbeat_rtt_ms: Option<u64>,
-        reconnect_count: u64,
-        quarantine_reason: Option<String>,
-    }
-
-    #[allow(dead_code)]
-    #[derive(Debug, Deserialize)]
     struct OldV1Event {
         event_sequence: u64,
         daemon_generation: String,
@@ -629,22 +479,6 @@ mod tests {
     #[serde(tag = "type", rename_all = "snake_case")]
     enum OldV1EventKind {
         ClientState { state: String },
-    }
-
-    #[test]
-    fn host_hello_round_trips_with_explicit_connection_identity() {
-        let hello = BrowserHostHello {
-            protocol_version: BROWSER_CONTROL_PROTOCOL_VERSION,
-            client_role: BrowserBridgeRole::ControlPlane,
-            daemon_generation: "daemon-1".into(),
-            capabilities: vec!["heartbeat".into(), "extension_events".into()],
-        };
-        let encoded = serde_json::to_value(&hello).expect("serialize host hello");
-        assert_eq!(encoded["client_role"], "control_plane");
-        assert_eq!(
-            serde_json::from_value::<BrowserHostHello>(encoded).expect("deserialize host hello"),
-            hello
-        );
     }
 
     #[test]
@@ -696,30 +530,11 @@ mod tests {
     }
 
     #[test]
-    fn browser_bridge_transport_vocabulary_distinguishes_native_backends() {
-        assert_eq!(
-            serde_json::to_value(BrowserBridgeTransport::ExtensionNativeHost)
-                .expect("serialize extension transport"),
-            json!("extension_native_host")
-        );
-        assert_eq!(
-            serde_json::to_value(BrowserBridgeTransport::HostProvidedIab)
-                .expect("serialize host IAB transport"),
-            json!("host_provided_iab")
-        );
-        assert_eq!(
-            serde_json::from_value::<BrowserBridgeTransport>(json!("host_provided_iab"))
-                .expect("deserialize host IAB transport"),
-            BrowserBridgeTransport::HostProvidedIab
-        );
-    }
-
-    #[test]
     fn control_plane_snapshot_round_trips_with_bounded_health_state() {
         let fixture = json!({
             "protocol_version": 1,
             "daemon_generation": "daemon-1",
-            "migration_mode": "strict",
+            "migration_mode": "browse",
             "ready": true,
             "client_count": 2,
             "clients": [{
@@ -730,23 +545,6 @@ mod tests {
                 "provenance_source": "installer_declaration",
                 "declared_label": "openclaw",
                 "client_info_label": "openclaw/1"
-            }],
-            "actors": [{
-                "state": "ready",
-                "transport": "extension_native_host",
-                "socket_path": "/run/user/1000/sky-cua/extension.sock",
-                "bridge_connection_id": "bridge-1",
-                "browser_instance_id": "browser-1",
-                "browser_instance_stability": "stable",
-                "host_instance_id": "host-1",
-                "peer_pid": 42,
-                "peer_start_ticks": 99,
-                "actor_generation": 3,
-                "protocol_capable": true,
-                "selected": true,
-                "canonical": true,
-                "last_heartbeat_rtt_ms": 7,
-                "reconnect_count": 1
             }],
             "scheduler": {
                 "queued_count": 1,
@@ -808,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn new_reader_decodes_serialized_old_v1_client_actor_and_event_payloads() {
+    fn new_reader_decodes_serialized_old_v1_client_and_event_payloads() {
         let old_client = json!({
             "connection_id": "legacy-client",
             "ingress": "codex_compat",
@@ -825,27 +623,6 @@ mod tests {
             BrowserProvenanceSource::TrustedCodexMetadata
         );
         assert_eq!(client.client_info, None);
-
-        let old_actor = json!({
-            "state": "ready",
-            "socket_path": "/run/user/1000/sky-cua/extension.sock",
-            "bridge_connection_id": "bridge-1",
-            "browser_instance_id": "browser-1",
-            "browser_instance_stability": "stable",
-            "host_instance_id": "host-1",
-            "peer_pid": 42,
-            "peer_start_ticks": 99,
-            "actor_generation": 3,
-            "protocol_capable": true,
-            "selected": true,
-            "canonical": true,
-            "last_heartbeat_rtt_ms": 7,
-            "reconnect_count": 1,
-            "quarantine_reason": null
-        });
-        let actor: BrowserControlActorSnapshot =
-            serde_json::from_value(old_actor).expect("decode old-v1 actor");
-        assert_eq!(actor.transport, BrowserBridgeTransport::ExtensionNativeHost);
 
         let old_event = json!({
             "event_sequence": 4,
@@ -920,29 +697,6 @@ mod tests {
                 .provenance_source,
             BrowserProvenanceSource::RequestMetadataDeclaration
         );
-
-        let actor = BrowserControlActorSnapshot {
-            state: BrowserBridgeState::Ready,
-            transport: BrowserBridgeTransport::ExtensionNativeHost,
-            socket_path: "/tmp/browser.sock".to_owned(),
-            bridge_connection_id: Some("bridge-1".to_owned()),
-            browser_instance_id: Some("browser-1".to_owned()),
-            browser_instance_stability: BrowserInstanceStability::Stable,
-            host_instance_id: Some("host-1".to_owned()),
-            peer_pid: Some(42),
-            peer_start_ticks: Some(99),
-            actor_generation: 3,
-            protocol_capable: true,
-            selected: true,
-            canonical: true,
-            last_heartbeat_rtt_ms: Some(7),
-            reconnect_count: 1,
-            quarantine_reason: None,
-        };
-        let actor_wire = serde_json::to_value(actor).expect("encode actor");
-        let old_actor: OldV1ActorSnapshot =
-            serde_json::from_value(actor_wire).expect("old reader decodes actor");
-        assert_eq!(old_actor.state, BrowserBridgeState::Ready);
 
         let event = BrowserControlEvent {
             event_sequence: 6,

@@ -557,20 +557,6 @@ impl GroupRegistry {
         }
     }
 
-    pub(crate) fn remove_browser_targets(
-        &mut self,
-        group_id: &GroupId,
-        browser: &BrowserInstanceId,
-    ) {
-        if let Some(group) = self.groups.get_mut(group_id)
-            && &group.browser_instance_id == browser
-            && !group.members.is_empty()
-        {
-            group.members.clear();
-            group.membership_revision += 1;
-        }
-    }
-
     pub(crate) fn has_unresolved_settlement(&self, group_id: &GroupId) -> bool {
         self.pending_settlements
             .get(group_id)

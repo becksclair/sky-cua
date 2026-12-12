@@ -87,14 +87,13 @@ impl ServiceDaemon {
                 // remaining budget without blocking or resetting the desktop.
                 drop(desktop_lane);
                 if let Some(runtime) = self.browse_runtime() {
-                    let status =
-                        tokio::time::timeout_at(deadline, runtime.status_report(None, None))
-                            .await
-                            .unwrap_or_else(|_| {
-                                crate::browser::browser_status_deadline_exceeded(
-                                    "Browse did not respond before the doctor deadline.",
-                                )
-                            });
+                    let status = tokio::time::timeout_at(deadline, runtime.status_report())
+                        .await
+                        .unwrap_or_else(|_| {
+                            crate::browser::browser_status_deadline_exceeded(
+                                "Browse did not respond before the doctor deadline.",
+                            )
+                        });
                     for target in status.available_targets {
                         report.checks.push(sky_cua_platform::model::DoctorCheck {
                             name: "opencode_browse".into(),

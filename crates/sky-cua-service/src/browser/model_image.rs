@@ -1,6 +1,6 @@
 //! Post-processing for browser viewport captures.
 //!
-//! The CDP capture arrives as a PNG sized in device pixels. This module
+//! The Browse capture arrives as a PNG sized in device pixels. This module
 //! normalizes it to CSS-pixel dimensions so image pixels, snapshot element
 //! bounds, and pointer coordinates all share one space, re-encodes it with the
 //! shared model-screenshot format/quality knobs, and persists it under the
@@ -378,6 +378,28 @@ fn prune_tab_captures(dir: &std::path::Path, tab_slug: &str, just_written: &std:
         for stale in &matching[..=matching.len() - KEPT_CAPTURES_PER_TAB] {
             let _ = std::fs::remove_file(stale);
         }
+    }
+}
+
+pub(super) fn capture_content_ref(
+    capture: &PreparedBrowserCapture,
+) -> sky_cua_platform::model::ContentRef {
+    use sky_cua_platform::model::{ContentPersistence, ContentRef, ContentSource};
+    ContentRef {
+        content_id: uuid::Uuid::new_v4().to_string(),
+        device_id: None,
+        link_epoch: None,
+        mime_type: capture.mime_type.clone(),
+        filename: capture
+            .screenshot_path
+            .as_deref()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned()),
+        size_bytes: capture.bytes.len() as u64,
+        sha256: capture.sha256.clone(),
+        source: ContentSource::Screenshot,
+        expires_at_ms: None,
+        persistence: ContentPersistence::Temporary,
     }
 }
 

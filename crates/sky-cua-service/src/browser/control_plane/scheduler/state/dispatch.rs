@@ -374,20 +374,6 @@ impl State {
                 }
                 Completion::target_lost(operation_id.clone(), "target_lost".into())
             }
-            SettlementOutcome::BrowserLost(browser) => {
-                let expected = match &record.dispatch.scope {
-                    OperationScope::Tab(tab) => &tab.browser_instance_id,
-                    OperationScope::BridgeGlobal(expected) => expected,
-                    OperationScope::DaemonGlobal => return SettlementResult::Ignored,
-                };
-                if expected != &browser {
-                    return SettlementResult::Ignored;
-                }
-                if let Some(group_id) = &group_id {
-                    self.groups.remove_browser_targets(group_id, &browser);
-                }
-                Completion::target_lost(operation_id.clone(), "target_lost".into())
-            }
         };
         let record = self
             .operations

@@ -105,7 +105,7 @@ impl Adapter {
                 trigger: AppShotTrigger::Observe,
                 captured_at: chrono::Utc::now(),
                 consistency: AppShotConsistency::Stable,
-                image: crate::browser::bridge::capture_content_ref(&image, None, None),
+                image: crate::browser::model_image::capture_content_ref(&image),
                 action_snapshot: AppShotActionSnapshot {
                     snapshot_id: observation.id.clone(),
                     session_id: params["session_id"].as_str().map(String::from),

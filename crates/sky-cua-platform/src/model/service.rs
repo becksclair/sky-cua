@@ -159,9 +159,6 @@ pub fn browser_control_mode_capability(mode: BrowserControlMode) -> String {
         "{BROWSER_CONTROL_MODE_CAPABILITY_PREFIX}{}",
         match mode {
             BrowserControlMode::Browse => "browse",
-            BrowserControlMode::Legacy => "legacy",
-            BrowserControlMode::Hybrid => "hybrid",
-            BrowserControlMode::Strict => "strict",
         }
     )
 }
@@ -173,9 +170,6 @@ pub fn browser_control_mode_from_capabilities(
     capabilities.iter().find_map(|capability| {
         match capability.strip_prefix(BROWSER_CONTROL_MODE_CAPABILITY_PREFIX)? {
             "browse" => Some(BrowserControlMode::Browse),
-            "legacy" => Some(BrowserControlMode::Legacy),
-            "hybrid" => Some(BrowserControlMode::Hybrid),
-            "strict" => Some(BrowserControlMode::Strict),
             _ => None,
         }
     })
@@ -833,11 +827,8 @@ mod tests {
 
     #[test]
     fn browser_control_mode_capability_round_trips_and_ignores_legacy_health() {
-        for mode in [
-            BrowserControlMode::Legacy,
-            BrowserControlMode::Hybrid,
-            BrowserControlMode::Strict,
-        ] {
+        {
+            let mode = BrowserControlMode::Browse;
             let capabilities = vec![
                 BROWSER_CONTROL_CAPABILITY_V1.to_owned(),
                 browser_control_mode_capability(mode),

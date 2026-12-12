@@ -1476,17 +1476,20 @@ mod tests {
     }
 
     #[test]
-    fn startup_health_rejects_conflicting_browser_selection() {
+    fn startup_health_rejects_conflicting_config_path() {
         let _guard = crate::test_env::env_lock();
-        let old_selection = std::env::var_os("SKY_CUA_BROWSER");
+        let old_config = std::env::var_os("SKY_CUA_CONFIG_PATH");
         unsafe {
-            std::env::set_var("SKY_CUA_BROWSER", "brave");
+            std::env::set_var("SKY_CUA_CONFIG_PATH", "/other/config.toml");
         }
         let response = ServiceResponse::Health {
             ok: true,
             service_socket: "/tmp/sky-cua/service.sock".to_string(),
             desktop_env: BTreeMap::new(),
-            browser_env: BTreeMap::from([("SKY_CUA_BROWSER".to_string(), "chrome".to_string())]),
+            browser_env: BTreeMap::from([(
+                "SKY_CUA_CONFIG_PATH".to_string(),
+                "/current/config.toml".to_string(),
+            )]),
             protocol_version: 1,
             service_version: "0.1.0".to_string(),
             capabilities: Vec::new(),
@@ -1494,9 +1497,9 @@ mod tests {
 
         let result = ensure_health_satisfies_browser_env(&response);
 
-        restore_env("SKY_CUA_BROWSER", old_selection);
+        restore_env("SKY_CUA_CONFIG_PATH", old_config);
         let error = result.expect_err("conflicting browser pins should be rejected");
-        assert!(error.to_string().contains("SKY_CUA_BROWSER"));
+        assert!(error.to_string().contains("SKY_CUA_CONFIG_PATH"));
     }
 
     #[test]
@@ -1506,9 +1509,9 @@ mod tests {
         // reject it: with the daemon singleton, exact-equality would let the
         // first spawning host permanently starve every other host.
         let _guard = crate::test_env::env_lock();
-        let old_selection = std::env::var_os("SKY_CUA_BROWSER");
+        let old_config = std::env::var_os("SKY_CUA_CONFIG_PATH");
         unsafe {
-            std::env::set_var("SKY_CUA_BROWSER", "brave");
+            std::env::set_var("SKY_CUA_CONFIG_PATH", "/other/config.toml");
         }
         let response = ServiceResponse::Health {
             ok: true,
@@ -1522,27 +1525,30 @@ mod tests {
 
         let result = ensure_health_satisfies_browser_env(&response);
 
-        restore_env("SKY_CUA_BROWSER", old_selection);
+        restore_env("SKY_CUA_CONFIG_PATH", old_config);
         assert!(result.is_ok(), "unpinned daemon must serve pinned clients");
     }
 
     #[test]
     fn startup_health_accepts_pinned_service_for_unpinned_client() {
         let _guard = crate::test_env::env_lock();
-        let old_selection = std::env::var_os("SKY_CUA_BROWSER");
-        let old_socket_dir = std::env::var_os("SKY_CUA_BROWSER_USE_SOCKET_DIR");
+        let old_config = std::env::var_os("SKY_CUA_CONFIG_PATH");
+        let old_socket_dir = std::env::var_os("SKY_CUA_CODEX_BROWSER_SOCKET_PATH");
         unsafe {
-            std::env::remove_var("SKY_CUA_BROWSER");
-            std::env::remove_var("SKY_CUA_BROWSER_USE_SOCKET_DIR");
+            std::env::remove_var("SKY_CUA_CONFIG_PATH");
+            std::env::remove_var("SKY_CUA_CODEX_BROWSER_SOCKET_PATH");
         }
         let response = ServiceResponse::Health {
             ok: true,
             service_socket: "/tmp/sky-cua/service.sock".to_string(),
             desktop_env: BTreeMap::new(),
             browser_env: BTreeMap::from([
-                ("SKY_CUA_BROWSER".to_string(), "brave".to_string()),
                 (
-                    "SKY_CUA_BROWSER_USE_SOCKET_DIR".to_string(),
+                    "SKY_CUA_CONFIG_PATH".to_string(),
+                    "/other/config.toml".to_string(),
+                ),
+                (
+                    "SKY_CUA_CODEX_BROWSER_SOCKET_PATH".to_string(),
                     "/tmp/old-browser-use".to_string(),
                 ),
             ]),
@@ -1553,8 +1559,8 @@ mod tests {
 
         let result = ensure_health_satisfies_browser_env(&response);
 
-        restore_env("SKY_CUA_BROWSER", old_selection);
-        restore_env("SKY_CUA_BROWSER_USE_SOCKET_DIR", old_socket_dir);
+        restore_env("SKY_CUA_CONFIG_PATH", old_config);
+        restore_env("SKY_CUA_CODEX_BROWSER_SOCKET_PATH", old_socket_dir);
         assert!(result.is_ok(), "pinned daemon must serve unpinned clients");
     }
 

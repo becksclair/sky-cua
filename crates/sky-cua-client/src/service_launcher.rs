@@ -168,7 +168,12 @@ impl ServiceClient {
         // Resolve policy before touching an existing singleton. A malformed
         // per-process override must fail this client, never classify a healthy
         // shared daemon as stale and replace it.
-        resolved_browser_control_config().map_err(anyhow::Error::msg)?;
+        if sky_cua_platform::config::resolved_agent_surface_policy()
+            .map_err(anyhow::Error::msg)?
+            .browser
+        {
+            resolved_browser_control_config().map_err(anyhow::Error::msg)?;
+        }
         let client = Self::new(&launch_environment)?;
         #[cfg(unix)]
         let client = match &isolated {
@@ -239,23 +244,25 @@ impl ServiceClient {
             remaining.min(STARTUP_HEALTH_WRITE_TIMEOUT),
             deadline,
         )?;
-        let requested_mode = resolved_browser_control_config()
+        if sky_cua_platform::config::resolved_agent_surface_policy()
             .map_err(anyhow::Error::msg)?
-            .mode
-            .unwrap_or(PlatformBrowserControlMode::Legacy);
-        let reported_mode = reported_browser_control_mode(&response);
-        ensure_browser_control_mode_compatible(requested_mode, reported_mode).map_err(
-            |detail| {
-                if reported_mode.is_some_and(persistent_browser_control_mode) && !self.is_isolated()
-                {
-                    anyhow!(SharedDaemonConflict {
-                        detail: format!("existing shared sky-cua browser daemon is incompatible and was left running: {detail}"),
-                    })
-                } else {
-                    anyhow!(StaleStartupService { detail, owner })
-                }
-            },
-        )?;
+            .browser
+        {
+            let reported_mode = reported_browser_control_mode(&response);
+            ensure_browser_control_mode_compatible(PlatformBrowserControlMode::Browse, reported_mode).map_err(
+                |detail| {
+                    let has_mode = matches!(&response, ServiceResponse::Health { capabilities, .. }
+                        if capabilities.iter().any(|c| c.starts_with("browser_control.mode=")));
+                    if has_mode && !self.is_isolated() {
+                        anyhow!(SharedDaemonConflict {
+                            detail: format!("existing shared sky-cua browser daemon is incompatible and was left running: {detail}. Restart Sky with OpenCode Browse."),
+                        })
+                    } else {
+                        anyhow!(StaleStartupService { detail, owner })
+                    }
+                },
+            )?;
+        }
         if let Err(error) = launch_environment.ensure_startup_health(&response, true) {
             // Desktop session staleness (DISPLAY rotation, XDG_RUNTIME_DIR change, etc.)
             // must self-heal via restart even for persistent browser daemons.
@@ -850,36 +857,11 @@ fn reported_browser_control_mode(response: &ServiceResponse) -> Option<PlatformB
     browser_control_mode_from_capabilities(capabilities)
 }
 
-fn persistent_browser_control_mode(mode: PlatformBrowserControlMode) -> bool {
-    matches!(
-        mode,
-        PlatformBrowserControlMode::Browse
-            | PlatformBrowserControlMode::Hybrid
-            | PlatformBrowserControlMode::Strict
-    )
-}
-
 fn ensure_browser_control_mode_compatible(
     requested: PlatformBrowserControlMode,
     reported: Option<PlatformBrowserControlMode>,
 ) -> std::result::Result<(), String> {
-    let compatible = matches!(
-        (requested, reported),
-        (
-            PlatformBrowserControlMode::Browse,
-            Some(PlatformBrowserControlMode::Browse)
-        ) | (
-            PlatformBrowserControlMode::Legacy,
-            None | Some(PlatformBrowserControlMode::Legacy)
-        ) | (
-            PlatformBrowserControlMode::Hybrid,
-            Some(PlatformBrowserControlMode::Hybrid | PlatformBrowserControlMode::Strict),
-        ) | (
-            PlatformBrowserControlMode::Strict,
-            Some(PlatformBrowserControlMode::Strict)
-        )
-    );
-    if compatible {
+    if !cfg!(unix) || reported == Some(requested) {
         return Ok(());
     }
     Err(format!(
@@ -2205,19 +2187,10 @@ mod tests {
     }
 
     #[test]
-    fn browser_control_health_mode_matrix_is_backward_compatible_and_fail_closed() {
-        use PlatformBrowserControlMode::{Hybrid, Legacy, Strict};
-
-        assert!(ensure_browser_control_mode_compatible(Legacy, None).is_ok());
-        assert!(ensure_browser_control_mode_compatible(Legacy, Some(Legacy)).is_ok());
-        assert!(ensure_browser_control_mode_compatible(Hybrid, Some(Hybrid)).is_ok());
-        assert!(ensure_browser_control_mode_compatible(Hybrid, Some(Strict)).is_ok());
-        assert!(ensure_browser_control_mode_compatible(Strict, Some(Strict)).is_ok());
-
-        assert!(ensure_browser_control_mode_compatible(Hybrid, None).is_err());
-        assert!(ensure_browser_control_mode_compatible(Strict, None).is_err());
-        assert!(ensure_browser_control_mode_compatible(Strict, Some(Hybrid)).is_err());
-        assert!(ensure_browser_control_mode_compatible(Legacy, Some(Hybrid)).is_err());
+    fn browser_control_health_requires_browse() {
+        use PlatformBrowserControlMode::Browse;
+        assert!(ensure_browser_control_mode_compatible(Browse, Some(Browse)).is_ok());
+        assert!(ensure_browser_control_mode_compatible(Browse, None).is_err());
     }
 
     #[test]
@@ -2228,14 +2201,14 @@ mod tests {
             protocol_version: 1,
             service_version: "0.1.0".to_owned(),
             capabilities: vec![sky_cua_platform::model::browser_control_mode_capability(
-                PlatformBrowserControlMode::Strict,
+                PlatformBrowserControlMode::Browse,
             )],
             desktop_env: Default::default(),
             browser_env: Default::default(),
         };
         assert_eq!(
             reported_browser_control_mode(&response),
-            Some(PlatformBrowserControlMode::Strict)
+            Some(PlatformBrowserControlMode::Browse)
         );
     }
 
@@ -2272,10 +2245,10 @@ mod tests {
         let _guard = crate::test_env::env_lock();
         let old_browser_control_mode =
             std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        let old_browser = std::env::var_os("SKY_CUA_BROWSER");
+        let old_browser = std::env::var_os("SKY_CUA_CONFIG_PATH");
         unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "legacy");
-            std::env::set_var("SKY_CUA_BROWSER", "chrome");
+            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
+            std::env::set_var("SKY_CUA_CONFIG_PATH", "/current/config.toml");
         }
         let temp_dir = test_temp_dir("owner-race-successor");
         let socket_path = temp_dir.join("service.sock");
@@ -2288,20 +2261,28 @@ mod tests {
         successor_desktop_env.insert("DISPLAY".to_string(), ":test".to_string());
         // The first owner is stale on every platform through a conflicting
         // browser selection (Linux additionally compares DISPLAY).
-        let stale_browser_env =
-            HealthEnv::from([("SKY_CUA_BROWSER".to_string(), "brave".to_string())]);
-        let successor_browser_env =
-            HealthEnv::from([("SKY_CUA_BROWSER".to_string(), "chrome".to_string())]);
+        let stale_browser_env = HealthEnv::from([(
+            "SKY_CUA_CONFIG_PATH".to_string(),
+            "/other/config.toml".to_string(),
+        )]);
+        let successor_browser_env = HealthEnv::from([(
+            "SKY_CUA_CONFIG_PATH".to_string(),
+            "/current/config.toml".to_string(),
+        )]);
         let server = spawn_health_sequence(
             socket_path.clone(),
             vec![
                 (
-                    PlatformBrowserControlMode::Legacy,
+                    sky_cua_platform::model::browser_control_mode_capability(
+                        PlatformBrowserControlMode::Browse,
+                    ),
                     Default::default(),
                     stale_browser_env,
                 ),
                 (
-                    PlatformBrowserControlMode::Legacy,
+                    sky_cua_platform::model::browser_control_mode_capability(
+                        PlatformBrowserControlMode::Browse,
+                    ),
                     successor_desktop_env,
                     successor_browser_env,
                 ),
@@ -2324,7 +2305,7 @@ mod tests {
             sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
             old_browser_control_mode,
         );
-        restore_env("SKY_CUA_BROWSER", old_browser);
+        restore_env("SKY_CUA_CONFIG_PATH", old_browser);
         let _ = fs::remove_dir_all(temp_dir);
     }
 
@@ -2352,12 +2333,12 @@ mod tests {
         let _guard = crate::test_env::env_lock();
         let old_browser_control_mode =
             std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        let old_browser = std::env::var_os("SKY_CUA_BROWSER");
+        let old_browser = std::env::var_os("SKY_CUA_CONFIG_PATH");
         unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "legacy");
+            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
             // Conflicts with the helper's reported browser so the owner is
             // stale on every platform, not only where DISPLAY is compared.
-            std::env::set_var("SKY_CUA_BROWSER", "chrome");
+            std::env::set_var("SKY_CUA_CONFIG_PATH", "/current/config.toml");
         }
         let temp_dir = test_temp_dir("waiter-generation-fence");
         let socket_path = temp_dir.join("service.sock");
@@ -2412,7 +2393,7 @@ mod tests {
             sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
             old_browser_control_mode,
         );
-        restore_env("SKY_CUA_BROWSER", old_browser);
+        restore_env("SKY_CUA_CONFIG_PATH", old_browser);
         let _ = fs::remove_dir_all(temp_dir);
     }
 
@@ -2437,7 +2418,7 @@ mod tests {
         let old_browser_control_mode =
             std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
         unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "legacy");
+            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
         }
         let temp_dir = test_temp_dir("transient-refused");
         let socket_path = temp_dir.join("service.sock");
@@ -2458,7 +2439,7 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         fs::remove_file(&socket_path).expect("remove refused socket");
         let server =
-            spawn_health_server(socket_path.clone(), PlatformBrowserControlMode::Legacy, 1);
+            spawn_health_server(socket_path.clone(), PlatformBrowserControlMode::Browse, 1);
         waiter
             .join()
             .expect("waiter thread should not panic")
@@ -2478,12 +2459,18 @@ mod tests {
         let old_browser_control_mode =
             std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
         unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "legacy");
+            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
         }
         let temp_dir = test_temp_dir("browser-conflict");
         let socket_path = temp_dir.join("service.sock");
-        let server =
-            spawn_health_server(socket_path.clone(), PlatformBrowserControlMode::Hybrid, 1);
+        let server = spawn_health_sequence(
+            socket_path.clone(),
+            vec![(
+                "browser_control.mode=unsupported".into(),
+                Default::default(),
+                Default::default(),
+            )],
+        );
         let client = test_client(socket_path);
 
         let error = client
@@ -2543,7 +2530,7 @@ mod tests {
         unsafe {
             std::env::set_var("SKY_CUA_SERVICE_PATH", &service_script);
             std::env::set_var("SKY_CUA_TEST_SPAWN_COUNT_PATH", &spawn_count_path);
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "legacy");
+            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
             std::env::set_var(FAKE_SERVICE_OWNER_PID_ENV, std::process::id().to_string());
         }
 
@@ -2613,7 +2600,7 @@ mod tests {
         unsafe {
             std::env::set_var("SKY_CUA_SERVICE_PATH", &service_script);
             std::env::set_var(SERVICE_SOCKET_PATH_ENV, &socket_path);
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "legacy");
+            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
             std::env::set_var(FAKE_SERVICE_OWNER_PID_ENV, std::process::id().to_string());
         }
 
@@ -2696,13 +2683,20 @@ mod tests {
     ) -> thread::JoinHandle<()> {
         spawn_health_sequence(
             socket_path,
-            vec![(mode, Default::default(), Default::default()); requests],
+            vec![
+                (
+                    sky_cua_platform::model::browser_control_mode_capability(mode),
+                    Default::default(),
+                    Default::default()
+                );
+                requests
+            ],
         )
     }
 
     fn spawn_health_sequence(
         socket_path: PathBuf,
-        responses: Vec<(PlatformBrowserControlMode, HealthEnv, HealthEnv)>,
+        responses: Vec<(String, HealthEnv, HealthEnv)>,
     ) -> thread::JoinHandle<()> {
         let listener = UnixListener::bind(&socket_path).expect("bind health server");
         thread::spawn(move || {
@@ -2717,9 +2711,7 @@ mod tests {
                     service_socket: socket_path.display().to_string(),
                     protocol_version: 1,
                     service_version: "test".to_string(),
-                    capabilities: vec![sky_cua_platform::model::browser_control_mode_capability(
-                        mode,
-                    )],
+                    capabilities: vec![mode],
                     desktop_env,
                     browser_env,
                 };
@@ -2798,12 +2790,15 @@ mod tests {
                 protocol_version: 1,
                 service_version: "stale-test".to_string(),
                 capabilities: vec![sky_cua_platform::model::browser_control_mode_capability(
-                    PlatformBrowserControlMode::Legacy,
+                    PlatformBrowserControlMode::Browse,
                 )],
                 desktop_env: Default::default(),
-                browser_env: [("SKY_CUA_BROWSER".to_string(), "brave".to_string())]
-                    .into_iter()
-                    .collect(),
+                browser_env: [(
+                    "SKY_CUA_CONFIG_PATH".to_string(),
+                    "/other/config.toml".to_string(),
+                )]
+                .into_iter()
+                .collect(),
             };
             serde_json::to_writer(&mut stream, &response).expect("write stale health response");
             stream.write_all(b"\n").expect("terminate stale response");
@@ -2931,6 +2926,7 @@ while True:
                 "type": "health",
                 "ok": True,
                 "service_socket": path,
+                "capabilities": ["browser_control.v1", "browser_control.mode=browse"],
                 "desktop_env": {
                     key: os.environ[key] for key in [
                         "DBUS_SESSION_BUS_ADDRESS",
@@ -2946,9 +2942,8 @@ while True:
                 },
                 "browser_env": {
                     key: os.environ[key] for key in [
-                        "SKY_CUA_BROWSER_USE_SOCKET_DIR",
-                        "CODEX_BROWSER_USE_SOCKET_DIR",
-                        "SKY_CUA_BROWSER",
+                        "SKY_CUA_CODEX_BROWSER_SOCKET_PATH",
+                        "SKY_CUA_CONFIG_PATH",
                     ]
                     if os.environ.get(key)
                 },

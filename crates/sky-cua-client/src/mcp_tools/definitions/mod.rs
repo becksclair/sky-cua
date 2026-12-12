@@ -156,8 +156,7 @@ fn schema_rejection_hint(name: &str, arguments: &Value) -> Option<&'static str> 
         ),
         "browser_scroll" => Some(
             "`browser_scroll` expects top-level `tab_id` plus non-zero `delta_x` or \
-             `delta_y`; omit both `x` and `y` for viewport scroll, or provide both \
-             as top-level numbers for targeted scroll.",
+             `delta_y`. Omit `x` and `y` for viewport scroll.",
         ),
         "browser_input" => Some(
             "`browser_input` expects one flat JSON object with top-level `operation` \
@@ -351,13 +350,15 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
         Err(_) => None,
     };
 
-    let browse = sky_cua_platform::config::resolved_browser_control_config()?.mode
-        == Some(sky_cua_platform::config::BrowserControlMode::Browse);
+    let surfaces = sky_cua_platform::config::resolved_agent_surface_policy()?;
+    if surfaces.browser {
+        sky_cua_platform::config::resolved_browser_control_config()?;
+    }
     Ok(McpProcessConfig {
-        browse,
+        browse: true,
         browser_eval_enabled,
         browser_ranking_enabled,
-        surfaces: sky_cua_platform::config::resolved_agent_surface_policy()?,
+        surfaces,
         model_supports_images_override,
         diagnostics,
     })
@@ -649,7 +650,7 @@ fn build_grouped_tool_definitions(
         ),
         grouped_tool(
             "browser_claim_tab",
-            "Claim an existing browser tab and make it controllable for observe, capture_screen, navigation, input, scroll, and eval.",
+            "Claim an explicitly lent user tab. Never claim an already owned tab.",
             LOCAL_NAVIGATION_ACTION,
             browser_tab_properties(),
             json!(["tab_id"])
@@ -722,7 +723,7 @@ fn build_grouped_tool_definitions(
         ),
         grouped_tool_with_constraints(
             "browser_scroll",
-            "Scroll an open-world browser page. Omit x/y for viewport scroll; provide at least one non-zero delta_x or delta_y. Targeted scroll will move the visible browser agent cursor first.",
+            "Scroll the viewport. Omit x/y and provide a non-zero delta_x or delta_y.",
             ToolAnnotations {
                 read_only: false,
                 destructive: false,
@@ -791,7 +792,7 @@ fn build_grouped_tool_definitions(
         ),
         grouped_tool(
             "browser_open",
-            "Create and claim a browser tab at url, or about:blank when url is omitted. Returns a tab_id for later browser calls.",
+            "Create an owned browser tab at url or about:blank. Reuse its tab_id without claiming it again.",
             ToolAnnotations {
                 read_only: false,
                 destructive: false,
@@ -815,7 +816,7 @@ fn build_grouped_tool_definitions(
         ),
         grouped_tool_with_constraints(
             "browser_input",
-            "Click, type text, or press a key in a claimed browser tab. click uses x/y CSS pixels; keys look like Enter, Escape, Tab, Ctrl+K.",
+            "Click, type text, or press a key in an owned or claimed browser tab. Prefer a fresh ref for controls. Use CSS pixels for point clicks.",
             super::annotations::OPEN_WORLD_DESTRUCTIVE_ACTION,
             browser_input_properties(),
             json!(["operation", "tab_id", "appshot_id"]),

@@ -44,9 +44,8 @@ pub const GRAPHICAL_SESSION_ENV_KEYS: &[&str] = &[
     "XDG_SESSION_TYPE",
 ];
 pub const BROWSER_ENV_HEALTH_KEYS: &[&str] = &[
-    "SKY_CUA_BROWSER_USE_SOCKET_DIR",
-    "CODEX_BROWSER_USE_SOCKET_DIR",
-    "SKY_CUA_BROWSER",
+    config::CODEX_BROWSER_SOCKET_PATH_ENV,
+    config::MACHINE_CONFIG_PATH_ENV,
 ];
 /// JSON-encoded `DoctorSessionEnvRepair` records forwarded by the MCP client
 /// when it repairs a detached launch environment before spawning the daemon.

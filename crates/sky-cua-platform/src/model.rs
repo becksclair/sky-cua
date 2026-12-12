@@ -31,18 +31,15 @@ pub use browser::{
     is_valid_browser_appshot_capture_timeout_ms, normalize_browser_open_url,
 };
 pub use browser_control::{
-    BROWSER_CONTROL_CANONICAL_SESSION_ID, BROWSER_CONTROL_CANONICAL_TURN_ID,
-    BROWSER_CONTROL_PROTOCOL_VERSION, BrowserBridgeConnectionIdentity, BrowserBridgeRole,
-    BrowserBridgeState, BrowserBridgeTransport, BrowserClientSurface, BrowserCompletionCertainty,
-    BrowserControlActorSnapshot, BrowserControlCancel, BrowserControlClientFrame,
-    BrowserControlClientInfo, BrowserControlClientSummary, BrowserControlDiagnostic,
-    BrowserControlEvent, BrowserControlEventKind, BrowserControlEventWindow,
-    BrowserControlGroupSummary, BrowserControlHello, BrowserControlHelloOk,
-    BrowserControlOperation, BrowserControlOperationSummary, BrowserControlPlaneSnapshot,
-    BrowserControlRequest, BrowserControlResponse, BrowserControlSchedulerSnapshot,
-    BrowserControlServerFrame, BrowserHostHello, BrowserHostHelloOk, BrowserInstanceIdentity,
-    BrowserInstanceStability, BrowserLeaseReference, BrowserLeaseState, BrowserMigrationMode,
-    BrowserOperationClass, BrowserOperationScope, BrowserTabKey,
+    BROWSER_CONTROL_PROTOCOL_VERSION, BrowserClientSurface, BrowserCompletionCertainty,
+    BrowserControlCancel, BrowserControlClientFrame, BrowserControlClientInfo,
+    BrowserControlClientSummary, BrowserControlDiagnostic, BrowserControlEvent,
+    BrowserControlEventKind, BrowserControlEventWindow, BrowserControlGroupSummary,
+    BrowserControlHello, BrowserControlHelloOk, BrowserControlOperation,
+    BrowserControlOperationSummary, BrowserControlPlaneSnapshot, BrowserControlRequest,
+    BrowserControlResponse, BrowserControlSchedulerSnapshot, BrowserControlServerFrame,
+    BrowserLeaseReference, BrowserLeaseState, BrowserMigrationMode, BrowserOperationClass,
+    BrowserOperationScope, BrowserTabKey,
 };
 pub use content::{
     APPSHOT_ARTIFACT_DEFAULT_LEASE_MS, ContentChunkHeader, ContentPersistence, ContentRef,
@@ -1003,7 +1000,6 @@ pub struct BrowserIntegrationReport {
     pub chrome: DoctorCheck,
     pub chromium: DoctorCheck,
     pub brave: DoctorCheck,
-    pub native_host_manifest: DoctorCheck,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
