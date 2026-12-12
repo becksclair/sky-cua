@@ -31,9 +31,7 @@ type InstalledTranscriptOptions = {
   timeoutMs: number;
 };
 type InstalledRuntime = InstalledTranscriptOptions & {
-  nodePath: string;
   nodeReplPath: string;
-  nodeModulesPath: string;
 };
 type AcceptanceReport = {
   schema: "com.heliasar.cua-node.installed-transcript-acceptance";
@@ -123,7 +121,7 @@ export function validateInstalledRuntime(
   if (version.status !== 0)
     throw new Error(`bundled Node version probe failed: ${(version.stderr ?? "").trim()}`);
   assert.equal((version.stdout ?? "").trim(), `v${NODE_VERSION}`, "bundled Node version");
-  return { ...options, nodePath, nodeReplPath, nodeModulesPath };
+  return { ...options, nodeReplPath };
 }
 
 function resultObject(response: McpResponse, label: string): JsonObject {
@@ -209,25 +207,21 @@ async function initializeAndList(
   );
 }
 
-function sessionEnvironment(runtime: InstalledRuntime, provenance: string) {
-  return {
-    ...process.env,
-    NODE_REPL_NODE_PATH: runtime.nodePath,
-    NODE_REPL_NODE_MODULE_DIRS: runtime.nodeModulesPath,
-    SKY_CUA_MCP_CALLER_PROVENANCE: provenance,
-  };
-}
-
 async function withSession<T>(
   runtime: InstalledRuntime,
   tempRoot: string,
-  provenance: string,
+  provenance: string | undefined,
   run: (session: McpSession) => Promise<T>,
 ): Promise<T> {
   const session = startMcpSession({
     executable: runtime.nodeReplPath,
     cwd: tempRoot,
-    env: sessionEnvironment(runtime, provenance),
+    env: {
+      HOME: tempRoot,
+      TMPDIR: tempRoot,
+      PATH: "/usr/bin:/bin",
+      SKY_CUA_MCP_CALLER_PROVENANCE: provenance,
+    },
     timeoutMs: runtime.timeoutMs,
   });
   let shutdownSucceeded = false;
@@ -318,11 +312,32 @@ async function verifyCodexTranscript(
     opaque: { nested: [1, true, "preserved"] },
   };
 
-  return withSession(runtime, tempRoot, "codex_desktop", async (session) => {
-    await initializeAndList(session, {
-      name: "Codex Desktop",
-      version: "installed-acceptance",
+  const clientInfo = { name: "Codex Desktop", version: "installed-acceptance" };
+  const addModule = async (session: McpSession) => {
+    const response = await session.request("tools/call", {
+      name: "js_add_node_module_dir",
+      arguments: { path: nodeModules },
     });
+    return textOf(toolResult(response, "add module directory"), "add module directory");
+  };
+  const readModule = (session: McpSession) => session.request("tools/call", {
+    name: "js",
+    arguments: {
+      title: "Verify reset and module roots",
+      code: `const fixture = await import('installed-transcript-fixture');
+             nodeRepl.write(JSON.stringify({binding: typeof installedTranscriptCounter, module: fixture.marker}))`,
+    },
+  });
+  const verifyModule = async (session: McpSession) => {
+    const result = toolResult(await readModule(session), "fixture import");
+    assert.deepEqual(parseJsonText(result, "fixture import"), {
+      binding: "undefined",
+      module: "installed-local-module",
+    });
+  };
+
+  const checks = await withSession(runtime, tempRoot, "codex_desktop", async (session) => {
+    await initializeAndList(session, clientInfo);
     const meta = parseJsonText(
       toolResult(
         await session.request("tools/call", {
@@ -372,22 +387,8 @@ async function verifyCodexTranscript(
       "42",
     );
 
-    const addModule = toolResult(
-      await session.request("tools/call", {
-        name: "js_add_node_module_dir",
-        arguments: { path: nodeModules },
-      }),
-      "add module directory",
-    );
-    assert.equal(textOf(addModule, "add module directory"), "true");
-    const duplicateModule = toolResult(
-      await session.request("tools/call", {
-        name: "js_add_node_module_dir",
-        arguments: { path: nodeModules },
-      }),
-      "duplicate module directory",
-    );
-    assert.equal(textOf(duplicateModule, "duplicate module directory"), "false");
+    assert.equal(await addModule(session), "true");
+    assert.equal(await addModule(session), "false");
     const moduleEvidence = parseJsonText(
       toolResult(
         await session.request("tools/call", {
@@ -462,23 +463,7 @@ async function verifyCodexTranscript(
       "js_reset",
     );
     assert.equal(textOf(reset, "js_reset"), "true");
-    const afterReset = parseJsonText(
-      toolResult(
-        await session.request("tools/call", {
-          name: "js",
-          arguments: {
-            title: "Verify reset and module roots",
-            code: "var installedModuleAfterReset = await import('installed-transcript-fixture'); nodeRepl.write(JSON.stringify({binding: typeof installedTranscriptCounter, module: installedModuleAfterReset.marker}))",
-          },
-        }),
-        "after reset",
-      ),
-      "after reset",
-    );
-    assert.deepEqual(afterReset, {
-      binding: "undefined",
-      module: "installed-local-module",
-    });
+    await verifyModule(session);
 
     const timeout = await session.request("tools/call", {
       name: "js",
@@ -551,6 +536,18 @@ async function verifyCodexTranscript(
       emitted_images: 1,
     };
   });
+
+  // Keep the same home, working directory and fixture across a full process restart.
+  await withSession(runtime, tempRoot, undefined, async (session) => {
+    await initializeAndList(session, clientInfo);
+    assert.match(
+      failedToolText(await readModule(session), "unregistered fixture"),
+      /Cannot find package installed-transcript-fixture/u,
+    );
+    assert.equal(await addModule(session), "true");
+    await verifyModule(session);
+  });
+  return { ...checks, module_registration_after_restart: true };
 }
 
 export async function runAcceptance(

@@ -105,7 +105,8 @@ check installation, attribution and reinstallation. The Mac package includes the
 The user supplies Browse and its pairing.
 The installed `node_repl` launcher uses private arm64 Node, Canvas and sharp
 binaries. The smoke sends a real MCP request to render and decode a PNG
-without a global Node installation.
+without a global Node installation. On Mac, [register and verify the standalone
+REPL](runtime/cua-node/README.md#mac-host-registration) in your MCP host.
 
 On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,

@@ -212,6 +212,12 @@ test("zero-preamble cells cover the complete WP-05 media matrix", () => {
     "PDF.js must import before any runtime configuration and without a global prelude",
   );
   for (const marker of [
+    "nodeRepl.loaders.canvas()",
+    "nodeRepl.loaders.pdfjs()",
+    "nodeRepl.loaders.sharp()",
+    "nodeRepl.loaders.pixelmatch()",
+    "nodeRepl.loaders.tesseract()",
+    "nodeRepl.loaders.playwright()",
     "new DOMPoint",
     "new DOMRect",
     "new Path2D",
@@ -295,6 +301,7 @@ test.skipIf(skipRuntime)(
     assert.equal(result.report.checks.recognized, "ZERO PREAMBLE MEDIA");
     assert.equal(result.report.checks.pdf_text, "ZERO PREAMBLE PDF");
     assert.equal(result.report.checks.pdf_url_contract, "pdfjs-node-direct-url");
+    assert.equal(result.report.checks.playwright_pdf_download, true);
     assert.equal(result.report.checks.osd_tessdata_exercised, true);
     assert.equal(result.report.checks.cleanup, true);
     assert.equal(result.report.checks.reset, true);

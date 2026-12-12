@@ -50,6 +50,8 @@ const reader = createInterface({input:process.stdin,crlfDelay:Infinity});
 reader.on("line", (line) => {
   const request = JSON.parse(line);
   if (request.method === "initialize") {
+    if (process.env.NODE_REPL_NODE_PATH || process.env.NODE_REPL_NODE_MODULE_DIRS)
+      return output({jsonrpc:"2.0",id:request.id,error:{code:-32602,message:"unexpected runtime path override"}});
     clientInfo = request.params.clientInfo;
     output({jsonrpc:"2.0",id:request.id,result:initializeResult});
     return;
@@ -141,6 +143,7 @@ reader.on("line", (line) => {
     return;
   }
   if (title === "Verify reset and module roots") {
+    if (!moduleDir) return failure(id, "Cannot find package installed-transcript-fixture");
     success(id, JSON.stringify({binding:counterExists ? "number" : "undefined",module:"installed-local-module"}));
     return;
   }
@@ -244,6 +247,7 @@ test("deterministic installed fixture passes the complete transcript matrix", as
       persistent_bindings: true,
       top_level_await: true,
       reset_and_module_persistence: true,
+      module_registration_after_restart: true,
       timeout_and_recovery: true,
       cancellation_and_recovery: true,
       local_file_bytes: 32,

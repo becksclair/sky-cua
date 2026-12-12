@@ -39,6 +39,40 @@ Pinned lazy loaders are available through `nodeRepl.loaders` for `acorn`,
 or minified JavaScript; repository source should continue to use LSP or
 ast-grep where possible.
 
+## Mac host registration
+
+On Apple Silicon, [build the standalone archive](../../README.md#build-and-install)
+or use an existing Darwin arm64 archive. Extract it and run
+`python3 install.py install` from the extracted directory with Python 3.12 or
+newer. The installer replaces the managed tree and creates the launcher
+symlink at `~/.local/bin/node_repl`. It leaves MCP registration to the host.
+
+Register one stdio server named `node_repl`. Set its command to the absolute
+path of `~/.local/share/sky-cua/bin/node_repl`, expanding `~` before saving.
+Use no arguments or environment overrides. Remove any previous app-specific
+command, browser-service settings and Node paths from this entry. Keep the
+stable path even with custom XDG storage. Launch outside a project when
+checking pinned versions because local dependencies can take precedence.
+
+Restart the host and check that discovery lists exactly `js`, `js_reset`
+and `js_add_node_module_dir`. Run `nodeRepl.write(6 * 7)` with `js` and expect
+`42`. Register project packages by passing an absolute `node_modules` directory
+as `path` to `js_add_node_module_dir`. The directory survives a kernel reset.
+Register it again after restarting the server.
+
+From this checkout, verify the installed launcher and all eight loaders with
+Bun. The media check uses Playwright to fetch a fixture over loopback and
+requires no browser process or pairing.
+
+```sh
+cd runtime/cua-node
+root="$HOME/.local/share/sky-cua"
+bun run acceptance:installed-transcript -- --runtime-root="$root" --json
+bun run acceptance:repl -- --runtime-root="$root" --json
+```
+
+## Development
+
 Run the focused source gates from this directory:
 
     bun install --frozen-lockfile
