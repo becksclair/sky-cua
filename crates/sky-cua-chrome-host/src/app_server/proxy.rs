@@ -140,6 +140,8 @@ fn proxy_connection(
     backend_address: SocketAddr,
     allowed_origin: Option<&str>,
 ) -> io::Result<()> {
+    // Darwin inherits the polling listener's nonblocking mode on accept.
+    client.set_nonblocking(false)?;
     client.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut request = Vec::new();
     let header_end = loop {
@@ -279,14 +281,7 @@ mod tests {
     fn worker_exits_when_the_backend_closes() {
         let backend_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let backend_address = backend_listener.local_addr().unwrap();
-        let backend = thread::spawn(move || {
-            let (mut stream, _) = backend_listener.accept().unwrap();
-            let mut request = [0_u8; 1024];
-            let read = stream.read(&mut request).unwrap();
-            let request = std::str::from_utf8(&request[..read]).unwrap();
-            assert!(request.starts_with("GET / HTTP/1.1\r\n"));
-            assert!(!request.to_ascii_lowercase().contains("origin:"));
-        });
+        backend_listener.set_nonblocking(true).unwrap();
 
         let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let proxy_address = proxy_listener.local_addr().unwrap();
@@ -297,58 +292,63 @@ mod tests {
         )
         .unwrap();
         let mut client = TcpStream::connect(proxy_address).unwrap();
+
+        // Let the polling listener accept before any request bytes are readable.
+        thread::sleep(ACCEPT_POLL_INTERVAL * 3);
         client
             .write_all(
                 b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nOrigin: chrome-extension://extension-1\r\n\r\n",
             )
-            .unwrap();
+            .expect("proxy closed before the delayed handshake");
 
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while proxy
-            .workers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_empty()
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
-        while !proxy
-            .active_connections
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_empty()
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
-        while !proxy
-            .workers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_empty()
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
+        let timeout = Duration::from_secs(5);
+        let deadline = Instant::now() + timeout;
+        let mut backend = loop {
+            match backend_listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "proxy never connected to backend after delayed handshake"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("backend accept failed: {error}"),
+            }
+        };
+        backend.set_nonblocking(false).unwrap();
+        backend.set_read_timeout(Some(timeout)).unwrap();
 
-        assert!(
-            proxy
-                .active_connections
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_empty(),
-            "proxy worker remained active after backend shutdown"
-        );
-        assert!(
-            proxy
-                .workers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_empty(),
-            "completed proxy workers were not reaped"
-        );
-        backend.join().unwrap();
+        const EXPECTED: &[u8] = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n\r\n";
+        let mut request = [0; EXPECTED.len()];
+        backend
+            .read_exact(&mut request)
+            .expect("missing rewritten handshake");
+        assert_eq!(&request, EXPECTED);
+
+        client.write_all(b"ping").unwrap();
+        let mut payload = [0; 4];
+        backend
+            .read_exact(&mut payload)
+            .expect("missing post-handshake traffic");
+        assert_eq!(&payload, b"ping");
+        drop(backend);
+
+        let deadline = Instant::now() + timeout;
+        while !proxy.active_connections.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "proxy worker remained active after backend shutdown"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        while !proxy.workers.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "completed proxy workers were not reaped"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         drop(proxy);
     }
 }
