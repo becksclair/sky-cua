@@ -3861,6 +3861,17 @@ mod tests {
         };
 
         assert!(!setup_accessibility_is_error(&report));
+
+        let mut report = report;
+        report.after.readiness.can_capture_screen = false;
+        assert!(!setup_accessibility_is_error(&report));
+        report.after.environment.session_kind = SessionKind::Macos;
+        assert!(setup_accessibility_is_error(&report));
+        report.after.readiness.can_capture_screen = true;
+        report.after.readiness.can_send_input = false;
+        assert!(setup_accessibility_is_error(&report));
+        report.after.readiness.can_send_input = true;
+        assert!(!setup_accessibility_is_error(&report));
     }
 
     #[test]

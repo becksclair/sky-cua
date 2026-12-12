@@ -289,3 +289,31 @@ fn rebuilt_binary_never_marks_a_non_service_peer_stale() {
     stop(other);
     let _ = fs::remove_dir_all(temp_dir);
 }
+
+#[test]
+fn reconnect_does_not_send_doctor_to_a_development_daemon() {
+    let dir = test_temp_dir("mac-reconnect");
+    let socket = dir.join("service.sock");
+    let listener = UnixListener::bind(&socket).expect("bind replacement");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept reconnect");
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).unwrap();
+        line
+    });
+    let old = std::env::var_os("SKY_CUA_SERVICE_PATH");
+    // SAFETY: nextest runs this test in its own process. The listener only reads its socket.
+    unsafe { std::env::set_var("SKY_CUA_SERVICE_PATH", dir.join(MACOS_SERVICE)) };
+    let result = test_client(socket).call_with_timeouts(
+        &ServiceRequest::Doctor,
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    );
+    restore_env("SKY_CUA_SERVICE_PATH", old);
+    assert!(
+        server.join().unwrap().is_empty(),
+        "sent a request to a different grant owner"
+    );
+    assert!(result.unwrap_err().to_string().contains("Sky CUA Service"));
+    let _ = fs::remove_dir_all(dir);
+}

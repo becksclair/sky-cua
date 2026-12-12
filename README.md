@@ -93,11 +93,15 @@ python3 install.py install
 On Apple Silicon, the build produces `dist/sky-cua-darwin-arm64.tar.gz`.
 The extracted installer verifies the three native executables and their wrappers,
 then installs launchers under `~/.local/bin` and links the desktop skill under
-`~/.agents/skills`. The client starts the adjacent service on demand.
-Run `just verify-macos-smokes packaging` to test
-installation and reinstallation in a disposable Sky Box guest. The Mac package
-omits host registration, Node and the browser native host pending Darwin payloads.
-It does not manage macOS permissions.
+`~/.agents/skills`. The client opens **Sky CUA Service.app** on demand.
+Run `sky-cua-client doctor` to inspect access without prompting. To request
+missing grants, run `sky-cua-client setup-accessibility` and review the service
+in System Settings. [Mac permissions and signing](docs/features/macos-desktop-backend.md#permissions-and-signing)
+explains restart and upgrade behavior. Local builds use an ad hoc signature.
+
+Run `just verify-macos-smokes packaging` in a clean disposable Sky Box guest to
+check installation, attribution and reinstallation. The Mac package omits
+host registration, Node and the browser native host pending Darwin payloads.
 
 On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,

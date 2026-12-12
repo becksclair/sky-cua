@@ -714,7 +714,11 @@ pub(crate) fn setup_window_targeting_is_error(report: &WindowTargetingSetupRepor
 }
 
 pub(crate) fn setup_accessibility_is_error(report: &AccessibilitySetupReport) -> bool {
-    !report.accessibility_command.ok || !report.after.readiness.can_build_accessibility_tree
+    let readiness = &report.after.readiness;
+    !report.accessibility_command.ok
+        || !readiness.can_build_accessibility_tree
+        || (report.after.environment.session_kind == sky_cua_platform::model::SessionKind::Macos
+            && (!readiness.can_capture_screen || !readiness.can_send_input))
 }
 
 pub(crate) fn list_apps_error_diagnostic(

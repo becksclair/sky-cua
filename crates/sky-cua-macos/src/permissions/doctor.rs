@@ -9,14 +9,18 @@ use sky_cua_platform::model::{
 };
 
 use super::{
-    HOST_APPLICATION, Permission, PermissionStatus, join_names, missing_permission_message,
+    GrantOwner, Permission, PermissionStatus, SETUP_HINT, join_names, missing_permission_message,
     settings_paths,
 };
 
 /// Window enumeration provider id in the windowing probe.
 const WINDOW_PROVIDER: &str = "core_graphics";
 
-pub(super) fn build(environment: EnvironmentInfo, status: PermissionStatus) -> DoctorReport {
+pub(super) fn build(
+    environment: EnvironmentInfo,
+    status: PermissionStatus,
+    owner: GrantOwner,
+) -> DoctorReport {
     let semantic_available = environment.semantic_backend != SemanticBackendKind::None;
     let capture_available = environment.capture_backend != CaptureBackendKind::None;
     let input_available = environment.input_backend != InputBackendKind::None;
@@ -48,7 +52,7 @@ pub(super) fn build(environment: EnvironmentInfo, status: PermissionStatus) -> D
             detail: format!("{:?}", environment.input_backend),
         },
     ];
-    checks.extend(Permission::ALL.map(|permission| permission_check(permission, status)));
+    checks.extend(Permission::ALL.map(|permission| permission_check(permission, status, owner)));
     checks.push(DoctorCheck {
         name: "windowing_backend".to_string(),
         ok: can_list_windows,
@@ -66,7 +70,7 @@ pub(super) fn build(environment: EnvironmentInfo, status: PermissionStatus) -> D
         capture_available,
         input_available,
     );
-    let recommended_next_step = recommended_next_step(status, &blockers);
+    let recommended_next_step = recommended_next_step(status, &blockers, owner);
 
     DoctorReport {
         checks,
@@ -108,15 +112,19 @@ pub(super) fn build(environment: EnvironmentInfo, status: PermissionStatus) -> D
     }
 }
 
-fn permission_check(permission: Permission, status: PermissionStatus) -> DoctorCheck {
+fn permission_check(
+    permission: Permission,
+    status: PermissionStatus,
+    owner: GrantOwner,
+) -> DoctorCheck {
     let ok = status.granted(permission);
     DoctorCheck {
         name: permission.check_name().to_string(),
         ok,
         detail: if ok {
-            format!("granted to {HOST_APPLICATION}")
+            format!("granted to {}", owner.label())
         } else {
-            missing_permission_message(permission)
+            missing_permission_message(permission, owner)
         },
     }
 }
@@ -146,28 +154,28 @@ fn readiness_blockers(
     blockers
 }
 
-fn recommended_next_step(status: PermissionStatus, blockers: &[String]) -> String {
+fn recommended_next_step(
+    status: PermissionStatus,
+    blockers: &[String],
+    owner: GrantOwner,
+) -> String {
     let missing = status.missing();
     if missing.is_empty() {
-        return if blockers.is_empty() {
+        return if blockers.is_empty() && owner != GrantOwner::Host {
+            owner.passed_checks()
+        } else if blockers.is_empty() {
             "Computer Use core backends are ready.".to_string()
         } else {
             format!("{}.", blockers.join(". "))
         };
     }
     let mut step = format!(
-        "Enable {} for {HOST_APPLICATION} in {}. Run setup_desktop with operation \"accessibility\" to add that application to the list and open System Settings.",
+        "Enable {} for {} in {}. {SETUP_HINT}",
         join_names(&missing),
+        owner.label(),
         settings_paths(&missing),
     );
-    if missing
-        .iter()
-        .any(|permission| permission.grant_requires_restart())
-    {
-        step.push_str(
-            " After granting Screen Recording, quit and reopen that application and restart sky-cua.",
-        );
-    }
+    owner.append_recovery(&mut step, &missing);
     step
 }
 
@@ -297,10 +305,34 @@ mod tests {
     }
 
     #[test]
+    fn installed_reports_stay_with_service_across_clients() {
+        for owner in [GrantOwner::Installed, GrantOwner::Local] {
+            for mask in 0..8 {
+                let report = build(environment(vec![display()]), status_from_mask(mask), owner);
+                let step = &report.readiness.recommended_next_step;
+                assert!(step.contains(owner.label()));
+                assert!(step.contains("Activity Monitor"));
+                assert_eq!(
+                    step.contains("re-add"),
+                    owner == GrantOwner::Local && mask != 0
+                );
+                for permission in Permission::ALL {
+                    let detail = &check(&report, permission.check_name()).detail;
+                    assert!(detail.contains(owner.label()));
+                    assert!(!detail.contains("terminal"));
+                    if !status_from_mask(mask).granted(permission) {
+                        assert!(detail.contains("Activity Monitor"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_grant_combination_reports_honest_readiness() {
         for mask in 0..8u8 {
             let status = status_from_mask(mask);
-            let report = build(environment(vec![display()]), status);
+            let report = build(environment(vec![display()]), status, GrantOwner::Host);
             let readiness = &report.readiness;
             let missing = status.missing();
 
@@ -342,7 +374,7 @@ mod tests {
                     assert!(step.contains(permission.settings_path()), "{step}");
                 }
                 assert_eq!(
-                    step.contains("quit and reopen"),
+                    step.contains("Quit and reopen"),
                     !status.screen_capture,
                     "{step}"
                 );
@@ -358,7 +390,7 @@ mod tests {
     fn missing_backend_with_granted_permission_is_a_backend_blocker() {
         let mut env = environment(vec![display()]);
         env.capture_backend = CaptureBackendKind::None;
-        let report = build(env, status_from_mask(0));
+        let report = build(env, status_from_mask(0), GrantOwner::Host);
         assert!(!report.readiness.can_capture_screen);
         assert!(!check(&report, "capture_backend").ok);
         assert_eq!(
@@ -375,7 +407,7 @@ mod tests {
     fn missing_permission_wins_over_missing_backend_in_blockers() {
         let mut env = environment(vec![display()]);
         env.semantic_backend = SemanticBackendKind::None;
-        let report = build(env, status_from_mask(1));
+        let report = build(env, status_from_mask(1), GrantOwner::Host);
         assert_eq!(
             report.readiness.blockers,
             vec!["macOS Accessibility permission is not granted".to_string()]
@@ -384,7 +416,11 @@ mod tests {
 
     #[test]
     fn platform_and_optional_sections_are_macos_shaped() {
-        let report = build(environment(vec![display()]), status_from_mask(0));
+        let report = build(
+            environment(vec![display()]),
+            status_from_mask(0),
+            GrantOwner::Host,
+        );
         let platform = report.platform.as_ref().expect("platform");
         assert_eq!(platform.os, std::env::consts::OS);
         assert_eq!(platform.session_kind, SessionKind::Macos);
@@ -403,7 +439,11 @@ mod tests {
 
     #[test]
     fn no_displays_fails_the_topology_check() {
-        let report = build(environment(Vec::new()), status_from_mask(0));
+        let report = build(
+            environment(Vec::new()),
+            status_from_mask(0),
+            GrantOwner::Host,
+        );
         let topology = report.display_topology.as_ref().expect("display topology");
         assert_eq!(topology.display_count, 0);
         assert_eq!(topology.selected_provider, None);
@@ -412,7 +452,11 @@ mod tests {
 
     #[test]
     fn report_serializes() {
-        let report = build(environment(vec![display()]), status_from_mask(7));
+        let report = build(
+            environment(vec![display()]),
+            status_from_mask(7),
+            GrantOwner::Host,
+        );
         let json = serde_json::to_value(&report).expect("serialize");
         assert_eq!(json["platform"]["session_kind"], "macos");
         assert_eq!(json["environment"]["capture_backend"], "screen_capture_kit");

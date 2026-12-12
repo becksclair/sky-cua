@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import signal
@@ -40,6 +41,14 @@ LINUX_X64 = "linux-x64"
 LINUX_ARM64 = "linux-arm64"
 WINDOWS_X64 = "windows-x64"
 DARWIN_ARM64 = "darwin-arm64"
+DARWIN_APP = Path("Sky CUA Service.app")
+DARWIN_SERVICE = DARWIN_APP / "Contents/MacOS/sky-cua-service"
+DARWIN_APP_METADATA = (
+    DARWIN_APP / "Contents/Info.plist",
+    DARWIN_APP / "Contents/_CodeSignature/CodeResources",
+)
+DARWIN_ID = "com.github.becksclair.sky-cua.service"
+DARWIN_METADATA = tuple(Path("bin/runtimes") / DARWIN_ARM64 / path for path in DARWIN_APP_METADATA)
 REQUIRED_RUNTIME_PLATFORMS = (LINUX_X64, LINUX_ARM64, WINDOWS_X64)
 SUPPORTED_RUNTIME_PLATFORMS = (*REQUIRED_RUNTIME_PLATFORMS, DARWIN_ARM64)
 RUNTIME_BINARY_BASE_NAMES = ("sky-cua-client", "sky-cua-service", "sky-cua-overlay-host")
@@ -78,10 +87,52 @@ def current_runtime_platform() -> str:
     raise RuntimeError(f"unsupported sky-cua runtime platform: {sys.platform}/{machine}")
 
 
-def validate_darwin_runtime(directory: Path) -> None:
-    """Check all three thin arm64 Mach-O executables before replacing an install."""
+def _codesign(*args: str | Path) -> None:
+    subprocess.run(["/usr/bin/codesign", *args], check=True)
+
+
+def sign_darwin_service(directory: Path) -> None:
+    """Sign the staged native app once. Installers must preserve that signature."""
+    identity = os.environ.get("SKY_CUA_MACOS_SIGNING_IDENTITY", "-")
+    if identity != "-" and not re.fullmatch(r"[a-fA-F0-9]{40}", identity):
+        raise ValueError("SKY_CUA_MACOS_SIGNING_IDENTITY must be a certificate SHA-1 fingerprint")
+    identifier = DARWIN_ID + (".local" if identity == "-" else "")
+    info = {
+        "CFBundleIdentifier": identifier,
+        "CFBundleExecutable": DARWIN_SERVICE.name,
+        "CFBundleName": DARWIN_APP.stem,
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1",
+        "LSUIElement": True,
+    }
+    (directory / DARWIN_APP_METADATA[0]).write_bytes(plistlib.dumps(info))
+    timestamp = "--timestamp=none" if identity == "-" else "--timestamp"
+    _codesign(
+        "--force", "--sign", identity, "--options", "runtime", timestamp, directory / DARWIN_APP
+    )
+    verify_darwin_service(directory)
+
+
+def verify_darwin_service(directory: Path) -> None:
+    info = plistlib.loads((directory / DARWIN_APP_METADATA[0]).read_bytes())
+    identifier = info.get("CFBundleIdentifier")
+    if (
+        identifier not in (DARWIN_ID, DARWIN_ID + ".local")
+        or info.get("CFBundleExecutable") != DARWIN_SERVICE.name
+        or info.get("CFBundleName") != DARWIN_APP.stem
+    ):
+        raise ValueError("unexpected sky-cua service app identity")
+    if sys.platform == "darwin":
+        requirement = f'identifier "{identifier}"'
+        if identifier == DARWIN_ID:
+            requirement += " and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        _codesign("--verify", "--strict", "-R=" + requirement, directory / DARWIN_APP)
+
+
+def validate_darwin_runtime(directory: Path, *, raw: bool = False) -> None:
+    """Check thin arm64 Mach-O executables and the packaged service before replacement."""
     for name in RUNTIME_BINARY_BASE_NAMES:
-        path = directory / name
+        path = directory / (DARWIN_SERVICE if not raw and name == DARWIN_SERVICE.name else name)
         if path.is_symlink() or not path.is_file():
             raise FileNotFoundError(f"bundle binary not found: {path}")
         with path.open("rb") as binary:
@@ -90,11 +141,20 @@ def validate_darwin_runtime(directory: Path) -> None:
         if len(header) != 32 or struct.unpack_from("<II4xI", header) != (0xFEEDFACF, 0x0100000C, 2):
             raise ValueError(f"expected a darwin-arm64 Mach-O executable: {path}")
 
+    if raw:
+        return
+    for relative in (*DARWIN_APP_METADATA, DARWIN_SERVICE):
+        if any((directory / part).is_symlink() for part in (relative, *relative.parents)):
+            raise ValueError(f"unexpected symlink in sky-cua service app: {relative}")
+        if not (directory / relative).is_file():
+            raise FileNotFoundError(f"missing sky-cua service app file: {relative}")
+    verify_darwin_service(directory)
+
 
 def mark_darwin_service_installed(directory: Path) -> None:
     # copy2 preserves build time, which can predate the running daemon. The
     # macOS client compares this mtime with the socket peer's start time.
-    os.utime(directory / "sky-cua-service")
+    os.utime(directory / DARWIN_SERVICE)
 
 
 def runtime_binary_path(platform_id: str, binary_name: str) -> Path:
@@ -102,6 +162,8 @@ def runtime_binary_path(platform_id: str, binary_name: str) -> Path:
         raise ValueError(f"unknown runtime binary: {binary_name}")
     if platform_id == WINDOWS_X64:
         return Path("bin") / f"{binary_name}.exe"
+    if platform_id == DARWIN_ARM64 and binary_name == DARWIN_SERVICE.name:
+        return Path("bin/runtimes") / platform_id / DARWIN_SERVICE
     return Path("bin") / "runtimes" / platform_id / binary_name
 
 
@@ -156,6 +218,10 @@ def all_runtime_binary_paths() -> list[Path]:
         for platform_id in SUPPORTED_RUNTIME_PLATFORMS
         for path in platform_runtime_binary_paths(platform_id)
     ]
+
+
+def runtime_payload_paths() -> list[Path]:
+    return [*all_runtime_binary_paths(), *DARWIN_METADATA]
 
 
 def all_runtime_binary_names() -> list[str]:
@@ -218,8 +284,14 @@ def merge_runtime_artifacts(bundle_root: Path, artifacts_root: Path) -> None:
             if not platform_root.exists():
                 continue
             validate_darwin_runtime(platform_root)
+            for relative in DARWIN_APP_METADATA:
+                metadata = bundle_root / "bin/runtimes" / platform_id / relative
+                metadata.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(platform_root / relative, metadata)
         for binary_name in platform_runtime_binary_base_names(platform_id):
             source = platform_root / runtime_binary_source_name(platform_id, binary_name)
+            if platform_id == DARWIN_ARM64 and binary_name == DARWIN_SERVICE.name:
+                source = platform_root / DARWIN_SERVICE
             destination = bundle_root / runtime_binary_path(platform_id, binary_name)
             if not source.exists():
                 missing.append(str(source))
@@ -290,7 +362,7 @@ def copytree_replace_preserving_platform_binaries(src: Path, dst: Path) -> None:
     preserved_root = dst.parent / f".{dst.name}.preserved-bin"
     remove_path(preserved_root)
     preserved: list[tuple[Path, Path, Path | None]] = []
-    for relative_binary_path in all_runtime_binary_paths():
+    for relative_binary_path in runtime_payload_paths():
         source_binary = src / relative_binary_path
         destination_binary = dst / relative_binary_path
         if source_binary.exists() or not destination_binary.exists():
@@ -321,7 +393,10 @@ def copytree_replace_preserving_platform_binaries(src: Path, dst: Path) -> None:
                 shutil.copy2(preserved_stamp, restored_stamp)
             else:
                 remove_path(restored_stamp)
-            if not relative_binary_path.name.endswith(".exe"):
+            if (
+                relative_binary_path not in DARWIN_METADATA
+                and not relative_binary_path.name.endswith(".exe")
+            ):
                 ensure_executable(restored_binary)
     finally:
         remove_path(preserved_root)

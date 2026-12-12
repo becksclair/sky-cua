@@ -15,6 +15,9 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Service location relative to the installed Mac runtime.
+pub const MACOS_SERVICE: &str = "Sky CUA Service.app/Contents/MacOS/sky-cua-service";
+
 /// One exact process generation: a pid and the kernel start time of the
 /// process currently (or formerly) holding it, at microsecond resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -1,9 +1,7 @@
 //! TCC permission status, System Settings guidance, and doctor reporting.
 //!
-//! macOS attributes the sky-cua daemon to its responsible process: the
-//! application that launched it (a terminal, Codex, or a Claude host). Every
-//! grant, prompt, and System Settings entry therefore belongs to that host
-//! application, and the guidance here names it that way.
+//! Resolve the owner in the serving process, including when a later client
+//! reuses the daemon. Only the installed app is launched via Launch Services.
 
 mod doctor;
 
@@ -11,7 +9,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSBundle, NSString, NSURL};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     AccessibilitySetupReport, DoctorReport, EnvironmentInfo, SetupCommandReport,
@@ -39,11 +37,81 @@ const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 const SCREEN_CAPTURE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-/// Who owns the grant, in the wording every message uses.
-const HOST_APPLICATION: &str =
-    "the application that launched sky-cua (your terminal, Codex, or Claude)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrantOwner {
+    Installed,
+    Local,
+    Host,
+}
+
+impl GrantOwner {
+    fn current() -> Self {
+        static OWNER: std::sync::OnceLock<GrantOwner> = std::sync::OnceLock::new();
+        *OWNER.get_or_init(|| {
+            // Running the inner Mach-O from a shell bypasses Launch Services.
+            // SAFETY: getppid has no arguments or preconditions.
+            if unsafe { libc::getppid() } != 1 {
+                return Self::Host;
+            }
+            autoreleasepool(|_| {
+                let id = NSBundle::mainBundle().bundleIdentifier();
+                match id.as_ref().map(|id| id.to_string()).as_deref() {
+                    Some("com.github.becksclair.sky-cua.service") => Self::Installed,
+                    Some("com.github.becksclair.sky-cua.service.local") => Self::Local,
+                    _ => Self::Host,
+                }
+            })
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "Sky CUA Service (com.github.becksclair.sky-cua.service)",
+            Self::Local => {
+                "Sky CUA Service (com.github.becksclair.sky-cua.service.local, local build)"
+            }
+            Self::Host => "the application that launched sky-cua (your terminal, Codex, or Claude)",
+        }
+    }
+
+    fn restart_needed(self, requested: &[Permission]) -> bool {
+        match self {
+            Self::Host => requested.contains(&Permission::ScreenCapture),
+            Self::Installed | Self::Local => !requested.is_empty(),
+        }
+    }
+
+    fn passed_checks(self) -> String {
+        format!(
+            "Permission checks passed for the running {}. {}",
+            self.label(),
+            self.restart()
+        )
+    }
+
+    fn restart(self) -> &'static str {
+        match self {
+            Self::Host => "Quit and reopen that application and restart sky-cua.",
+            Self::Installed | Self::Local => {
+                "After changing permissions, quit Sky CUA Service (sky-cua-service) in Activity Monitor, then run sky-cua-client doctor to restart it and check access."
+            }
+        }
+    }
+
+    fn append_recovery(self, message: &mut String, requested: &[Permission]) {
+        if self.restart_needed(requested) {
+            message.push(' ');
+            message.push_str(self.restart());
+        }
+        if self == Self::Local && !requested.is_empty() {
+            message.push_str(" If access is still missing after a local rebuild, remove only the old Sky CUA Service entry in the affected pane, re-add the installed app with + and restart it.");
+        }
+    }
+}
+
 /// The client-facing setup entry point.
-const SETUP_HINT: &str = "Run setup_desktop with operation \"accessibility\" to add that application to the list and open the pane.";
+const SETUP_HINT: &str = "Run sky-cua-client setup-accessibility or setup_desktop with operation \"accessibility\" to add that application to the list and open the pane.";
 
 impl Permission {
     /// Every permission, in the order setup requests them.
@@ -87,13 +155,6 @@ impl Permission {
             Self::Accessibility | Self::PostEvent => ACCESSIBILITY_SETTINGS_URL,
             Self::ScreenCapture => SCREEN_CAPTURE_SETTINGS_URL,
         }
-    }
-
-    /// Whether a new grant only takes effect after the host application (and
-    /// the sky-cua daemon it launched) restarts. See `request_missing`.
-    #[must_use]
-    pub fn grant_requires_restart(self) -> bool {
-        matches!(self, Self::ScreenCapture)
     }
 
     fn purpose(self) -> &'static str {
@@ -166,14 +227,14 @@ unsafe extern "C" {
 pub fn missing_permission_error(permission: Permission) -> BackendError {
     BackendError::new(
         BackendErrorCode::PermissionRequired,
-        missing_permission_message(permission),
+        missing_permission_message(permission, GrantOwner::current()),
     )
 }
 
 /// Builds the macOS doctor report for `environment`.
 #[must_use]
 pub fn doctor_report(environment: EnvironmentInfo, status: PermissionStatus) -> DoctorReport {
-    doctor::build(environment, status)
+    doctor::build(environment, status, GrantOwner::current())
 }
 
 /// What `request_missing` did.
@@ -198,13 +259,10 @@ impl PermissionRequestOutcome {
         self.after.missing()
     }
 
-    /// Whether a requested grant only takes effect after the host application
-    /// and the sky-cua daemon restart (Screen Recording was missing).
+    /// Whether to restart the responsible process after granting access.
     #[must_use]
     pub fn requires_restart(&self) -> bool {
-        self.requested
-            .iter()
-            .any(|permission| permission.grant_requires_restart())
+        GrantOwner::current().restart_needed(&self.requested)
     }
 
     /// The `accessibility_command` entry of an `AccessibilitySetupReport`.
@@ -212,15 +270,24 @@ impl PermissionRequestOutcome {
     /// missing); it does not mean the user has granted anything yet.
     #[must_use]
     pub fn command_report(&self) -> SetupCommandReport {
+        let owner = GrantOwner::current();
         if self.requested.is_empty() {
             return SetupCommandReport {
                 ok: true,
-                detail: "All macOS permissions (Accessibility, Screen Recording, event posting) are already granted".to_string(),
+                detail: if owner == GrantOwner::Host {
+                    format!(
+                        "All macOS permissions (Accessibility, Screen Recording, event posting) are already granted to {}.",
+                        owner.label()
+                    )
+                } else {
+                    owner.passed_checks()
+                },
             };
         }
         let mut detail = format!(
-            "Requested {} for {HOST_APPLICATION}",
-            join_names(&self.requested)
+            "Requested {} for {}",
+            join_names(&self.requested),
+            owner.label()
         );
         match (self.opened_pane, &self.open_error) {
             (_, Some(error)) => {
@@ -244,10 +311,8 @@ impl PermissionRequestOutcome {
                 settings_paths(&still_missing)
             ));
         }
-        if self.requires_restart() {
-            detail.push_str(". After granting Screen Recording, quit and reopen that application and restart sky-cua");
-        }
         detail.push('.');
+        owner.append_recovery(&mut detail, &self.requested);
         SetupCommandReport {
             ok: self.open_error.is_none(),
             detail,
@@ -260,16 +325,8 @@ impl PermissionRequestOutcome {
 /// pane). Granted permissions are never re-requested, so with nothing missing
 /// this prompts nothing and opens nothing. Never blocks waiting for the user.
 ///
-/// When grants take effect:
-/// - Accessibility applies to the running process: `AXIsProcessTrusted` is
-///   re-evaluated on every call, and System Settings offers no "Quit & Reopen"
-///   for this list.
-/// - Screen Recording needs the host application restarted: System Settings
-///   warns that the application "may not be able to record the contents of
-///   your screen until it is quit" and offers "Quit & Reopen". The daemon the
-///   host launched must restart too.
-/// - Event posting: neither the SDK header nor System Settings states a
-///   restart requirement; it is treated as applying to the running process.
+/// The installed app can retain all three preflight results until restart,
+/// even when System Settings does not offer Quit & Reopen.
 #[must_use]
 pub fn request_missing() -> PermissionRequestOutcome {
     request_missing_with(status, register, open_settings_pane)
@@ -356,19 +413,17 @@ fn open_settings_pane(permission: Permission) -> Result<(), BackendError> {
     }
 }
 
-fn missing_permission_message(permission: Permission) -> String {
+fn missing_permission_message(permission: Permission, owner: GrantOwner) -> String {
     let mut message = format!(
-        "macOS {} permission is required {}. Enable it in {} for {HOST_APPLICATION}: macOS attributes the sky-cua daemon to the application that launched it, so the grant belongs to that application.",
+        "macOS {} permission is required {}. Enable it in {} for {}.",
         permission.display_name(),
         permission.purpose(),
         permission.settings_path(),
+        owner.label(),
     );
-    if permission.grant_requires_restart() {
-        message
-            .push_str(" Quit and reopen that application and restart sky-cua after granting it.");
-    }
     message.push(' ');
     message.push_str(SETUP_HINT);
+    owner.append_recovery(&mut message, &[permission]);
     message
 }
 
@@ -489,6 +544,9 @@ mod tests {
                 missing.first().copied().into_iter().collect::<Vec<_>>()
             );
             assert_eq!(outcome.opened_pane, missing.first().copied());
+            for owner in [GrantOwner::Installed, GrantOwner::Local] {
+                assert_eq!(owner.restart_needed(&missing), !missing.is_empty());
+            }
             assert_eq!(
                 outcome.requires_restart(),
                 missing.contains(&Permission::ScreenCapture)

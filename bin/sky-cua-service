@@ -24,7 +24,26 @@ while [ -h "$script_path" ]; do
   esac
 done
 script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd)
-bundled_runtime="$script_dir/runtimes/$sky_cua_platform/sky-cua-service"
+runtime_dir="$script_dir/runtimes/$sky_cua_platform"
+if [ "$sky_cua_platform" = darwin-arm64 ]; then
+  if [ -d "$script_dir/Sky CUA Service.app" ]; then
+    runtime_dir=$script_dir
+  fi
+  app="$runtime_dir/Sky CUA Service.app"
+  if [ -d "$runtime_dir" ]; then
+    if [ ! -x "$app/Contents/MacOS/sky-cua-service" ]; then
+      echo "$0: missing or non-executable service in $app" >&2
+      exit 127
+    fi
+    case "${1:-daemon}" in
+      daemon) exec /usr/bin/open -n -g -W "$app" --args daemon ;;
+      doctor|setup-accessibility|setup-window-targeting|session-presence)
+        exec "$runtime_dir/sky-cua-client" "$@" ;;
+      *) echo "$0: unsupported service mode: $1" >&2; exit 1 ;;
+    esac
+  fi
+fi
+bundled_runtime="$runtime_dir/sky-cua-service"
 if [ -x "$bundled_runtime" ]; then
   exec "$bundled_runtime" "$@"
 fi

@@ -24,7 +24,12 @@ import _session_accessibility_env
 import _standalone_codex
 import _standalone_release_command
 from _codex_app_server import CodexAppServerClient
-from _plugin_bundle import DARWIN_ARM64, RUNTIME_BINARY_BASE_NAMES, UNIX_RUNTIME_ENTRYPOINT_PATHS
+from _plugin_bundle import (
+    DARWIN_ARM64,
+    DARWIN_METADATA,
+    RUNTIME_BINARY_BASE_NAMES,
+    UNIX_RUNTIME_ENTRYPOINT_PATHS,
+)
 from _skill_projection import apply_skill_link_plan, plan_skill_links
 from _standalone_hosts import (
     _configure_openclaw_no_prompt_permissions as _configure_openclaw_no_prompt_permissions,
@@ -158,9 +163,13 @@ DARWIN_EXECUTABLES = (
 def _desktop_manifest(root: Path) -> dict[str, object]:
     _plugin_bundle.validate_darwin_runtime(root / "bin/runtimes" / DARWIN_ARM64)
     hashes = {}
-    for relative in DARWIN_EXECUTABLES:
+    for relative in (*DARWIN_EXECUTABLES, *DARWIN_METADATA):
         path = root / relative
-        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or (relative in DARWIN_EXECUTABLES and not os.access(path, os.X_OK))
+        ):
             raise ValueError(f"missing or non-executable desktop runtime: {path}")
         with path.open("rb") as binary:
             hashes[relative.as_posix()] = hashlib.file_digest(binary, "sha256").hexdigest()
@@ -231,6 +240,8 @@ def assemble_payload(
     if target == DARWIN_ARM64:
         for relative in DARWIN_EXECUTABLES:
             _copy_file(core_root / relative, payload_root / relative, executable=True)
+        for relative in DARWIN_METADATA:
+            _copy_file(core_root / relative, payload_root / relative)
         for directory in ("resources/app-instructions", "skills/computer-use"):
             _copy_tree(core_root / directory, payload_root / directory)
     else:

@@ -279,14 +279,61 @@ up to 20 characters is one, about 25 s of typing); longer text is an
 `InvalidRequest` before any input is posted, because posting cannot be
 cancelled once the request's deadline has passed.
 
-**Permissions.** macOS attributes the daemon to the application that launched
-it (the terminal, Codex, or Claude host), and the daemon keeps that
-attribution after it detaches. Three grants are involved: Accessibility,
-Screen & System Audio Recording, and event posting. A missing grant produces
-`PermissionRequired` with the System Settings path. `setup_desktop` registers
-the host application for each missing grant through the standard system
-prompt and opens the matching Privacy & Security pane. A Screen Recording
-grant takes effect after the host application is restarted.
+### Permissions and signing
+
+On Apple Silicon, the installed client opens the exact
+`Sky CUA Service.app` in its runtime through Launch Services. The service
+owns the socket. Both the MCP client and operator CLI ask the serving process
+for its permission state, including when a second client reuses it. The
+`sky-cua-service doctor` and setup launchers also route through this client.
+A source build or an override pointing at a bare executable still uses the
+launching application’s grants. Avoid running the binary inside the app by
+hand. If a separate development daemon has the socket, quit it or give the
+two installations different `SKY_CUA_SERVICE_SOCKET_PATH` values. A symlink
+to the installed executable works. A separate copy, including one running
+from a [randomized Gatekeeper path](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution),
+cannot be verified as the installed daemon. Quit it and use the installer.
+
+1. Run `sky-cua-client doctor`. It checks Accessibility, Screen Recording and
+   event posting separately without asking for access. A successful health
+   check only establishes that the service responds.
+2. Run `sky-cua-client setup-accessibility` or call `setup_desktop` with
+   operation `accessibility` to request the missing permissions. In System
+   Settings → Privacy & Security, check **Sky CUA Service** under Accessibility
+   and Screen & System Audio Recording. Event posting has a separate preflight
+   but shares the Accessibility pane. Opening a pane does not grant access.
+3. After **any** permission change, quit `sky-cua-service` in Activity
+   Monitor. Run doctor again to start the service and verify all three checks.
+   The running process can retain its previous answers after both grants and
+   revocations, even when macOS offers no restart prompt. To restore access,
+   run setup and enable only the desired grants, then repeat this step.
+
+The default build signs the service ad hoc with the identifier
+`com.github.becksclair.sky-cua.service.local`. Its
+[designated requirement](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
+depends on the build hash. A new build may require fresh consent even with
+the same display name. If a switch is on but doctor still reports missing
+access after restart, remove only the stale **Sky CUA Service** row in that
+pane with **−**. Run setup again. If the row does not return, click **+**,
+press Shift-Command-G and select the installed app. The default path is
+`~/.local/share/sky-cua/bin/runtimes/darwin-arm64/Sky CUA Service.app`.
+Enable the switch, restart the service and check doctor again.
+
+For a distribution build, set
+`SKY_CUA_MACOS_SIGNING_IDENTITY` to the SHA-1 fingerprint of the Developer ID
+Application certificate at build time. Keep the same signing team and
+`com.github.becksclair.sky-cua.service` identifier across upgrades. The
+installer verifies the packaged signature and manifest before replacement.
+It never signs on the user’s behalf. This does not notarize the archive.
+
+To check attribution independently, run `just verify-macos-smokes packaging`
+before granting access in a disposable guest. The smoke matches the socket
+peer to the installed executable and the responsible process in
+[macOS privacy logs](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web).
+Reinstalling identical bytes tests daemon replacement. To test grant
+continuity, repeat with two different builds signed for distribution, compare
+`codesign -dr -` and `codesign -dv --verbose=4` on each app, and record doctor
+before and after restart, upgrade, revocation and explicit re-grant.
 
 **Daemon lifecycle.** The client verifies the socket peer's process id and
 start time before it will signal a daemon, and only a freshly verified
@@ -365,6 +412,31 @@ it would mark every replacement daemon stale as well. The daemon exits after
   single 7. Both reported `ProcessTargetedInput`; the frontmost application
   and the window order did not change.
 
+- On 2026-12-12 in a disposable macOS 26.6.2 guest, the bare installed
+  service inherited all three permissions from the guest agent. Two separate
+  test hosts then ran the installed CLI and MCP client in both launch orders.
+  Each pair shared one app process. The guest’s TCC log matched each service
+  PID to preflight requests for Accessibility, ScreenCapture and PostEvent.
+  Each request’s subject was `com.github.becksclair.sky-cua.service.local`.
+  All three checks stayed false after restart and after installing another
+  ad hoc build with a different code hash. The installer rejected modified
+  app metadata and an ad hoc signature using the distribution identifier
+  while the previous installation continued to answer both clients.
+
+- In a fresh guest on the same macOS version, setup named **Sky CUA Service**
+  in the consent UI. With both switches enabled, the installed MCP client
+  captured a test window, found its button through Accessibility and clicked
+  it. An independent window sample confirmed the counter changed from 0 to 1.
+  The grants survived restart. An upgrade to a different ad hoc build lost
+  all three grants despite both switches remaining on. Toggling alone failed.
+  Removing the stale rows, granting access to the replacement app and
+  restarting restored the click. Revoking Screen Recording alone blocked
+  capture. Revoking Accessibility alone also removed event posting. Capture
+  still worked, the AX tree was unavailable, and a click returned
+  `PermissionRequired` with the counter unchanged. Each re-grant and restart
+  restored the counter change. This exercise did not test a Developer ID
+  upgrade.
+
 An isolated daemon for testing uses a private `HOME` and XDG directories and
 a short `SKY_CUA_SERVICE_SOCKET_PATH`, because an absolute path under a
 deep directory exceeds the 104-byte Unix socket path limit. Swap a rebuilt
@@ -372,8 +444,8 @@ service binary into place with a rename, not an in-place overwrite.
 
 ## Known limitations
 
-- Not ported: session presence, `desktop_launch_app`, browser-use, the
-  installer and standalone release, and the CUA action surface.
+- Session presence, `desktop_launch_app`, browser-use and the CUA action
+  surface remain unported. The Apple Silicon archive is desktop-only.
 - The agent cursor overlay shows where the agent acts but cannot hide the
   system pointer, and by a deliberate decision it is left out of every screen
   capture, the user's own screenshots and recordings included. Both are
@@ -418,10 +490,11 @@ service binary into place with a rename, not an in-place overwrite.
 - The guest verified dormant Chromium and Electron trees with part of the
   window visible during initialization. A fully obscured window can lack
   web content or actions on its first observation.
-- Not exercised: multiple displays, mixed display scale factors, and the
-  missing-permission paths (all three grants were present).
-- The permission grant belongs to the host application, so a daemon started
-  by one host and reused by another runs with the first host's grants.
+- Multiple displays, mixed display scale factors and grant continuity for
+  Developer ID upgrades remain unverified. The denial checks above do not
+  establish recovery after granting, revoking or restoring access.
+- Bare development daemons retain the first launching host’s permissions.
+  Installed builds use the app launch path described above.
 - Rebuild staleness is not detected when `SKY_CUA_SERVICE_PATH` points at a
   wrapper script, because the modification time read is the wrapper's.
 - A daemon is identified by the executable name `sky-cua-service`, as on
