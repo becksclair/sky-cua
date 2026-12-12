@@ -14,6 +14,10 @@ from _cua_node_compliance import _generate_compliance
 from _cua_node_inputs import (
     ASSEMBLER_SOURCES,
     CANVAS_RECORDS,
+    DARWIN,
+    INPUTS,
+    LIBVIPS_PACKAGE,
+    NODE_PLATFORM,
     PREPARED_PACKAGE_IMPORTS,
     SHARP_LIBVIPS_RECORDS,
     TARGET,
@@ -26,7 +30,7 @@ from _cua_node_packages import (
     _install_native_compliance_records,
     _remove_wrong_platform_content,
 )
-from _cua_node_seed import _import_seed, _resolve_seed
+from _cua_node_seed import SEED_POINTER, _import_seed, _resolve_seed
 from _cua_node_tree import (
     AssemblyError,
     _files,
@@ -60,10 +64,10 @@ def test_prepared_imports_agree_with_bun_and_production_pins() -> None:
     runtime = Path(__file__).resolve().parents[1] / "runtime" / "cua-node"
     bun_pins = json.loads((runtime / "package.json").read_text(encoding="utf-8"))["dependencies"]
     production_pins = json.loads(
-        (runtime / "production" / "package.json").read_text(encoding="utf-8")
+        (INPUTS / "production" / "package.json").read_text(encoding="utf-8")
     )["dependencies"]
     shared = set(bun_pins) & set(production_pins)
-    assert {"sharp", "@img/sharp-linux-x64", "@img/sharp-libvips-linux-x64", "acorn"} <= shared
+    assert {"sharp", f"@img/sharp-{NODE_PLATFORM}", LIBVIPS_PACKAGE, "acorn"} <= shared
     for name in shared:
         assert bun_pins[name] == production_pins[name], name
     for package in PREPARED_PACKAGE_IMPORTS:
@@ -161,6 +165,7 @@ def test_platform_cleanup_preserves_portable_win32_module_file(tmp_path: Path) -
                 "files": ["win32.js", "fsevents"],
                 "optionalDependencies": {
                     "@img/sharp-linux-x64": "0.34.5",
+                    "@img/sharp-darwin-arm64": "0.34.5",
                     "@img/sharp-win32-x64": "0.34.5",
                     "fsevents": "2.3.3",
                 },
@@ -175,7 +180,7 @@ def test_platform_cleanup_preserves_portable_win32_module_file(tmp_path: Path) -
     sanitized = json.loads((package / "package.json").read_text(encoding="utf-8"))
     assert portable_module.is_file()
     assert sanitized["files"] == ["win32.js"]
-    assert sanitized["optionalDependencies"] == {"@img/sharp-linux-x64": "0.34.5"}
+    assert sanitized["optionalDependencies"] == {f"@img/sharp-{NODE_PLATFORM}": "0.34.5"}
     assert sanitized["scripts"] == {"verify": "node win32.js"}
 
 
@@ -352,6 +357,7 @@ def test_native_compliance_records_are_copied_verbatim(
         (compliance / relative).write_text(f"current {relative}\n", encoding="utf-8")
     staging = tmp_path / "staging"
     monkeypatch.setattr("_cua_node_packages.REPO_ROOT", repository)
+    monkeypatch.setattr("_cua_node_packages.INPUTS", compliance.parent)
 
     _install_native_compliance_records(staging)
 
@@ -432,7 +438,7 @@ def test_cache_only_seed_requires_independent_locked_identity(
     monkeypatch.setattr("_cua_node_seed.MIGRATION_SEED_FILE_COUNT", file_count)
     cache = tmp_path / "cache"
     imported = _import_seed(cache, source)
-    pointer_path = cache / "current-seed.json"
+    pointer_path = cache / SEED_POINTER
     marker_path = imported / "SKY_CUA_MIGRATION_INPUT.json"
 
     if forgery.startswith("pointer_"):
@@ -527,7 +533,7 @@ def test_producer_commit_requires_full_lowercase_sha() -> None:
 
 
 def test_cli_rejects_non_locked_target() -> None:
-    assert TARGET == "linux-x64-glibc"
+    assert TARGET in {"linux-x64-glibc", "darwin-arm64"}
     with pytest.raises(SystemExit, match="unsupported target"):
         main(["--target", "linux-arm64"])
 
@@ -804,11 +810,13 @@ def test_recover_publication_rejects_paths_outside_output_directory(
 def test_platform_cleanup_physically_removes_wrong_platform_packages(tmp_path: Path) -> None:
     modules = tmp_path / "node_modules"
     packages = {
-        "@img/sharp-linux-x64": True,
+        "@img/sharp-linux-x64": not DARWIN,
+        "@img/sharp-darwin-arm64": DARWIN,
         "@img/sharp-win32-x64": False,
         "@img/sharp-linux-arm64": False,
         "@napi-rs/canvas": True,
-        "@napi-rs/canvas-linux-x64-gnu": True,
+        "@napi-rs/canvas-linux-x64-gnu": not DARWIN,
+        "@napi-rs/canvas-darwin-arm64": DARWIN,
         "@napi-rs/canvas-darwin-x64": False,
         "fsevents": False,
     }
@@ -1128,7 +1136,7 @@ def test_assembled_package_graph_and_notice_drift(
 ) -> None:
     from _cua_node_compliance import _verify_production_inputs
 
-    monkeypatch.setattr("_cua_node_compliance.REPO_ROOT", tmp_path)
+    monkeypatch.setattr("_cua_node_compliance.INPUTS", tmp_path / "runtime/cua-node")
     runtime = tmp_path / "runtime/cua-node"
     (runtime / "production").mkdir(parents=True)
     (runtime / "compliance").mkdir()

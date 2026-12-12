@@ -1,4 +1,6 @@
 import { strict as assert } from "node:assert";
+import { join } from "node:path";
+import { inspectCuaNodeLock } from "../tools/verifier/lock-inspection.ts";
 
 import { test } from "bun:test";
 
@@ -15,6 +17,13 @@ function clone(snapshot: SourceTruthSnapshot): SourceTruthSnapshot {
 test("source locks match the canonical first-party build, dependencies, and licenses", async () => {
   const snapshot = await loadSourceTruthSnapshot();
   assert.deepEqual(validateSourceTruth(snapshot), []);
+});
+
+test("Darwin locks bind arm64 native files to their own npm and source evidence", async () => {
+  const snapshot = await loadSourceTruthSnapshot(undefined, "darwin-arm64");
+  assert.deepEqual(validateSourceTruth(snapshot), []);
+  snapshot.canvasEvidence.native_sha256 = "0".repeat(64);
+  assert.ok(validateSourceTruth(snapshot).some(error => error.includes("canvas-darwin-arm64 binary digest")));
 });
 
 test("source lock truth rejects stale built output", async () => {
@@ -83,4 +92,12 @@ test("source locks fail closed for absent direct pins and unsigned transitives",
   const errors = validateSourceTruth(snapshot);
   assert.ok(errors.includes("package-lock node playwright missing"));
   assert.ok(errors.includes("package-lock node_modules/node-fetch requires SHA-512 integrity"));
+});
+
+test("Darwin verifier rejects a Linux lock even with an otherwise valid schema", () => {
+  const linux = join(import.meta.dir, "../runtime-lock.json");
+  const darwin = join(import.meta.dir, "../darwin-arm64/runtime-lock.json");
+  assert.equal(inspectCuaNodeLock(linux, "darwin-arm64").status, "failed");
+  assert.equal(inspectCuaNodeLock(darwin, "darwin-arm64").status, "passed");
+  assert.equal(inspectCuaNodeLock(darwin, "linux-x64-glibc").status, "failed");
 });

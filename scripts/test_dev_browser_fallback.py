@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+import _plugin_bundle
 import build_plugin
 
 
@@ -68,8 +69,11 @@ def test_dev_fallback_stages_complete_runtime_without_other_browser_sources(
     assert not (staged / "resources/plugins/openai-bundled/plugins/browser-use").exists()
 
 
+@pytest.mark.parametrize(
+    ("platform", "target"), [("linux-x64", "linux-x64-glibc"), ("darwin-arm64", "darwin-arm64")]
+)
 def test_dev_runtime_refresh_uses_existing_full_assembler(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    platform: str, target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     commands: list[list[str]] = []
 
@@ -79,12 +83,15 @@ def test_dev_runtime_refresh_uses_existing_full_assembler(
 
     monkeypatch.setattr(build_plugin, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(_plugin_bundle, "current_runtime_platform", lambda: platform)
     runtime = build_plugin.build_development_browser_runtime()
-    assert runtime == tmp_path / "out/components/cua-node-linux-x64-glibc"
+    assert runtime == tmp_path / f"out/components/cua-node-{target}"
     assert commands == [
         [
             build_plugin.sys.executable,
             str(tmp_path / "scripts/assemble_cua_node.py"),
+            "--target",
+            target,
             "--output-root",
             str(runtime),
             "--allow-development-dirty",

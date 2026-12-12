@@ -1,0 +1,17 @@
+{
+  "component_id": "canvas-darwin-arm64",
+  "tarball": "https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.2.1.tgz",
+  "sha512": "0dace5696c136b5c487513a903c7bde6db54e3235e765e9bad76ea066faea6843fd56229983bb8cf06a7629e9fb4621bae332577f3a324ad79905ac33d62e811",
+  "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-darwin-arm64@1.2.1",
+  "source_commit": "040880ce4d72e7353319657d816536878fd478f8",
+  "skia_commit": "37e919d8669ebe4a8912dcef03db14b9b55f70c7",
+  "cargo_lock_sha256": "f2dab797ace364d9aa2a17fdba29f9118853d45b924c21ba3660402f0956c557",
+  "native_sha256": "b50f36d7edf5612f49dab3b172db235a47ba615f85a5bab0bbad405423ec440c",
+  "sbom_sha256": "28556b0ea44de8ce55a65df61c9192ac0773249c4f41c3dcb8f831962ec7f871",
+  "records": {
+    "canvas-1.2.1-source-offer.json": "086b6f57ac0bbef8cbc33bbb3501eee18bf582f70ae31e61690d4cfe1e1304d3",
+    "notices/canvas-1.2.1-NATIVE-NOTICES.md": "551fa8b1129ecea5cb64fe4ce42ed9752c04198014b8d52c585af70fad55dd53",
+    "notices/canvas-1.2.1-RUST-NOTICES.md": "fe01029d1538f6d78cd2588537d6388656654d77fb4a2158145aba3f0be3a581",
+    "notices/canvas-1.2.1.NOTICE.md": "ab28df9b3b152c9b5f8b6a9b0e943d3f9c9272465194da76734b58ab84e0266c"
+  }
+}

@@ -14,6 +14,7 @@ from _artifact_helpers import (
     write_json_durably,
 )
 from _cua_node_inputs import (
+    DARWIN,
     MIGRATION_COMMIT,
     MIGRATION_SEED_FILE_COUNT,
     MIGRATION_SEED_SHA256,
@@ -31,6 +32,8 @@ from _cua_node_tree import (
     _tree_hash,
 )
 from _plugin_bundle import remove_path
+
+SEED_POINTER = f"current-seed-{TARGET}.json" if DARWIN else "current-seed.json"
 
 
 def _cache_root(argument: Path | None) -> Path:
@@ -84,7 +87,7 @@ def _import_seed(cache: Path, source: Path) -> Path:
         _fsync_tree(staging)
         os.replace(staging, destination)
     write_json_durably(
-        cache / "current-seed.json",
+        cache / SEED_POINTER,
         {"schema_version": 1, "tree_sha256": tree_sha256, "path": f"seeds/{tree_sha256}"},
     )
     return _validate_cached_seed(destination, tree_sha256)
@@ -124,7 +127,7 @@ def _validate_cached_seed(seed: Path, digest: str) -> Path:
 def _resolve_seed(cache: Path, explicit: Path | None) -> Path:
     if explicit is not None:
         return _import_seed(cache, explicit)
-    pointer = cache / "current-seed.json"
+    pointer = cache / SEED_POINTER
     if not pointer.is_file() or pointer.is_symlink():
         raise AssemblyError("no sky-cua cua_node seed cache; pass --seed-runtime once")
     try:

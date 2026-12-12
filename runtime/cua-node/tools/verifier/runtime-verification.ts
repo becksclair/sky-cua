@@ -42,13 +42,13 @@ const REQUIRED_FILES = [
 
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 
-function hasElfMagic(path: string): boolean {
+function hasNativeMagic(path: string): boolean {
   const descriptor = openSync(path, "r");
   try {
     const magic = Buffer.allocUnsafe(ELF_MAGIC.length);
     return (
       readSync(descriptor, magic, 0, magic.length, 0) === magic.length &&
-      magic.equals(ELF_MAGIC)
+      (magic.equals(ELF_MAGIC) || magic.readUInt32LE() === 0xfeedfacf)
     );
   } finally {
     closeSync(descriptor);
@@ -82,6 +82,7 @@ function verifyRuntimeFiles(
   allowFixtureValues: boolean,
   observeNativeCommand?: NativeCommandObserver,
 ): void {
+  const darwin = manifest.target === "darwin-arm64";
   const topLevel = readdirSync(root, { withFileTypes: true })
     .map((entry) => entry.name)
     .sort((a, b) => a.localeCompare(b));
@@ -222,7 +223,7 @@ function verifyRuntimeFiles(
       file,
     );
     wrongPlatformOptionalDependencies.push(
-      ...findWrongPlatformOptionalDependencies(packageJson, file).map(
+      ...findWrongPlatformOptionalDependencies(packageJson, file, darwin).map(
         ({ dependency, platform }) => `${file}: ${dependency} (${platform})`,
       ),
     );
@@ -231,7 +232,7 @@ function verifyRuntimeFiles(
       checks.push({
         id: `dependencies:fsevents:${file}`,
         status: "failed",
-        detail: "fsevents is forbidden in the Linux production graph",
+        detail: "fsevents is forbidden in the production graph",
       });
     if (packageJson.scripts !== undefined) {
       const scripts = record(packageJson.scripts, `${file}.scripts`);
@@ -252,7 +253,7 @@ function verifyRuntimeFiles(
       wrongPlatformOptionalDependencies.length === 0 ? "passed" : "failed",
     detail:
       wrongPlatformOptionalDependencies.length === 0
-        ? "optional dependency names contain no Darwin, Windows, ARM, or musl targets"
+        ? "optional dependency names match the runtime target"
         : wrongPlatformOptionalDependencies.join(", "),
   });
   const packagePath = join(
@@ -336,23 +337,12 @@ function verifyRuntimeFiles(
     if (
       file.endsWith(".node") ||
       file === "bin/node" ||
-      file === "bin/node_repl"
+      file === "bin/node_repl" ||
+      file.endsWith(".dylib") ||
+      hasNativeMagic(path)
     ) {
-      checkNativeFile(
-        path,
-        file,
-        checks,
-        allowFixtureValues,
-        observeNativeCommand,
-      );
-    } else if (hasElfMagic(path))
-      checkNativeFile(
-        path,
-        file,
-        checks,
-        allowFixtureValues,
-        observeNativeCommand,
-      );
+      checkNativeFile(path, file, checks, allowFixtureValues, observeNativeCommand, darwin);
+    }
   }
 }
 
@@ -398,7 +388,7 @@ export function verifyCuaNode(
   }
 
   const enforcedLocks = (options.enforceLockPaths ?? []).map((lockPath) => {
-    const inspection = inspectCuaNodeLock(lockPath);
+    const inspection = inspectCuaNodeLock(lockPath, options.expectedTarget ?? "linux-x64-glibc");
     if (inspection.status !== "passed") blockers.push(...inspection.blockers);
     checks.push({
       id: `lock:${inspection.path}`,

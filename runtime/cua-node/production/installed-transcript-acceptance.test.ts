@@ -170,7 +170,7 @@ function createInstalledFixture(options: {
   writeFileSync(
     join(root, "manifest.json"),
     JSON.stringify({
-      target: "linux-x64-glibc",
+      target: process.platform === "darwin" && process.arch === "arm64" ? "darwin-arm64" : "linux-x64-glibc",
       node_version: "26.15.0",
       node_path: "bin/node",
       node_repl_path: "bin/node_repl",

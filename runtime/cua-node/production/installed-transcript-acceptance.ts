@@ -101,7 +101,7 @@ export function validateInstalledRuntime(
     throw new Error(`installed runtime manifest is invalid JSON: ${errorText(error)}`);
   }
   if (!isObject(manifest)) throw new Error("installed runtime manifest must be an object");
-  assert.equal(manifest.target, "linux-x64-glibc", "installed runtime target");
+  assert.equal(manifest.target, process.platform === "darwin" && process.arch === "arm64" ? "darwin-arm64" : "linux-x64-glibc", "installed runtime target");
   assert.equal(manifest.node_version, NODE_VERSION, "manifest Node version");
   assert.equal(manifest.node_path, "bin/node", "manifest Node path");
   assert.equal(manifest.node_repl_path, "bin/node_repl", "manifest node_repl path");

@@ -6,6 +6,9 @@ import { dirname, join } from "node:path";
 type JsonRecord = Record<string, unknown>;
 
 export interface SourceTruthSnapshot {
+  target: "linux-x64-glibc" | "darwin-arm64";
+  canvasEvidence: JsonRecord;
+  libvipsOffer: JsonRecord;
   runtimeLock: JsonRecord;
   nativeLock: JsonRecord;
   productionPackage: JsonRecord;
@@ -81,6 +84,9 @@ function expectEqual(
 
 export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
   const errors: string[] = [];
+  const darwin = snapshot.target === "darwin-arm64";
+  const canvasId = darwin ? "canvas-darwin-arm64" : "canvas-linux-x64-gnu";
+  const libvipsId = darwin ? "sharp-libvips-darwin-arm64" : "sharp-libvips-linux-x64";
   const runtime = record(snapshot.runtimeLock.runtime, "runtime-lock.runtime");
   const runtimeSource = record(runtime.source, "runtime-lock.runtime.source");
   const runtimePackages = records(
@@ -156,8 +162,10 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
   expectEqual(errors, "runtime-lock release_blockers", snapshot.runtimeLock.release_blockers, []);
   expectEqual(errors, "native-assets release_ready", snapshot.nativeLock.release_ready, true);
   expectEqual(errors, "native-assets release_blockers", snapshot.nativeLock.release_blockers, []);
-  expectEqual(errors, "runtime target", snapshot.runtimeLock.target, "linux-x64-glibc");
-  expectEqual(errors, "native target", snapshot.nativeLock.target, "linux-x64-glibc");
+  const pins = record(snapshot.productionPackage["x-cua-node-pinned-versions"], "production pins");
+  expectEqual(errors, "production target", pins.target, snapshot.target);
+  expectEqual(errors, "runtime target", snapshot.runtimeLock.target, snapshot.target);
+  expectEqual(errors, "native target", snapshot.nativeLock.target, snapshot.target);
 
   expectEqual(errors, "canonical dist SHA-256", runtime.sha256, snapshot.distSha256);
   expectEqual(errors, "canonical dist size", runtime.size_bytes, snapshot.distSizeBytes);
@@ -257,7 +265,19 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
       "licenses/notices/canvas-1.2.1.NOTICE.md",
     ],
   );
-  const canvasNative = byField(nativeAssets, "id", "canvas-linux-x64-gnu");
+  const canvasNative = byField(nativeAssets, "id", canvasId);
+  const vips = byField(nativeAssets, "id", libvipsId);
+  const vipsArtifact = record(snapshot.libvipsOffer.artifact, "libvips artifact");
+  for (const [asset, evidence, nativeHash, integrity] of [
+    [canvasNative, snapshot.canvasEvidence, snapshot.canvasEvidence.native_sha256, snapshot.canvasEvidence.sha512],
+    [vips, snapshot.libvipsOffer, vipsArtifact.native_library_sha256, vipsArtifact.npm_sha512],
+  ] as const) {
+    expectEqual(errors, "native component", evidence.component_id, asset.id);
+    const files = records(asset.native_files, "native files");
+    expectEqual(errors, `${asset.id} binary digest`, files.map(file => file.sha256), [nativeHash]);
+    const entry = record(lockPackages[String(asset.destination).slice(4)], "native package");
+    expectEqual(errors, `${asset.id} npm digest`, entry.integrity, "sha512-" + Buffer.from(String(integrity), "hex").toString("base64"));
+  }
   const canvasNativeLicense = record(canvasNative.license, "Canvas native license");
   expectEqual(errors, "Canvas native license", canvasNativeLicense.expression, "MIT");
   expectEqual(
@@ -314,12 +334,14 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
   const policyExpectations = [
     ["pdfjs-cmaps", "BSD-3-Clause", cMaps.sha256],
     ["pdfjs-standard-fonts", "BSD-3-Clause AND OFL-1.1", fonts.sha256],
-    ["canvas", "MIT", canvas.sha256],
-    [
-      "canvas-linux-x64-gnu",
-      "MIT",
-      "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
-    ],
+    ...(darwin ? [] : [
+      ["canvas", "MIT", canvas.sha256],
+      [
+        "canvas-linux-x64-gnu",
+        "MIT",
+        "65caadd0e26522d3672ad3c1d8fbdc1f30bd117f1ac97086740b01f6bc695188",
+      ],
+    ] as const),
     ["pixelmatch", "ISC", pixelmatch.sha256],
   ] as const;
   for (const [id, licenseExpression, digest] of policyExpectations) {
@@ -359,7 +381,9 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
 
 export async function loadSourceTruthSnapshot(
   runtimeRoot = dirname(import.meta.dir),
+  target: SourceTruthSnapshot["target"] = "linux-x64-glibc",
 ): Promise<SourceTruthSnapshot> {
+  const inputs = target === "darwin-arm64" ? join(runtimeRoot, target) : runtimeRoot;
   const distPath = join(runtimeRoot, "dist/cli.js");
   const distBytes = await readFile(distPath);
   const temporaryRoot = await mkdtemp(join(tmpdir(), "cua-node-source-build-"));
@@ -383,16 +407,19 @@ export async function loadSourceTruthSnapshot(
     noticeSha256s[path] = sha256(await readFile(join(complianceRoot, path)));
   }
   return {
-    runtimeLock: await readJson(join(runtimeRoot, "runtime-lock.json")),
-    nativeLock: await readJson(join(runtimeRoot, "native-assets.lock.json")),
-    productionPackage: await readJson(join(runtimeRoot, "production/package.json")),
+    target,
+    canvasEvidence: await readJson(join(inputs, "compliance/canvas-1.2.1-evidence.json")),
+    libvipsOffer: await readJson(join(inputs, "compliance/sharp-libvips-1.3.5-source-offer.json")),
+    runtimeLock: await readJson(join(inputs, "runtime-lock.json")),
+    nativeLock: await readJson(join(inputs, "native-assets.lock.json")),
+    productionPackage: await readJson(join(inputs, "production/package.json")),
     productionPackageLock: await readJson(
-      join(runtimeRoot, "production/package-lock.json"),
+      join(inputs, "production/package-lock.json"),
     ),
     compliancePolicy: await readJson(join(complianceRoot, "policy.json")),
     complianceProvenance: await readJson(join(complianceRoot, "provenance.json")),
-    noticeInventory: await readJson(join(complianceRoot, "notice-inventory.json")),
-    preparedImportsLock: await readJson(join(runtimeRoot, "prepared-imports.lock.json")),
+    noticeInventory: await readJson(join(inputs, "compliance/notice-inventory.json")),
+    preparedImportsLock: await readJson(join(inputs, "prepared-imports.lock.json")),
     distSha256: sha256(distBytes),
     distSizeBytes: (await stat(distPath)).size,
     sourceBuildSha256: sha256(sourceBuildBytes),

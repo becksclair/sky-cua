@@ -22,6 +22,7 @@ from _plugin_bundle import (
     UNIX_RUNTIME_ENTRYPOINT_PATHS,
     bundle_entrypoint_paths,
     chrome_extension_host_arch,
+    cua_node_target,
     current_runtime_platform,
     ensure_bundle_structure,
     ensure_executable,
@@ -729,11 +730,14 @@ def build_canonical_browser_client() -> Path:
 
 def build_development_browser_runtime() -> Path:
     """Refresh the complete owned runtime; never depend on an installed release."""
-    runtime = REPO_ROOT / "out/components/cua-node-linux-x64-glibc"
+    target = cua_node_target()
+    runtime = REPO_ROOT / f"out/components/cua-node-{target}"
     subprocess.run(
         [
             sys.executable,
             str(REPO_ROOT / "scripts/assemble_cua_node.py"),
+            "--target",
+            target,
             "--output-root",
             str(runtime),
             "--allow-development-dirty",

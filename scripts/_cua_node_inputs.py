@@ -1,4 +1,4 @@
-"""Locked offline inputs for the Linux x64 glibc cua_node assembly."""
+"""Locked offline inputs for the native cua_node assembly."""
 
 from __future__ import annotations
 
@@ -8,17 +8,36 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from _plugin_bundle import REPO_ROOT
+from _plugin_bundle import DARWIN_ARM64, REPO_ROOT, cua_node_target
 
-TARGET = "linux-x64-glibc"
+RUNTIME = REPO_ROOT / "runtime/cua-node"
+TARGET = cua_node_target()
+DARWIN = TARGET == DARWIN_ARM64
+INPUTS = RUNTIME / TARGET if DARWIN else RUNTIME
+PLATFORM, ARCH = ("darwin", "arm64") if DARWIN else ("linux", "x64")
+LIBC = None if DARWIN else "glibc"
+NODE_PLATFORM = f"{PLATFORM}-{ARCH}"
+CANVAS_PLATFORM = NODE_PLATFORM if DARWIN else f"{NODE_PLATFORM}-gnu"
+CANVAS_PACKAGE = f"@napi-rs/canvas-{CANVAS_PLATFORM}"
+LIBVIPS_PACKAGE = f"@img/sharp-libvips-{NODE_PLATFORM}"
+NODE_ARCHIVE_SHA256 = (
+    "301ba5407ac685098145d542eebcba79937595064d4b65a57a94321821c2cf1f"
+    if DARWIN
+    else "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6"
+)
 NODE_VERSION = "26.15.0"
 HOST_VERSION = "0.1.0"
 BROWSER_VERSION = "1.0.0"
 SKY_CUA_VERSION = "0.1.0"
 MIGRATION_COMMIT = "65c69a3f1afc9f81274189901bc72e80682ea03a"
-MIGRATION_SEED_SHA256 = "61b5cc03b4fde416411b0d598053b17c9c8ff8dfbe2030af2fa1923e2ce3a88d"
-MIGRATION_SEED_SIZE_BYTES = 349_693_593
-MIGRATION_SEED_FILE_COUNT = 3_243
+if DARWIN:
+    MIGRATION_SEED_SHA256 = "9ab94f3f656fd9961b6e19d87b5353d6e9b79053b4069912e567f1fc6a261940"
+    MIGRATION_SEED_SIZE_BYTES = 337_445_547
+    MIGRATION_SEED_FILE_COUNT = 3_243
+else:
+    MIGRATION_SEED_SHA256 = "61b5cc03b4fde416411b0d598053b17c9c8ff8dfbe2030af2fa1923e2ce3a88d"
+    MIGRATION_SEED_SIZE_BYTES = 349_693_593
+    MIGRATION_SEED_FILE_COUNT = 3_243
 SEED_MEMBERS = ("bin", "lib", "share", "licenses")
 ASSEMBLER_SOURCES = (
     "scripts/assemble_cua_node.py",
@@ -31,7 +50,8 @@ ASSEMBLER_SOURCES = (
     "scripts/_cua_node_tree.py",
 )
 WRONG_PLATFORM_PACKAGE_TOKENS = re.compile(
-    r"(?:darwin|win32|windows|android|musl|arm64|aarch64|armv7|riscv|s390x|ppc64|(?:^|[-_])arm(?:[-_]|$))",
+    (r"(?:linux|x64|x86|aarch64)" if DARWIN else r"(?:darwin|arm64|aarch64)")
+    + r"|(?:win32|windows|android|musl|armv7|riscv|s390x|ppc64|(?:^|[-_])arm(?:[-_]|$))",
     re.IGNORECASE,
 )
 FIRST_PARTY_BUILD_COMMANDS = (
@@ -41,10 +61,10 @@ FIRST_PARTY_BUILD_COMMANDS = (
 )
 ALLOWED_NATIVE_PACKAGES = {
     "@img/colour",
-    "@img/sharp-linux-x64",
-    "@img/sharp-libvips-linux-x64",
+    f"@img/sharp-{NODE_PLATFORM}",
+    LIBVIPS_PACKAGE,
     "@napi-rs/canvas",
-    "@napi-rs/canvas-linux-x64-gnu",
+    CANVAS_PACKAGE,
 }
 
 
@@ -59,7 +79,7 @@ class PreparedPackageImport:
     native_asset: bool = False
 
 
-PREPARED_IMPORTS_LOCK = REPO_ROOT / "runtime" / "cua-node" / "prepared-imports.lock.json"
+PREPARED_IMPORTS_LOCK = INPUTS / "prepared-imports.lock.json"
 
 
 def _tree_pin(value: object, label: str) -> tuple[str, int]:
@@ -124,9 +144,7 @@ PREPARED_PACKAGE_IMPORTS = load_prepared_imports()
 
 
 SHARP_LIBVIPS_VERSION = next(
-    package.version
-    for package in PREPARED_PACKAGE_IMPORTS
-    if package.name == "@img/sharp-libvips-linux-x64"
+    package.version for package in PREPARED_PACKAGE_IMPORTS if package.name == LIBVIPS_PACKAGE
 )
 SHARP_LIBVIPS_RECORDS = (
     f"sharp-libvips-{SHARP_LIBVIPS_VERSION}-source-offer.json",

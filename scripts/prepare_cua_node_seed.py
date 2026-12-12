@@ -1,4 +1,4 @@
-"""Provision a Linux x64 seed from public, integrity-locked inputs before offline assembly."""
+"""Provision a native cua_node seed from public, integrity-locked inputs before offline assembly."""
 
 from __future__ import annotations
 
@@ -15,13 +15,19 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from _cua_node_inputs import NODE_VERSION, PREPARED_PACKAGE_IMPORTS, TARGET
+from _cua_node_inputs import (
+    INPUTS,
+    NODE_ARCHIVE_SHA256,
+    NODE_PLATFORM,
+    NODE_VERSION,
+    PREPARED_PACKAGE_IMPORTS,
+    TARGET,
+)
 from _cua_node_packages import _extract_package
 from _cua_node_tree import AssemblyError, _canonical_json, _normalize_tree, _tree_hash
 from _plugin_bundle import REPO_ROOT
 
 RUNTIME = REPO_ROOT / "runtime/cua-node"
-NODE_ARCHIVE_SHA256 = "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6"
 
 
 def fetch(directory: Path, url: str, digest: str, offline: bool) -> Path:
@@ -41,7 +47,7 @@ def fetch(directory: Path, url: str, digest: str, offline: bool) -> Path:
 def prepare(seed: Path, archives: Path, *, offline: bool) -> None:
     archives.mkdir(parents=True, exist_ok=True)
     seed.mkdir(parents=True)
-    prefix = f"node-v{NODE_VERSION}-linux-x64"
+    prefix = f"node-v{NODE_VERSION}-{NODE_PLATFORM}"
     node = fetch(
         archives,
         f"https://nodejs.org/dist/v{NODE_VERSION}/{prefix}.tar.xz",
@@ -61,7 +67,7 @@ def prepare(seed: Path, archives: Path, *, offline: bool) -> None:
             with source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
 
-    packages = json.loads((RUNTIME / "production/package-lock.json").read_text())["packages"]
+    packages = json.loads((INPUTS / "production/package-lock.json").read_text())["packages"]
     prepared = {package.name for package in PREPARED_PACKAGE_IMPORTS}
     modules = seed / "lib/node_modules"
     for path, entry in packages.items():
@@ -83,7 +89,7 @@ def prepare(seed: Path, archives: Path, *, offline: bool) -> None:
     data = seed / "share"
     (data / "playwright").mkdir(parents=True)
     (data / "tessdata").mkdir()
-    assets = json.loads((RUNTIME / "native-assets.lock.json").read_text())["assets"]
+    assets = json.loads((INPUTS / "native-assets.lock.json").read_text())["assets"]
     for language in ("eng", "osd"):
         asset = next(item for item in assets if item["id"] == f"tessdata-{language}")
         url = f"https://raw.githubusercontent.com/tesseract-ocr/tessdata/{asset['version']}/{language}.traineddata"
@@ -126,6 +132,7 @@ if __name__ == "__main__":
     parser.add_argument("--archives", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--target", choices=[TARGET], default=TARGET, help="Native build target")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.output.parent) as scratch:
         candidate = Path(scratch) / "seed"

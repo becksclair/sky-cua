@@ -17,16 +17,16 @@ from pathlib import Path
 from typing import Any, cast
 
 from _artifact_helpers import sha256_file
-from _cua_node_inputs import PREPARED_IMPORTS_LOCK
+from _cua_node_inputs import INPUTS, PREPARED_IMPORTS_LOCK
 from _cua_node_tree import _tree_hash
 from _plugin_bundle import REPO_ROOT
 from build_model_documentation import toolbox_version_drift
 
 RUNTIME = REPO_ROOT / "runtime" / "cua-node"
-PRODUCTION_PACKAGE = RUNTIME / "production" / "package.json"
-PRODUCTION_LOCK = RUNTIME / "production" / "package-lock.json"
-RUNTIME_LOCK = RUNTIME / "runtime-lock.json"
-NATIVE_LOCK = RUNTIME / "native-assets.lock.json"
+PRODUCTION_PACKAGE = INPUTS / "production" / "package.json"
+PRODUCTION_LOCK = INPUTS / "production" / "package-lock.json"
+RUNTIME_LOCK = INPUTS / "runtime-lock.json"
+NATIVE_LOCK = INPUTS / "native-assets.lock.json"
 COMPLIANCE = RUNTIME / "compliance"
 REGISTRY = "https://registry.npmjs.org"
 HOST_BUNDLE = "runtime/cua-node/dist/cli.js"
@@ -157,7 +157,7 @@ def libvips_records(lock: JsonObject) -> tuple[str, ...]:
         (
             cast(str, entry["version"])
             for entry in cast(list[JsonObject], lock["packages"])
-            if entry["name"] == "@img/sharp-libvips-linux-x64"
+            if str(entry["name"]).startswith("@img/sharp-libvips-")
         ),
         None,
     )
@@ -216,7 +216,7 @@ def compliance_gaps(
     gaps.extend(
         f"compliance/{relative} is required corresponding-source evidence"
         for relative in libvips_records(lock)
-        if not (COMPLIANCE / relative).is_file()
+        if not (INPUTS / "compliance" / relative).is_file()
     )
     return list(dict.fromkeys(gaps))
 
@@ -317,11 +317,11 @@ def refresh(*, assemble: bool) -> list[str]:
         lock,
         read_json(COMPLIANCE / "policy.json"),
         read_json(COMPLIANCE / "provenance.json"),
-        read_json(COMPLIANCE / "notice-inventory.json"),
+        read_json(INPUTS / "compliance/notice-inventory.json"),
     )
     gaps += toolbox_version_drift(cast(dict[str, str], production_package["dependencies"]))
     evidence_blocks_assembly = not all(
-        (COMPLIANCE / relative).is_file() for relative in libvips_records(lock)
+        (INPUTS / "compliance" / relative).is_file() for relative in libvips_records(lock)
     )
     if assemble and not evidence_blocks_assembly:
         runtime_lock = cast(JsonObject, read_json(RUNTIME_LOCK))

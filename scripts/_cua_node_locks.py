@@ -15,9 +15,15 @@ from _artifact_helpers import (
     sha256_file,
 )
 from _cua_node_inputs import (
+    ARCH,
     BROWSER_VERSION,
+    DARWIN,
     HOST_VERSION,
+    INPUTS,
+    LIBC,
+    PLATFORM,
     PREPARED_PACKAGE_IMPORTS,
+    TARGET,
     PreparedPackageImport,
 )
 from _cua_node_tree import (
@@ -26,7 +32,6 @@ from _cua_node_tree import (
     _file_manifest,
     _tree_hash,
 )
-from _plugin_bundle import REPO_ROOT
 
 
 def _refresh_artifact(record: dict[str, Any], root: Path, relative: str) -> None:
@@ -118,54 +123,97 @@ def _native_file_record(path: Path, root: Path) -> dict[str, object]:
     }
 
 
+def _mach_o_record(path: Path, root: Path) -> dict[str, object]:
+    with path.open("rb") as binary:
+        if binary.read(8) != bytes.fromhex("cffaedfe0c000001"):
+            raise AssemblyError(f"expected thin arm64 Mach-O: {path}")
+    commands = subprocess.check_output(["otool", "-l", path], text=True)
+    # LC_ID_DYLIB is a publisher identifier, not a loaded dependency.
+    needed = re.findall(
+        r"cmd LC_(?:LOAD|LOAD_WEAK|REEXPORT)_DYLIB\s+cmdsize \d+\s+name (.+?) \(offset", commands
+    )
+    rpaths = re.findall(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset", commands)
+    if not needed or any(not entry.startswith("@loader_path/") for entry in rpaths):
+        raise AssemblyError(f"unexpected Mach-O dependencies or RPATH: {path}")
+    for library in needed:
+        if library.startswith(("/usr/lib/", "/System/Library/")):
+            continue
+        if library.startswith("@rpath/"):
+            candidates = [
+                (
+                    path.parent
+                    / entry.removeprefix("@loader_path/")
+                    / library.removeprefix("@rpath/")
+                ).resolve()
+                for entry in rpaths
+            ]
+            if any(file.is_relative_to(root) and file.is_file() for file in candidates):
+                continue
+        raise AssemblyError(f"unresolved Mach-O dependency {library} in {path}")
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "format": {".node": "node-addon", ".dylib": "mach-o-dylib"}.get(
+            path.suffix, "mach-o-executable"
+        ),
+        "sha256": sha256_file(path),
+        "size_bytes": path.stat().st_size,
+        "needed": needed,
+        "rpath": rpaths,
+        "runpath": [],
+        "glibc_max_required": None,
+        "ldd": "not-applicable",
+    }
+
+
 def _native_audit(root: Path, relative: str) -> tuple[dict[str, object], list[dict[str, object]]]:
     target = root / relative
     candidates = [target] if target.is_file() else sorted(target.rglob("*"))
-    files = [
-        _native_file_record(path, root) for path in candidates if path.is_file() and _is_elf(path)
-    ]
+    if DARWIN:
+        files = [
+            _mach_o_record(path, root)
+            for path in candidates
+            if path.is_file() and (path == target or path.suffix in {".node", ".dylib"})
+        ]
+        note = "Generated from Mach-O load commands against the exact assembled bytes."
+    else:
+        files = [
+            _native_file_record(path, root)
+            for path in candidates
+            if path.is_file() and _is_elf(path)
+        ]
+        note = "Generated from readelf and ldd against the exact assembled bytes."
     if not files:
-        raise AssemblyError(f"native audit found no ELF files under {relative}")
-    max_glibc = max(
-        (cast(str, item["glibc_max_required"]) for item in files),
-        key=lambda value: tuple(int(part) for part in value.split(".")),
+        raise AssemblyError(f"native audit found no native files under {relative}")
+    return _combined_native_audit(files, note=note), files
+
+
+def _combined_native_audit(files: list[dict[str, object]], *, note: str) -> dict[str, object]:
+    if not files:
+        raise AssemblyError("combined native audit requires at least one native file")
+    max_glibc = (
+        None
+        if DARWIN
+        else max(
+            (cast(str, item["glibc_max_required"]) for item in files),
+            key=lambda value: tuple(int(part) for part in value.split(".")),
+        )
     )
-    audit = {
+    binary_format = "mach-o" if DARWIN else "elf"
+    return {
         "status": "passed",
         "abi": {
             "format": "node-addon"
             if all(item["format"] == "node-addon" for item in files)
-            else "elf",
-            "class": "ELF64",
-            "machine": "x86-64",
+            else binary_format,
+            "class": "Mach-O64" if DARWIN else "ELF64",
+            "machine": "arm64" if DARWIN else "x86-64",
         },
         "files": files,
         "needed": sorted({value for item in files for value in cast(list[str], item["needed"])}),
         "rpath": sorted({value for item in files for value in cast(list[str], item["rpath"])}),
         "runpath": sorted({value for item in files for value in cast(list[str], item["runpath"])}),
         "glibc_max_required": max_glibc,
-        "ldd": "passed",
-        "notes": ["Generated from readelf and ldd against the exact assembled bytes."],
-    }
-    return audit, files
-
-
-def _combined_native_audit(files: list[dict[str, object]], *, note: str) -> dict[str, object]:
-    if not files:
-        raise AssemblyError("combined native audit requires at least one ELF file")
-    max_glibc = max(
-        (cast(str, item["glibc_max_required"]) for item in files),
-        key=lambda value: tuple(int(part) for part in value.split(".")),
-    )
-    return {
-        "status": "passed",
-        "abi": {"format": "elf", "class": "ELF64", "machine": "x86-64"},
-        "files": files,
-        "needed": sorted({value for item in files for value in cast(list[str], item["needed"])}),
-        "rpath": sorted({value for item in files for value in cast(list[str], item["rpath"])}),
-        "runpath": sorted({value for item in files for value in cast(list[str], item["runpath"])}),
-        "glibc_max_required": max_glibc,
-        "ldd": "passed",
+        "ldd": "not-applicable" if DARWIN else "passed",
         "notes": [note],
     }
 
@@ -222,7 +270,12 @@ def _browser_lock_record(root: Path) -> dict[str, Any]:
             "notice_files": ["licenses/THIRD_PARTY_NOTICES.md"],
             "redistribution_status": "approved",
         },
-        "platform": {"os": "linux", "arch": "x64", "libc": "glibc", "glibc_max_required": "2.28"},
+        "platform": {
+            "os": PLATFORM,
+            "arch": ARCH,
+            "libc": LIBC,
+            "glibc_max_required": None if DARWIN else "2.28",
+        },
         "native_dependency_audit": no_native,
         "redistribution": redistribution,
         "destination": destination,
@@ -306,13 +359,11 @@ def _prepared_runtime_lock_records(root: Path) -> list[dict[str, Any]]:
 
 
 def _generate_locks(root: Path) -> tuple[bytes, bytes]:
-    runtime_lock = json.loads(
-        (REPO_ROOT / "runtime" / "cua-node" / "runtime-lock.json").read_text(encoding="utf-8")
-    )
-    native_lock = json.loads(
-        (REPO_ROOT / "runtime" / "cua-node" / "native-assets.lock.json").read_text(encoding="utf-8")
-    )
+    runtime_lock = json.loads((INPUTS / "runtime-lock.json").read_text(encoding="utf-8"))
+    native_lock = json.loads((INPUTS / "native-assets.lock.json").read_text(encoding="utf-8"))
     for name, lock in (("runtime", runtime_lock), ("native", native_lock)):
+        if lock.get("target") != TARGET:
+            raise AssemblyError(f"{name} lock template does not match {TARGET}")
         if lock.get("release_ready") is not True or lock.get("release_blockers") != []:
             raise AssemblyError(f"{name} lock template is not release-ready")
     runtime_lock["runtime"]["version"] = HOST_VERSION

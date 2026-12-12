@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -128,13 +129,7 @@ def _single_extension_root(core_root: Path) -> Path:
     return candidates[0]
 
 
-def standalone_target() -> str:
-    platform_id = _plugin_bundle.current_runtime_platform()
-    if platform_id == _plugin_bundle.LINUX_X64:
-        return LINUX_TARGET
-    if platform_id == DARWIN_ARM64:
-        return DARWIN_ARM64
-    raise RuntimeError(f"unsupported sky-cua standalone target: {platform_id}")
+standalone_target = _plugin_bundle.cua_node_target
 
 
 INSTALL_SCRIPTS = (
@@ -160,10 +155,72 @@ DARWIN_EXECUTABLES = (
 )
 
 
+def _validate_cua_node(root: Path, target: str) -> None:
+    root = root.resolve()
+    path = root / "manifest.json"
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError(f"missing cua-node component for {target}: {path}")
+    metadata = json.loads(path.read_bytes())
+    if metadata.get("runtime_name") != "cua_node" or metadata.get("target") != target:
+        raise ValueError(
+            f"incompatible cua-node component: expected {target}, got {metadata.get('target')}"
+        )
+    required = {
+        "bin/node",
+        "bin/node_repl",
+        "lib/node_repl/cli.js",
+        "sbom.cdx.json",
+        "share/locks/runtime-lock.json",
+        "share/locks/native-assets.lock.json",
+    }
+    checksums = {}
+    for entry in metadata["checksums"]["files"]:
+        relative = entry["path"]
+        file = root / relative
+        if not file.resolve().is_relative_to(root) or file.is_symlink() or not file.is_file():
+            raise ValueError(f"missing cua-node file for {target}: {relative}")
+        with file.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != entry["sha256"]:
+                raise ValueError(f"cua-node checksum mismatch for {target}: {relative}")
+        checksums[relative] = entry["sha256"]
+        required.discard(relative)
+    if required:
+        raise ValueError(f"incomplete cua-node manifest for {target}: {sorted(required)}")
+    for name in ("node", "node_repl"):
+        binary = root / "bin" / name
+        with binary.open("rb") as source:
+            header = source.read(32)
+        compatible = len(header) == 32 and (
+            struct.unpack_from("<II4xI", header) == (0xFEEDFACF, 0x0100000C, 2)
+            if target == DARWIN_ARM64
+            else header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\0"
+        )
+        if not compatible or not os.access(binary, os.X_OK):
+            raise ValueError(f"expected executable cua-node {target} binary: {binary}")
+
+    for name in ("runtime-lock.json", "native-assets.lock.json"):
+        lock = json.loads((root / "share/locks" / name).read_bytes())
+        audit = lock.get("native_dependency_audit", {})
+        if (
+            lock.get("target") != target
+            or not audit.get("files")
+            or audit.get("status") != "passed"
+        ):
+            raise ValueError(f"missing or incompatible cua-node audit for {target}: {name}")
+        for native in audit["files"]:
+            if checksums.get(native["path"]) != native["sha256"]:
+                raise ValueError(f"missing or incompatible cua-node native file: {native['path']}")
+
+
 def _desktop_manifest(root: Path) -> dict[str, object]:
     _plugin_bundle.validate_darwin_runtime(root / "bin/runtimes" / DARWIN_ARM64)
     hashes = {}
-    for relative in (*DARWIN_EXECUTABLES, *DARWIN_METADATA, Path("browser/browser-client.mjs")):
+    for relative in (
+        *DARWIN_EXECUTABLES,
+        *DARWIN_METADATA,
+        Path("browser/browser-client.mjs"),
+        Path("manifest.json"),
+    ):
         path = root / relative
         if (
             path.is_symlink()
@@ -182,6 +239,8 @@ def _desktop_manifest(root: Path) -> dict[str, object]:
             "computer_use": "bin/sky-cua-client",
             "service": "bin/sky-cua-service",
             "overlay_host": "bin/sky-cua-overlay-host",
+            "node": "bin/node",
+            "node_repl": "bin/node_repl",
             "skills": "skills",
             "browser_client": "browser/browser-client.mjs",
         },
@@ -235,8 +294,9 @@ def assemble_payload(
 ) -> None:
     """Stage the native desktop core and any platform-specific integrations."""
     target = standalone_target()
-    if target == LINUX_TARGET and cua_node_root is None:
-        raise ValueError("the Linux standalone build requires cua-node")
+    if cua_node_root is None:
+        raise ValueError(f"the {target} standalone build requires cua-node")
+    _validate_cua_node(cua_node_root, target)
     _remove_path(payload_root)
     if target == DARWIN_ARM64:
         for relative in DARWIN_EXECUTABLES:
@@ -253,25 +313,20 @@ def assemble_payload(
         ):
             _copy_tree(core_root / directory, payload_root / directory)
     else:
-        assert cua_node_root is not None
-        _assemble_linux(payload_root, core_root, cua_node_root)
+        _assemble_linux(payload_root, core_root)
+    for name in ("bin", "lib", "share", "licenses"):
+        _copy_tree(cua_node_root / name, payload_root / name)
+    for name in ("manifest.json", "sbom.cdx.json"):
+        _copy_file(cua_node_root / name, payload_root / name)
     _stage_installer(payload_root)
     validate_payload(payload_root)
 
 
-def _assemble_linux(payload_root: Path, core_root: Path, cua_node_root: Path) -> None:
+def _assemble_linux(payload_root: Path, core_root: Path) -> None:
     _copy_tree(core_root, payload_root)
     _remove_path(payload_root / "docs")
     _remove_path(payload_root / "resources/release")
     _remove_path(payload_root / "resources/model-documentation")
-    for name in ("bin", "lib", "share", "licenses"):
-        source = cua_node_root / name
-        if source.exists():
-            _copy_tree(source, payload_root / name)
-    for name in ("manifest.json", "sbom.cdx.json"):
-        source = cua_node_root / name
-        if source.exists():
-            _copy_file(source, payload_root / name)
 
     browser_build = REPO_ROOT / "packages/browser-use/build"
     _copy_file(browser_build / "browser-client.mjs", payload_root / "browser/browser-client.mjs")
@@ -309,6 +364,7 @@ def validate_payload(payload_root: Path) -> None:
         raise ValueError(
             f"standalone RELEASE.json is incompatible: expected {target}, got {manifest.get('target')}"
         )
+    _validate_cua_node(payload_root, target)
     common = (
         "install.py",
         *(f"scripts/{name}" for name in INSTALL_SCRIPTS),
@@ -472,18 +528,10 @@ def build_payload(
     output_root.mkdir(parents=True, exist_ok=True)
     target = standalone_target()
     core = output_root / "plugin/sky-cua"
-    cua_node = None
+    cua_node = REPO_ROOT / f"out/components/cua-node-{target}"
+    for workspace in ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js"):
+        runner(("bun", "install", "--frozen-lockfile", f"--cwd={REPO_ROOT / workspace}"))
     if target == LINUX_TARGET:
-        cua_node = REPO_ROOT / "out/components/cua-node-linux-x64-glibc"
-        for workspace in ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js"):
-            runner(
-                (
-                    "bun",
-                    "install",
-                    "--frozen-lockfile",
-                    f"--cwd={REPO_ROOT / workspace}",
-                )
-            )
         runner(
             (
                 sys.executable,
@@ -492,16 +540,19 @@ def build_payload(
                 str(REPO_ROOT / "out/components/model-documentation"),
             )
         )
-        runner(
-            (
-                sys.executable,
-                str(REPO_ROOT / "scripts/assemble_cua_node.py"),
-                "--output-root",
-                str(cua_node),
-                "--allow-development-dirty",
-                "--json",
-            )
+    runner(
+        (
+            sys.executable,
+            str(REPO_ROOT / "scripts/assemble_cua_node.py"),
+            "--target",
+            target,
+            "--output-root",
+            str(cua_node),
+            "--allow-development-dirty",
+            "--json",
         )
+    )
+    if target == LINUX_TARGET:
         # build_plugin.py bundles whatever companion APK is staged; rebuild it first
         # when its sources are newer so a release never ships a stale APK.
         stage_companion()
@@ -569,7 +620,7 @@ def _install_launchers(
         "node_repl": install_root / "bin/node_repl",
         "sky-cua-chrome-host": install_root / "browser/native-host/sky-cua-chrome-host",
     }
-    names = RUNTIME_BINARY_BASE_NAMES if desktop_only else LAUNCHER_NAMES
+    names = (*RUNTIME_BINARY_BASE_NAMES, "node_repl") if desktop_only else LAUNCHER_NAMES
     for name in names:
         target = targets[name]
         if not target.is_file():

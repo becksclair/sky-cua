@@ -91,8 +91,11 @@ python3 install.py build
 python3 install.py install
 ```
 
+Before the first build on either platform, [prepare the pinned Node seed](docs/operations/cua-node-dependency-bumps.md)
+on the target machine. Keep the same seed cache for the build.
+
 On Apple Silicon, the build produces `dist/sky-cua-darwin-arm64.tar.gz`.
-The extracted installer verifies the three native executables and their wrappers,
+The extracted installer verifies the desktop executables, wrappers and native Node component,
 then installs launchers under `~/.local/bin` and links the desktop and browser skills under
 `~/.agents/skills`. The client opens **Sky CUA Service.app** on demand.
 Run `sky-cua-client doctor` to inspect access without prompting. To request
@@ -103,7 +106,10 @@ explains restart and upgrade behavior. Local builds use an ad hoc signature.
 Run `just verify-macos-smokes packaging` in a clean disposable Sky Box guest to
 check installation, attribution and reinstallation. The Mac package includes the
 [Browse client and setup instructions](docs/features/opencode-browse.md).
-It omits host registration, Node and the Linux Chrome native host.
+The installed `node_repl` launcher uses private arm64 Node, Canvas and sharp
+binaries. The smoke sends a real MCP request to render and decode a PNG
+without a global Node installation. Host registration and the Linux Chrome
+native host are outside the Mac package.
 
 On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,

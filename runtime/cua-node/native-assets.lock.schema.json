@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://codex.local/contracts/cua-node/native-assets.lock.schema.json",
   "title": "Codex cua_node native asset lock",
-  "description": "Resolved non-npm archives, browser payloads, native addons, language data, fonts, CMaps, codecs, and visual-diff assets for the Linux x86-64 glibc cua_node assembly.",
+  "description": "Resolved non-npm archives, browser payloads, native addons, language data, fonts, CMaps, codecs, and visual-diff assets for the native cua_node assembly.",
   "type": "object",
   "additionalProperties": false,
   "allOf": [
@@ -31,7 +31,7 @@
       "const": 1
     },
     "target": {
-      "const": "linux-x64-glibc"
+      "enum": ["linux-x64-glibc", "darwin-arm64"]
     },
     "local_assembly_ready": {
       "const": true
@@ -128,18 +128,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["os", "arch", "libc", "glibc_max_required"],
+      "oneOf": [
+        { "properties": { "os": { "const": "linux" }, "arch": { "const": "x64" }, "libc": { "const": "glibc" }, "glibc_max_required": { "type": "string" } } },
+        { "properties": { "os": { "const": "darwin" }, "arch": { "const": "arm64" }, "libc": { "const": null }, "glibc_max_required": { "const": null } } }
+      ],
       "properties": {
-        "os": {
-          "const": "linux"
-        },
-        "arch": {
-          "const": "x64"
-        },
-        "libc": {
-          "const": "glibc"
-        },
+        "os": {},
+        "arch": {},
+        "libc": {},
         "glibc_max_required": {
-          "type": "string",
+          "type": ["string", "null"],
           "pattern": "^[0-9]+\\.[0-9]+$"
         }
       }
@@ -163,7 +161,7 @@
           "$ref": "#/$defs/relative_path"
         },
         "format": {
-          "enum": ["elf-executable", "elf-shared-object", "node-addon"]
+          "enum": ["elf-executable", "elf-shared-object", "mach-o-executable", "mach-o-dylib", "node-addon"]
         },
         "sha256": {
           "$ref": "#/$defs/sha256"
@@ -195,11 +193,11 @@
           "uniqueItems": true
         },
         "glibc_max_required": {
-          "type": "string",
+          "type": ["string", "null"],
           "pattern": "^[0-9]+\\.[0-9]+$"
         },
         "ldd": {
-          "enum": ["passed", "failed"]
+          "enum": ["passed", "not-applicable", "failed"]
         }
       }
     },
@@ -227,15 +225,15 @@
           "required": ["format", "class", "machine"],
           "properties": {
             "format": {
-              "enum": ["elf", "node-addon", "none"]
+              "enum": ["elf", "mach-o", "node-addon", "none"]
             },
             "class": {
               "type": ["string", "null"],
-              "enum": ["ELF64", null]
+              "enum": ["ELF64", "Mach-O64", null]
             },
             "machine": {
               "type": ["string", "null"],
-              "enum": ["x86-64", null]
+              "enum": ["x86-64", "arm64", null]
             }
           }
         },

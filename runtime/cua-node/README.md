@@ -1,7 +1,7 @@
 # sky-cua `node_repl` runtime
 
 This package is the sky-cua-owned source for the Linux x86-64 glibc
-`node_repl` MCP server. Bun builds the first-party TypeScript host and Node
+and Apple Silicon `node_repl` MCP server. Bun builds the first-party TypeScript host and Node
 26.15.0 runs the built host plus its private persistent VM kernel child.
 
 The public MCP surface is exactly `js`, `js_reset`, and
@@ -27,6 +27,11 @@ its sibling `bin/node`, and the host discovers the adjacent runtime manifest,
 module root, and trusted Browser hashes. Release, Node, module-root, and Browser
 client environment variables are optional diagnostic or development overrides,
 not normal startup requirements.
+
+Build on the target machine. Linux locks live here and Apple Silicon locks
+under `darwin-arm64/`. Each target pins its own Node archive, native npm
+packages, dependency audit and notices. See the [seed and offline build
+instructions](../../docs/operations/cua-node-dependency-bumps.md).
 
 Pinned lazy loaders are available through `nodeRepl.loaders` for `acorn`,
 `acornWalk`, `canvas`, `pdfjs`, `pixelmatch`, `playwright`, `sharp`, and
