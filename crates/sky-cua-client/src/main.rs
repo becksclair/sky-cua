@@ -67,6 +67,9 @@ fn run() -> Result<ExitCode> {
         operator_cli::CliMode::Mcp => {
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async {
+                let Some(reader) = mcp_server::preflight().await? else {
+                    return Ok(ExitCode::SUCCESS);
+                };
                 let service = service_launcher::ServiceClient::connect_or_spawn()?;
                 let heuristics = HeuristicsRegistry::load_from_repo()?;
                 // `ServiceClient` is `Clone` over shared `Arc` state (including
@@ -74,7 +77,7 @@ fn run() -> Result<ExitCode> {
                 // shutdown teardown below operates on the same handle `serve`
                 // used.
                 let shutdown_service = service.clone();
-                let serve_result = mcp_server::serve(service, heuristics).await;
+                let serve_result = mcp_server::serve(reader, service, heuristics).await;
                 // Honor an ephemeral isolated-desktop lifecycle by tearing the
                 // private xpra session down on shutdown. This must run on BOTH
                 // the normal stdio-EOF exit AND the error exit: a host closing

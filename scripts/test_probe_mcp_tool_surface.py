@@ -39,10 +39,9 @@ def test_require_exact_grouped_tools_report_contract_violations() -> None:
         with pytest.raises(probe.ProbeFailure, match=unavailable):
             probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS) | {unavailable})
 
-    missing_phone = set(probe.GROUPED_TOOLS)
-    missing_phone.remove("phone_connection")
-    with pytest.raises(probe.ProbeFailure, match=r"missing=.*phone_connection"):
-        probe.require_exact_grouped_tools(missing_phone)
+    for name in ("phone_connection", "phone_node_action", "phone_global_action", "phone_key_event"):
+        with pytest.raises(probe.ProbeFailure, match=rf"missing=.*{name}"):
+            probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS) - {name})
 
     with pytest.raises(probe.ProbeFailure, match=r"extra=.*unexpected_tool"):
         probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS) | {"unexpected_tool"})
