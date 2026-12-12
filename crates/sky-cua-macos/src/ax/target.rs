@@ -154,13 +154,16 @@ impl Observation {
         {
             return Err(stale("window changed owner, moved or closed"));
         }
-        let app = inspect(context, guard, &rows).map_err(|error| {
-            if error.code == BackendErrorCode::PermissionRequired.as_str() {
-                error
-            } else {
-                stale("dialog ownership is ambiguous")
-            }
-        })?;
+        let mut app = inspect(context, guard, &rows)?;
+        if let Some(error) = app.failures.remove(&id) {
+            return Err(
+                if error.code == BackendErrorCode::AccessibilityCoverageLimited.as_str() {
+                    stale("dialog ownership is ambiguous")
+                } else {
+                    error
+                },
+            );
+        }
         let scope = app
             .scopes
             .get(&id)
@@ -176,7 +179,7 @@ impl Observation {
             .as_ref()
             .map_or(&scope.root, |child| &child.element);
         if let Some(target) = target
-            && !descends_from(target, active, guard)
+            && !descends_from(target, active, guard)?
         {
             return Err(blocked());
         }
@@ -187,7 +190,7 @@ impl Observation {
             if point.is_none() && target.is_none() {
                 let focused =
                     optional_element(&context.app, "AXFocusedUIElement")?.ok_or_else(blocked)?;
-                if !descends_from(&focused, active, guard) {
+                if !descends_from(&focused, active, guard)? {
                     return Err(blocked());
                 }
             }
@@ -198,8 +201,8 @@ impl Observation {
                 let hit = context
                     .app
                     .element_at_position(x, y)
-                    .map_err(|_| blocked())?;
-                if !descends_from(&hit, active, guard) {
+                    .map_err(|error| super::tree::ax_error(error, "AX dialog hit test"))?;
+                if !descends_from(&hit, active, guard)? {
                     return Err(blocked());
                 }
             }

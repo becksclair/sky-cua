@@ -252,8 +252,8 @@ impl DesktopBackend for MacosDesktopBackend {
             .ax
             .windows()
             .await
-            .focused_window()?
-            .map(|window| windows::window_to_model(window, &displays::enumerate_displays())))
+            .into_focused_window()?
+            .map(|window| windows::window_to_model(&window, &displays::enumerate_displays())))
     }
 
     async fn resolve_window_target(

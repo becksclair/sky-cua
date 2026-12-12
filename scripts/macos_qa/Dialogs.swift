@@ -84,7 +84,8 @@ func document(_ name: String, _ x: CGFloat, _ color: NSColor) -> NSWindow {
 
 final class Handler: NSObject {
     var panel: NSPanel?
-    var popover: NSPopover?
+    var popovers = [NSPopover]()
+    var extras = [NSWindow]()
 
     @objc func press(_ sender: NSButton) {
         print(sender.title)
@@ -99,8 +100,8 @@ final class Handler: NSObject {
             panel.orderOut(nil)
             self.panel = nil
         }
-        popover?.close()
-        popover = nil
+        for popup in popovers { popup.close() }
+        popovers.removeAll()
     }
 
     @objc func command() {
@@ -122,16 +123,43 @@ final class Handler: NSObject {
             owner.setFrameOrigin(NSPoint(x: owner.frame.minX + 35, y: owner.frame.minY))
             return
         }
-        if value == "popover" || value == "tiny" {
-            let popup = NSPopover()
-            popup.animates = false
-            let controller = NSViewController()
-            let size = value == "tiny" ? NSSize(width: 70, height: 145) : panelSize
-            controller.view = surface(value, size, .magenta)
-            popup.contentViewController = controller
-            popover = popup
-            popup.show(relativeTo: NSRect(x: 5, y: 410, width: 10, height: 10),
-                       of: owner.contentView!, preferredEdge: .minY)
+        if value == "deep" {
+            var view = owner.contentView!
+            for _ in 0..<34 {
+                let group = NSView(frame: view.bounds)
+                group.setAccessibilityElement(true)
+                group.setAccessibilityRole(.group)
+                view.addSubview(group)
+                view = group
+            }
+            view.addSubview(surface("Deep", view.frame.size, .green))
+            return
+        }
+        if value == "partial" {
+            owner.setFrameOrigin(NSPoint(x: -60, y: owner.frame.minY))
+            return
+        }
+        if value == "many" {
+            for i in 0..<63 {
+                let w = document("Extra \(i)", 415, .gray)
+                extras.append(w)
+            }
+            sibling.makeKeyAndOrderFront(nil)
+            return
+        }
+        if ["popover", "tiny", "double"].contains(value) {
+            for x: CGFloat in value == "double" ? [5, 490] : [5] {
+                let popup = NSPopover()
+                popup.animates = false
+                let controller = NSViewController()
+                let size = value == "tiny" ? NSSize(width: 70, height: 145) : panelSize
+                controller.view = surface(value, size, .magenta)
+                popup.contentViewController = controller
+                popovers.append(popup)
+                popup.show(relativeTo: NSRect(x: x, y: 410, width: 10, height: 10),
+                           of: owner.contentView!, preferredEdge: .minY)
+            }
+            if value == "double" { sibling.makeKeyAndOrderFront(nil) }
             return
         }
         let p = NSPanel(contentRect: NSRect(origin: NSPoint(x: 350, y: 305), size: panelSize),

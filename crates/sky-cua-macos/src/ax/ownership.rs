@@ -42,24 +42,29 @@ pub(crate) struct Scope {
 #[derive(Default)]
 pub(crate) struct Inventory {
     pub accessibility: bool,
+    front_error: Option<BackendError>,
     pub rows: Vec<MacWindow>,
     pub scopes: HashMap<u32, Scope>,
 }
 
 impl Inventory {
-    pub(crate) fn focused_window(&self) -> Result<Option<&MacWindow>, BackendError> {
+    pub(crate) fn into_focused_window(self) -> Result<Option<MacWindow>, BackendError> {
         if !self.accessibility {
             return Err(permissions::missing_permission_error(
                 permissions::Permission::Accessibility,
             ));
         }
-        Ok(self.rows.iter().find(|row| row.focused))
+        if let Some(error) = self.front_error {
+            return Err(error);
+        }
+        Ok(self.rows.into_iter().find(|row| row.focused))
     }
 }
 
 #[derive(Default)]
 pub(super) struct App {
     pub(super) scopes: HashMap<u32, Scope>,
+    pub(super) failures: HashMap<u32, BackendError>,
     children: HashSet<u32>,
     pub(super) focus: Option<u32>,
 }
@@ -84,31 +89,36 @@ pub(super) fn optional_element(
 
 /// A sheet control's AXWindow can be the document underneath. Require a
 /// bounded parent path to the specific sheet or popover before acting.
-pub(super) fn descends_from(element: &AxElement, root: &AxElement, guard: &JobGuard<'_>) -> bool {
+pub(super) fn descends_from(
+    element: &AxElement,
+    root: &AxElement,
+    guard: &JobGuard<'_>,
+) -> Result<bool, BackendError> {
     let mut node = element.clone();
     for _ in 0..32 {
+        guard.ensure_wanted()?;
         if node == *root {
-            return true;
+            return Ok(true);
         }
-        if guard.is_abandoned() {
-            return false;
-        }
-        let Ok(Some(parent)) = optional_element(&node, "AXParent") else {
-            return false;
+        let Some(parent) = optional_element(&node, "AXParent")? else {
+            return Ok(false);
         };
         if parent == node {
-            return false;
+            break;
         }
         node = parent;
     }
-    false
+    Err(BackendError::new(
+        BackendErrorCode::AccessibilityCoverageLimited,
+        "could not verify AXParent ancestry within 32 steps",
+    ))
 }
 
-fn attached(
+fn attachments(
     root: &AxElement,
     windows: &[MacWindow],
     guard: &JobGuard<'_>,
-) -> Result<Option<Attachment>, BackendError> {
+) -> Result<Vec<Attachment>, BackendError> {
     let mut children = Vec::new();
     for name in ["AXChildren", "AXSheets"] {
         guard.ensure_wanted()?;
@@ -129,7 +139,7 @@ fn attached(
         }
     }
     let batch = cf_strings(&["AXRole", "AXPosition", "AXSize"]);
-    let mut found = None;
+    let mut found = Vec::new();
     for child in children {
         guard.ensure_wanted()?;
         let values = child
@@ -151,10 +161,10 @@ fn attached(
         };
         let mut matches = windows.iter().filter(|w| frame_matches(w, &candidate));
         let surface = matches.next().ok_or_else(uncertain)?;
-        if matches.next().is_some() || found.is_some() || !descends_from(&child, root, guard) {
+        if matches.next().is_some() || !descends_from(&child, root, guard)? {
             return Err(uncertain());
         }
-        found = Some(Attachment {
+        found.push(Attachment {
             surface: surface.clone(),
             element: child,
         });
@@ -188,17 +198,39 @@ pub(super) fn inspect(
         );
     }
 
-    // Only unmatched server surfaces can be attachments. A second document
-    // with an exact AX match must never be swallowed by a sheet's frame.
-    let independent: HashSet<_> = app.scopes.keys().copied().collect();
+    // A bad attachment invalidates only its owner. Conflicting claims
+    // invalidate both claimants, regardless of iteration order.
+    let mut owners = HashMap::new();
     for (&id, scope) in &mut app.scopes {
-        scope.attached = attached(&scope.root, windows, guard)?;
-        if let Some(child) = &scope.attached {
+        let children = match attachments(&scope.root, windows, guard) {
+            Ok(children) => children,
+            Err(error) => {
+                guard.ensure_wanted()?;
+                app.failures.insert(id, error);
+                continue;
+            }
+        };
+        for child in children {
             let child_id = child.surface.window_id;
-            if independent.contains(&child_id) || !app.children.insert(child_id) {
-                return Err(uncertain());
+            if let Some(other) = owners.insert(child_id, id) {
+                app.failures.insert(other, uncertain());
+                app.failures.insert(id, uncertain());
+            }
+            if scope.attached.replace(child).is_some() {
+                app.failures.insert(id, uncertain());
             }
         }
+    }
+    for (child, owner) in owners {
+        if app.scopes.contains_key(&child) {
+            app.failures.insert(child, uncertain());
+            app.failures.insert(owner, uncertain());
+        } else {
+            app.children.insert(child);
+        }
+    }
+    app.scopes.retain(|id, _| !app.failures.contains_key(id));
+    for (&id, scope) in &app.scopes {
         if let Some(focused) = &focused
             && (focused == &scope.root
                 || scope
@@ -247,12 +279,16 @@ impl AxRuntime {
         let mut children = HashSet::new();
         let mut focus = None;
         while let Some(result) = jobs.join_next().await {
-            if let Ok((pid, Ok(app))) = result {
-                if Some(pid) == front {
-                    focus = app.focus;
+            match result {
+                Ok((pid, Ok(app))) => {
+                    if Some(pid) == front {
+                        focus = app.focus;
+                    }
+                    inventory.scopes.extend(app.scopes);
+                    children.extend(app.children);
                 }
-                inventory.scopes.extend(app.scopes);
-                children.extend(app.children);
+                Ok((pid, Err(error))) if Some(pid) == front => inventory.front_error = Some(error),
+                _ => (),
             }
         }
         inventory.rows = rows
@@ -263,7 +299,10 @@ impl AxRuntime {
                         || (w.layer != 0 && inventory.scopes.contains_key(&w.window_id)))
             })
             .collect();
-        let front = windows::front_process_pid();
+        if front != windows::front_process_pid() {
+            inventory.front_error = None;
+            return inventory;
+        }
         for row in &mut inventory.rows {
             row.focused = focus == Some(row.window_id) && Some(row.pid) == front;
         }
@@ -277,11 +316,18 @@ mod tests {
 
     #[test]
     fn frontmost_observation_distinguishes_denied_accessibility_from_no_focus() {
-        let mut inventory = Inventory::default();
-        let error = inventory.focused_window().unwrap_err();
+        let error = Inventory::default().into_focused_window().unwrap_err();
         assert_eq!(error.code, "PermissionRequired");
         assert!(error.message.contains("Accessibility"));
-        inventory.accessibility = true;
-        assert!(inventory.focused_window().unwrap().is_none());
+        let inventory = |front_error| Inventory {
+            accessibility: true,
+            front_error,
+            ..Inventory::default()
+        };
+        assert!(inventory(None).into_focused_window().unwrap().is_none());
+        let error = inventory(Some(uncertain()))
+            .into_focused_window()
+            .unwrap_err();
+        assert_eq!(error.code, "AccessibilityCoverageLimited");
     }
 }

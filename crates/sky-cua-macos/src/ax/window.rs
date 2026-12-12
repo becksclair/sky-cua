@@ -33,7 +33,9 @@ pub(super) fn candidates(
                 &format!("failed to read AXWindows of pid {}", context.pid),
             )
         })?;
-    let (elements, capped) = as_elements_capped(&windows, 64);
+    // A truncated list cannot rule out a frame twin or an app-modal
+    // window. Use the same hard bound as an AX tree node.
+    let (elements, capped) = as_elements_capped(&windows, super::tree::MAX_CHILDREN_PER_NODE);
     if capped {
         return Err(BackendError::new(
             BackendErrorCode::AccessibilityCoverageLimited,
@@ -219,7 +221,7 @@ pub(crate) fn receives_pointer(
     Ok(match &scope.attached {
         Some(child) => {
             contains(&child.surface.bounds, point)
-                && super::ownership::descends_from(&under, &child.element, guard)
+                && super::ownership::descends_from(&under, &child.element, guard)?
         }
         None => contains(bounds, point) && belongs_to(&under, &scope.root),
     })

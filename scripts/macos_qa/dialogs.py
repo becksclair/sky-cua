@@ -6,6 +6,8 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.delivery import Desktop, Payload, control, daemon, save
@@ -27,7 +29,7 @@ def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[in
     (EVIDENCE / f"{label}.ax").write_text(axes)
     if label == "modal":
         assert "AXFocusedWindow AXWindow AXDialog modal 1" in axes
-    elif label == "sheet":
+    elif label in ("sheet", "partial"):
         assert "AXFocusedWindow AXSheet " in axes
     else:
         assert "AXFocusedWindow AXWindow AXStandardWindow " in axes
@@ -80,8 +82,9 @@ def pixel(desktop: Desktop, shot: Payload, x: float, y: float) -> list[int]:
     )
 
 
-def panels() -> None:
-    with process("dialogs", [str(DIALOGS), str(CONTROL / "dialog")]) as pid, daemon() as desktop:
+@contextmanager
+def fixture(label: str) -> Iterator[tuple[Desktop, int, int, int]]:
+    with process(label, [str(DIALOGS), str(CONTROL / "dialog")]) as pid, daemon() as desktop:
         wait_for(
             lambda: any(w["pid"] == pid and w["title"] == "Owner" for w in sample()["windows"]),
             "fixture windows",
@@ -90,6 +93,11 @@ def panels() -> None:
         time.sleep(0.5)
         owner = desktop.window(pid, "Owner")
         sibling = desktop.window(pid, "Sibling")
+        yield desktop, pid, owner, sibling
+
+
+def panels() -> None:
+    with fixture("dialogs") as (desktop, pid, owner, sibling):
         pair = {owner, sibling}
         assert len(pair) == 2
         before = inspect(desktop, pid, owner, "before", pair)
@@ -186,6 +194,44 @@ def panels() -> None:
         ]
 
 
+def edge_case(kind: str) -> None:
+    with fixture(kind) as (desktop, pid, owner, sibling):
+        events = EVIDENCE / (kind + ".log")
+        pending = desktop.observe(owner)
+        show(kind)
+        if kind == "deep":
+            click(desktop, desktop.observe(owner), "Deep", "AccessibilityCoverageLimited")
+            assert not events.read_text().strip()
+            return
+        if kind == "partial":
+            show("sheet")
+            shot = inspect(desktop, pid, owner, kind, {owner, sibling})
+            assert shot["bounds"]["x"] == 0 and shot["bounds"]["width"] == 485
+            (x, y), _ = desktop.point(shot, control(shot, "button", "sheet"))
+            red, green, blue = pixel(desktop, shot, x, y - 45)
+            assert red > 180 and blue > 180 and green < 80
+            click(desktop, shot, "sheet", physical=True)
+            wait_for(lambda: events.read_text().splitlines() == ["sheet"], "clipped capture click")
+            click(desktop, shot, "sheet", "SnapshotStale", physical=True)
+            return
+
+        axes = subprocess.check_output([DIALOGS, "inspect", str(pid)], text=True, timeout=5)
+        (EVIDENCE / f"{kind}.ax").write_text(axes)
+        if kind == "double":
+            assert axes.count(" child AXPopover ") == 2, "two attached popovers"
+            click(desktop, pending, "Owner", "SnapshotStale")
+        else:
+            assert axes.count("window AXWindow ") >= 65
+        assert "AXFocusedWindow AXWindow AXStandardWindow Sibling " in axes
+        listing = desktop.call("list_resources", surface="desktop", resource="windows")
+        windows = [w for w in listing["windows"] if w["pid"] == pid]
+        if kind == "double":
+            assert {int(w["window_id"]) for w in windows} == {owner, sibling}
+        assert [int(w["window_id"]) for w in windows if w["focused"]] == [sibling], kind
+        click(desktop, desktop.observe(sibling), "Sibling")
+        wait_for(lambda: events.read_text().splitlines() == ["Sibling"], "independent sibling")
+
+
 def rename() -> None:
     file = CONTROL / "Disposable.txt"
     file.write_text("Synthetic text\n")
@@ -259,5 +305,7 @@ def rename() -> None:
 
 
 def run_dialogs(report: Results, missing: set[str]) -> None:
+    for kind in ("deep", "partial", "double", "many"):
+        report.check(kind, lambda k=kind: edge_case(k), ", ".join(sorted(missing)))
     report.check("dialogs", panels, ", ".join(sorted(missing)))
     report.check("rename", rename, ", ".join(sorted(missing)))

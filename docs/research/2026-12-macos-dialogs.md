@@ -23,10 +23,14 @@ document identity. A window-only screenshot lost the rename controls.
 | Independent panel | AXDialog with AXModal set, server layer 8 | The panel had its own ID, focus and pixels. Neither document accepted a press until dismissal. |
 
 The capture includes only the parent and its one verified attachment on
-one display. The pixel mapping uses the union while movement checks use
-the original document frame. Multiple or ambiguous attachments prevent
-action. The probes check the control log and post-action state separately
-from dispatch. Raw images and AX payloads stay in private guest evidence.
+one display. With 60 points of the document off the left edge, the
+485-point visible capture still delivered a sheet click. Movement checks
+use the original document frame. Two simultaneous popovers blocked their
+owner and left the sibling focused and actionable. The sibling also
+accepted input with 65 windows. A 34-level control returned
+`AccessibilityCoverageLimited` without receiving a press.
+The probes check the control log and post-action state separately from
+dispatch. Raw images and AX payloads stay in private guest evidence.
 
 ## Reference decisions
 

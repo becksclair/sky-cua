@@ -177,12 +177,19 @@ pub(super) async fn capture_attached(
             {
                 return Err(dialog_changed());
             }
-            let mut rect = objc2_core_graphics::CGRectUnion(a, b);
-            let logical_rect = cg_rect_to_desktop(rect);
             let screen = display.frame();
-            if !objc2_core_graphics::CGRectContainsRect(screen, rect) {
+            if !objc2_core_graphics::CGRectIntersectsRect(screen, a)
+                || !objc2_core_graphics::CGRectIntersectsRect(screen, b)
+            {
                 return Err(dialog_changed());
             }
+            // Display filters can only sample visible pixels. Keep the
+            // original owner frame separately for stale-action checks.
+            let mut rect = objc2_core_graphics::CGRectIntersection(
+                screen,
+                objc2_core_graphics::CGRectUnion(a, b),
+            );
+            let logical_rect = cg_rect_to_desktop(rect);
             rect.origin.x -= screen.origin.x;
             rect.origin.y -= screen.origin.y;
             let filter = SCContentFilter::initWithDisplay_includingWindows(

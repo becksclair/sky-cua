@@ -141,9 +141,10 @@ the renderer advertises a click action. Refresh the observation in that case.
 **Capture.** ScreenCaptureKit captures one window's own content (independent
 of occlusion, no shadow, no cursor) or one whole display. A window with
 an attachment uses a filter including just those two IDs. The reported
-`logical_rect` covers their union, while `source_logical_rect` records the
-owner frame for movement checks. The single-window path reuses shareable
-content for up to 5 s when a fresh CoreGraphics read confirms the
+`logical_rect` covers the portion of their union on the selected display.
+`source_logical_rect` records the full owner frame for movement checks.
+The single-window path reuses shareable content for up to 5 s when a
+fresh CoreGraphics read confirms the
 window is still on screen, owned by the same process, and at the same frame.
 A capture never activates its window or changes the window order.
 
