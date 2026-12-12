@@ -16,7 +16,7 @@ and one release pipeline; there is no marketplace publish step:
 
 Keep exactly one active `computer-use` MCP server. Local development retains
 the compat-first `computer-use@openai-bundled` projection with
-`sky-cua@local` as its disabled payload carrier. Standalone distribution ships
+`sky-cua@local` as its disabled payload carrier. Linux standalone distribution ships
 native `computer-use@openai-bundled` and `browser@openai-bundled` plugins and
 enables the selected surfaces in detected hosts. The
 Browser plugin source is the fixed-root
@@ -73,7 +73,8 @@ From the repository root:
 python3 install.py build
 ```
 
-The builder owns and refreshes these durable outputs:
+Build on the target host with the [verified seed](cua-node-dependency-bumps.md#provision-or-replace-the-seed).
+The Linux builder refreshes these outputs in its checkout:
 
 ```text
 dist/plugin/sky-cua
@@ -86,7 +87,13 @@ Do not redirect normal builds into a temporary directory. The stable checkout
 paths preserve precompiled artifacts and make repeat builds incremental. The
 standalone tree includes the Sky browser client. Pair Browse separately.
 
-Inspect the archive directly:
+On Apple Silicon substitute `darwin-arm64` for `linux-x64-glibc`. Both archives
+carry the full Node runtime and Browser package. The Mac desktop archive omits
+the Codex marketplace, Linux helpers, phone companion and generated model docs.
+The separate native artifact staging scripts also know other platform names.
+They do not produce standalone archives for those platforms.
+
+Inspect the Linux archive directly:
 
 ```bash
 tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
@@ -137,31 +144,81 @@ navigation can itself return the AppShot for the next action.
 
 ## Producer-safe validation
 
-Never run producer tests against the live user install. Set disposable user
-directories and omit consumer CLIs from `PATH` unless a fake integration is the
-specific test fixture:
+Use a disposable checkout and home. After `python3 install.py build`, set
+`target` to the platform built above and run from the checkout root with
+Python 3.14. Keep real consumer CLIs and settings out of the installation.
 
 ```bash
-test_home="$(mktemp -d)"
-HOME="$test_home" XDG_DATA_HOME="$test_home/data" python3 install.py install
+work="$(mktemp -d)"
+work="$(cd "$work" && pwd -P)"
+python="$(command -v python3.14)"
+tar -xzf "dist/sky-cua-$target.tar.gz" -C "$work"
+(
+  cd "$work/sky-cua-$target" &&
+  env -i HOME="$work/home" XDG_DATA_HOME="$work/home/data" PATH=/usr/bin:/bin \
+    "$python" install.py install
+)
+export SKY_CUA_RELEASE_ROOT="$work/home/data/sky-cua"
+(
+  cd runtime/cua-node &&
+  bun run acceptance:installed-transcript -- --runtime-root="$SKY_CUA_RELEASE_ROOT" --json &&
+  bun test production/repl-subsystem-acceptance.test.ts test/runtime-workbench.test.ts \
+    test/fixtures/repl-v1/transcript.test.ts
+)
 ```
 
-For an extracted artifact, use the packaged `install.py` from its extraction
-root with the same isolated environment. Validate:
+Run the Linux x64 checks offline with local Chromium and the checkout's
+`out/components/cua-node-linux-x64-glibc`. With multiple browsers installed,
+prefix the command with `CUA_NODE_CHROMIUM_EXECUTABLE=/usr/bin/chromium`
+or set that variable to your chosen browser's absolute path.
 
-- install root equals `$XDG_DATA_HOME/sky-cua`;
-- `RELEASE.json` resolves `paths.codex_marketplace` and
-  `paths.browser_client` to files under that root;
-- the marketplace entries are exactly `computer-use` and `browser`, and
-  `plugins/browser/scripts/browser-client.mjs` exports the shared
-  `setupBrowserRuntime` adapter;
-- all launcher symlinks resolve under that root;
-- both platform archives contain the browser client and no browser registration or bundled external browser;
-- reinstall removes an injected old-only marker;
-- no consumer configuration contains a Browser trust hash.
+```bash
+bun test packages/browser-use/test/fallback-runtime.integration.test.ts \
+  runtime/cua-node/production/full-subsystem-acceptance.test.ts
+```
 
-Remove the disposable home after inspection. Do not install, deploy, publish,
-or modify a consumer repository as part of producer validation.
+`SKY_CUA_RELEASE_ROOT` selects test input only. A missing explicit installation
+or failed media row fails the run. Without the variable the fallback test
+can synthesize release metadata, so a pass cannot certify an install. Its
+socket peer is a fixture. The subsystem test uses real headless Chromium
+for local input and readback. Neither establishes connected Browser behavior.
+
+Check that every launcher and `RELEASE.json` path resolves under the install
+root. Reinstall after adding a marker there. The marker must disappear and
+launcher targets must stay stable. Run `unset SKY_CUA_RELEASE_ROOT` before
+removing the disposable home so later tests do not target the deleted install.
+
+### Consumer contract and local evidence
+
+- Select the target archive and compare its embedded product, target and
+  version with the requested `standalone-vX.Y.Z`. The Linux-only
+  `scripts/release_pipeline.py validate` and `smoke-install` take `--archive`
+  and `--tag`. Neither requires creating a tag. Consumers expecting a
+  generation selector or an automatic tag deployment need a separate update.
+- Use `paths.node_repl` to discover the installed runtime. On Linux,
+  `paths.codex_marketplace` lists `computer-use` and `browser`. The latter's
+  adapter imports `@heliasar/browser-use` from the runtime. Check its version
+  and exports against `manifest.json`'s `components.browser_use`. The
+  `paths.browser_client` copy has identical bytes but cannot replace the
+  trusted package. A consumer needs no Browser version or trust hash pin.
+- The December 2026 check used fresh Linux x64 and ad hoc signed Apple Silicon
+  archives. Both passed target lock verification, isolated reinstall, installed
+  transcript, 12 REPL cells and PDF.js. Both plugin copy and symlink installs
+  preserved the launcher bytes. An explicit absolute Node override selected
+  a second extracted runtime. A relative path, invalid manifest, missing
+  runtime and modified producer source each raised a diagnostic. Both plugins
+  retained the MCP allowlist, including `SKY_CUA_SERVICE_PATH` and
+  `SKY_CUA_OVERLAY_HOST_PATH`.
+- The offline Linux build reused a locally built debug companion APK. Its
+  package name, version, SHA-256 and signing certificate matched the staged
+  sidecar. No device or production signing was involved. The installed
+  fallback reached the fixture peer, and all ten subsystem checks passed,
+  including typing and reading back text in headless Chromium.
+- The three public v1 transcript checks cover discovery and two synthetic
+  sequences, replacing the three external upstream-5307 comparisons in #104.
+  Consumers must verify their own wrapper patch separately. The launcher
+  omits the legacy `CODEX_NODE_REPL_LEGACY_FALLBACK` search and
+  `CODEX_BROWSER_USE_NODE_PATH` alias. Use an absolute `NODE_REPL_NODE_PATH` override.
 
 ## Cut a release
 

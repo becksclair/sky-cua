@@ -34,6 +34,7 @@ REQUIRED_MEMBERS = (
     "bin/sky-cua-client",
     "bin/sky-cua-service",
     "bin/sky-cua-overlay-host",
+    *(path.as_posix() for path in LINUX_X64_RUNTIME_MEMBERS),
     "bin/node",
     "bin/node_repl",
     "browser/browser-client.mjs",
@@ -110,6 +111,8 @@ def validate_archive(archive_path: Path, *, tag: str | None = None) -> dict[str,
     with tarfile.open(archive_path, "r:gz") as archive:
         for member in archive.getmembers():
             member_path = _safe_member_path(member.name)
+            if "fake-runtime" in member_path.parts:
+                raise ValueError(f"standalone archive contains fake-runtime: {member.name!r}")
             if member.name in members:
                 raise ValueError(f"archive contains a duplicate member: {member.name!r}")
             if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
@@ -150,27 +153,12 @@ def validate_archive(archive_path: Path, *, tag: str | None = None) -> dict[str,
 
 
 def validate_portable_runtime_archive(archive_path: Path) -> None:
-    """Validate Linux Rust runtime members when present in a standalone archive."""
+    """Validate all Linux Rust runtime members in a standalone archive."""
     with tempfile.TemporaryDirectory(prefix="sky-cua-portable-runtime-") as temporary:
         temporary_root = Path(temporary)
         with tarfile.open(archive_path, "r:gz") as archive:
-            members = {member.name: member for member in archive.getmembers()}
-            archive_members = {
-                relative: members.get(f"{PAYLOAD_ROOT}/{relative.as_posix()}")
-                for relative in LINUX_X64_RUNTIME_MEMBERS
-            }
-            present = {relative: member for relative, member in archive_members.items() if member}
-            if not present:
-                return
-            missing = [
-                relative.as_posix() for relative, member in archive_members.items() if not member
-            ]
-            if missing:
-                raise ValueError(
-                    f"standalone archive is missing portable runtime members: {missing}"
-                )
-
-            for relative, member in present.items():
+            for relative in LINUX_X64_RUNTIME_MEMBERS:
+                member = archive.getmember(f"{PAYLOAD_ROOT}/{relative.as_posix()}")
                 stream = archive.extractfile(member)
                 if stream is None:
                     raise ValueError(f"standalone runtime member cannot be read: {relative}")

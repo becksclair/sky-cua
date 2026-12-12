@@ -7,6 +7,7 @@ import {
   applyNodeReplEnvDefaults,
   resolveNodeReplRuntimeRoot,
 } from "../src/host/runtime-root.ts";
+import { resolveBundledNodePath } from "../src/host/runtime-manager.ts";
 
 const KEYS = [
   "CODEX_NODE_REPL_PATH",
@@ -49,7 +50,11 @@ test("applyNodeReplEnvDefaults derives the four paths from the runtime root", ()
   const { root, nodePath } = fakeRoot();
   const saved = saveEnv();
   try {
+    for (const key of KEYS) delete process.env[key];
     applyNodeReplEnvDefaults(nodePath);
+    const first = saveEnv();
+    applyNodeReplEnvDefaults(nodePath);
+    assert.deepEqual(saveEnv(), first);
     assert.equal(process.env["CODEX_NODE_REPL_PATH"], join(root, "bin/node_repl"));
     assert.equal(process.env["NODE_REPL_NODE_PATH"], join(root, "bin/node"));
     assert.equal(
@@ -69,8 +74,9 @@ test("applyNodeReplEnvDefaults derives the four paths from the runtime root", ()
 test("applyNodeReplEnvDefaults does not override an explicitly set var", () => {
   const { root, nodePath } = fakeRoot();
   const saved = saveEnv();
-  process.env["NODE_REPL_NODE_PATH"] = "/custom/node";
   try {
+    delete process.env["NODE_REPL_NODE_MODULE_DIRS"];
+    process.env["NODE_REPL_NODE_PATH"] = "/custom/node";
     applyNodeReplEnvDefaults(nodePath);
     assert.equal(process.env["NODE_REPL_NODE_PATH"], "/custom/node");
     // Unset vars are still derived.
@@ -98,5 +104,26 @@ test("applyNodeReplEnvDefaults is a no-op when no manifest ancestor exists", () 
   } finally {
     restoreEnv(saved);
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("explicit Node and environment overrides precede discovery without a host fallback", () => {
+  const { root, nodePath } = fakeRoot();
+  const saved = saveEnv();
+  try {
+    process.env.NODE_REPL_NODE_PATH = "/custom/node";
+    assert.equal(resolveBundledNodePath("/explicit/node", false, nodePath), "/explicit/node");
+    assert.equal(resolveBundledNodePath(undefined, false, nodePath), "/custom/node");
+    assert.throws(() => resolveBundledNodePath("relative/node", false, nodePath), /must be absolute/);
+    delete process.env.NODE_REPL_NODE_PATH;
+    assert.equal(resolveBundledNodePath(undefined, false, nodePath), nodePath);
+    rmSync(join(root, "manifest.json"));
+    assert.throws(
+      () => resolveBundledNodePath(undefined, false, nodePath),
+      /bundled Node runtime is unavailable.*NODE_REPL_NODE_PATH/,
+    );
+  } finally {
+    restoreEnv(saved);
+    rmSync(root, { recursive: true, force: true });
   }
 });

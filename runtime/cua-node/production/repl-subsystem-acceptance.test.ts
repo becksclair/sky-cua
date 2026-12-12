@@ -2,9 +2,7 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
-  accessSync,
   chmodSync,
-  constants,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -15,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "bun:test";
+import { runtimeRoot, skipRuntime } from "../test/packaged-runtime.ts";
 
 type Report = {
   schema: string;
@@ -25,23 +24,6 @@ type Report = {
 };
 
 const script = resolve(__dirname, "repl-subsystem-acceptance.ts");
-const repoRoot = resolve(__dirname, "..");
-const runtimeRoot = resolve(repoRoot, "out/linux-x64/cua_node");
-function executable(path: string): boolean {
-  try {
-    accessSync(path, constants.R_OK | constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const assembledRuntimeExists =
-  executable(resolve(runtimeRoot, "bin/node_repl")) &&
-  executable(resolve(runtimeRoot, "bin/node")) &&
-  existsSync(resolve(runtimeRoot, "lib/node_modules/playwright/package.json")) &&
-  existsSync(resolve(runtimeRoot, "share/tessdata/eng.traineddata")) &&
-  existsSync(resolve(runtimeRoot, "share/tessdata/osd.traineddata"));
 
 const acceptanceModule = require(script) as {
   parseArgs(arguments_: string[]): {
@@ -137,7 +119,7 @@ test("CLI rejects unknown arguments before spawning node_repl", () => {
 });
 
 test("legacy Chromium option does not preflight an unused browser", () => {
-  if (!assembledRuntimeExists) return;
+  if (skipRuntime) return;
   const parsed = acceptanceModule.parseArgs([
     `--runtime-root=${runtimeRoot}`,
     "--chromium-executable=/definitely/missing/chromium",
@@ -296,8 +278,8 @@ test("unconfirmed SIGKILL exit fails bounded and retains the temp root", async (
   }
 });
 
-test.skipIf(!assembledRuntimeExists)(
-  "assembled node_repl passes WP-05 or returns an exact matrix-row blocker",
+test.skipIf(skipRuntime)(
+  "assembled node_repl passes the full media matrix",
   () => {
     const result = run(
       [
@@ -307,16 +289,8 @@ test.skipIf(!assembledRuntimeExists)(
       ],
       180_000,
     );
-    if (result.report.status === "failed") {
-      assert.equal(result.status, 1);
-      assert.match(
-        result.report.error ?? "",
-        /^matrix row [a-z-]+ blocked: .+/u,
-        JSON.stringify(result.report, null, 2),
-      );
-      return;
-    }
     assert.equal(result.status, 0, JSON.stringify(result.report, null, 2));
+    assert.equal(result.report.status, "passed", result.report.error);
     assert.equal(result.report.checks.cell_count, 12);
     assert.equal(result.report.checks.recognized, "ZERO PREAMBLE MEDIA");
     assert.equal(result.report.checks.pdf_text, "ZERO PREAMBLE PDF");
@@ -343,4 +317,5 @@ test.skipIf(!assembledRuntimeExists)(
     ])
       assert.match(String(result.report.checks[key]), /^[a-f0-9]{64}$/u, key);
   },
+  190_000,
 );

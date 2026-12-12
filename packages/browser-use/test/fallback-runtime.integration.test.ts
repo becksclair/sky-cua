@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "bun:test";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const releaseRoot = process.env.SKY_CUA_RELEASE_ROOT;
 const assembledRuntime = join(repo, "out/components/cua-node-linux-x64-glibc");
 const fallbackSource = join(repo, "resources/codex-compat/openai-bundled/plugins/browser");
 
@@ -69,6 +70,7 @@ async function dispatch(command: string, adapter: string, socketPath: string, ro
   for (const key of Object.keys(env)) {
     if (key.startsWith("NODE_REPL_") || key === "CODEX_NODE_REPL_PATH" || key === "PLAYWRIGHT_BROWSERS_PATH") delete env[key];
   }
+  delete env.SKY_CUA_RELEASE_ROOT;
   env.XDG_DATA_HOME = join(root, "absent-standalone");
   env.SKY_CUA_CODEX_BROWSER_SOCKET_PATH = socketPath;
   env.SKY_CUA_MCP_CALLER_PROVENANCE = "codex_desktop";
@@ -104,16 +106,20 @@ async function dispatch(command: string, adapter: string, socketPath: string, ro
       _meta: { session_id: "fallback", turn_id: "fallback", "x-codex-turn-metadata": { session_id: "fallback", turn_id: "fallback" } },
     });
   } finally {
-    const exit = new Promise<void>((done) => child.once("exit", () => done()));
-    child.kill("SIGTERM");
-    await exit;
+    if (child.exitCode === null && child.signalCode === null) {
+      const exit = new Promise<void>((done) => child.once("exit", () => done()));
+      child.kill("SIGTERM");
+      await exit;
+    }
     reader.close();
   }
 }
 
 // The integration gate consumes the same full component the plugin producer uses.
 // Run scripts/assemble_cua_node.py --allow-development-dirty before this test.
-test.skipIf(!existsSync(join(assembledRuntime, "bin/node_repl")))("development and standalone fallback dispatch through their actual launcher and trusted Browser package", async () => {
+const skipFallback = process.platform !== "linux" || process.arch !== "x64" ||
+  (releaseRoot === undefined && !existsSync(join(assembledRuntime, "bin/node_repl")));
+test.skipIf(skipFallback)("development and standalone fallback dispatch through their actual launcher and trusted Browser package", async () => {
   const root = await mkdtemp(join(tmpdir(), "browser-fallback-"));
   const browser = join(root, "cache/plugins/browser");
   const socketPath = join(root, "browser.sock");
@@ -152,16 +158,25 @@ test.skipIf(!existsSync(join(assembledRuntime, "bin/node_repl")))("development a
     assert.equal(missingRelease.result?.isError, true, JSON.stringify(missingRelease));
     assert.match(missingRelease.result?.content?.[0]?.text ?? "", /RELEASE\.json/u);
     assert.equal(peer.connections(), 1);
-    await writeFile(join(installed, "RELEASE.json"), JSON.stringify({ paths: { browser_client: "browser/browser-client.mjs" } }));
-    await mkdir(join(installed, "browser"));
-    const canonical = join(installed, "lib/node_modules/@heliasar/browser-use/build/browser-client.mjs");
-    await copyFile(canonical, join(installed, "browser/browser-client.mjs"));
-    const standalone = await dispatch(command, adapter, socketPath, root, cwd);
+    if (releaseRoot === undefined) {
+      await writeFile(join(installed, "RELEASE.json"), JSON.stringify({ paths: { browser_client: "browser/browser-client.mjs" } }));
+      await mkdir(join(installed, "browser"));
+      const canonical = join(installed, "lib/node_modules/@heliasar/browser-use/build/browser-client.mjs");
+      await copyFile(canonical, join(installed, "browser/browser-client.mjs"));
+    }
+    const runtime = releaseRoot === undefined ? installed : resolve(releaseRoot);
+    const launcher = join(runtime, "bin/node_repl");
+    const standaloneAdapter = releaseRoot === undefined ? adapter :
+      join(runtime, "codex/openai-bundled/plugins/browser/scripts/browser-client.mjs");
+    const semanticCopy = join(runtime, "browser/browser-client.mjs");
+    assert.ok(existsSync(launcher), launcher);
+    assert.ok(existsSync(semanticCopy), semanticCopy);
+    const standalone = await dispatch(launcher, standaloneAdapter, socketPath, root, cwd);
     assert.equal(standalone.result?.isError, false, JSON.stringify(standalone));
     assert.match(standalone.result?.content?.[0]?.text ?? "", /browse:fixture/u);
     assert.equal(peer.connections(), 2);
 
-    const wrong = await dispatch(command, join(installed, "browser/browser-client.mjs"), socketPath, root, cwd);
+    const wrong = await dispatch(launcher, semanticCopy, socketPath, root, cwd);
     assert.equal(wrong.result?.isError, true, JSON.stringify(wrong));
     assert.equal(peer.connections(), 2);
     assert.ok(peer.methods.includes("getInfo"));

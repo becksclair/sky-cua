@@ -39,15 +39,18 @@ def _stub_current_unix_user(monkeypatch: pytest.MonkeyPatch, user: str) -> None:
     )
 
 
+@pytest.mark.parametrize("symlink", [False, True])
 def test_install_bundle_uses_runtime_binary_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symlink: bool
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     source = tmp_path / "source"
     destination = tmp_path / "installed"
     write_minimal_bundle(source, binaries=runtime_binary_names())
 
-    install_plugin.install_bundle(source, destination, symlink=False)
+    install_plugin.install_bundle(source, destination, symlink=symlink)
+    assert destination.is_symlink() is symlink
+    assert destination.samefile(source) is symlink
 
     platform_id = current_runtime_platform()
     for binary_name in plugin_bundle.platform_runtime_binary_base_names(platform_id):

@@ -17,6 +17,7 @@ def _archive(
     *,
     version: str = "0.1.0",
     extra_members: tuple[tarfile.TarInfo, ...] = (),
+    omit_runtime: bool = False,
 ) -> Path:
     manifest = {
         "schema_version": 1,
@@ -35,6 +36,8 @@ def _archive(
     )
     with tarfile.open(path, "w:gz") as archive:
         for relative, content in contents.items():
+            if omit_runtime and relative.startswith("bin/runtimes/"):
+                continue
             info = tarfile.TarInfo(f"{release_pipeline.PAYLOAD_ROOT}/{relative}")
             info.size = len(content)
             info.mode = 0o755 if relative == "install.py" else 0o644
@@ -52,6 +55,22 @@ def test_validate_archive_accepts_canonical_payload(tmp_path: Path) -> None:
     assert manifest["product"] == "sky-cua"
     assert manifest["target"] == "linux-x64-glibc"
     assert manifest["version"] == "0.1.0"
+
+
+def test_validate_archive_requires_native_runtime(tmp_path: Path) -> None:
+    archive = _archive(tmp_path / release_pipeline.ARCHIVE_NAME, omit_runtime=True)
+
+    with pytest.raises(ValueError, match="bin/runtimes/linux-x64/sky-cua-client"):
+        release_pipeline.validate_archive(archive)
+
+
+def test_validate_archive_rejects_fake_runtime(tmp_path: Path) -> None:
+    fake = tarfile.TarInfo(f"{release_pipeline.PAYLOAD_ROOT}/test/fixtures/fake-runtime/bin/node")
+    fake.size = 3
+    archive = _archive(tmp_path / release_pipeline.ARCHIVE_NAME, extra_members=(fake,))
+
+    with pytest.raises(ValueError, match="fake-runtime"):
+        release_pipeline.validate_archive(archive)
 
 
 def test_validate_archive_rejects_traversal(tmp_path: Path) -> None:

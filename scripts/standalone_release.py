@@ -148,6 +148,8 @@ def _validate_cua_node(root: Path, target: str) -> None:
         "bin/node",
         "bin/node_repl",
         "lib/node_repl/cli.js",
+        "lib/node_modules/@heliasar/browser-use/package.json",
+        "lib/node_modules/@heliasar/browser-use/build/browser-client.mjs",
         "sbom.cdx.json",
         "share/locks/runtime-lock.json",
         "share/locks/native-assets.lock.json",
@@ -360,15 +362,21 @@ def validate_payload(payload_root: Path) -> None:
             if not (payload_root / relative).is_file():
                 raise FileNotFoundError(f"standalone payload is incomplete: {relative}")
         return
+    if manifest != _linux_manifest():
+        raise ValueError("Linux payload does not match RELEASE.json")
+    executables = (
+        *UNIX_RUNTIME_ENTRYPOINT_PATHS,
+        *_plugin_bundle.platform_runtime_binary_paths(_plugin_bundle.LINUX_X64),
+    )
+    for relative in executables:
+        path = payload_root / relative
+        if not path.is_file():
+            raise FileNotFoundError(f"standalone payload is incomplete: {relative}")
+        if path.is_symlink() or not os.access(path, os.X_OK):
+            raise ValueError(f"expected executable Linux runtime: {relative}")
+
     required = (
         *common,
-        "bin/sky-cua-client",
-        "bin/sky-cua-service",
-        "bin/sky-cua-overlay-host",
-        "bin/runtimes/linux-x64/sky-cua-cosmic-helper",
-        "bin/runtimes/linux-x64/sky-cua-input-helper",
-        "bin/node",
-        "bin/node_repl",
         "browser/browser-client.mjs",
         "browser/sky-enhancements.mjs",
         "resources/sky-browser-enhancements/SKILL.md",
