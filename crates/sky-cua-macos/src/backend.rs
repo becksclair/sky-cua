@@ -10,7 +10,7 @@
 mod actions;
 mod app_state;
 mod delivery;
-mod focus;
+pub(crate) mod focus;
 
 use async_trait::async_trait;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
@@ -221,41 +221,46 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, BackendError> {
-        let windows_front_to_back = windows::enumerate_windows();
-        let mut seen_pids = Vec::new();
+        let windows_front_to_back = self.ax.windows().await.rows;
+        let focused_pid = windows_front_to_back
+            .iter()
+            .find(|w| w.focused)
+            .map(|w| w.pid);
+        let mut seen_pids = std::collections::HashSet::new();
         Ok(windows_front_to_back
             .iter()
-            .filter(|window| {
-                let first = !seen_pids.contains(&window.pid);
-                if first {
-                    seen_pids.push(window.pid);
-                }
-                first
-            })
+            .filter(|window| window.focused || Some(window.pid) != focused_pid)
+            .filter(|window| seen_pids.insert(window.pid))
             .map(windows::window_to_app)
             .collect())
     }
 
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, BackendError> {
         let displays = displays::enumerate_displays();
-        Ok(windows::enumerate_windows()
+        Ok(self
+            .ax
+            .windows()
+            .await
+            .rows
             .iter()
             .map(|window| windows::window_to_model(window, &displays))
             .collect())
     }
 
     async fn focused_window(&self) -> Result<Option<WindowInfo>, BackendError> {
-        Ok(windows::enumerate_windows()
-            .iter()
-            .find(|window| window.focused)
-            .map(|window| windows::window_to_model(window, &displays::enumerate_displays())))
+        Ok(self
+            .ax
+            .windows()
+            .await
+            .into_focused_window()?
+            .map(|window| windows::window_to_model(&window, &displays::enumerate_displays())))
     }
 
     async fn resolve_window_target(
         &self,
         target: &WindowTarget,
     ) -> Result<WindowInfo, BackendError> {
-        let window = windows::resolve_window_target(&windows::enumerate_windows(), target)?;
+        let window = windows::resolve_window_target(&self.ax.windows().await.rows, target)?;
         Ok(windows::window_to_model(
             &window,
             &displays::enumerate_displays(),
@@ -267,7 +272,7 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn activate_window(&self, target: WindowTarget) -> Result<ActionOutcome, BackendError> {
-        let windows_front_to_back = windows::enumerate_windows();
+        let windows_front_to_back = self.ax.windows().await.rows;
         let window = windows::resolve_window_target(&windows_front_to_back, &target)?;
         let report = focus::focus_window(&self.ax, &window, &windows_front_to_back).await?;
         if !report.focused
@@ -314,7 +319,11 @@ impl DesktopBackend for MacosDesktopBackend {
 
         let mut focused_app = None;
         let (source, scope) = if let Some(target) = target {
-            let window = windows::resolve_window_target(&windows::enumerate_windows(), &target)?;
+            let inventory = self.ax.windows().await;
+            let window = windows::resolve_window_target(&inventory.rows, &target)?;
+            let child = self
+                .ax
+                .remember(&snapshot_id, &window, &inventory, &mut diagnostics);
             // ScreenCaptureKit captures the window wherever it is in the
             // window stack, so a capture never brings it to the front.
             let (code, state) = if window.focused {
@@ -334,7 +343,13 @@ impl DesktopBackend for MacosDesktopBackend {
                 &window,
                 &environment.displays,
             ));
-            (CaptureSource::Window(window), CaptureScope::Window)
+            (
+                CaptureSource::Window {
+                    owner: window,
+                    child,
+                },
+                CaptureScope::Window,
+            )
         } else if let Some(display_target) = display_target {
             let display = displays::resolve_display_target(&environment.displays, &display_target)?;
             (CaptureSource::Display(display), CaptureScope::Display)
@@ -374,7 +389,7 @@ impl DesktopBackend for MacosDesktopBackend {
         }
 
         let status = permissions::status();
-        let input = match actions::plan_action(&request)? {
+        let mut input = match actions::plan_action(&request)? {
             ActionPlan::Physical(input) => input,
             ActionPlan::RequiresAccessibility => {
                 return Err(if status.accessibility {
@@ -391,8 +406,31 @@ impl DesktopBackend for MacosDesktopBackend {
             return Err(permissions::missing_permission_error(Permission::PostEvent));
         }
 
+        // A wheel with no explicit target follows the pointer, not key focus.
+        // Pin it once so both hit tests and dispatch use the same point.
+        if let actions::PhysicalInput::Scroll { at, .. } = &mut input
+            && at.is_none()
+            && focus::request_window_id(&request).is_some()
+        {
+            *at = Some(crate::input::pointer_position()?);
+        }
+        self.ax
+            .validate_action(&request, input.snapshot_point())
+            .await?;
         let delivery = delivery::prepare(&self.ax, &request, &input).await?;
         let route = delivery.route;
+        let key_pid = self
+            .ax
+            .validate_action(&request, input.snapshot_point())
+            .await?;
+        if focus::request_window_id(&request).is_some()
+            && !route.accepts_focus(key_pid, windows::front_process_pid())
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "macOS input focus changed before dispatch, observe again",
+            ));
+        }
         let mut outcome = tokio::task::spawn_blocking(move || actions::perform(input, route))
             .await
             .map_err(join_error)??;

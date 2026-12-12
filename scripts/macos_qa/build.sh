@@ -8,6 +8,7 @@ cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
 cargo build --locked -p sky-cua-client -p sky-cua-service -p sky-cua-overlay-host
 cp target/debug/sky-cua-{client,service,overlay-host} "$stage/"
 xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
+xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Dialogs.swift -o "$stage/Dialogs"
 xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/OverlayFixture.swift -o "$stage/OverlayFixture"
 xcrun clang -target arm64-apple-macosx14.0 -dynamiclib -fobjc-arc -framework AppKit \
     scripts/macos_qa/OrderTrace.m -o "$stage/OrderTrace.dylib"

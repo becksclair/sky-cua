@@ -11,7 +11,9 @@ mod actions;
 mod chromium;
 mod element;
 mod lane;
+mod ownership;
 mod refs;
+mod target;
 mod tree;
 mod vocab;
 mod window;
@@ -30,6 +32,7 @@ use crate::types::MacWindow;
 use actions::Executed;
 use element::AxElement;
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
+pub(crate) use ownership::Inventory;
 use refs::RefStore;
 use tree::{Names, WalkOutput};
 
@@ -95,6 +98,7 @@ pub struct AxRuntime {
 struct Inner {
     lanes: Lanes,
     refs: Mutex<RefStore<AxElement>>,
+    observations: Mutex<std::collections::VecDeque<target::Observation>>,
     generation: AtomicU64,
     /// Processes that accepted the Chromium activation write.
     activation_attempted: Mutex<chromium::ActivationAttempts>,
@@ -189,13 +193,17 @@ impl AxRuntime {
             // evicted or reset: no live element to act on.
             return Ok(None);
         };
+        let observed = self.observation(request)?;
         let mutating = Arc::new(AtomicBool::new(false));
         let lane_mutating = Arc::clone(&mutating);
         let action = call.action.clone();
         let result = self
             .inner
             .lanes
-            .run(call.target.pid, ACTION_WAIT, move |_, guard| {
+            .run(call.target.pid, ACTION_WAIT, move |context, guard| {
+                if let Some(observed) = observed {
+                    observed.validate(context, guard, Some(&element), None)?;
+                }
                 actions::execute(&element, &action, &lane_mutating, guard)
             })
             .await;
@@ -273,15 +281,18 @@ impl AxRuntime {
     pub(crate) async fn window_receives_pointer(
         &self,
         window: &MacWindow,
-        app_windows: &[MacWindow],
+        inventory: &Inventory,
         point: (f64, f64),
     ) -> Result<bool, BackendError> {
-        let window = window.clone();
-        let app_windows = app_windows.to_vec();
+        let Some(scope) = inventory.scopes.get(&window.window_id) else {
+            return Ok(false);
+        };
+        let scope = scope.clone();
+        let bounds = window.bounds.clone();
         self.inner
             .lanes
-            .run(window.pid, KEY_WINDOW_WAIT, move |context, guard| {
-                window::receives_pointer(context, guard, &window, &app_windows, point)
+            .run(window.pid, KEY_WINDOW_WAIT, move |_, guard| {
+                window::receives_pointer(guard, &scope, &bounds, point)
             })
             .await
     }
@@ -309,6 +320,9 @@ impl AxRuntime {
         if let Ok(mut refs) = self.inner.refs.lock() {
             refs.clear();
         }
+        if let Ok(mut observations) = self.inner.observations.lock() {
+            observations.clear();
+        }
         self.inner.lanes.clear();
     }
 }
@@ -318,6 +332,7 @@ impl AxRuntime {
 fn must_surface(error: &BackendError) -> bool {
     [
         BackendErrorCode::SnapshotStale,
+        BackendErrorCode::ActionRequiresPhysicalInput,
         BackendErrorCode::CuaActionOutcomeUnknown,
         BackendErrorCode::PermissionRequired,
         BackendErrorCode::InvalidRequest,

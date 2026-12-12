@@ -52,28 +52,20 @@ fn display(id: &str, index: u32, primary: bool, rect: [f64; 4]) -> DisplayInfo {
 }
 
 #[test]
-fn focus_marks_only_the_front_window_of_the_front_process() {
-    let mut windows = in_order(vec![
-        window(1, 10, "Notes", Some("com.apple.Notes"), "A"),
-        window(2, 20, "Safari", Some("com.apple.Safari"), "B"),
-        window(3, 20, "Safari", Some("com.apple.Safari"), "C"),
-    ]);
-    mark_focused(&mut windows, Some(20));
-    let focused: Vec<u32> = windows
-        .iter()
-        .filter(|window| window.focused)
-        .map(|window| window.window_id)
-        .collect();
-    assert_eq!(focused, vec![2]);
-}
-
-#[test]
-fn front_process_without_windows_focuses_nothing() {
-    let mut windows = in_order(vec![window(1, 10, "Notes", None, "A")]);
-    mark_focused(&mut windows, Some(99));
-    assert!(windows.iter().all(|window| !window.focused));
-    mark_focused(&mut windows, None);
-    assert!(windows.iter().all(|window| !window.focused));
+fn selector_prefers_the_verified_focus_below_a_panel() {
+    let panel = window(1, 10, "Notes", None, "Panel");
+    let mut doc = window(2, 10, "Notes", None, "Document");
+    doc.focused = true;
+    let selector = AppSelector {
+        name: Some("Notes".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        select_window(&in_order(vec![panel, doc]), &selector)
+            .unwrap()
+            .window_id,
+        2
+    );
 }
 
 #[test]
@@ -419,6 +411,14 @@ fn application_window_filter_keeps_only_visible_normal_layer_windows() {
         on_screen: true,
     };
     assert!(list::is_application_window(&base));
+    for layer in [3, 8] {
+        let panel = list::RawWindow {
+            layer,
+            ..base.clone()
+        };
+        assert!(list::is_candidate(&panel));
+        assert!(!list::is_application_window(&panel));
+    }
     let menu_bar = list::RawWindow {
         layer: 24,
         ..base.clone()
@@ -440,6 +440,7 @@ fn application_window_filter_keeps_only_visible_normal_layer_windows() {
         bounds: [180.0, 173.0, 82.0, 45.0],
         ..base.clone()
     };
+    assert!(list::is_candidate(&suggestion_bubble));
     assert!(!list::is_application_window(&suggestion_bubble));
     // A titled window of the same size is a real, if small, window.
     let small_titled = list::RawWindow {
@@ -470,15 +471,16 @@ mod live {
         crate::displays::enumerate_displays()
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "live desktop probe"]
-    fn live_enumerate_windows() {
+    async fn live_enumerate_windows() {
+        let runtime = crate::ax::AxRuntime::new();
         let displays = displays();
         let started = Instant::now();
-        let windows = enumerate_windows();
+        let windows = runtime.windows().await.rows;
         let first = started.elapsed();
         let started = Instant::now();
-        let again = enumerate_windows();
+        let again = runtime.windows().await.rows;
         let second = started.elapsed();
         eprintln!(
             "enumerate_windows: {} windows, first call {first:?}, warm call {second:?} ({} windows)",
@@ -525,7 +527,7 @@ mod live {
         let mut timings = Vec::new();
         for _ in 0..20 {
             let started = Instant::now();
-            let _ = enumerate_windows();
+            let _ = runtime.windows().await.rows;
             timings.push(started.elapsed());
         }
         timings.sort();
@@ -573,9 +575,10 @@ mod live {
     /// Samples the front-most application through every candidate source in
     /// one long-lived process with no main run loop. `NSWorkspace` is read
     /// through the same shared instance throughout, as a daemon would.
-    #[test]
+    #[tokio::test]
     #[ignore = "live desktop probe"]
-    fn live_front_process_tracks_without_run_loop() {
+    async fn live_front_process_tracks_without_run_loop() {
+        let runtime = crate::ax::AxRuntime::new();
         let workspace = NSWorkspace::sharedWorkspace();
         // SAFETY: creating the system-wide element has no preconditions.
         let system = unsafe { AXUIElement::new_system_wide() };
@@ -594,7 +597,7 @@ mod live {
             let started = Instant::now();
             let ax = ax_focused_application_pid(&system);
             let ax_cost = started.elapsed();
-            let windows = enumerate_windows();
+            let windows = runtime.windows().await.rows;
             let focused = windows.iter().find(|window| window.focused);
             let top = windows.first();
             // Activation resolves the pid through NSRunningApplication; check
@@ -606,7 +609,8 @@ mod live {
                 })
             });
             eprintln!(
-                "sample {sample}: lsappinfo={truth:?} GetFrontProcess={get_front:?} ({get_front_cost:?}) AX={ax:?} ({ax_cost:?}) NSWorkspace={ns_workspace:?} NSRunningApplication={running:?} focused={:?} top_window_owner={:?}",
+                "sample {sample}: lsappinfo={truth:?} GetFrontProcess={get_front:?} ({get_front_cost:?}) AX={ax:?} ({ax_cost:?}) NSWorkspace={ns_workspace:?} NSRunningApplication={running:?} focused_pid={:?} focused={:?} top_window_owner={:?}",
+                focused.map(|window| window.pid),
                 focused.map(|window| (
                     window.window_id,
                     window.owner_name.as_str(),

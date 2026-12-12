@@ -105,7 +105,7 @@ fn executable_path(pid: i32) -> Option<String> {
 /// Each target app's windows, largest first, with the app's full list.
 fn probe_targets() -> Vec<(Vec<MacWindow>, Vec<MacWindow>)> {
     let names = std::env::var("SKY_CUA_AX_PROBE_APPS").unwrap_or_else(|_| DEFAULT_APPS.to_string());
-    let on_screen = windows::enumerate_windows();
+    let on_screen = windows::candidates();
     let all = all_normal_windows();
     eprintln!(
         "on-screen owners: {:?}; all normal-layer owners: {:?}",

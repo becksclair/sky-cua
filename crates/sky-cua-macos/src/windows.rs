@@ -7,6 +7,8 @@ mod tests;
 
 use std::collections::HashMap;
 
+pub(crate) use list::is_document;
+
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
@@ -30,17 +32,12 @@ pub(crate) fn application_window_order() -> Vec<u32> {
         .collect()
 }
 
-/// Enumerates on-screen, normal-layer application windows in front-to-back
-/// order. Never requires Accessibility; titles are `None` without Screen
-/// Recording permission.
-#[must_use]
-pub fn enumerate_windows() -> Vec<MacWindow> {
+/// Server evidence before grouping transient windows with their AX owners.
+pub(crate) fn candidates() -> Vec<MacWindow> {
     let raw = list::read_window_list();
-    let front_pid = front_process_pid();
     let mut processes: HashMap<i32, process::ProcessInfo> = HashMap::new();
-    let mut windows: Vec<MacWindow> = raw
-        .into_iter()
-        .filter(list::is_application_window)
+    raw.into_iter()
+        .filter(list::is_candidate)
         .enumerate()
         .map(|(z_index, raw)| {
             let info = processes
@@ -62,26 +59,7 @@ pub fn enumerate_windows() -> Vec<MacWindow> {
                 z_index,
             }
         })
-        .collect();
-    mark_focused(&mut windows, front_pid);
-    windows
-}
-
-/// Marks the front-most window owned by `front_pid` as focused. When the
-/// front application has no qualifying window (for example Finder with only
-/// the desktop), nothing is marked; another application's window is never
-/// substituted.
-fn mark_focused(windows: &mut [MacWindow], front_pid: Option<i32>) {
-    let Some(front_pid) = front_pid else {
-        return;
-    };
-    if let Some(window) = windows
-        .iter_mut()
-        .filter(|window| window.pid == front_pid)
-        .min_by_key(|window| window.z_index)
-    {
-        window.focused = true;
-    }
+        .collect()
 }
 
 /// The pid of the front-most (active) application, read synchronously from
@@ -237,7 +215,7 @@ impl NameRule {
 /// [`NameRule`] any window satisfies: an application named exactly `name`
 /// outranks one whose identity merely contains it (`Code` is not `Xcode`),
 /// and a title substring counts only when no window matches by application
-/// identity. Among the remaining windows the front-most wins. `None` when no
+/// identity. Prefer verified focus, then stacking order. `None` when no
 /// field is supplied or no window matches all of them.
 #[must_use]
 pub fn select_window(windows: &[MacWindow], selector: &AppSelector) -> Option<MacWindow> {
@@ -267,7 +245,7 @@ pub fn select_window(windows: &[MacWindow], selector: &AppSelector) -> Option<Ma
                 .is_none_or(|(value, rule)| rule.matches(window, value));
             app_id_match && title_match && name_match
         })
-        .min_by_key(|window| window.z_index)
+        .min_by_key(|window| (!window.focused, window.z_index))
         .cloned()
 }
 

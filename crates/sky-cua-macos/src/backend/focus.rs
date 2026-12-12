@@ -88,7 +88,7 @@ pub(super) async fn focus_window(
     let activation_error = windows::activate_application(window).err();
     let app_windows = app_windows(windows_front_to_back, window.pid);
     let raise_error = ax.raise_window(window, &app_windows).await.err();
-    let focused = wait_until_focused(window.window_id).await;
+    let focused = wait_until_focused(ax, window.window_id).await;
     if !focused && let Some(error) = activation_error {
         return Err(error);
     }
@@ -111,7 +111,13 @@ pub(super) enum FocusNeed<'a> {
 /// was of that window. A display capture says nothing about one window.
 pub(super) fn captured_window_frame(request: &ActionRequest) -> Option<&RectF> {
     let capture = request.resolved_capture.as_ref()?;
-    window_capture_frame(&capture.capture_scope, capture.logical_rect.as_ref())
+    window_capture_frame(
+        &capture.capture_scope,
+        capture
+            .source_logical_rect
+            .as_ref()
+            .or(capture.logical_rect.as_ref()),
+    )
 }
 
 fn window_capture_frame<'a>(
@@ -235,7 +241,7 @@ pub(super) fn app_windows(windows_front_to_back: &[MacWindow], pid: i32) -> Vec<
 
 /// The `CGWindowID` the request's snapshot targeted, from its focused app's
 /// `window_handle`.
-pub(super) fn request_window_id(request: &ActionRequest) -> Option<u32> {
+pub(crate) fn request_window_id(request: &ActionRequest) -> Option<u32> {
     request
         .resolved_focused_app
         .as_ref()
@@ -256,10 +262,13 @@ fn parse_window_handle(value: &str) -> Option<u32> {
     }
 }
 
-async fn wait_until_focused(window_id: u32) -> bool {
+async fn wait_until_focused(ax: &AxRuntime, window_id: u32) -> bool {
     let deadline = Instant::now() + FOCUS_SETTLE_TIMEOUT;
     loop {
-        if windows::enumerate_windows()
+        if ax
+            .windows()
+            .await
+            .rows
             .iter()
             .any(|window| window.window_id == window_id && window.focused)
         {

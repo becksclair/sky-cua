@@ -252,6 +252,18 @@ async fn a_window_targeting_backend_rejects_a_snapshot_that_names_no_window() {
 }
 
 #[tokio::test]
+async fn appshot_only_actions_keep_window_identity_without_converting_raw_points() {
+    let fence = Fence::new("fence-raw-points", ActionTargeting::RequestWindow, true);
+    let mut request =
+        authorized_action_request(&fence.daemon, ActionName::Click, json!({"x": 20, "y": 30}))
+            .await;
+    request.snapshot_id = None;
+    let enriched = fence.daemon.enrich_action_request(request).await.unwrap();
+    assert_eq!(enriched.snapshot_id.as_deref(), Some("snap"));
+    assert!(enriched.resolved_capture.is_none());
+}
+
+#[tokio::test]
 async fn an_action_whose_appshot_snapshot_was_replaced_after_the_fence_is_stale() {
     let fence = Fence::new(
         "fence-replaced-snapshot",

@@ -126,19 +126,36 @@ unsafe fn string(entry: &CFDictionary<CFString, CFType>, key: &CFString) -> Opti
 /// normal-layer windows while the cursor is stacked above a target window.
 const OVERLAY_HOST_PROCESS: &str = "sky-cua-overlay-host";
 
-/// True for a visible, normal-layer window of user-meaningful size that is
-/// not one of the agent cursor's own panels.
-pub(super) fn is_application_window(window: &RawWindow) -> bool {
-    window.layer == NORMAL_WINDOW_LAYER
+/// Include floating utilities and modal panels provisionally. Only AX-confirmed
+/// independent windows on those levels survive enumeration.
+pub(super) fn is_candidate(window: &RawWindow) -> bool {
+    (NORMAL_WINDOW_LAYER..=8).contains(&window.layer)
         && window.owner_name != OVERLAY_HOST_PROCESS
         && window.alpha > 0.0
         && window.bounds[2] >= MIN_WINDOW_EDGE
         && window.bounds[3] >= MIN_WINDOW_EDGE
-        && !is_untitled_popup(window)
 }
 
-fn is_untitled_popup(window: &RawWindow) -> bool {
-    window.title.as_deref().is_none_or(str::is_empty)
-        && (window.bounds[2] < MIN_UNTITLED_WINDOW_WIDTH
-            || window.bounds[3] < MIN_UNTITLED_WINDOW_HEIGHT)
+/// True for a visible, normal-layer window of user-meaningful size that is
+/// not one of the agent cursor's own panels.
+pub(super) fn is_application_window(window: &RawWindow) -> bool {
+    window.layer == NORMAL_WINDOW_LAYER
+        && is_candidate(window)
+        && !is_untitled_popup(window.title.as_deref(), window.bounds[2], window.bounds[3])
+}
+
+/// Keep small untitled surfaces available until AX can claim them. A
+/// suggestion bubble should never become an independent document.
+pub(crate) fn is_document(window: &crate::types::MacWindow) -> bool {
+    window.layer == NORMAL_WINDOW_LAYER
+        && !is_untitled_popup(
+            window.title.as_deref(),
+            window.bounds.width,
+            window.bounds.height,
+        )
+}
+
+fn is_untitled_popup(title: Option<&str>, width: f64, height: f64) -> bool {
+    title.is_none_or(str::is_empty)
+        && (width < MIN_UNTITLED_WINDOW_WIDTH || height < MIN_UNTITLED_WINDOW_HEIGHT)
 }

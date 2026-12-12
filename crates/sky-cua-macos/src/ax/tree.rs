@@ -69,7 +69,14 @@ const TEXT_DETAIL: &[&str] = &[
 const RANGE_DETAIL: &[&str] = &["AXMinValue", "AXMaxValue"];
 const ROW_DETAIL: &[&str] = &["AXDisclosing"];
 
-const WINDOW_ATTRIBUTES: &[&str] = &["AXTitle", "AXPosition", "AXSize", "AXMinimized", "AXMain"];
+const WINDOW_ATTRIBUTES: &[&str] = &[
+    "AXTitle",
+    "AXPosition",
+    "AXSize",
+    "AXMinimized",
+    "AXMain",
+    "AXModal",
+];
 
 /// Interned attribute names, built once per job.
 pub(crate) struct Names {
@@ -157,15 +164,14 @@ pub(crate) fn walk(
     budget: TreeBudget,
 ) -> Result<WalkOutput, BackendError> {
     let mut visited: Vec<Visited> = Vec::new();
-    let mut queue = VecDeque::from([(root.clone(), None::<usize>, 0, false)]);
+    let mut queue = VecDeque::from([(root.clone(), None::<usize>, 0, false, None)]);
     let read_cap = budget.max_elements.saturating_mul(READ_FACTOR);
     let mut kept = 0usize;
     let mut truncated = false;
     let mut timed_out = false;
     let mut stats = WalkStats::default();
-    let mut window_frame = None;
 
-    while let Some((element, parent, depth, in_web_area)) = queue.pop_front() {
+    while let Some((element, parent, depth, in_web_area, mut window_frame)) = queue.pop_front() {
         if kept >= budget.max_elements || visited.len() >= read_cap {
             truncated = true;
             break;
@@ -196,7 +202,9 @@ pub(crate) fn walk(
         if children_capped {
             truncated = true;
         }
-        if parent.is_none() {
+        // Visibility is relative to the containing surface. An attached
+        // popover can put an entire control outside the document frame.
+        if parent.is_none() || matches!(attrs.role.as_deref(), Some("AXSheet" | "AXPopover")) {
             window_frame = vocab::desktop_frame(&attrs);
         }
         let is_web_area = attrs.role.as_deref() == Some("AXWebArea");
@@ -224,7 +232,13 @@ pub(crate) fn walk(
                 truncated = true;
             } else {
                 for child in children {
-                    queue.push_back((child, Some(index), depth + 1, in_web_area || is_web_area));
+                    queue.push_back((
+                        child,
+                        Some(index),
+                        depth + 1,
+                        in_web_area || is_web_area,
+                        window_frame,
+                    ));
                 }
             }
         }
