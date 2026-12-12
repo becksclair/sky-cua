@@ -496,6 +496,17 @@ impl ServiceDaemon {
                     capabilities.push(BROWSER_CONTROL_CAPABILITY_V1.to_owned());
                     capabilities.push(browser_control_mode_capability(mode));
                 }
+                let mut browser_env = self.browser_health_paths.clone();
+                if self
+                    .browser_control_runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.profile_changed())
+                {
+                    browser_env.insert(
+                        sky_cua_platform::BROWSE_RESTART_REQUIRED.into(),
+                        "true".into(),
+                    );
+                }
                 ServiceResponse::Health {
                     ok: true,
                     service_socket: self.socket_path.display().to_string(),
@@ -503,7 +514,7 @@ impl ServiceDaemon {
                     service_version: sky_cua_platform::model::CUA_SERVICE_VERSION.to_string(),
                     capabilities,
                     desktop_env: desktop_env_values_present(),
-                    browser_env: self.browser_health_paths.clone(),
+                    browser_env,
                 }
             }
             ServiceRequest::Click {

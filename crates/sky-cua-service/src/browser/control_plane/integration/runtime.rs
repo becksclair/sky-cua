@@ -1,6 +1,13 @@
 use super::*;
 
 impl BrowserControlRuntime {
+    pub(crate) fn profile_changed(&self) -> bool {
+        self.shared
+            .browse
+            .get()
+            .is_some_and(browse::Adapter::profile_changed)
+    }
+
     #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
         Self::new_with_mode(crate::browser::BrowserControlMode::Browse)

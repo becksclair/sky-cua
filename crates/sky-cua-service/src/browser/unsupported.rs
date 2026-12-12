@@ -12,6 +12,10 @@ impl BrowserControlRuntime {
         std::sync::Arc::new(Self)
     }
 
+    pub(crate) fn profile_changed(&self) -> bool {
+        false
+    }
+
     pub(crate) fn observe_mcp_client(
         &self,
         _provenance: &sky_cua_platform::model::BrowserCallerProvenance,

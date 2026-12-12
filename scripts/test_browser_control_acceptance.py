@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -87,3 +90,62 @@ def test_explicit_ordinary_provenance_groups(
     finally:
         for client in clients:
             client.close()
+
+
+def test_live_profile_edits_require_restart_without_dispatch(
+    harness: BrowserControlHarness,
+) -> None:
+    client = debug_service_binary(REPO_ROOT).with_name("sky-cua-client")
+    if not client.is_file():
+        pytest.skip("build sky-cua-client for fresh-client startup acceptance")
+    config = harness.runtime_dir / "machine-config.toml"
+    original = config.read_text()
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("SKY_CUA_")},
+        "SKY_CUA_SERVICE_SOCKET_PATH": str(harness.service_socket),
+        "SKY_CUA_CODEX_BROWSER_SOCKET_PATH": str(harness.codex_socket),
+        "SKY_CUA_CONFIG_PATH": str(config),
+        "SKY_CUA_SURFACES": "browser",
+        "SKY_CUA_REPO_ROOT": str(REPO_ROOT),
+        "XDG_RUNTIME_DIR": str(harness.runtime_dir),
+    }
+
+    def start() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [client, "mcp"],
+            env=env,
+            input="",
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+
+    assert start().returncode == 0
+    assert harness.process is not None
+    original_process = harness.process
+    with harness.codex_client() as raw, harness.ordinary_client("health") as health:
+        identity = raw.call("getInfo", _raw_params("js"))["result"]
+        for edited in (
+            original.replace('browse_id = "test"', 'browse_id = "other-fixture"'),
+            original.replace('browse_name = "Fixture"', 'browse_name = "Renamed"'),
+            original.replace('browse_id = "test"\nbrowse_name = "Fixture"\n', ""),
+        ):
+            assert edited != original
+            config.write_text(edited)
+            attempt = start()
+            assert attempt.returncode != 0 and "restart" in attempt.stderr.lower()
+            info = json.dumps(health.call({"type": "health"}))
+            assert "browse_restart_required" in info
+            for private in ("other-fixture", "Renamed", "Fixture", "browse_id"):
+                assert private not in info and private not in attempt.stderr
+            result = raw.call(
+                "createTab",
+                {**_raw_params("js"), "browser_id": identity["id"], "type": "create_tab"},
+            )
+            assert "restart" in str(result).lower()
+            assert "other-fixture" not in str(result) and "Renamed" not in str(result)
+            assert original_process.poll() is None
+            assert "tabs.new" not in (harness.runtime_dir / "calls").read_text()
+    config.write_text(original)
+    assert start().returncode == 0

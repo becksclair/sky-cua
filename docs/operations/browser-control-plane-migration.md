@@ -19,6 +19,9 @@ The separate in-app browser remains owned by the host application.
    surface in `[surfaces]` or use `SKY_CUA_SURFACES=desktop`.
 4. Restart the service and clients. Verify `status(component="browser")`
    reports `opencode_browse` and the expected profile before opening a tab.
+   Restart after changing the profile or CLI in place, even if the config
+   and socket paths stay the same. A client will refuse a stale selection
+   and leave the shared service running for you to restart.
    For JS, pass the matching absolute `SKY_CUA_CODEX_BROWSER_SOCKET_PATH`
    through the trusted host. A stale service, a missing CLI, an unexpected
    pairing or a disconnected browser requires correcting that setup.

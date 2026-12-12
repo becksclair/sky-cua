@@ -43,6 +43,8 @@ pub const GRAPHICAL_SESSION_ENV_KEYS: &[&str] = &[
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
 ];
+/// The daemon can report a stale selection without disclosing any profile values.
+pub const BROWSE_RESTART_REQUIRED: &str = "browse_restart_required";
 pub const BROWSER_ENV_HEALTH_KEYS: &[&str] = &[
     config::CODEX_BROWSER_SOCKET_PATH_ENV,
     config::MACHINE_CONFIG_PATH_ENV,

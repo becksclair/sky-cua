@@ -816,6 +816,11 @@ pub(crate) fn ensure_health_satisfies_browser_env(
     else {
         return Ok(());
     };
+    if browser_env.contains_key(sky_cua_platform::BROWSE_RESTART_REQUIRED) {
+        return Err(anyhow!(
+            "Browse selection changed. Restart Sky before using the browser."
+        ));
+    }
     let mut desired =
         sky_cua_platform::config::browser_health_paths(runtime_dir).map_err(anyhow::Error::msg)?;
     if isolated {

@@ -105,6 +105,15 @@ impl Pin {
 }
 
 impl Selection {
+    // The first mutation may persist a binding. Only compare the selected
+    // target here. verify() checks the pairing fingerprint on every connection.
+    pub(super) fn same_profile(&self, other: &Self) -> bool {
+        self.binary == other.binary
+            && self.id == other.id
+            && self.explicit_name == other.explicit_name
+            && self.path == other.path
+    }
+
     pub fn load() -> Result<Self> {
         let config = load_machine_config()
             .map_err(|_| anyhow::anyhow!("Invalid Browse machine configuration"))?
