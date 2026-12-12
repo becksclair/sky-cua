@@ -84,7 +84,10 @@ def pixel(desktop: Desktop, shot: Payload, x: float, y: float) -> list[int]:
 
 @contextmanager
 def fixture(label: str) -> Iterator[tuple[Desktop, int, int, int]]:
-    with process(label, [str(DIALOGS), str(CONTROL / "dialog")]) as pid, daemon() as desktop:
+    with (
+        process(label, [str(DIALOGS), str(CONTROL / "dialog")]) as pid,
+        daemon(model_width=380) as desktop,
+    ):
         wait_for(
             lambda: any(w["pid"] == pid and w["title"] == "Owner" for w in sample()["windows"]),
             "fixture windows",
@@ -134,12 +137,14 @@ def panels() -> None:
                 role = "dialog" if kind == "sheet" else "popover"
                 assert any(e["role"] == role for e in shot["elements"])
             button = control(shot, "button", kind)
+            assert button["bounds"]["space"] == "stream_pixels"
             (x, y), _ = desktop.point(shot, button)
             color = pixel(desktop, shot, x, y - 45)
             print(kind, x, y, color, flush=True)
             assert color[0] > 180 and color[2] > 180 and color[1] < 80, color
             if kind == "popover":
                 (right, _), _ = desktop.point(shot, button, offset=(1.0, 0.5))
+                assert shot["elements"][0]["bounds"]["x"] > 0
                 assert right < frame["x"]
                 assert "offscreen" not in button["state_flags"], button["state_flags"]
             if kind == "modal":
@@ -207,7 +212,10 @@ def edge_case(kind: str) -> None:
             show("sheet")
             shot = inspect(desktop, pid, owner, kind, {owner, sibling})
             assert shot["bounds"]["x"] == 0 and shot["bounds"]["width"] == 485
-            (x, y), _ = desktop.point(shot, control(shot, "button", "sheet"))
+            assert shot["elements"][0]["bounds"]["x"] < 0
+            button = control(shot, "button", "sheet")
+            assert button["bounds"]["space"] == "stream_pixels"
+            (x, y), _ = desktop.point(shot, button)
             red, green, blue = pixel(desktop, shot, x, y - 45)
             assert red > 180 and blue > 180 and green < 80
             click(desktop, shot, "sheet", physical=True)
