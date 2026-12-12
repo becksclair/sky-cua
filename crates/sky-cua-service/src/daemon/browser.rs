@@ -425,21 +425,26 @@ impl ServiceDaemon {
 
     async fn handle_browser_status_request(&self) -> ServiceResponse {
         debug!("handling browser_status request");
-        if matches!(
-            self.browser_control_mode,
-            Ok(crate::browser::BrowserControlMode::Browse)
-        ) && let Some(runtime) = &self.browser_control_runtime
-        {
+        deadline_bounded_browser_status(self.build_browser_status_response()).await
+    }
+
+    pub(super) fn browse_runtime(&self) -> Option<&crate::browser::BrowserControlRuntime> {
+        match self.browser_control_mode {
+            Ok(crate::browser::BrowserControlMode::Browse) => {
+                self.browser_control_runtime.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    async fn build_browser_status_response(&self) -> ServiceResponse {
+        if let Some(runtime) = self.browse_runtime() {
             let mut report = runtime.status_report(None, None).await;
             self.append_browser_control_startup_diagnostics(&mut report);
             return ServiceResponse::Browser {
                 response: BrowserResponse::Status { report },
             };
         }
-        deadline_bounded_browser_status(self.build_browser_status_response()).await
-    }
-
-    async fn build_browser_status_response(&self) -> ServiceResponse {
         let persistent_runtime = self.browser_control_runtime.as_ref();
         let integration = {
             let Ok(_desktop_lane) = self.desktop_lane.try_lock() else {
