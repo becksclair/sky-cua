@@ -9,10 +9,10 @@ from _app_server_harness import (
     run_rich_app_server_turn,
     transcript_computer_use_items,
 )
-from _codex_exec import make_artifact_dir
 from _plugin_bundle import REPO_ROOT
 from _text_readback_smoke import (
     close_dialog_if_running,
+    readback_artifact_dir,
     require_submitted_value,
     require_text_readback_message,
     require_transcript_readback_values,
@@ -22,11 +22,11 @@ from _text_readback_smoke import (
 
 
 def main() -> int:
-    artifact_dir = make_artifact_dir("app-server-text-readback-smoke")
+    artifact_dir = readback_artifact_dir()
     dialog = run_zenity_readback_dialog()
     try:
         result = run_rich_app_server_turn(
-            prompt=text_readback_prompt(),
+            prompt=text_readback_prompt,
             artifact_dir=artifact_dir,
             output_schema=REPO_ROOT / "scripts" / "schemas" / "text_readback_smoke_result.json",
         )
@@ -43,6 +43,7 @@ def main() -> int:
         print(json.dumps(message, indent=2))
         return 0
     finally:
+        (artifact_dir / "codex-home" / "auth.json").unlink(missing_ok=True)
         close_dialog_if_running(dialog)
 
 

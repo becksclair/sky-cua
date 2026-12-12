@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -398,7 +399,7 @@ def summarize_timing(events: list[dict[str, Any]], transcript_lines: list[str]) 
 
 def run_rich_app_server_turn(
     *,
-    prompt: str,
+    prompt: str | Callable[[Path], str],
     artifact_dir: Path,
     output_schema: Path,
     model: str = DEFAULT_MODEL,
@@ -409,9 +410,8 @@ def run_rich_app_server_turn(
 ) -> AppServerTurnResult:
     policy = policy or AppServerHarnessPolicy()
     codex_home = prepare_chatgpt_plugin_test_home(artifact_dir=artifact_dir)
-    # The mention must reference the plugin id this prepared home enables, so
-    # the harness owns mention wrapping; callers pass the raw task prompt.
-    prompt = with_plugin_mention(prompt, codex_home)
+    # Tasks with their own tool instructions still need the prepared plugin id.
+    prompt = prompt(codex_home) if callable(prompt) else with_plugin_mention(prompt, codex_home)
     service_socket_path = (artifact_dir / "service.sock").resolve()
     if service_socket_path.exists():
         service_socket_path.unlink()

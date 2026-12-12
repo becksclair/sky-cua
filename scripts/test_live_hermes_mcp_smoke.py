@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -23,74 +24,91 @@ def test_transport_requires_connected_and_nonzero_tool_discovery() -> None:
         )
 
 
-def test_tool_calls_ignore_prompt_echoes() -> None:
-    stderr = (
-        "prompt mentions mcp__sky_cua__status and mcp__node_repl__js\n"
-        "Tool call: mcp__sky_cua__status with args: {}\n"
-        "Tool call: mcp__node_repl__js with args: {}\n"
-    )
-
-    assert live_hermes_mcp_smoke.tool_calls_from_debug(stderr) == [
-        "mcp__sky_cua__status",
-        "mcp__node_repl__js",
+def _events() -> list[dict[str, object]]:
+    return [
+        {"type": "system", "subtype": "init", "model": "fixture"},
+        {
+            "type": "tool_use",
+            "name": STATUS,
+            "tool_call_id": "a",
+            "input": {"component": "session_presence"},
+        },
+        {
+            "type": "tool_result",
+            "name": STATUS,
+            "tool_call_id": "a",
+            "is_error": False,
+            "output": json.dumps(
+                {"structuredContent": {"branch": "session_presence", "tool": "status"}}
+            ),
+        },
+        {
+            "type": "tool_use",
+            "name": NODE,
+            "tool_call_id": "b",
+            "input": {"title": "Hermes Sky CUA acceptance", "code": CODE},
+        },
+        {
+            "type": "tool_result",
+            "name": NODE,
+            "tool_call_id": "b",
+            "is_error": False,
+            "output": json.dumps({"result": json.dumps(EVIDENCE)}),
+        },
+        {"type": "text", "text": "prompt and tool previews are not evidence"},
+        {"type": "result", "exit_code": 0, "text": EVIDENCE["invocation_id"]},
     ]
 
 
-def test_agent_evidence_rejects_builtins_wrong_arguments_and_failed_results() -> None:
-    nonce = "sky-cua-hermes-fixture"
-    evidence = {"nonce": nonce, "invocation_id": "d01f5b84-cc50-4403-aaf4-e4f8c1f26e42"}
-    valid = (
-        'Tool call: mcp__sky_cua__status with args: {"component":"session_presence"}...\n'
-        'Tool result (100 chars): {"structuredContent":{"branch":"session_presence","tool":"status"}}\n'
-        f'Tool call: mcp__node_repl__js with args: {{"title":"Hermes Sky CUA acceptance","code":"{nonce}"}}...\n'
-        f'Tool result (100 chars): {{"result":"{{\\"nonce\\":\\"{nonce}\\",\\"invocation_id\\":\\"d01f5b84-cc50-4403-aaf4-e4f8c1f26e42\\"}}"}}\n'
-    )
-    assert (
-        live_hermes_mcp_smoke.require_agent_evidence(
-            valid,
-            nonce=nonce,
-            evidence=evidence,
-        )
-        == evidence["invocation_id"]
+STATUS = "mcp__sky_cua__status"
+NODE = "mcp__node_repl__js"
+CODE = "var nonce = 'fixture-nonce'"
+EVIDENCE = {"nonce": "fixture-nonce", "invocation_id": "d01f5b84-cc50-4403-aaf4-e4f8c1f26e42"}
+
+
+def _verify(events: list[dict[str, object]]) -> str:
+    return live_hermes_mcp_smoke.require_agent_evidence(
+        "\n".join(map(json.dumps, events)), code=CODE, evidence=EVIDENCE
     )
 
-    with pytest.raises(RuntimeError, match="tool-call sequence mismatch"):
-        live_hermes_mcp_smoke.require_agent_evidence(
-            "Tool call: write_file with args: {}\n" + valid,
-            nonce=nonce,
-            evidence=evidence,
-        )
-    with pytest.raises(RuntimeError, match="status arguments are wrong"):
-        live_hermes_mcp_smoke.require_agent_evidence(
-            valid.replace('"session_presence"', '"browser"', 1),
-            nonce=nonce,
-            evidence=evidence,
-        )
-    with pytest.raises(RuntimeError, match="node_repl title is wrong"):
-        live_hermes_mcp_smoke.require_agent_evidence(
-            valid.replace(
-                '"title":"Hermes Sky CUA acceptance"',
-                '"title":"wrong","code":"Hermes Sky CUA acceptance ',
-            ),
-            nonce=nonce,
-            evidence=evidence,
-        )
-    with pytest.raises(RuntimeError, match="returned an error result"):
-        live_hermes_mcp_smoke.require_agent_evidence(
-            valid.replace(
-                '"structuredContent":',
-                '"isError":true,"structuredContent":',
-                1,
-            ),
-            nonce=nonce,
-            evidence=evidence,
-        )
-    with pytest.raises(RuntimeError, match="tool results are incomplete"):
-        live_hermes_mcp_smoke.require_agent_evidence(
-            "\n".join(line for line in valid.splitlines() if 'status"}}' not in line),
-            nonce=nonce,
-            evidence=evidence,
-        )
+
+def test_agent_evidence_uses_completed_stream_results() -> None:
+    assert _verify(_events()) == EVIDENCE["invocation_id"]
+
+
+@pytest.mark.parametrize(
+    ("index", "patch"),
+    [
+        (1, {"input": {"component": "browser"}}),
+        (2, {"name": NODE}),
+        (2, {"output": '{"structuredContent":{"tool":"status","branch":"browser"}}'}),
+        (2, {"is_error": True}),
+        (3, {"input": {"title": "wrong", "code": CODE}}),
+        (3, {"input": {"title": "Hermes Sky CUA acceptance", "code": CODE + " changed"}}),
+        (4, {"output": '{"result":"{}"}'}),
+        (4, {"output": '{"isError":true}'}),
+        (4, {"tool_call_id": "a"}),
+        (6, {"text": "different"}),
+        (6, {"exit_code": 1}),
+    ],
+)
+def test_agent_evidence_rejects_bad_stream_event(index: int, patch: dict[str, object]) -> None:
+    events = _events()
+    events[index].update(patch)
+    with pytest.raises(RuntimeError):
+        _verify(events)
+
+
+def test_agent_evidence_requires_exact_call_sequence() -> None:
+    events = _events()
+    for bad in (
+        events[:2] + events[3:],
+        events[:-1],
+        [*events, events[-1]],
+        [{"type": "tool_use", "name": "write_file"}, *events],
+    ):
+        with pytest.raises(RuntimeError):
+            _verify(bad)
 
 
 def test_freshness_uses_hermes_configured_client(
@@ -128,14 +146,3 @@ def test_freshness_uses_hermes_configured_client(
         "fresh": True,
         "source_fingerprint": "fingerprint",
     }
-
-
-def test_final_response_isolated_from_tool_results() -> None:
-    stdout = (
-        "Result: invocation-from-tool\n"
-        "Conversation completed after 3 calls\n"
-        "    invocation-from-assistant\n"
-        "╰────────────────\n"
-    )
-
-    assert live_hermes_mcp_smoke.final_assistant_response(stdout) == "invocation-from-assistant"

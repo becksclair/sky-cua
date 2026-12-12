@@ -167,10 +167,50 @@ impl ModelSessionInfo {
     }
 }
 
-pub async fn serve(service: ServiceClient, heuristics: HeuristicsRegistry) -> Result<()> {
-    let stdin = tokio::io::stdin();
+/// Keep invalid policy away from daemon startup, which also reads the machine
+/// file. Only the error path waits for input before launching the service.
+pub async fn preflight() -> Result<Option<BufReader<tokio::io::Stdin>>> {
+    let mut reader = BufReader::new(tokio::io::stdin());
+    if crate::mcp_tools::mcp_process_config_from_env().is_ok() {
+        return Ok(Some(reader));
+    }
+
+    let mut writer = tokio::io::stdout();
+    let mut line = Vec::new();
+    let mut payload = Vec::new();
+    while !reader.fill_buf().await?.is_empty() {
+        // Check after input arrives. If repaired, hand off the same buffered
+        // reader so serve receives the retry and any pipelined requests intact.
+        let Err(detail) = crate::mcp_tools::mcp_process_config_from_env() else {
+            return Ok(Some(reader));
+        };
+        let (response, framing) = match read_message(&mut reader, &mut line, &mut payload).await? {
+            FrameRead::Eof => break,
+            FrameRead::Malformed { framing, detail } => (parse_error(detail), framing),
+            FrameRead::Message(message, framing) => {
+                let Some(id) = message.get("id").cloned() else {
+                    continue;
+                };
+                let response = if message["method"] == "initialize" {
+                    invalid_policy(id, &detail)
+                } else {
+                    not_initialized(id)
+                };
+                (response, framing)
+            }
+        };
+        payload.clear();
+        write_message(&mut writer, &response, framing, &mut payload).await?;
+    }
+    Ok(None)
+}
+
+pub async fn serve(
+    mut reader: BufReader<tokio::io::Stdin>,
+    service: ServiceClient,
+    heuristics: HeuristicsRegistry,
+) -> Result<()> {
     let stdout = tokio::io::stdout();
-    let mut reader = BufReader::new(stdin);
     let writer = tokio::sync::Mutex::new(tokio::io::BufWriter::new(stdout));
     let mut session = ServerSession::default();
     let mut read_line_buf = Vec::with_capacity(256);
@@ -381,8 +421,10 @@ fn handle_message(
             if session.config.is_some() {
                 return Ok(Some(already_initialized(id)));
             }
-            let process =
-                crate::mcp_tools::mcp_process_config_from_env().map_err(anyhow::Error::msg)?;
+            let process = match crate::mcp_tools::mcp_process_config_from_env() {
+                Ok(process) => process,
+                Err(detail) => return Ok(Some(invalid_policy(id, &detail))),
+            };
             let model = parse_model_session_info(&body, process.model_supports_images_override);
             let initialize_declared_image_capability =
                 model_image_capability_from_initialize(&body).is_some();
@@ -867,6 +909,26 @@ fn browser_session_identity_from_tool_call(body: &Value) -> Option<BrowserSessio
         session_id: non_empty("session_id")?,
         turn_id: non_empty("turn_id")?,
         thread_id: non_empty("thread_id"),
+    })
+}
+
+fn invalid_policy(id: Value, detail: &str) -> Value {
+    // TOML diagnostics can include the entire offending line, including secrets.
+    let message = if detail.starts_with("invalid SKY_CUA_SURFACES") {
+        "Invalid SKY_CUA_SURFACES. Use a comma-separated list of desktop, browser, phone."
+    } else if detail.starts_with("invalid machine config")
+        || detail.starts_with("failed to read machine config")
+    {
+        "Cannot load sky-cua.toml (SKY_CUA_CONFIG_PATH). Check file access and TOML, including boolean [surfaces] entries."
+    } else if detail.starts_with("Remove the top-level browser setting") {
+        "Remove the top-level browser setting and SKY_CUA_BROWSER. Configure Browse in [browser_control] and restart Sky."
+    } else {
+        "Invalid browser policy. Check [browser_control] in sky-cua.toml, SKY_CUA_BROWSER_CONTROL_MODE (browse) and SKY_CUA_CODEX_BROWSER_SOCKET_PATH (absolute path)."
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32603, "message": message, "data": {"code": "InvalidPolicy"}}
     })
 }
 

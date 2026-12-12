@@ -40,26 +40,6 @@ def require_transport_success(server: str, result: subprocess.CompletedProcess[s
     raise RuntimeError(f"hermes mcp test {server} failed: {detail}")
 
 
-def tool_calls_from_debug(stderr: str) -> list[str]:
-    return re.findall(r"Tool call: ([A-Za-z0-9_.-]+)\b", stderr)
-
-
-def tool_call_arguments_from_debug(stderr: str) -> list[str]:
-    return re.findall(r"Tool call: [A-Za-z0-9_.-]+ with args: (.+)$", stderr, re.MULTILINE)
-
-
-def tool_results_from_debug(stderr: str) -> list[dict[str, object]]:
-    payloads = re.findall(r"Tool result \([0-9]+ chars\): (.+)$", stderr, re.MULTILINE)
-    return [json.loads(payload) for payload in payloads]
-
-
-def final_assistant_response(stdout: str) -> str:
-    match = re.search(r"Conversation completed[^\n]*\n\s+([^\n]+)\n╰", stdout)
-    if match is None:
-        raise RuntimeError("Hermes transcript does not contain a final assistant response")
-    return match.group(1).strip()
-
-
 def configured_sky_cua_client(hermes_bin: str, *, timeout: int) -> Path:
     result = run(
         [hermes_bin, "config", "get", "mcp_servers.sky_cua.command", "--json"],
@@ -89,62 +69,62 @@ def require_fresh_runtime(hermes_bin: str, *, timeout: int) -> dict[str, object]
 
 
 def require_agent_evidence(
-    stderr: str,
+    stdout: str,
     *,
-    nonce: str,
+    code: str,
     evidence: Mapping[str, object],
 ) -> str:
-    expected_calls = ["mcp__sky_cua__status", "mcp__node_repl__js"]
-    actual_calls = tool_calls_from_debug(stderr)
-    if actual_calls != expected_calls:
-        raise RuntimeError(
-            f"Hermes tool-call sequence mismatch: expected {expected_calls}, got {actual_calls}"
-        )
-    arguments = tool_call_arguments_from_debug(stderr)
-    if len(arguments) != 2:
-        raise RuntimeError(f"Hermes tool arguments are incomplete: {arguments!r}")
-    try:
-        status_args = json.loads(arguments[0].removesuffix("..."))
-    except json.JSONDecodeError as error:
-        raise RuntimeError("Hermes status arguments are not valid JSON") from error
-    if status_args != {"component": "session_presence"}:
-        raise RuntimeError(f"Hermes status arguments are wrong: {status_args!r}")
-    title_match = re.match(r'\{"title":("(?:\\.|[^"\\])*")', arguments[1])
-    if title_match is None or json.loads(title_match.group(1)) != "Hermes Sky CUA acceptance":
-        raise RuntimeError("Hermes node_repl title is wrong")
-    if nonce[:32] not in arguments[1]:
-        raise RuntimeError("Hermes node_repl arguments do not contain the visible nonce prefix")
+    events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    calls = [e for e in events if e["type"] in {"tool_use", "tool_result", "result"}]
+    if [e["type"] for e in calls] != [
+        "tool_use",
+        "tool_result",
+        "tool_use",
+        "tool_result",
+        "result",
+    ]:
+        raise RuntimeError("Expected exactly two consecutive Hermes tool calls and a final result")
+    status, status_result, node, node_result, final = calls
+    if status.get("tool_call_id") == node.get("tool_call_id"):
+        raise RuntimeError("Hermes repeated a tool call ID")
 
-    results = tool_results_from_debug(stderr)
-    if len(results) != 2:
-        raise RuntimeError(f"Hermes tool results are incomplete: {results!r}")
-    if any(result.get("isError") is True for result in results):
-        raise RuntimeError(f"Hermes MCP tool returned an error result: {results!r}")
-    status_content = results[0].get("structuredContent")
-    if not isinstance(status_content, dict):
-        raise RuntimeError(f"Hermes status result has no structured content: {results[0]!r}")
-    if status_content.get("tool") != "status" or status_content.get("branch") != "session_presence":
-        raise RuntimeError(f"Hermes status result is wrong: {status_content!r}")
-    node_result = results[1].get("result")
-    if not isinstance(node_result, str):
-        raise RuntimeError(f"Hermes node_repl result is wrong: {results[1]!r}")
-    try:
-        returned_evidence = json.loads(node_result)
-    except json.JSONDecodeError as error:
-        raise RuntimeError("Hermes node_repl result is not valid JSON") from error
-    if returned_evidence != evidence:
-        raise RuntimeError(
-            f"Hermes node_repl result does not match file evidence: {returned_evidence!r}"
-        )
+    def checked_result(call: dict, result: dict, name: str, arguments: dict) -> dict:
+        if call.get("name") != name or call.get("input") != arguments:
+            raise RuntimeError(f"Unexpected Hermes call or arguments for {name}")
+        if (
+            not call.get("tool_call_id")
+            or call["tool_call_id"] != result.get("tool_call_id")
+            or result.get("name") != name
+            or result.get("is_error") is not False
+        ):
+            raise RuntimeError(f"Missing, mismatched or failed Hermes result for {name}")
+        payload = json.loads(result["output"])
+        if not isinstance(payload, dict) or payload.get("isError"):
+            raise RuntimeError(f"Invalid MCP result for {name}")
+        return payload
+
+    presence = checked_result(
+        status, status_result, "mcp__sky_cua__status", {"component": "session_presence"}
+    ).get("structuredContent")
+    if (
+        not isinstance(presence, dict)
+        or presence.get("tool") != "status"
+        or presence.get("branch") != "session_presence"
+    ):
+        raise RuntimeError("Hermes did not return session presence")
+    returned = checked_result(
+        node,
+        node_result,
+        "mcp__node_repl__js",
+        {"title": "Hermes Sky CUA acceptance", "code": code},
+    ).get("result")
+    if not isinstance(returned, str) or json.loads(returned) != evidence:
+        raise RuntimeError("Hermes Node REPL result did not match file evidence")
     invocation_id = evidence.get("invocation_id")
-    if not isinstance(invocation_id, str):
-        raise RuntimeError(f"Hermes invocation ID is missing: {invocation_id!r}")
-    try:
-        parsed_id = uuid.UUID(invocation_id)
-    except ValueError as error:
-        raise RuntimeError(f"Hermes invocation ID is not a UUID: {invocation_id!r}") from error
-    if str(parsed_id) != invocation_id:
-        raise RuntimeError(f"Hermes invocation ID is not canonical: {invocation_id!r}")
+    if not isinstance(invocation_id, str) or str(uuid.UUID(invocation_id)) != invocation_id:
+        raise RuntimeError("Hermes invocation ID is not a canonical UUID")
+    if final.get("exit_code") != 0 or final.get("text") != invocation_id:
+        raise RuntimeError("Hermes did not complete with the observed invocation ID")
     return invocation_id
 
 
@@ -204,7 +184,8 @@ def main() -> int:
             "8",
             "--source",
             "tool",
-            "-v",
+            "--format",
+            "stream-json",
         ]
         if args.model:
             command.extend(["--model", args.model])
@@ -220,16 +201,7 @@ def main() -> int:
         evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         if evidence.get("nonce") != nonce or not evidence.get("invocation_id"):
             raise RuntimeError(f"node_repl evidence is invalid: {evidence!r}")
-        invocation_id = require_agent_evidence(
-            result.stderr,
-            nonce=nonce,
-            evidence=evidence,
-        )
-        final_response = final_assistant_response(result.stdout)
-        if final_response != invocation_id:
-            raise RuntimeError(
-                f"Hermes final response did not equal the node_repl invocation ID: {final_response!r}"
-            )
+        invocation_id = require_agent_evidence(result.stdout, code=code, evidence=evidence)
         checks.update(
             {
                 "agent_turn": True,
@@ -243,7 +215,7 @@ def main() -> int:
             "status": "passed",
             "target": "Hermes Agent",
             "artifact_dir": str(artifact_dir),
-            "proof": "Both MCP transports connected and a real Hermes turn used both tools.",
+            "proof": "Both MCP transports connected. Hermes returned the Node REPL file invocation ID after both tool results.",
             "checks": checks,
         }
         print(json.dumps(report, sort_keys=True))
