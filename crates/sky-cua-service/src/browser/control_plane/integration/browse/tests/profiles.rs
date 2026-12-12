@@ -144,7 +144,7 @@ async fn browse_missing_or_ambiguous_pairing_never_creates_a_binding() {
     let f = Fixture::new();
     let mut a = f.connect("a");
     let mut state = f.state();
-    for invalid in ["missing", "duplicate", "truncated", "alias"] {
+    for invalid in ["missing", "duplicate", "truncated", "alias", "pending"] {
         state["invalid"] = json!(invalid);
         f.save(state.clone());
         let result = a.call("createTab", json!({"type":"create_tab"})).await;
@@ -153,6 +153,25 @@ async fn browse_missing_or_ambiguous_pairing_never_creates_a_binding() {
     }
     assert_eq!(f.calls("tabs"), 0);
     assert!(!profile::binding_path(Some("test")).unwrap().exists());
+}
+
+#[tokio::test]
+async fn browse_blank_separators_preserve_all_pairing_checks() {
+    let f = Fixture::new();
+    let mut a = f.connect("a");
+    let mut state = f.state();
+    state["spaced"] = json!(true);
+    for legacy in [false, true] {
+        state["legacy"] = json!(legacy);
+        f.save(state.clone());
+        let info = a.call("getInfo", json!({})).await;
+        assert_eq!(info["result"]["id"], "browse:test", "{info}");
+    }
+    state["invalid"] = json!("duplicate");
+    f.save(state);
+    let refused = a.call("createTab", json!({"type":"create_tab"})).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    assert_eq!(f.calls("tabs"), 0);
 }
 
 #[tokio::test]

@@ -228,15 +228,17 @@ fn paired(output: &[u8], id: &str, name: &str) -> Result<Pin> {
     const INVALID: &str = "Missing or ambiguous Browse pairing. Check browse pair --list and restore the selected profile";
     let mut lines = std::str::from_utf8(output).context(INVALID)?.lines();
     let mut found = None;
-    while let Some(header) = lines.next() {
-        if header.is_empty()
-            && lines
-                .next()
-                .is_some_and(|s| s.starts_with("The shared pairing code of an earlier version"))
-        {
-            ensure!(lines.next().is_none(), "{INVALID}");
+    while let Some(header) = lines.find(|line| !line.is_empty()) {
+        if header.starts_with("The shared pairing code of an earlier version") {
+            ensure!(lines.all(str::is_empty), "{INVALID}");
             break;
         }
+        // Until its first connection a pairing has no id or name to check
+        // against the relay's display-name fallback.
+        ensure!(
+            header != "(not connected yet)",
+            "Unidentified Browse pairing. Connect each newly paired profile once, then retry"
+        );
         let key = lines
             .next()
             .and_then(|s| s.strip_prefix("  profile    "))
@@ -246,9 +248,6 @@ fn paired(output: &[u8], id: &str, name: &str) -> Result<Pin> {
                 && lines.next().is_some_and(|s| s.starts_with("  last seen  ")),
             "{INVALID}"
         );
-        if header == "(not connected yet)" {
-            continue;
-        }
         let (slug, label) = header.split_once("  ").context(INVALID)?;
         ensure!(valid_id(slug), "{INVALID}");
         ensure!(slug == id || label.to_lowercase() != id, "{ALIAS}");

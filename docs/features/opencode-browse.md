@@ -103,7 +103,8 @@ these files private. Never share pairing output or copy it into config.
   On protocol mismatch, update the CLI and extension together. For an
   offline or ambiguous selection, open the intended profile and check its
   Browse options and pairing. Reconnect the original profile before retrying.
-  Sky never substitutes a connected neighbor. Browse can resolve an id as
+  Sky never substitutes a connected neighbor. Connect each newly paired
+  profile once so Sky can check its id and name. Browse can resolve an id as
   a display name after disconnection. If another profile's name matches the
   selected id (ignoring case), give the other profile a distinct Browse
   name and check the pairing again. If you deliberately renamed

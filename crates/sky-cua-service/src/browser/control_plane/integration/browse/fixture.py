@@ -26,11 +26,18 @@ if sys.argv[1:] == ["pair", "--list"]:
             break
         for _ in range(2 if invalid == "duplicate" else 1):
             name = "Test" if invalid == "alias" and slug == "team" else "Fixture"
-            print(slug + "  " + name)
+            if invalid == "pending" and slug == "team":
+                print("(not connected yet)")
+            else:
+                print(slug + "  " + name)
             print("  profile    " + key)
             print("  paired     yesterday")
             if invalid != "truncated":
                 print("  last seen  today")
+            if state.get("spaced"):
+                print()
+    if state.get("legacy"):
+        print("\nThe shared pairing code of an earlier version is still accepted.")
     sys.exit(0)
 
 tools = [
