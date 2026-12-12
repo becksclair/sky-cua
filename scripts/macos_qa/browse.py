@@ -90,7 +90,7 @@ class Fixture(BaseHTTPRequestHandler):
               <button onclick="this.after(changing.cloneNode(true))">Duplicate</button>
               <button ondblclick="fetch('/hit/double')">Twice</button>
               <label>City<input placeholder="Town"></label>
-              <iframe srcdoc="<button>Save</button>"></iframe>""")
+              <iframe srcdoc="<button onclick=&quot;fetch('/hit/frame')&quot;>Save</button>"></iframe>""")
         if self.path == "/counter":
             self.wfile.write(b"""<title>Sky counter</title><h1 id="output">Counter 0</h1>
               <button onclick="output.innerText='Counter '+(++window.count);fetch('/click')">Increment</button>

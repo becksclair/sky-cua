@@ -1060,6 +1060,16 @@ test("Browse discovers live count and strict click independently of snapshot sup
       kind: "getByRole", args: ["button", { name: "Save", exact: true }],
       parent: { kind: "locator", args: ["#form", {}] },
     });
+
+    // The service must see unsupported filters so it can refuse the query.
+    const filtered = tab.playwright.frameLocator("iframe").locator("button", { hasText: "Save" });
+    if (command === "playwright_locator_count") await filtered.count();
+    else await filtered.click();
+    const frameParams = peer.requests.at(-1)!.params as Record<string, unknown>;
+    assert.deepEqual(frameParams.locator, {
+      kind: "locator", args: ["button", { hasText: "Save" }],
+      parent: { kind: "frameLocator", args: ["iframe"] },
+    });
   }
 });
 

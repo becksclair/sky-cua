@@ -357,7 +357,9 @@ class PlaywrightFrameLocator {
   getByRole(role: string, options: Params = {}): PlaywrightLocator { return this.locatorFor("getByRole", role, options); }
   getByTestId(testId: string): PlaywrightLocator { return this.locatorFor("getByTestId", testId); }
   getByText(text: unknown, options: Params = {}): PlaywrightLocator { return this.locatorFor("getByText", text, options); }
-  locator(selector: string): PlaywrightLocator { return this.locatorFor("locator", selector); }
+  locator(selector: string, options: Params = {}): PlaywrightLocator {
+    return this.locatorFor("locator", selector, normalizeLocatorOptions(options));
+  }
 }
 
 class PlaywrightDownload {

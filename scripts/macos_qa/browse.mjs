@@ -101,7 +101,11 @@ async function verifyLocators(owner, other) {
     assert.equal(await pw.getByText('Save"); throw Error("not code').count(), 0);
     assert.equal(await pw.getByLabel("city").count(), 1);
     assert.equal(await pw.getByPlaceholder("Town", { exact: true }).count(), 1);
-    assert.equal(await pw.frameLocator("iframe").getByText("Save").count(), 1);
+    const frame = pw.frameLocator("iframe");
+    assert.equal(await frame.getByText("Save").count(), 1);
+    const filtered = frame.locator("button", { hasText: "Missing" });
+    await assert.rejects(() => filtered.count(), /unsupported Browse locator/i);
+    await assert.rejects(() => filtered.click(), /unsupported Browse locator/i);
     assert.equal(await pw.getByRole("button", { name: "Save" }).count(), 2);
     assert.doesNotMatch(await pw.domSnapshot(), /Omitted/);
     const omitted = pw.getByTestId("save");

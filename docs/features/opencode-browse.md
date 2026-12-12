@@ -116,8 +116,8 @@ Use CSS in `locator()` and `frameLocator()`. Chain descendant queries with
 or `getByTestId()`. Use literal strings. Text and role names use Browse's
 case-insensitive substring matching by default. Pass `exact: true` for an
 exact match. Test ids always match exactly. Each frame selector must resolve
-to one frame. Regular expressions, filters, positional selectors, embedded
-`>>` chains and control characters are unsupported.
+to one frame. Browse does not support RegExp matcher arguments, locator
+filters, positional locator methods, embedded `>>` chains or control characters.
 
 The matrix's `locator.count` requires Browse's script tool with a tab, code
 and timeout. Sky supplies a fixed call to `page.locator(...).count()`, with

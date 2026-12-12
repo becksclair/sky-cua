@@ -28,7 +28,7 @@ so never infer uniqueness from the snapshot. In JS, check the selected
 browser's documentation for live locator support. Use literal text, role,
 label, placeholder, test id or CSS, scoped to a parent or frame as needed.
 `count()` returns the live total including zero. `click()` and `dblclick()`
-each require one live match at dispatch. Narrow ambiguous locators and
+each require one live match when Browse resolves the action. Narrow ambiguous locators and
 verify the result independently. Browse has no generic
 evaluation, mouse move, history or file bridge. Check the effective tool list.
 For JS, `tab.close()` returns a lent tab or closes a task-created tab. After
