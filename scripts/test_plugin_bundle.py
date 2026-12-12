@@ -1493,6 +1493,20 @@ def test_mcp_config_allows_runtime_override_env_vars() -> None:
     assert "YDOTOOL_SOCKET" in env_vars
 
 
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".mcp.json",
+        "opencode/.mcp.json",
+        "resources/codex-compat/openai-bundled/plugins/computer-use/.mcp.json",
+    ],
+)
+def test_mcp_launchers_forward_the_same_browse_selection(relative: str) -> None:
+    config = json.loads((plugin_bundle.REPO_ROOT / relative).read_text(encoding="utf-8"))
+    env = config["mcpServers"]["computer-use"]["env_vars"]
+    assert {"SKY_CUA_CONFIG_PATH", "SKY_CUA_CODEX_BROWSER_SOCKET_PATH"} <= set(env)
+
+
 def test_browser_preflight_default_env_allowlist_matches_primary_mcp_config() -> None:
     browser_preflight = load_browser_preflight()
     mcp_config = json.loads((plugin_bundle.REPO_ROOT / ".mcp.json").read_text(encoding="utf-8"))
