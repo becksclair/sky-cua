@@ -75,12 +75,37 @@ impl GrantOwner {
         }
     }
 
+    fn restart_needed(self, requested: &[Permission]) -> bool {
+        match self {
+            Self::Host => requested.contains(&Permission::ScreenCapture),
+            Self::Installed | Self::Local => !requested.is_empty(),
+        }
+    }
+
+    fn passed_checks(self) -> String {
+        format!(
+            "Permission checks passed for the running {}. {}",
+            self.label(),
+            self.restart()
+        )
+    }
+
     fn restart(self) -> &'static str {
         match self {
             Self::Host => "Quit and reopen that application and restart sky-cua.",
             Self::Installed | Self::Local => {
-                "Quit Sky CUA Service (sky-cua-service) in Activity Monitor, then run sky-cua-client doctor to restart it and check access."
+                "After changing permissions, quit Sky CUA Service (sky-cua-service) in Activity Monitor, then run sky-cua-client doctor to restart it and check access."
             }
+        }
+    }
+
+    fn append_recovery(self, message: &mut String, requested: &[Permission]) {
+        if self.restart_needed(requested) {
+            message.push(' ');
+            message.push_str(self.restart());
+        }
+        if self == Self::Local && !requested.is_empty() {
+            message.push_str(" If access is still missing after a local rebuild, remove only the old Sky CUA Service entry in the affected pane, re-add the installed app with + and restart it.");
         }
     }
 }
@@ -130,13 +155,6 @@ impl Permission {
             Self::Accessibility | Self::PostEvent => ACCESSIBILITY_SETTINGS_URL,
             Self::ScreenCapture => SCREEN_CAPTURE_SETTINGS_URL,
         }
-    }
-
-    /// Whether a new grant only takes effect after the responsible
-    /// application restarts. See `request_missing`.
-    #[must_use]
-    pub fn grant_requires_restart(self) -> bool {
-        matches!(self, Self::ScreenCapture)
     }
 
     fn purpose(self) -> &'static str {
@@ -241,13 +259,10 @@ impl PermissionRequestOutcome {
         self.after.missing()
     }
 
-    /// Whether a requested grant only takes effect after the responsible
-    /// application restarts (Screen Recording was missing).
+    /// Whether to restart the responsible process after granting access.
     #[must_use]
     pub fn requires_restart(&self) -> bool {
-        self.requested
-            .iter()
-            .any(|permission| permission.grant_requires_restart())
+        GrantOwner::current().restart_needed(&self.requested)
     }
 
     /// The `accessibility_command` entry of an `AccessibilitySetupReport`.
@@ -259,10 +274,14 @@ impl PermissionRequestOutcome {
         if self.requested.is_empty() {
             return SetupCommandReport {
                 ok: true,
-                detail: format!(
-                    "All macOS permissions (Accessibility, Screen Recording, event posting) are already granted to {}.",
-                    owner.label()
-                ),
+                detail: if owner == GrantOwner::Host {
+                    format!(
+                        "All macOS permissions (Accessibility, Screen Recording, event posting) are already granted to {}.",
+                        owner.label()
+                    )
+                } else {
+                    owner.passed_checks()
+                },
             };
         }
         let mut detail = format!(
@@ -293,12 +312,7 @@ impl PermissionRequestOutcome {
             ));
         }
         detail.push('.');
-        if self.requires_restart() {
-            detail.push_str(&format!(
-                " After granting Screen Recording, restart to apply it. {}",
-                owner.restart()
-            ));
-        }
+        owner.append_recovery(&mut detail, &self.requested);
         SetupCommandReport {
             ok: self.open_error.is_none(),
             detail,
@@ -311,16 +325,8 @@ impl PermissionRequestOutcome {
 /// pane). Granted permissions are never re-requested, so with nothing missing
 /// this prompts nothing and opens nothing. Never blocks waiting for the user.
 ///
-/// When grants take effect:
-/// - Accessibility applies to the running process: `AXIsProcessTrusted` is
-///   re-evaluated on every call, and System Settings offers no "Quit & Reopen"
-///   for this list.
-/// - Screen Recording needs the host application restarted: System Settings
-///   warns that the application "may not be able to record the contents of
-///   your screen until it is quit" and offers "Quit & Reopen". The daemon the
-///   host launched must restart too.
-/// - Event posting: neither the SDK header nor System Settings states a
-///   restart requirement; it is treated as applying to the running process.
+/// The installed app can retain all three preflight results until restart,
+/// even when System Settings does not offer Quit & Reopen.
 #[must_use]
 pub fn request_missing() -> PermissionRequestOutcome {
     request_missing_with(status, register, open_settings_pane)
@@ -415,12 +421,9 @@ fn missing_permission_message(permission: Permission, owner: GrantOwner) -> Stri
         permission.settings_path(),
         owner.label(),
     );
-    if permission.grant_requires_restart() {
-        message.push(' ');
-        message.push_str(owner.restart());
-    }
     message.push(' ');
     message.push_str(SETUP_HINT);
+    owner.append_recovery(&mut message, &[permission]);
     message
 }
 
@@ -541,6 +544,9 @@ mod tests {
                 missing.first().copied().into_iter().collect::<Vec<_>>()
             );
             assert_eq!(outcome.opened_pane, missing.first().copied());
+            for owner in [GrantOwner::Installed, GrantOwner::Local] {
+                assert_eq!(owner.restart_needed(&missing), !missing.is_empty());
+            }
             assert_eq!(
                 outcome.requires_restart(),
                 missing.contains(&Permission::ScreenCapture)

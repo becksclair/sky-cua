@@ -289,7 +289,10 @@ for its permission state, including when a second client reuses it. The
 A source build or an override pointing at a bare executable still uses the
 launching application’s grants. Avoid running the binary inside the app by
 hand. If a separate development daemon has the socket, quit it or give the
-two installations different `SKY_CUA_SERVICE_SOCKET_PATH` values.
+two installations different `SKY_CUA_SERVICE_SOCKET_PATH` values. A symlink
+to the installed executable works. A separate copy, including one running
+from a [randomized Gatekeeper path](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution),
+cannot be verified as the installed daemon. Quit it and use the installer.
 
 1. Run `sky-cua-client doctor`. It checks Accessibility, Screen Recording and
    event posting separately without asking for access. A successful health
@@ -299,15 +302,24 @@ two installations different `SKY_CUA_SERVICE_SOCKET_PATH` values.
    Settings → Privacy & Security, check **Sky CUA Service** under Accessibility
    and Screen & System Audio Recording. Event posting has a separate preflight
    but shares the Accessibility pane. Opening a pane does not grant access.
-3. After a Screen Recording change, quit `sky-cua-service` in Activity Monitor.
-   Run doctor again to start the service and verify all three checks. After
-   revocation, use the same setup flow to restore only the desired grants.
+3. After **any** permission change, quit `sky-cua-service` in Activity
+   Monitor. Run doctor again to start the service and verify all three checks.
+   The running process can retain its previous answers after both grants and
+   revocations, even when macOS offers no restart prompt. To restore access,
+   run setup and enable only the desired grants, then repeat this step.
 
 The default build signs the service ad hoc with the identifier
 `com.github.becksclair.sky-cua.service.local`. Its
 [designated requirement](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
 depends on the build hash. A new build may require fresh consent even with
-the same display name. For a distribution build, set
+the same display name. If a switch is on but doctor still reports missing
+access after restart, remove only the stale **Sky CUA Service** row in that
+pane with **−**. Run setup again. If the row does not return, click **+**,
+press Shift-Command-G and select the installed app. The default path is
+`~/.local/share/sky-cua/bin/runtimes/darwin-arm64/Sky CUA Service.app`.
+Enable the switch, restart the service and check doctor again.
+
+For a distribution build, set
 `SKY_CUA_MACOS_SIGNING_IDENTITY` to the SHA-1 fingerprint of the Developer ID
 Application certificate at build time. Keep the same signing team and
 `com.github.becksclair.sky-cua.service` identifier across upgrades. The
@@ -410,6 +422,20 @@ it would mark every replacement daemon stale as well. The daemon exits after
   ad hoc build with a different code hash. The installer rejected modified
   app metadata and an ad hoc signature using the distribution identifier
   while the previous installation continued to answer both clients.
+
+- In a fresh guest on the same macOS version, setup named **Sky CUA Service**
+  in the consent UI. With both switches enabled, the installed MCP client
+  captured a test window, found its button through Accessibility and clicked
+  it. An independent window sample confirmed the counter changed from 0 to 1.
+  The grants survived restart. An upgrade to a different ad hoc build lost
+  all three grants despite both switches remaining on. Toggling alone failed.
+  Removing the stale rows, granting access to the replacement app and
+  restarting restored the click. Revoking Screen Recording alone blocked
+  capture. Revoking Accessibility alone also removed event posting. Capture
+  still worked, the AX tree was unavailable, and a click returned
+  `PermissionRequired` with the counter unchanged. Each re-grant and restart
+  restored the counter change. This exercise did not test a Developer ID
+  upgrade.
 
 An isolated daemon for testing uses a private `HOME` and XDG directories and
 a short `SKY_CUA_SERVICE_SOCKET_PATH`, because an absolute path under a

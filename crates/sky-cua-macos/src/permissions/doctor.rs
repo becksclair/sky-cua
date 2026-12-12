@@ -162,10 +162,7 @@ fn recommended_next_step(
     let missing = status.missing();
     if missing.is_empty() {
         return if blockers.is_empty() && owner != GrantOwner::Host {
-            format!(
-                "Computer Use core backends are ready. Permissions granted to {}.",
-                owner.label()
-            )
+            owner.passed_checks()
         } else if blockers.is_empty() {
             "Computer Use core backends are ready.".to_string()
         } else {
@@ -178,15 +175,7 @@ fn recommended_next_step(
         owner.label(),
         settings_paths(&missing),
     );
-    if missing
-        .iter()
-        .any(|permission| permission.grant_requires_restart())
-    {
-        step.push_str(&format!(
-            " After granting Screen Recording, restart to apply it. {}",
-            owner.restart()
-        ));
-    }
+    owner.append_recovery(&mut step, &missing);
     step
 }
 
@@ -322,11 +311,18 @@ mod tests {
                 let report = build(environment(vec![display()]), status_from_mask(mask), owner);
                 let step = &report.readiness.recommended_next_step;
                 assert!(step.contains(owner.label()));
-                assert_eq!(step.contains("Activity Monitor"), mask & 2 != 0);
+                assert!(step.contains("Activity Monitor"));
+                assert_eq!(
+                    step.contains("re-add"),
+                    owner == GrantOwner::Local && mask != 0
+                );
                 for permission in Permission::ALL {
                     let detail = &check(&report, permission.check_name()).detail;
                     assert!(detail.contains(owner.label()));
                     assert!(!detail.contains("terminal"));
+                    if !status_from_mask(mask).granted(permission) {
+                        assert!(detail.contains("Activity Monitor"));
+                    }
                 }
             }
         }

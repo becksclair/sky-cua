@@ -470,7 +470,10 @@ impl ServiceClient {
         }
         let owner = stream.peer_process();
         let path = owner.and_then(|peer| darwin::process_executable_path(peer.pid));
-        if path.as_ref() == Some(&service) {
+        if path
+            .as_deref()
+            .is_some_and(|path| installed_peer_matches(path, &service))
+        {
             return Ok(());
         }
         // An upgrade can unlink the old executable. Only the lifecycle
@@ -486,7 +489,7 @@ impl ServiceClient {
         }
         Err(anyhow!(SharedDaemonConflict {
             detail: format!(
-                "Cannot verify Sky CUA Service on {}. Quit the other daemon or choose a separate SKY_CUA_SERVICE_SOCKET_PATH.",
+                "Cannot verify Sky CUA Service on {}. Quit the other daemon or choose a separate SKY_CUA_SERVICE_SOCKET_PATH. If macOS launched a relocated copy, quit it and reinstall Sky CUA.",
                 self.endpoint
             ),
         }))
@@ -1684,6 +1687,14 @@ fn is_stale_startup_health_error(error: &anyhow::Error) -> bool {
     error.downcast_ref::<StaleStartupService>().is_some()
 }
 
+#[cfg(target_os = "macos")]
+fn installed_peer_matches(peer: &std::path::Path, service: &std::path::Path) -> bool {
+    // Resolve aliases to this install. A separate copy (including an App
+    // Translocation mount) is not the binary we monitor for replacement.
+    peer == service
+        || matches!((peer.canonicalize(), service.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 fn service_command(path: &std::path::Path) -> Command {
     #[cfg(target_os = "macos")]
     if path.ends_with(MACOS_SERVICE) {
@@ -1834,6 +1845,24 @@ mod tests {
             isolated_endpoint.daemon_log_stem(),
             "daemon-service-isolated-100"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_peer_accepts_an_alias_but_not_another_copy() {
+        let root = test_temp_dir("peer");
+        let service = root.join(MACOS_SERVICE);
+        fs::create_dir_all(service.parent().unwrap()).unwrap();
+        fs::write(&service, b"app").unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let peer = service.canonicalize().unwrap();
+        assert!(installed_peer_matches(&peer, &alias.join(MACOS_SERVICE)));
+        let copy = root.join("copy").join(MACOS_SERVICE);
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(&service, &copy).unwrap();
+        assert!(!installed_peer_matches(&copy, &service));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "macos")]
