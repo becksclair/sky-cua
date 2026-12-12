@@ -6,7 +6,7 @@
 //
 // Each process takes commands from <control>/<role>. Target: sheet, endsheet,
 // child, unchild, sibling (raise the sibling), target (raise the target).
-// Cover: front (activate and raise the cover).
+// Cover: front (raise the cover above every normal window).
 import AppKit
 
 let args = CommandLine.arguments
@@ -67,8 +67,10 @@ if role == "Cover" {
     let cover = makeWindow("Cover", NSRect(x: 40, y: 200, width: 300, height: 300))
     serve { command in
         guard command == "front" else { return }
-        app.activate()
-        cover.makeKeyAndOrderFront(nil)
+        // macOS 14+ may decline activation, which left the cover behind the
+        // target on a guest that had run other suites. This phase only tests
+        // window ordering, so the cover is raised directly.
+        cover.orderFrontRegardless()
         emit(["command": command])
     }
 }
