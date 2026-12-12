@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shutil
 import stat
 import struct
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import _install_shared
 import _plugin_bundle as bundle
 import build_plugin
 import install_mcp_server
@@ -88,6 +90,19 @@ def test_wrapper(
     assert platform_id in missing.stderr
     runtime = wrapper.parent / "runtimes" / platform_id / name
     runtime.parent.mkdir(parents=True)
+    if platform_id == DARWIN and name == "sky-cua-service":
+        runtime = runtime.with_name("sky-cua-client")
+        service = runtime.parent / bundle.DARWIN_SERVICE
+        service.parent.mkdir(parents=True)
+        assert subprocess.run([link, "doctor"], env=env).returncode == 127
+        service.touch(mode=0o755)
+        runtime.write_text('#!/bin/sh\necho "$0" "$1"\n')
+        runtime.chmod(0o755)
+        assert (
+            subprocess.check_output([link, "doctor"], env=env, text=True).strip()
+            == f"{runtime} doctor"
+        )
+        return
     runtime.write_text('#!/bin/sh\necho "$0" "$1"\n')
     runtime.chmod(0o755)
     assert subprocess.check_output([link, "a b"], env=env, text=True).strip() == f"{runtime} a b"
@@ -95,6 +110,18 @@ def test_wrapper(
 
 @pytest.fixture
 def desktop_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    def fake_codesign(*args: str | Path) -> None:
+        app = Path(args[-1])
+        assert app.name == bundle.DARWIN_APP.name
+        if "--sign" in args:
+            seal = app.parent / bundle.DARWIN_APP_METADATA[1]
+            seal.parent.mkdir(exist_ok=True)
+            seal.write_bytes(b"fixture seal")
+        else:
+            assert "--verify" in args and "--strict" in args
+
+    monkeypatch.delenv("SKY_CUA_MACOS_SIGNING_IDENTITY", raising=False)
+    monkeypatch.setattr(bundle, "_codesign", fake_codesign)
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(bundle.platform, "machine", lambda: "arm64")
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
@@ -116,7 +143,15 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
     assert not (desktop_core / "resources/plugins/openai-bundled").exists()
     assert not (desktop_core / "resources/chrome-extension").exists()
     assert {path.name for path in (desktop_core / "bin").iterdir()} == {"runtimes", *NAMES}
-    assert {p.name for p in (desktop_core / "bin/runtimes" / DARWIN).iterdir()} == set(NAMES)
+    runtime = desktop_core / "bin/runtimes" / DARWIN
+    assert {p.name for p in runtime.iterdir()} == {
+        "sky-cua-client",
+        "sky-cua-overlay-host",
+        bundle.DARWIN_APP.name,
+    }
+    info = plistlib.loads((runtime / bundle.DARWIN_APP_METADATA[0]).read_bytes())
+    assert info["CFBundleIdentifier"] == bundle.DARWIN_ID + ".local"
+    assert info["CFBundleExecutable"] == "sky-cua-service"
 
     def plugin_only(command: Sequence[str]) -> None:
         assert Path(command[1]).name == "build_plugin.py"
@@ -159,7 +194,9 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
     assert not (home / ".config").exists()
 
 
-@pytest.mark.parametrize("damage", ["missing", "linux", "intel", "swapped", "target", "wrapper"])
+@pytest.mark.parametrize(
+    "damage", ["missing", "linux", "intel", "swapped", "target", "wrapper", "identity", "seal"]
+)
 def test_failed_upgrade_keeps_installed_runtime(
     desktop_core: Path, tmp_path: Path, damage: str
 ) -> None:
@@ -177,7 +214,12 @@ def test_failed_upgrade_keeps_installed_runtime(
     elif damage == "intel":
         service.write_bytes(original[:4] + struct.pack("<I", 0x01000007) + original[8:])
     elif damage == "swapped":
-        shutil.copy2(service.with_name("sky-cua-client"), service)
+        shutil.copy2(payload / bundle.runtime_binary_path(DARWIN, "sky-cua-client"), service)
+    elif damage == "identity":
+        plist = payload / bundle.DARWIN_METADATA[0]
+        plist.write_bytes(plist.read_bytes().replace(b".local", b".different"))
+    elif damage == "seal":
+        (payload / bundle.DARWIN_METADATA[1]).write_bytes(b"changed")
     elif damage == "target":
         path = payload / "RELEASE.json"
         path.write_text(path.read_text().replace(DARWIN, "linux-x64-glibc"))
@@ -195,12 +237,15 @@ def test_plugin_and_mcp_preflight_before_replace(desktop_core: Path, tmp_path: P
     assert client == mcp / "bin/sky-cua-client"
     runtime = Path("bin/runtimes") / DARWIN
     for name in NAMES:
-        assert (plugin / runtime / name).read_bytes() == (mcp / "bin" / name).read_bytes()
+        relative = bundle.runtime_binary_path(DARWIN, name).relative_to(runtime)
+        assert (plugin / runtime / relative).read_bytes() == (mcp / "bin" / relative).read_bytes()
+    for relative in bundle.DARWIN_APP_METADATA:
+        assert (plugin / runtime / relative).read_bytes() == (mcp / "bin" / relative).read_bytes()
     (desktop_core / runtime / "sky-cua-client").write_bytes(b"bad")
     with pytest.raises(ValueError, match="Mach-O"):
         install_plugin.install_bundle(desktop_core, plugin, symlink=False)
     (desktop_core / runtime / "sky-cua-client").write_bytes(
-        (plugin / runtime / "sky-cua-service").read_bytes()
+        (plugin / runtime / bundle.DARWIN_SERVICE).read_bytes()
     )
     (desktop_core / runtime / "sky-cua-overlay-host").unlink()
     with pytest.raises(FileNotFoundError, match="overlay-host"):
@@ -209,6 +254,27 @@ def test_plugin_and_mcp_preflight_before_replace(desktop_core: Path, tmp_path: P
         install_mcp_server.install_bundle_binaries(desktop_core, mcp)
     assert client.read_bytes() == (plugin / runtime / "sky-cua-client").read_bytes()
     assert client.read_bytes().endswith(b"sky-cua-client")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_mcp_service_link_uses_launch_services_wrapper(desktop_core: Path, tmp_path: Path) -> None:
+    target, links = tmp_path / "mcp", tmp_path / "links"
+    install_mcp_server.install_bundle_binaries(desktop_core, target)
+    install_mcp_server.link_current_platform_binaries(target, links)
+    assert (links / "sky-cua-service").resolve() == target / "bin/sky-cua-service"
+
+
+def test_mcp_missing_wrapper_preserves_installation(desktop_core: Path, tmp_path: Path) -> None:
+    target = tmp_path / "mcp"
+    client = install_mcp_server.install_bundle_binaries(desktop_core, target)
+    service = client.parent / bundle.DARWIN_SERVICE
+    client.write_bytes(b"existing client")
+    service.write_bytes(b"existing service")
+    (desktop_core / "bin/sky-cua-service").unlink()
+    with pytest.raises(FileNotFoundError, match="sky-cua-service"):
+        install_mcp_server.install_bundle_binaries(desktop_core, target)
+    assert client.read_bytes() == b"existing client"
+    assert service.read_bytes() == b"existing service"
 
 
 def test_optional_darwin_artifact_merges_as_a_complete_set(
@@ -227,6 +293,53 @@ def test_optional_darwin_artifact_merges_as_a_complete_set(
     bundle.merge_runtime_artifacts(merged, artifacts)
     for relative in bundle.platform_runtime_binary_paths(DARWIN):
         assert (merged / relative).read_bytes() == (desktop_core / relative).read_bytes()
-    (staged / "sky-cua-service").unlink()
+    (staged / bundle.DARWIN_SERVICE).unlink()
     with pytest.raises(FileNotFoundError, match="sky-cua-service"):
         bundle.merge_runtime_artifacts(merged, artifacts)
+
+
+def test_release_signing_is_explicit_and_never_falls_back(
+    desktop_core: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = desktop_core / "bin/runtimes" / DARWIN
+    calls: list[tuple[str | Path, ...]] = []
+
+    def record(*args: str | Path) -> None:
+        calls.append(args)
+
+    monkeypatch.setattr(bundle, "_codesign", record)
+    monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_IDENTITY", "")
+    with pytest.raises(ValueError, match="fingerprint"):
+        bundle.sign_darwin_service(runtime)
+    assert not calls
+    monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_IDENTITY", "a" * 40)
+    bundle.sign_darwin_service(runtime)
+    sign, verify = calls
+    assert "a" * 40 in sign and "--timestamp" in sign
+    assert "and anchor apple generic" in str(verify) and "100.6.1.13" in str(verify)
+    assert (
+        plistlib.loads((runtime / bundle.DARWIN_APP_METADATA[0]).read_bytes())["CFBundleIdentifier"]
+        == bundle.DARWIN_ID
+    )
+
+
+def test_raw_mcp_signs_before_replacing_the_installation(
+    desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_install_shared, "REPO_ROOT", tmp_path)
+    shutil.copytree(desktop_core / "bin", tmp_path / "bin")
+    instructions = tmp_path / "resources/app-instructions"
+    instructions.mkdir(parents=True)
+    (instructions / "index.json").write_text("{}")
+    target = tmp_path / "raw"
+    client = install_mcp_server.install_binaries(target)
+    assert (target / "resources/app-instructions/index.json").is_file()
+    assert (client.parent / bundle.DARWIN_SERVICE).is_file()
+    assert (client.parent / "sky-cua-service").read_bytes() == (
+        tmp_path / "bin/sky-cua-service"
+    ).read_bytes()
+    client.write_bytes(b"existing")
+    monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_IDENTITY", "invalid")
+    with pytest.raises(ValueError, match="fingerprint"):
+        install_mcp_server.install_binaries(target)
+    assert client.read_bytes() == b"existing"

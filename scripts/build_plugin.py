@@ -16,10 +16,10 @@ from pathlib import Path
 
 from _plugin_bundle import (
     DARWIN_ARM64,
+    DARWIN_METADATA,
     DIST_PLUGIN_ROOT,
     REPO_ROOT,
     UNIX_RUNTIME_ENTRYPOINT_PATHS,
-    all_runtime_binary_paths,
     bundle_entrypoint_paths,
     chrome_extension_host_arch,
     current_runtime_platform,
@@ -30,6 +30,8 @@ from _plugin_bundle import (
     remove_path,
     runtime_binary_path,
     runtime_binary_source_name,
+    runtime_payload_paths,
+    sign_darwin_service,
 )
 from _portable_elf import LINUX_X64_RUNTIME_NAMES, validate_x86_64_v3_paths
 from deploy_freshness import STAMP_SUFFIX, write_build_stamp
@@ -1008,7 +1010,7 @@ def stage_bundle(
         ensure_executable(destination)
         copy_build_stamp_sidecar(source, destination)
     if release_core_commit is None and not desktop_only:
-        for relative_path in all_runtime_binary_paths():
+        for relative_path in runtime_payload_paths():
             destination = temp_root / relative_path
             if destination.exists():
                 continue
@@ -1027,9 +1029,12 @@ def stage_bundle(
                 continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
-            if not relative_path.name.endswith(".exe"):
+            if relative_path not in DARWIN_METADATA and not relative_path.name.endswith(".exe"):
                 ensure_executable(destination)
             copy_build_stamp_sidecar(source, destination)
+
+    if desktop_only:
+        sign_darwin_service(temp_root / "bin/runtimes" / platform_id)
 
     if release_core_commit is not None:
         write_release_core_input_provenance(temp_root, release_core_commit)

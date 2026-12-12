@@ -18,11 +18,13 @@ from pathlib import Path
 from _plugin_bundle import (
     BUILD_STAMP_SUFFIX,
     DARWIN_ARM64,
+    DARWIN_SERVICE,
     REPO_ROOT,
     current_runtime_platform,
     ensure_executable,
     platform_runtime_binary_base_names,
     runtime_binary_source_name,
+    sign_darwin_service,
     validate_darwin_runtime,
 )
 from deploy_freshness import write_build_stamp
@@ -31,7 +33,7 @@ from deploy_freshness import write_build_stamp
 def package_runtime_artifact(platform_id: str, output_root: Path) -> Path:
     binary_names = platform_runtime_binary_base_names(platform_id)
     if platform_id == DARWIN_ARM64:
-        validate_darwin_runtime(REPO_ROOT / "target/release")
+        validate_darwin_runtime(REPO_ROOT / "target/release", raw=True)
     artifact_root = output_root / platform_id
     if artifact_root.exists():
         shutil.rmtree(artifact_root)
@@ -44,12 +46,17 @@ def package_runtime_artifact(platform_id: str, output_root: Path) -> Path:
         if binary_name == "sky-cua-client":
             write_build_stamp(source)
         destination = artifact_root / source_name
+        if platform_id == DARWIN_ARM64 and source_name == DARWIN_SERVICE.name:
+            destination = artifact_root / DARWIN_SERVICE
+            destination.parent.mkdir(parents=True)
         shutil.copy2(source, destination)
         source_stamp = source.with_name(source.name + BUILD_STAMP_SUFFIX)
         if source_stamp.exists():
             shutil.copy2(source_stamp, destination.with_name(destination.name + BUILD_STAMP_SUFFIX))
         if not destination.name.endswith(".exe"):
             ensure_executable(destination)
+    if platform_id == DARWIN_ARM64:
+        sign_darwin_service(artifact_root)
     return artifact_root
 
 

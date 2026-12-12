@@ -57,7 +57,7 @@ def test_all_runtime_binary_names_include_all_supported_platforms() -> None:
         "sky-cua-service.exe",
         "sky-cua-overlay-host.exe",
         "runtimes/darwin-arm64/sky-cua-client",
-        "runtimes/darwin-arm64/sky-cua-service",
+        "runtimes/darwin-arm64/Sky CUA Service.app/Contents/MacOS/sky-cua-service",
         "runtimes/darwin-arm64/sky-cua-overlay-host",
     ]
 

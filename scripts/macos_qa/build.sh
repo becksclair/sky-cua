@@ -23,7 +23,7 @@ rsync -a --delete --exclude=site-packages --exclude=__pycache__ \
 # Only the requested, self-contained application runtimes travel to the VM.
 rm -f "$stage/Chromium.tar" "$stage/Electron.zip" "$stage/sky-cua-darwin-arm64.tar.gz"
 if [[ ${MACOS_QA_SUITE:-} == packaging ]]; then
-    "$python" install.py build
+    SKY_CUA_MACOS_SIGNING_IDENTITY=- "$python" install.py build
     cp dist/sky-cua-darwin-arm64.tar.gz "$stage/"
 fi
 if [[ -n ${MACOS_QA_CHROMIUM_APP:-} ]]; then

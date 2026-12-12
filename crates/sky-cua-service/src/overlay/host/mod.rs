@@ -199,6 +199,13 @@ fn overlay_host_path() -> PathBuf {
     if let Some(path) = std::env::var_os(OVERLAY_HOST_PATH_ENV).filter(|value| !value.is_empty()) {
         return PathBuf::from(path);
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe()
+        && exe.ends_with(sky_cua_platform::process::darwin::MACOS_SERVICE)
+        && let Some(runtime) = exe.ancestors().nth(4)
+    {
+        return runtime.join(overlay_host_binary_name());
+    }
     if let Ok(exe_path) = std::env::current_exe()
         && let Some(sibling) = exe_path
             .parent()

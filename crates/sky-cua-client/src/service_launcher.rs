@@ -17,6 +17,8 @@ use sky_cua_platform::config::{
 };
 #[cfg(unix)]
 use sky_cua_platform::config::{Lifecycle, ViewerMode, resolve_isolated_desktop_selection};
+#[cfg(target_os = "macos")]
+use sky_cua_platform::process::darwin::MACOS_SERVICE;
 use sky_cua_platform::{
     CLIENT_CLEARED_SESSION_ENV_KEYS_ENV,
     model::{
@@ -186,10 +188,7 @@ impl ServiceClient {
                 return Ok(client);
             }
             Err(error) => {
-                if error
-                    .downcast_ref::<SharedBrowserDaemonConflict>()
-                    .is_some()
-                {
+                if error.downcast_ref::<SharedDaemonConflict>().is_some() {
                     return Err(error);
                 }
                 #[cfg(windows)]
@@ -200,7 +199,15 @@ impl ServiceClient {
                 }
                 client
                     .ensure_service_healthy(&launch_environment, deadline)
-                    .with_context(|| format!("after initial startup health failed: {error:#}"))?;
+                    .map_err(|failure| {
+                        // The CLI prints only the outer error. For an installed app,
+                        // the launch failure explains how to recover from a missing socket.
+                        #[cfg(target_os = "macos")]
+                        if service_path().ends_with(MACOS_SERVICE) {
+                            return anyhow!("{failure:#}");
+                        }
+                        failure.context(format!("after initial startup health failed: {error:#}"))
+                    })?;
             }
         }
         #[cfg(unix)]
@@ -241,7 +248,9 @@ impl ServiceClient {
             |detail| {
                 if reported_mode.is_some_and(persistent_browser_control_mode) && !self.is_isolated()
                 {
-                    anyhow!(SharedBrowserDaemonConflict { detail })
+                    anyhow!(SharedDaemonConflict {
+                        detail: format!("existing shared sky-cua browser daemon is incompatible and was left running: {detail}"),
+                    })
                 } else {
                     anyhow!(StaleStartupService { detail, owner })
                 }
@@ -251,7 +260,7 @@ impl ServiceClient {
             // Desktop session staleness (DISPLAY rotation, XDG_RUNTIME_DIR change, etc.)
             // must self-heal via restart even for persistent browser daemons.
             // The browser daemon is unusable with a stale display; leaving it
-            // running (SharedBrowserDaemonConflict) produces a permanent
+            // running (SharedDaemonConflict) produces a permanent
             // "server unavailable" instead of converging to the new session.
             // Only browser-mode incompatibility stays fail-closed.
             return Err(anyhow!(StaleStartupService {
@@ -440,10 +449,47 @@ impl ServiceClient {
 
         // Attempt 2: fresh connection.
         let stream = self.endpoint.connect().map_err(CallFailure::BeforeWrite)?;
+        #[cfg(target_os = "macos")]
+        self.check_installed_peer(&stream, false)
+            .map_err(CallFailure::BeforeWrite)?;
         let (response, stream, owner) =
             self.perform_call_on_stream(stream, request, read_timeout, write_timeout)?;
         self.store_cached_stream(stream);
         Ok((response, owner))
+    }
+
+    // A long-lived MCP client can reconnect after a developer daemon has
+    // claimed the socket. Check every new connection before sending a request.
+    #[cfg(target_os = "macos")]
+    fn check_installed_peer(&self, stream: &EitherStream, startup: bool) -> Result<()> {
+        use sky_cua_platform::process::darwin;
+
+        let service = service_path();
+        if !service.ends_with(MACOS_SERVICE) {
+            return Ok(());
+        }
+        let owner = stream.peer_process();
+        let path = owner.and_then(|peer| darwin::process_executable_path(peer.pid));
+        if path.as_ref() == Some(&service) {
+            return Ok(());
+        }
+        // An upgrade can unlink the old executable. Only the lifecycle
+        // probe may contact that generation to verify and replace it.
+        if startup
+            && path.as_ref().is_none_or(|path| !path.is_file())
+            && owner
+                .and_then(|peer| peer.generation)
+                .and_then(|generation| service_binary_rebuilt_detail(&service, &generation))
+                .is_some()
+        {
+            return Ok(());
+        }
+        Err(anyhow!(SharedDaemonConflict {
+            detail: format!(
+                "Cannot verify Sky CUA Service on {}. Quit the other daemon or choose a separate SKY_CUA_SERVICE_SOCKET_PATH.",
+                self.endpoint
+            ),
+        }))
     }
 
     fn call_fresh_with_timeouts_with_peer(
@@ -458,6 +504,8 @@ impl ServiceClient {
             .endpoint
             .connect_before(deadline)
             .map_err(CallFailure::BeforeWrite)?;
+        #[cfg(target_os = "macos")]
+        self.check_installed_peer(&stream, true)?;
         let (response, stream, owner) =
             self.perform_call_on_stream(stream, request, read_timeout, write_timeout)?;
         self.store_cached_stream(stream);
@@ -568,7 +616,7 @@ impl ServiceClient {
 
         let service_path = service_path();
         let log_stem = self.endpoint.daemon_log_stem();
-        let mut command = Command::new(&service_path);
+        let mut command = service_command(&service_path);
         command
             .arg("daemon")
             .stdin(Stdio::null())
@@ -606,6 +654,20 @@ impl ServiceClient {
             }
         }
 
+        // Launch Services owns the app. Reap only the short-lived opener here.
+        #[cfg(target_os = "macos")]
+        if service_path.ends_with(MACOS_SERVICE) {
+            let output =
+                sky_cua_platform::process::run_with_timeout(&mut command, Duration::from_secs(5))?;
+            if !output.status.success() {
+                anyhow::bail!(
+                    "could not open {} via Launch Services ({}). Check the daemon log and reinstall Sky CUA Service.",
+                    service_path.display(),
+                    output.status
+                );
+            }
+            return Ok(());
+        }
         let child = command
             .spawn()
             .with_context(|| format!("failed to spawn service at {}", service_path.display()))?;
@@ -621,11 +683,7 @@ impl ServiceClient {
         loop {
             let last_error = match self.startup_health_before(launch_environment, deadline) {
                 Ok(_) => return Ok(()),
-                Err(error)
-                    if error
-                        .downcast_ref::<SharedBrowserDaemonConflict>()
-                        .is_some() =>
-                {
+                Err(error) if error.downcast_ref::<SharedDaemonConflict>().is_some() => {
                     return Err(error);
                 }
                 Err(error) => error,
@@ -677,11 +735,7 @@ impl ServiceClient {
             // not used as a replacement queue.
             let last_error = match self.startup_health_before(launch_environment, deadline) {
                 Ok(_) => return Ok(()),
-                Err(error)
-                    if error
-                        .downcast_ref::<SharedBrowserDaemonConflict>()
-                        .is_some() =>
-                {
+                Err(error) if error.downcast_ref::<SharedDaemonConflict>().is_some() => {
                     return Err(error);
                 }
                 Err(error) => error,
@@ -708,11 +762,7 @@ impl ServiceClient {
             // observation from before this probe never authorizes a signal.
             match self.startup_health_before(launch_environment, deadline) {
                 Ok(_) => return Ok(()),
-                Err(error)
-                    if error
-                        .downcast_ref::<SharedBrowserDaemonConflict>()
-                        .is_some() =>
-                {
+                Err(error) if error.downcast_ref::<SharedDaemonConflict>().is_some() => {
                     return Err(error);
                 }
                 Err(error) if is_stale_startup_health_error(&error) => {
@@ -1598,21 +1648,17 @@ impl std::fmt::Display for StaleStartupService {
 impl std::error::Error for StaleStartupService {}
 
 #[derive(Debug)]
-struct SharedBrowserDaemonConflict {
+struct SharedDaemonConflict {
     detail: String,
 }
 
-impl std::fmt::Display for SharedBrowserDaemonConflict {
+impl std::fmt::Display for SharedDaemonConflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "existing shared sky-cua browser daemon is incompatible and was left running: {}",
-            self.detail
-        )
+        formatter.write_str(&self.detail)
     }
 }
 
-impl std::error::Error for SharedBrowserDaemonConflict {}
+impl std::error::Error for SharedDaemonConflict {}
 
 #[cfg(unix)]
 #[derive(Debug)]
@@ -1638,17 +1684,34 @@ fn is_stale_startup_health_error(error: &anyhow::Error) -> bool {
     error.downcast_ref::<StaleStartupService>().is_some()
 }
 
+fn service_command(path: &std::path::Path) -> Command {
+    #[cfg(target_os = "macos")]
+    if path.ends_with(MACOS_SERVICE) {
+        let app = path.ancestors().nth(3).expect("matched bundle layout");
+        let mut command = Command::new("/usr/bin/open");
+        command.args(["-n", "-g"]).arg(app).arg("--args");
+        return command;
+    }
+    Command::new(path)
+}
+
 fn service_path() -> PathBuf {
     if let Some(path) = std::env::var_os("SKY_CUA_SERVICE_PATH") {
         return PathBuf::from(path);
     }
     if let Ok(exe_path) = std::env::current_exe()
-        && let Some(sibling) = exe_path
-            .parent()
-            .map(|parent| parent.join(service_binary_name()))
-        && sibling.is_file()
+        && let Some(runtime) = exe_path.parent()
     {
-        return sibling;
+        #[cfg(target_os = "macos")]
+        if runtime.ends_with("runtimes/darwin-arm64")
+            || runtime.join("Sky CUA Service.app").exists()
+        {
+            return runtime.join(MACOS_SERVICE);
+        }
+        let sibling = runtime.join(service_binary_name());
+        if sibling.is_file() {
+            return sibling;
+        }
     }
     let repo_root = std::env::var_os("SKY_CUA_REPO_ROOT")
         .map(PathBuf::from)
@@ -1771,6 +1834,25 @@ mod tests {
             isolated_endpoint.daemon_log_stem(),
             "daemon-service-isolated-100"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_installed_service_uses_launch_services() {
+        let root = PathBuf::from("/tmp/install with spaces");
+        let command = service_command(&root.join(MACOS_SERVICE));
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-n",
+                "-g",
+                "/tmp/install with spaces/Sky CUA Service.app",
+                "--args"
+            ]
+        );
+        let dev = root.join("target/debug/sky-cua-service");
+        assert_eq!(service_command(&dev).get_program(), dev.as_os_str());
     }
 
     #[test]
@@ -2377,11 +2459,7 @@ mod tests {
             )
             .expect_err("persistent browser daemon conflict must fail closed");
 
-        assert!(
-            error
-                .downcast_ref::<SharedBrowserDaemonConflict>()
-                .is_some()
-        );
+        assert!(error.downcast_ref::<SharedDaemonConflict>().is_some());
         assert!(client.child.lock().expect("child mutex").is_none());
         server.join().expect("health server should stop");
         restore_env(
