@@ -13,17 +13,19 @@ use sky_cua_platform::model::{
     AppShotCoverage, AppShotEnvelope, AppShotTrigger, AppStateSnapshot,
     BROWSER_SNAPSHOT_MAX_ELEMENT_LIMIT, BROWSER_SNAPSHOT_MAX_TEXT_LIMIT, BrowserCallerKind,
     BrowserCallerProvenance, BrowserLogicalIdentity, BrowserOperationIdentity,
-    BrowserProvenanceSource, BrowserRequest, BrowserRequestContext, BrowserResponse,
-    BrowserTargetKind, CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode,
-    ContentPersistence, ContentRef, ContentSource, CoordinateSpace, CuaActionRequest,
-    CuaBackendResponse, CuaCancellation, CuaRequestContext, DiagnosticEntry, DisplayTarget,
-    ElementNode, EnvironmentInfo, FocusedApp, InputBackendKind, ModelImageFormat,
-    PhoneAppListRequest, PhoneAppResponseKind, PhoneCallerProvenance, PhoneConnectRequest,
-    PhoneListDevicesRequest, PhoneMcpClientInfo, PhoneRequest, PhoneRequestContext, PhoneResponse,
-    PhoneStatusRequest, PhoneTapRequest, PixelSize, PortalCapabilities, RectF, SemanticBackendKind,
-    ServiceRequest, ServiceResponse, SessionKind, SessionPresenceAction, SessionPresenceIntent,
-    SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
+    BrowserProvenanceSource, BrowserRequest, BrowserRequestContext, BrowserTargetKind,
+    CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, ContentPersistence,
+    ContentRef, ContentSource, CoordinateSpace, CuaActionRequest, CuaBackendResponse,
+    CuaCancellation, CuaRequestContext, DisplayTarget, ElementNode, EnvironmentInfo, FocusedApp,
+    InputBackendKind, ModelImageFormat, PhoneAppListRequest, PhoneAppResponseKind,
+    PhoneCallerProvenance, PhoneConnectRequest, PhoneListDevicesRequest, PhoneMcpClientInfo,
+    PhoneRequest, PhoneRequestContext, PhoneResponse, PhoneStatusRequest, PhoneTapRequest,
+    PixelSize, PortalCapabilities, RectF, SemanticBackendKind, ServiceRequest, ServiceResponse,
+    SessionKind, SessionPresenceAction, SessionPresenceIntent, SessionPresenceStatus,
+    ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
 };
+#[cfg(unix)]
+use sky_cua_platform::model::{BrowserResponse, DiagnosticEntry};
 use tokio::sync::Notify;
 
 mod appshot_fence;
@@ -2008,6 +2010,7 @@ async fn browse_status_uses_request_deadline() {
     );
 }
 
+#[cfg(unix)]
 fn browser_status_request() -> ServiceRequest {
     ServiceRequest::Browser {
         request: BrowserRequest::Status,

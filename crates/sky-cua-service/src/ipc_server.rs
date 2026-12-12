@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(unix)]
 use anyhow::Result;
 use sky_cua_platform::model::{ServiceRequest, ServiceResponse};
 #[cfg(windows)]
