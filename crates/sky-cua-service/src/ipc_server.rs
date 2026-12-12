@@ -131,14 +131,14 @@ pub async fn run_service() -> Result<()> {
         Ok(Some(listener)) => Some(listener),
         Ok(None) if strict_browser_control => {
             anyhow::bail!(
-                "strict browser-control mode requires an explicit Codex browser compatibility socket"
+                "selected browser-control mode requires an explicit Codex browser compatibility socket"
             );
         }
         Ok(None) => None,
         Err(error) => {
             if strict_browser_control {
                 return Err(error).context(
-                    "strict browser-control mode requires the configured Codex compatibility ingress",
+                    "selected browser-control mode requires the configured Codex compatibility ingress",
                 );
             }
             // Hybrid remains available for ordinary MCP traffic. The runtime
@@ -274,7 +274,10 @@ pub async fn run_service() -> Result<()> {
 
 #[cfg(unix)]
 fn codex_ingress_bind_failure_is_fatal(mode: crate::browser::BrowserControlMode) -> bool {
-    mode == crate::browser::BrowserControlMode::Strict
+    matches!(
+        mode,
+        crate::browser::BrowserControlMode::Browse | crate::browser::BrowserControlMode::Strict
+    )
 }
 
 #[cfg(unix)]

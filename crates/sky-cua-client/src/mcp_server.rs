@@ -1707,6 +1707,7 @@ mod tests {
     #[test]
     fn browser_open_without_arguments_still_prepares_browser_context() {
         let process = McpProcessConfig {
+            browse: false,
             browser_eval_enabled: true,
             browser_ranking_enabled: false,
             surfaces: AgentSurfacePolicy::default(),

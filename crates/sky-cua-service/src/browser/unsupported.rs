@@ -11,6 +11,7 @@ use sky_cua_platform::model::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(dead_code)]
 pub(crate) enum BrowserControlMode {
+    Browse,
     Legacy,
     Hybrid,
     Strict,

@@ -178,6 +178,9 @@ impl Executor for IntegrationExecutor {
                     ));
                 }
             };
+            if let Some(adapter) = shared.browse.get() {
+                return adapter.execute(&operation, payload).await;
+            }
             let browser = match &operation.scope {
                 OperationScope::Tab(tab) => Some(&tab.browser_instance_id),
                 OperationScope::BridgeGlobal(browser) => Some(browser),

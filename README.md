@@ -63,7 +63,8 @@ packaged adapter around that runtime, not the runtime boundary itself.
   semantic actions on non-blocking per-application worker lanes,
   ScreenCaptureKit screenshots, CGEvent input, and System Settings
   permission guidance. The Apple Silicon installer includes the desktop client,
-  service and overlay host. Browser integration is pending.
+  service, overlay host and [OpenCode Browse support](docs/features/opencode-browse.md)
+  for a paired external Chromium profile.
   See `docs/features/macos-desktop-backend.md`.
 - Linux window targeting through a registry of KWin, X11, GNOME, COSMIC,
   Hyprland, and i3 backends, with terminal metadata selectors where available
@@ -92,7 +93,7 @@ python3 install.py install
 
 On Apple Silicon, the build produces `dist/sky-cua-darwin-arm64.tar.gz`.
 The extracted installer verifies the three native executables and their wrappers,
-then installs launchers under `~/.local/bin` and links the desktop skill under
+then installs launchers under `~/.local/bin` and links the desktop and browser skills under
 `~/.agents/skills`. The client opens **Sky CUA Service.app** on demand.
 Run `sky-cua-client doctor` to inspect access without prompting. To request
 missing grants, run `sky-cua-client setup-accessibility` and review the service
@@ -100,8 +101,9 @@ in System Settings. [Mac permissions and signing](docs/features/macos-desktop-ba
 explains restart and upgrade behavior. Local builds use an ad hoc signature.
 
 Run `just verify-macos-smokes packaging` in a clean disposable Sky Box guest to
-check installation, attribution and reinstallation. The Mac package omits
-host registration, Node and the browser native host pending Darwin payloads.
+check installation, attribution and reinstallation. The Mac package includes the
+[Browse client and setup instructions](docs/features/opencode-browse.md).
+It omits host registration, Node and the Linux Chrome native host.
 
 On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,

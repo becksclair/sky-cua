@@ -215,6 +215,35 @@ impl GroupRegistry {
         affected
     }
 
+    pub(crate) fn remove_member(
+        &mut self,
+        group_id: &GroupId,
+        principal: &Principal,
+        tab: TabKey,
+    ) -> Result<GroupSnapshot, GroupError> {
+        let group = self.get_mut(group_id)?;
+        // A confirmed closure or revocation only removes authority. Preserve
+        // the unresolved action and its admission fence for the old owner.
+        if group.lease.principal != *principal {
+            return Err(GroupError::WrongPrincipal);
+        }
+        if !matches!(
+            group.admission,
+            GroupAdmission::Open
+                | GroupAdmission::SettlementPending
+                | GroupAdmission::RecoveryRequired
+        ) {
+            return Err(GroupError::AdmissionClosed);
+        }
+        if tab.browser_instance_id != group.browser_instance_id {
+            return Err(GroupError::WrongBrowserInstance);
+        }
+        if group.members.remove(&tab) {
+            group.membership_revision += 1;
+        }
+        Ok(group.clone())
+    }
+
     pub(crate) fn add_member(
         &mut self,
         group_id: &GroupId,

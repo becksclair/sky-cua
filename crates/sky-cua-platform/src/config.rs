@@ -147,6 +147,9 @@ impl Default for AgentSurfacePolicy {
 /// omitting it from that client's ambient environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct BrowserControlConfig {
+    pub browse_id: Option<String>,
+    pub browse_name: Option<String>,
+    pub browse_binary: Option<String>,
     pub mode: Option<String>,
     pub codex_socket_path: Option<String>,
 }
@@ -154,6 +157,7 @@ pub struct BrowserControlConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrowserControlMode {
+    Browse,
     Legacy,
     Hybrid,
     Strict,
@@ -615,11 +619,12 @@ fn parse_browser_control_mode_value(
 ) -> Result<BrowserControlMode, String> {
     let value = value.trim();
     match value {
+        "browse" => Ok(BrowserControlMode::Browse),
         "legacy" => Ok(BrowserControlMode::Legacy),
         "hybrid" => Ok(BrowserControlMode::Hybrid),
         "strict" => Ok(BrowserControlMode::Strict),
         _ => Err(format!(
-            "invalid {source}: unsupported value {value:?}; use legacy, hybrid, or strict"
+            "invalid {source}: unsupported value {value:?}; use browse, legacy, hybrid, or strict"
         )),
     }
 }

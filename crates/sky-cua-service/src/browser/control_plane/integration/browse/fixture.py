@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Synthetic stdio Browse peer. Never reads a browser profile or opens the network."""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+root = Path(__file__).parent
+state = json.loads((root / "state").read_text())
+profile = {
+    "id": "test",
+    "name": "Fixture",
+    "version": "0.4.0",
+    "connected": True,
+    "driver": "cdp-extension",
+    "transport": "extension",
+}
+tools = [
+    "status",
+    "tabs",
+    "snapshot",
+    "screenshot",
+    "click",
+    "type",
+    "press",
+    "navigate",
+    "handoff",
+]
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    params = message["params"]
+    if message["method"] == "initialize":
+        assert sys.argv[1:] == ["mcp", "--tools", "plain"]
+        result = {"serverInfo": {"name": "browse", "version": "0.4.0"}}
+    elif message["method"] == "tools/list":
+        result = {"tools": [{"name": t} for t in tools if t != state.get("disabled")]}
+    else:
+        tool, args = params["name"], params["arguments"]
+        with (root / "calls").open("a") as log:
+            print(tool, file=log)
+            if tool == "tabs":
+                print("tabs." + args["action"], file=log)
+        tabs = state["tabs"]
+        if tool == "status":
+            if state.pop("lose_status", False):
+                (root / "state").write_text(json.dumps(state))
+                sys.exit(0)
+            profile["name"] = state.get("profile", "Fixture")
+            value = {
+                "extension": {"connected": True, "protocolCompatible": True, "browsers": [profile]},
+                "relay": {"instanceId": state["relay"], "version": "0.4.0"},
+                "tabs": tabs,
+            }
+        elif tool == "tabs" and args["action"] == "list":
+            if state.pop("lose_list", False):
+                if state.pop("restart", False):
+                    state["relay"] = "restarted"
+                tabs[-1].update(state.get("replacement", {}))
+                (root / "state").write_text(json.dumps(state))
+                sys.exit(0)
+            value = {"tabs": [{k: v for k, v in tab.items() if k != "targetId"} for tab in tabs]}
+        elif tool == "tabs" and args["action"] == "new":
+            assert args["browser"] == profile["id"]
+            value = {
+                "browser": "test",
+                "id": args["id"],
+                "tab": len(tabs) + 1,
+                "lent": False,
+                "url": args["url"],
+            }
+            # The relay reports targetId on status, not in the creation reply.
+            tabs.append({**value, "targetId": chr(ord("A") + len(tabs))})
+            if state.pop("lose_status_after_new", False):
+                state["lose_status"] = True
+            (root / "state").write_text(json.dumps(state))
+            if state.get("lose_new"):
+                sys.exit(0)
+        elif tool == "tabs" and args["action"] == "close":
+            tab = next(t for t in tabs if args["tab"] == t.get("id", t["tab"]))
+            tabs.remove(tab)
+            value = {"released" if tab["lent"] else "closed": [tab["tab"]]}
+            (root / "state").write_text(json.dumps(state))
+            if state.get("lose_close"):
+                sys.exit(0)
+        elif tool == "snapshot":
+            value = '- button "Increment" [ref=e1]\n' + state.get("body", "")
+        elif tool == "click":
+            assert args.get("ref") == "e1" or "x" in args
+            if state.get("disconnect"):
+                sys.exit(0)
+            if state.get("pause"):
+                time.sleep(20)
+            value = {"outcome": "ok"}
+        elif tool == "screenshot":
+            value = None
+        else:
+            assert tool in tools
+            value = {"outcome": "continued"}
+        if state.get("hold") == tool and (tool != "tabs" or args["action"] == "new"):
+            (root / "held").touch()
+            for _ in range(500):
+                if (root / "released").exists():
+                    break
+                time.sleep(0.01)
+        content = {"type": "text", "text": value if isinstance(value, str) else json.dumps(value)}
+        if tool == "screenshot":
+            content = {
+                "type": "image",
+                "mimeType": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            }
+        result = {"content": [content]}
+        if tool == "navigate" and state.get("site_denied"):
+            result = {
+                "isError": True,
+                "content": [
+                    {"type": "text", "text": "browse blocked Page.navigate: site restricted"}
+                ],
+            }
+        if tool == "handoff" and state.get("timeout"):
+            result = {
+                "isError": True,
+                "content": [{"type": "text", "text": '{"outcome":"timeout"}'}],
+            }
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)

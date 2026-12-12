@@ -241,7 +241,7 @@
         "list": {
           "declarations": [
             {
-              "text": "list(): Promise<Array<{ apiSupportOverrides?: Record<string, boolean>; capabilities: { browser?: Array<{ description: string; id: string }>; tab?: Array<{ description: string; id: string }> }; id: string; metadata?: Record<string, string>; name: string; transport: \"host_provided_iab\" | \"extension_native_host\"; type: \"iab\" | \"extension\" | \"cdp\" }>>; // List available browsers with their concrete native transport identity.",
+              "text": "list(): Promise<Array<{ apiSupportOverrides?: Record<string, boolean>; capabilities: { browser?: Array<{ description: string; id: string }>; tab?: Array<{ description: string; id: string }> }; id: string; metadata?: Record<string, string>; name: string; transport: \"host_provided_iab\" | \"extension_native_host\" | \"opencode_browse\"; commands?: string[]; mcp?: string[]; type: \"iab\" | \"extension\" | \"cdp\" }>>; // List available browsers with their concrete native transport identity.",
               "references": []
             }
           ]

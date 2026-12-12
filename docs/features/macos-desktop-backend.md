@@ -7,7 +7,7 @@ Partial. Live tests cover a Mac with a single built-in Retina display
 1× display (macOS 26.6.2, Apple Silicon, 2026-12-12). The agent cursor
 overlay was ported and tested on the Retina Mac on 2026-11-13. It is
 documented in [`agent-cursor-overlay.md`](agent-cursor-overlay.md). Session
-presence, application launch, browser-use, the installer, and the CUA action
+presence, application launch and the CUA action
 surface are not ported; see "Known limitations".
 
 ## Summary
@@ -444,8 +444,8 @@ service binary into place with a rename, not an in-place overwrite.
 
 ## Known limitations
 
-- Session presence, `desktop_launch_app`, browser-use and the CUA action
-  surface remain unported. The Apple Silicon archive is desktop-only.
+- Session presence, `desktop_launch_app` and the CUA action surface remain
+  unported. See [OpenCode Browse](opencode-browse.md) for external Chromium.
 - The agent cursor overlay shows where the agent acts but cannot hide the
   system pointer, and by a deliberate decision it is left out of every screen
   capture, the user's own screenshots and recordings included. Both are

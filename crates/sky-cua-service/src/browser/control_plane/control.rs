@@ -96,6 +96,12 @@ pub(super) enum Command {
         now_ms: u64,
         reply: Reply<GroupSnapshot>,
     },
+    RemoveMember {
+        group_id: GroupId,
+        principal: Principal,
+        tab: TabKey,
+        reply: Reply<Result<GroupSnapshot, GroupError>>,
+    },
     AddMember {
         group_id: GroupId,
         principal: Principal,
@@ -142,8 +148,6 @@ pub(super) enum Command {
     Disconnect(Principal, u64, Reply<()>),
     EndGroup(GroupId, Principal, Reply<Result<GroupSnapshot, GroupError>>),
     Tick(u64, Reply<()>),
-    // Sent only by the test-only ControlPlane::resume_recovered.
-    #[cfg_attr(not(test), expect(dead_code))]
     ResumeRecovered {
         group_id: GroupId,
         browser: BrowserInstanceId,
@@ -371,6 +375,22 @@ impl ControlPlane {
         .expect("control plane stopped while creating group")
     }
 
+    pub(crate) async fn remove_member(
+        &self,
+        group_id: GroupId,
+        principal: Principal,
+        tab: TabKey,
+    ) -> Result<GroupSnapshot, GroupError> {
+        self.call(|reply| Command::RemoveMember {
+            group_id,
+            principal,
+            tab,
+            reply,
+        })
+        .await
+        .unwrap_or(Err(GroupError::UnknownGroup))
+    }
+
     pub(crate) async fn add_member(
         &self,
         group_id: GroupId,
@@ -498,8 +518,6 @@ impl ControlPlane {
 
     /// Resume a restart hint only after the caller has independently reconciled
     /// the exact browser identity and complete tab membership.
-    // Used only by control_plane::tests.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) async fn resume_recovered(
         &self,
         group_id: GroupId,

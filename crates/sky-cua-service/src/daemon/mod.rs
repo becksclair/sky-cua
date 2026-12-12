@@ -507,6 +507,9 @@ impl ServiceDaemon {
                 if let Ok(mode) = self.browser_control_mode.as_ref().copied() {
                     capabilities.push(BROWSER_CONTROL_CAPABILITY_V1.to_owned());
                     capabilities.push(browser_control_mode_capability(match mode {
+                        crate::browser::BrowserControlMode::Browse => {
+                            sky_cua_platform::config::BrowserControlMode::Browse
+                        }
                         crate::browser::BrowserControlMode::Legacy => {
                             sky_cua_platform::config::BrowserControlMode::Legacy
                         }
@@ -713,10 +716,7 @@ impl ServiceDaemon {
                     "Companion Direct enrollment requires explicitly enabled phone-control.v2 configuration on a supported host",
                 )
             }
-            request => {
-                let _desktop_lane = self.desktop_lane.lock().await;
-                self.handle_desktop_request(request).await
-            }
+            request => self.handle_desktop_request(request).await,
         }
     }
 

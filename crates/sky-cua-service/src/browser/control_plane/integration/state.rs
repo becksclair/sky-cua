@@ -25,6 +25,7 @@ impl ServerRequestId {
 
 #[derive(Default)]
 pub(in crate::browser::control_plane) struct Shared {
+    pub(super) browse: std::sync::OnceLock<browse::Adapter>,
     pub(in crate::browser::control_plane) actors: RwLock<HashMap<PathBuf, ActorEntry>>,
     pub(super) groups: Mutex<HashMap<(String, String, String), GroupId>>,
     pub(in crate::browser::control_plane) tab_owners: Mutex<HashMap<TabKey, GroupId>>,

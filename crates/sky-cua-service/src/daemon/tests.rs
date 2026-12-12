@@ -1932,6 +1932,172 @@ async fn service_runtime_browser_status_defers_a_hung_doctor_probe() {
     );
 }
 
+#[cfg(unix)]
+const STALLED_BROWSE: &str = "#!/bin/sh\n: > \"$0.started\"\nexec sleep 15\n";
+
+#[cfg(unix)]
+fn daemon_with_browse(dir: &Path, program: &str) -> ServiceDaemon {
+    use std::os::unix::fs::PermissionsExt;
+
+    let binary = dir.join("browse");
+    let config = dir.join("sky.toml");
+    std::fs::write(&binary, program).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&config, format!(
+        "[browser_control]\nbrowse_binary = {binary:?}\nbrowse_id = 'test'\nbrowse_name = 'Fixture'\n"
+    )).unwrap();
+    // nextest runs each test in its own process, before any probe starts.
+    unsafe { std::env::set_var("SKY_CUA_CONFIG_PATH", config) };
+    let mut daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
+    let mode = crate::browser::BrowserControlMode::Browse;
+    daemon.browser_control_mode = Ok(mode);
+    daemon.browser_control_runtime =
+        Some(crate::browser::BrowserControlRuntime::new_with_mode(mode));
+    daemon
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_releases_desktop_lane_during_browse() {
+    unsafe { std::env::set_var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS", "750") };
+    let dir = unique_temp_dir("doctor-browse");
+    let daemon = daemon_with_browse(&dir, STALLED_BROWSE);
+    let doctor = daemon.handle(ServiceRequest::Doctor);
+    tokio::pin!(doctor);
+    tokio::select! {
+        response = &mut doctor => panic!("expected an in-flight Browse probe, got {response:?}"),
+        () = async {
+            while !dir.join("browse.started").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+
+    // Leave Doctor pending while a second request exercises the same desktop lane.
+    let apps = tokio::time::timeout(
+        Duration::from_millis(200),
+        daemon.handle(ServiceRequest::ListApps),
+    )
+    .await;
+    let response = tokio::time::timeout(Duration::from_secs(2), doctor).await;
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        matches!(apps, Ok(ServiceResponse::ListApps { .. })),
+        "desktop blocked during Browse, doctor returned in time: {}",
+        response.is_ok()
+    );
+    let ServiceResponse::Doctor { report } = response.expect("Browse exceeded the doctor deadline")
+    else {
+        panic!("lost the desktop report");
+    };
+    assert!(report.checks.iter().any(|c| c.name == "semantic_backend"));
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|c| c.name == "opencode_browse" && !c.ok && c.detail.contains("deadline"))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
+    let dir = unique_temp_dir("slow-browse");
+    let daemon = daemon_with_browse(
+        &dir,
+        include_str!("../browser/control_plane/integration/browse/fixture.py"),
+    );
+    std::fs::write(
+        dir.join("state"),
+        r#"{"tabs":[],"relay":"starting","hold":"status"}"#,
+    )
+    .unwrap();
+    // Both clients must wait longer than a local bridge status request.
+    let (status, doctor, ()) = tokio::join!(
+        daemon.handle(browser_status_request()),
+        daemon.handle(ServiceRequest::Doctor),
+        async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            std::fs::write(dir.join("released"), "").unwrap();
+        }
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+    let ServiceResponse::Doctor { report } = doctor else {
+        panic!("lost the desktop report");
+    };
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|c| c.name == "opencode_browse" && c.ok)
+    );
+    let ServiceResponse::Browser {
+        response: BrowserResponse::Status { report },
+    } = status
+    else {
+        panic!("lost the browser report");
+    };
+    assert!(
+        report
+            .available_targets
+            .iter()
+            .any(|target| target.available),
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(report.control_plane.is_some_and(|snapshot| snapshot.ready));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn browse_status_uses_request_deadline() {
+    let dir = unique_temp_dir("status-browse");
+    let daemon = daemon_with_browse(&dir, STALLED_BROWSE);
+    let response = tokio::time::timeout(
+        Duration::from_secs(7),
+        daemon.handle(browser_status_request()),
+    )
+    .await;
+    std::fs::remove_dir_all(dir).unwrap();
+    let ServiceResponse::Browser {
+        response: BrowserResponse::Status { report },
+    } = response.expect("Browse bypassed the status deadline")
+    else {
+        panic!("lost the browser report");
+    };
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "BrowserStatusTimedOut")
+    );
+}
+
+fn browser_status_request() -> ServiceRequest {
+    ServiceRequest::Browser {
+        request: BrowserRequest::Status,
+        identity: None,
+        context: Some(BrowserRequestContext {
+            provenance: BrowserCallerProvenance {
+                caller: BrowserCallerKind::DirectMcp,
+                source: BrowserProvenanceSource::ClientInfoInference,
+                connection_id: "status-test".to_owned(),
+                declared_caller: None,
+                client_info: None,
+            },
+            logical_identity: BrowserLogicalIdentity {
+                session_id: "status-test".to_owned(),
+                thread_id: None,
+                turn_id: None,
+            },
+            operation_identity: BrowserOperationIdentity {
+                operation_id: "status-test-operation".to_owned(),
+                request_id_fingerprint: "status-test".to_owned(),
+            },
+        }),
+    }
+}
+
 #[tokio::test]
 async fn hybrid_browser_status_reports_codex_ingress_bind_degradation() {
     let backend = FakeBackend {
@@ -1949,30 +2115,7 @@ async fn hybrid_browser_status_reports_codex_ingress_bind_degradation() {
         details: Some("bind failed".to_owned()),
     });
 
-    let response = daemon
-        .handle(ServiceRequest::Browser {
-            request: BrowserRequest::Status,
-            identity: None,
-            context: Some(BrowserRequestContext {
-                provenance: BrowserCallerProvenance {
-                    caller: BrowserCallerKind::DirectMcp,
-                    source: BrowserProvenanceSource::ClientInfoInference,
-                    connection_id: "status-test".to_owned(),
-                    declared_caller: None,
-                    client_info: None,
-                },
-                logical_identity: BrowserLogicalIdentity {
-                    session_id: "status-test".to_owned(),
-                    thread_id: None,
-                    turn_id: None,
-                },
-                operation_identity: BrowserOperationIdentity {
-                    operation_id: "status-test-operation".to_owned(),
-                    request_id_fingerprint: "status-test".to_owned(),
-                },
-            }),
-        })
-        .await;
+    let response = daemon.handle(browser_status_request()).await;
     let ServiceResponse::Browser {
         response: BrowserResponse::Status { report },
     } = response

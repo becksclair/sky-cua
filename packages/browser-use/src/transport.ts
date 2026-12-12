@@ -1,5 +1,6 @@
+import { browseRequest, browseSupport } from "./browse.ts";
 import { readdir } from "node:fs/promises";
-import { endianness } from "node:os";
+import { endianness, platform } from "node:os";
 import type { BrowserCommand, CommandEnvelope } from "./commands.ts";
 import { callerContext, type BrowserGlobals, type NativePipeConnection } from "./globals.ts";
 import { executeBrowserCommand } from "./wire-runtime.ts";
@@ -11,7 +12,7 @@ const IAB_SOCKET_DIRECTORY = "/tmp/codex-browser-use";
 const IAB_SOCKET_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.sock$/u;
 const EXTENSION_SOCKET_NAME = /^extension-[a-z0-9._-]+\.sock$/iu;
 
-export type BrowserTransport = "extension_native_host" | "host_provided_iab";
+export type BrowserTransport = "opencode_browse" | "extension_native_host" | "host_provided_iab";
 
 export type BrowserInfo = {
   id: string;
@@ -22,6 +23,8 @@ export type BrowserInfo = {
     browser?: Array<{ id: string; description: string }>;
     tab?: Array<{ id: string; description: string }>;
   };
+  commands?: string[];
+  mcp?: string[];
   apiSupportOverrides?: Record<string, boolean>;
   metadata?: Record<string, string>;
 };
@@ -243,7 +246,7 @@ async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<Brows
       });
     }
   }
-  if (explicit === undefined || explicit === "") {
+  if (platform() === "linux" && (explicit === undefined || explicit === "")) {
     for (const name of uniqueEntries
       .filter((entry) => EXTENSION_SOCKET_NAME.test(entry))
       .sort((left, right) => right.localeCompare(left))) {
@@ -258,7 +261,7 @@ async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<Brows
   }
   if (candidates.length === 0 && (explicit === undefined || explicit === "")) {
     throw new Error(
-      "No external extension or task-scoped Browser socket is available",
+      "No external extension or task-scoped Browser socket is available. Set SKY_CUA_CODEX_BROWSER_SOCKET_PATH to the Sky Browse service socket",
     );
   }
   return candidates;
@@ -301,9 +304,15 @@ export class BrowserBackend {
   }
 
   async execute(type: BrowserCommand, params: Record<string, unknown> = {}): Promise<unknown> {
-    const command: CommandEnvelope = { type, browser_id: this.info.id, ...params };
+    const command: CommandEnvelope = { ...params, type, browser_id: this.info.id };
     const requestMeta = callerContext(this.globals);
-    const result = await executeBrowserCommand(this, command);
+    const request = this.info.transport === "opencode_browse"
+      ? browseRequest(command, this.info.commands ?? []) : undefined;
+    const result = request === undefined ? await executeBrowserCommand(this, command)
+      : await this.rpc.request(request.method, {
+        ...request.params, _meta: requestMeta, request_meta: requestMeta,
+        session_id: requestMeta.session_id, thread_id: requestMeta.thread_id, turn_id: requestMeta.turn_id,
+      });
     this.globals.nodeRepl?.setResponseMeta?.({
       browser_use: {
         browser_id: this.info.id,
@@ -339,7 +348,7 @@ export class BrowserBackend {
         turn_id: "browser-use-reclaim-stale-tabs",
       },
     };
-    if (this.info.type !== "extension") {
+    if (this.info.transport !== "extension_native_host" || this.info.type !== "extension") {
       throw new Error("Stale node_repl tab recovery is only available for the extension browser");
     }
     const connectedPeerName = this.path.split("/").at(-1) ?? "";
@@ -412,6 +421,9 @@ export class BrowserBackendRegistry {
         && asError(result.reason).message === "Trusted Browser native-pipe access is unavailable"
       );
       if (trustFailure?.status === "rejected") throw asError(trustFailure.reason);
+      if (this.globals.nodeRepl?.env?.SKY_CUA_CODEX_BROWSER_SOCKET_PATH && extensionResult.failures.length) {
+        throw asError(extensionResult.failures[0]);
+      }
     }
     return this.backends;
   }
@@ -517,6 +529,20 @@ function normalizeBrowserInfo(
     ) {
       throw new Error("Task-scoped Browser socket did not return a host-provided IAB");
     }
+  }
+  if (advertisedTransport === "opencode_browse") {
+    if (candidate.transport !== "extension_native_host" || value.type !== "extension"
+      || rawMetadata.provider !== "browse" || typeof value.id !== "string" || !value.id.startsWith("browse:")
+      || !Array.isArray(value.commands) || !value.commands.every(item => typeof item === "string")) {
+      throw new Error("Invalid Browse service identity");
+    }
+    return {
+      id: value.id, type: "extension", transport: "opencode_browse", name: String(value.name),
+      metadata: rawMetadata as Record<string, string>, commands: value.commands,
+      mcp: Array.isArray(value.mcp) ? value.mcp : [],
+      capabilities: (value.capabilities ?? {}) as BrowserInfo["capabilities"],
+      apiSupportOverrides: browseSupport(value.commands),
+    };
   }
   const transport = candidate.transport;
   const type = value.type === "iab" && transport === "extension_native_host"

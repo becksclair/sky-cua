@@ -20,6 +20,7 @@ const ACTION_VISUAL_REPLY_GRACE: Duration = Duration::from_millis(25);
 
 impl ServiceDaemon {
     pub(super) async fn handle_desktop_request(&self, request: ServiceRequest) -> ServiceResponse {
+        let desktop_lane = self.desktop_lane.lock().await;
         match request {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
             ServiceRequest::Click { .. }
@@ -74,11 +75,36 @@ impl ServiceDaemon {
                 },
             },
             ServiceRequest::Doctor => {
-                match self.with_desktop_deadline(self.backend.doctor()).await {
-                    Ok(report) => ServiceResponse::Doctor {
-                        report: Box::new(report),
-                    },
-                    Err(error) => error_response(error.code, error.message),
+                let deadline = tokio::time::Instant::now() + desktop_request_deadline();
+                let mut report = match self
+                    .with_desktop_deadline_until(deadline, self.backend.doctor())
+                    .await
+                {
+                    Ok(report) => report,
+                    Err(error) => return error_response(error.code, error.message),
+                };
+                // Browse uses its own process and scheduler. Give it only the
+                // remaining budget without blocking or resetting the desktop.
+                drop(desktop_lane);
+                if let Some(runtime) = self.browse_runtime() {
+                    let status =
+                        tokio::time::timeout_at(deadline, runtime.status_report(None, None))
+                            .await
+                            .unwrap_or_else(|_| {
+                                crate::browser::browser_status_deadline_exceeded(
+                                    "Browse did not respond before the doctor deadline.",
+                                )
+                            });
+                    for target in status.available_targets {
+                        report.checks.push(sky_cua_platform::model::DoctorCheck {
+                            name: "opencode_browse".into(),
+                            ok: target.available,
+                            detail: target.detail,
+                        });
+                    }
+                }
+                ServiceResponse::Doctor {
+                    report: Box::new(report),
                 }
             }
             ServiceRequest::SetupAccessibility => {

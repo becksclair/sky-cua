@@ -41,6 +41,7 @@ pub(crate) enum McpConfigDiagnostic {
 
 #[derive(Debug, Clone)]
 pub(crate) struct McpProcessConfig {
+    pub(crate) browse: bool,
     pub(crate) browser_eval_enabled: bool,
     pub(crate) browser_ranking_enabled: bool,
     pub(crate) surfaces: AgentSurfacePolicy,
@@ -350,7 +351,10 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
         Err(_) => None,
     };
 
+    let browse = sky_cua_platform::config::resolved_browser_control_config()?.mode
+        == Some(sky_cua_platform::config::BrowserControlMode::Browse);
     Ok(McpProcessConfig {
+        browse,
         browser_eval_enabled,
         browser_ranking_enabled,
         surfaces: sky_cua_platform::config::resolved_agent_surface_policy()?,
@@ -382,27 +386,33 @@ pub(crate) fn build_tool_registry(
     model: &ModelSessionInfo,
 ) -> McpToolRegistry {
     let can_receive_images = model.can_receive_images();
-    let (tools, validation_schemas) = build_tool_definitions_split(
+    let browser_eval_enabled = process.browser_eval_enabled && !process.browse;
+    let browser_ranking_enabled = process.browser_ranking_enabled && !process.browse;
+    let (mut tools, mut validation_schemas) = build_tool_definitions_split(
         can_receive_images,
-        process.browser_eval_enabled,
-        process.browser_ranking_enabled,
+        browser_eval_enabled,
+        browser_ranking_enabled,
         process.surfaces,
     );
+    if process.browse {
+        tools
+            .as_array_mut()
+            .expect("tool array")
+            .retain(|t| t["name"] != "browser_move_mouse");
+        validation_schemas.remove("browser_move_mouse");
+    }
     let active_names = tool_names(&tools);
     let mut inactive_names = BTreeSet::new();
-    if process.surfaces.browser
-        && !process.browser_eval_enabled
-        && !active_names.contains("browser_eval")
-    {
+    if process.surfaces.browser && !browser_eval_enabled && !active_names.contains("browser_eval") {
         inactive_names.insert("browser_eval".to_string());
     }
 
-    if process.surfaces.browser && !process.browser_ranking_enabled {
+    if process.surfaces.browser && !browser_ranking_enabled {
         inactive_names.insert("browser_rank".to_string());
     }
 
     McpToolRegistry {
-        browser_eval_enabled: process.browser_eval_enabled,
+        browser_eval_enabled,
         tools,
         validation_schemas,
         active_names,

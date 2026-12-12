@@ -109,6 +109,19 @@ pub(in crate::browser::control_plane::scheduler) async fn run_actor(
                 state.record_lifecycle(Some(&group.group_id), "group_created");
                 let _ = reply.send(group);
             }
+            ActorInput::Internal(Command::RemoveMember {
+                group_id,
+                principal,
+                tab,
+                reply,
+            }) => {
+                let result = state.groups.remove_member(&group_id, &principal, tab);
+                state.record_lifecycle(
+                    Some(&group_id),
+                    lifecycle_result("member_removed", "member_remove_failed", &result),
+                );
+                let _ = reply.send(result);
+            }
             ActorInput::Internal(Command::AddMember {
                 group_id,
                 principal,

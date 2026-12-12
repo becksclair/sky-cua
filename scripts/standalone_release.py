@@ -163,7 +163,7 @@ DARWIN_EXECUTABLES = (
 def _desktop_manifest(root: Path) -> dict[str, object]:
     _plugin_bundle.validate_darwin_runtime(root / "bin/runtimes" / DARWIN_ARM64)
     hashes = {}
-    for relative in (*DARWIN_EXECUTABLES, *DARWIN_METADATA):
+    for relative in (*DARWIN_EXECUTABLES, *DARWIN_METADATA, Path("browser/browser-client.mjs")):
         path = root / relative
         if (
             path.is_symlink()
@@ -183,6 +183,7 @@ def _desktop_manifest(root: Path) -> dict[str, object]:
             "service": "bin/sky-cua-service",
             "overlay_host": "bin/sky-cua-overlay-host",
             "skills": "skills",
+            "browser_client": "browser/browser-client.mjs",
         },
         "sha256": hashes,
     }
@@ -242,7 +243,14 @@ def assemble_payload(
             _copy_file(core_root / relative, payload_root / relative, executable=True)
         for relative in DARWIN_METADATA:
             _copy_file(core_root / relative, payload_root / relative)
-        for directory in ("resources/app-instructions", "skills/computer-use"):
+        _copy_file(
+            core_root / "browser/browser-client.mjs", payload_root / "browser/browser-client.mjs"
+        )
+        for directory in (
+            "resources/app-instructions",
+            "skills/computer-use",
+            "skills/browser-use",
+        ):
             _copy_tree(core_root / directory, payload_root / directory)
     else:
         assert cua_node_root is not None
@@ -310,7 +318,11 @@ def validate_payload(payload_root: Path) -> None:
     if target == DARWIN_ARM64:
         if manifest != _desktop_manifest(payload_root):
             raise ValueError("darwin-arm64 desktop payload does not match RELEASE.json")
-        for relative in (*common, "resources/app-instructions/index.json"):
+        for relative in (
+            *common,
+            "resources/app-instructions/index.json",
+            "skills/browser-use/SKILL.md",
+        ):
             if not (payload_root / relative).is_file():
                 raise FileNotFoundError(f"standalone payload is incomplete: {relative}")
         return
@@ -724,7 +736,7 @@ def install_payload(
     public_root = stable_public_root(install_home).absolute()
     target = standalone_target()
     desktop_only = target == DARWIN_ARM64
-    skills_to_manage = ("computer-use",) if desktop_only else SKILL_NAMES
+    skills_to_manage = ("computer-use", "browser-use") if desktop_only else SKILL_NAMES
     topology = prepare_install_roots(
         install_root,
         public_root,

@@ -1,0 +1,470 @@
+{
+  "commands": {
+    "browser_user_claim_tab": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "browser_user_history": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "browser_user_open_tabs": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "close_tab": {
+      "support": "direct",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "create_tab": {
+      "support": "direct",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "cua_click": {
+      "support": "direct",
+      "tools": [
+        "click"
+      ]
+    },
+    "cua_double_click": {
+      "support": "direct",
+      "tools": [
+        "click"
+      ]
+    },
+    "cua_download_media": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "cua_drag": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "cua_keypress": {
+      "support": "direct",
+      "tools": [
+        "press"
+      ]
+    },
+    "cua_move": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "cua_scroll": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "cua_type": {
+      "support": "direct",
+      "tools": [
+        "type"
+      ]
+    },
+    "dom_cua_click": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "click"
+      ]
+    },
+    "dom_cua_double_click": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "click"
+      ]
+    },
+    "dom_cua_download_media": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "dom_cua_get_visible_dom": {
+      "support": "composed",
+      "tools": [
+        "snapshot"
+      ]
+    },
+    "dom_cua_keypress": {
+      "support": "direct",
+      "tools": [
+        "press"
+      ]
+    },
+    "dom_cua_scroll": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "dom_cua_type": {
+      "support": "direct",
+      "tools": [
+        "type"
+      ]
+    },
+    "finalize_tabs": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "list_tabs": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "name_session": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "navigate_tab_back": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "navigate_tab_forward": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "navigate_tab_reload": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "navigate_tab_url": {
+      "support": "direct",
+      "tools": [
+        "navigate"
+      ]
+    },
+    "playwright_dom_snapshot": {
+      "support": "composed",
+      "tools": [
+        "snapshot"
+      ]
+    },
+    "playwright_download_path": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_element_info": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_element_screenshot": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_evaluate": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_file_chooser_set_files": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_all_text_contents": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_click": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_count": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_dblclick": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_download_media": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_fill": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_get_attribute": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_inner_text": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_is_enabled": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_is_visible": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_press": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_read_all": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_select_option": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_set_checked": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_text_content": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_locator_wait_for": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_wait_for_download": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_wait_for_file_chooser": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_wait_for_load_state": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_wait_for_timeout": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "playwright_wait_for_url": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "selected_tab": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_bot_detection_report": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_browser_auth_handoff": {
+      "support": "direct",
+      "tools": [
+        "handoff"
+      ]
+    },
+    "tab_cdp_call": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_cdp_events": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_clipboard_read": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_clipboard_read_text": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_clipboard_write": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_clipboard_write_text": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_content_export": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_content_export_gsuite": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_dev_logs": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_get_js_dialog": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_handle_js_dialog": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_id": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "tab_page_assets_bundle": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_page_assets_list": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "tab_screenshot": {
+      "support": "direct",
+      "tools": [
+        "screenshot"
+      ]
+    }
+  },
+  "mcp": {
+    "browser_status": {
+      "support": "composed",
+      "tools": [
+        "status"
+      ]
+    },
+    "browser_list_tabs": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "browser_open": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "browser_claim_tab": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "browser_navigate": {
+      "support": "composed",
+      "tools": [
+        "navigate"
+      ]
+    },
+    "browser_snapshot": {
+      "support": "composed",
+      "tools": [
+        "snapshot"
+      ]
+    },
+    "browser_screenshot": {
+      "support": "composed",
+      "tools": [
+        "screenshot"
+      ]
+    },
+    "browser_appshot": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot"
+      ]
+    },
+    "browser_click": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot",
+        "click"
+      ]
+    },
+    "browser_type_text": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot",
+        "type"
+      ]
+    },
+    "browser_press_key": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot",
+        "press"
+      ]
+    },
+    "browser_scroll": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot",
+        "scroll"
+      ]
+    },
+    "browser_move_mouse": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "browser_eval": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "browser_input": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot",
+        "click",
+        "type",
+        "press"
+      ]
+    },
+    "browser_rank": {
+      "support": "unavailable",
+      "tools": []
+    },
+    "capture_screen.browser": {
+      "support": "composed",
+      "tools": [
+        "screenshot"
+      ]
+    },
+    "status.browser": {
+      "support": "composed",
+      "tools": [
+        "status"
+      ]
+    },
+    "list_resources.browser.tabs": {
+      "support": "composed",
+      "tools": [
+        "tabs"
+      ]
+    },
+    "observe.browser": {
+      "support": "composed",
+      "tools": [
+        "snapshot",
+        "screenshot"
+      ]
+    },
+    "doctor.browser": {
+      "support": "composed",
+      "tools": [
+        "status"
+      ]
+    }
+  }
+}
