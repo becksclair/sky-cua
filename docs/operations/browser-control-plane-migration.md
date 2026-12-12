@@ -8,7 +8,7 @@ The separate in-app browser remains owned by the host application.
    Sky files. It does not uninstall browser software, change pairings,
    remove profiles or clean up old user registrations.
 2. Install the matching archive. On Linux, configure Browse directly in
-   `[browser_control]` using the [profile and socket example](../features/opencode-browse.md#select-one-profile).
+   `[browser_control]` using the [Linux example](#linux-example).
    Use an existing pairing and supply the CLI path, paired id and display
    name. Keep private keys out of the config. No macOS setup is required.
 3. Remove the old top-level `browser` selector and its per-process override
@@ -28,6 +28,20 @@ The separate in-app browser remains owned by the host application.
    Never auto-pair or switch to another profile. Check [recovery](../features/opencode-browse.md#upgrade-and-rollback)
    before reverting to your saved package and settings.
 
+### Linux example
+
+Use `browse --version` and check the paired id and display name locally.
+Replace both synthetic values in `~/.config/sky-cua/sky-cua.toml`. Set
+`browse_binary` to an absolute path if `browse` is outside the service PATH.
+For JS, set `codex_socket_path` to an absolute path under a private
+directory if overriding the default. Use that same path for the caller.
+
+```toml
+[browser_control]
+browse_id = "example-team"
+browse_name = "Example Chromium"
+```
+
 ## Linux capability changes
 
 `browser_rank`, `browser_eval` and `browser_move_mouse` are unavailable,
@@ -41,7 +55,7 @@ clipboard access are unavailable through Browse.
 
 | Surface | Retained purpose |
 | --- | --- |
-| Direct MCP, OpenCode, Pi and OpenClaw | One installed `sky-cua-client` on PATH, shared service protocol, scheduler, lease and tab ownership |
+| Direct MCP, OpenCode, Pi and OpenClaw | One installed `sky-cua-client` on PATH, shared service protocol, scheduler, lease and tab ownership. `LegacyUnknown` and `LegacyFallback` classify callers without recognized metadata. They never select a transport. |
 | JS, standalone REPL and Codex caller socket | The `extension` type is the external API category. `extension_tab_id` is a caller wire field. `opencode_browse` and provider `browse` identify the service. |
 | Browse CLI and its paired extension | User-managed external dependency. Sky ships the client and skill on both platforms. Neither installer registers a browser host. |
 | Codex Desktop and ChatGPT app references | The app owns the session-bound `host_provided_iab` endpoint, native Browser plugin and navigation helper integration. The disabled `browser-use@openai-bundled` entry prevents duplicate plugin activation on upgrade. |
@@ -51,4 +65,7 @@ clipboard access are unavailable through Browse.
 The supported paths replace the bundled external browser, its registration,
 native relay, platform binaries and local snapshot consumers. Release checks
 verify the payload, marketplace, generated guidance and installed launchers.
-Negative tests mention retired paths solely to catch regressions.
+Negative tests mention retired paths solely to catch regressions. Generic
+`chrome-extension://` examples test desktop text input or open the disposable
+Browse pairing page. The REPL's explicit diagnostic runtime override is
+independent of browser selection.
