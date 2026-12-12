@@ -27,13 +27,18 @@ rm -f "$stage/Chromium.tar" "$stage/Electron.zip" "$stage/sky-cua-darwin-arm64.t
 if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
     : "${MACOS_QA_CHROMIUM_APP:?Set the Chrome for Testing application path}"
     : "${MACOS_QA_BROWSE_EXTENSION:?Set the official unpacked Browse extension path}"
+    browse=${MACOS_QA_BROWSE_BINARY:-$(command -v browse || true)}
+    if [[ ! -x "$browse" ]] || ! /usr/bin/lipo -verify_arch arm64 "$browse" 2>/dev/null; then
+        echo "Set MACOS_QA_BROWSE_BINARY to the standalone arm64 Browse executable. The npm launcher depends on files outside the guest." >&2
+        exit 1
+    fi
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/BrowseToolbar.swift -o "$stage/BrowseToolbar"
     if [[ -n ${MACOS_QA_PREVIOUS_ARCHIVE:-} ]]; then
         cp "$MACOS_QA_PREVIOUS_ARCHIVE" "$stage/previous.tar.gz"
     else
         rm -f "$stage/previous.tar.gz"
     fi
-    cp "$(command -v browse)" "$stage/bin/browse"
+    cp "$browse" "$stage/bin/browse"
     cp "$(node -p 'process.execPath')" "$stage/bin/node"
     COPYFILE_DISABLE=1 tar -cf "$stage/Browse.tar" -C "$MACOS_QA_BROWSE_EXTENSION" .
 fi

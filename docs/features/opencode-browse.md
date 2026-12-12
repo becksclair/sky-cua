@@ -86,6 +86,10 @@ try {
   live targets. Sky drops confirmed closures and refuses changed targets. A stale
   AppShot refusal includes a fresh observation when available. After a lost
   mutation reply, verify page state independently and never replay the action.
+- If Browse confirms a new tab but Sky cannot register it, Sky checks the
+  original relay, profile, tab and target again before closing it. When
+  cleanup is uncertain, check the reported tab id in the paired profile.
+  Sky never repeats the open or close operation.
 - The [capability matrix](../../packages/browser-use/fixtures/browse.json)
   classifies all 72 JS commands, public MCP branches and corresponding
   service operations. Each entry lists the upstream tools it needs. Direct
@@ -120,7 +124,9 @@ desktop health after rollback.
 Build the upstream v0.4.0 extension with its frozen lockfile and set
 `MACOS_QA_BROWSE_EXTENSION` to its unpacked dist directory and
 `MACOS_QA_CHROMIUM_APP` to Chrome for Testing. Run
-`just verify-macos-smokes browse` on macOS with Browse and Node on PATH.
+`just verify-macos-smokes browse` on macOS with Node and the standalone
+arm64 Browse binary on PATH. If `browse` is an npm launcher, point
+`MACOS_QA_BROWSE_BINARY` at the native executable for guest staging.
 `MACOS_QA_BROWSE_ARCHIVE` can select an existing archive for a rerun.
 Set `MACOS_QA_PREVIOUS_ARCHIVE` to a trusted desktop-only release to test
 upgrade and rollback as part of the same run. The Sky Box runner uses a

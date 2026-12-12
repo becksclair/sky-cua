@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from _mcp_stdio import McpClient
+from live_desktop_smoke import grouped_structured_result
 from macos_qa.packaging import executable, service_pid
 from macos_qa.probes import BUILD, EVIDENCE, ROOT
 
@@ -91,7 +92,7 @@ def verify_browse() -> None:
         server = stack.enter_context(closing_server())
         url = f"http://127.0.0.1:{server.server_port}"
 
-        def relay_status(*, tools: bool = False):
+        def relay_status(*, tools: bool = False, close_fixture_tab: str | None = None):
             with subprocess.Popen(
                 [browse, "mcp", "--tools", "plain"],
                 env=env,
@@ -133,6 +134,19 @@ def verify_browse() -> None:
                     )
                 result = rpc(3, "tools/call", {"name": "status", "arguments": {}})
                 status = json.loads(result["content"][0]["text"])
+                if close_fixture_tab is not None:
+                    # The public Sky MCP catalog has no close tool. Only clean up
+                    # the single agent tab created by this guest's counter test.
+                    (tab,) = status["tabs"]
+                    assert tab["lent"] is False and tab["url"] == url + "/counter"
+                    assert tab["browser"] == profile["id"] and tab["id"].startswith("sky-")
+                    assert close_fixture_tab.rsplit("-", 1)[0] == tab["id"]
+                    closed = rpc(
+                        4,
+                        "tools/call",
+                        {"name": "tabs", "arguments": {"action": "close", "tab": tab["id"]}},
+                    )
+                    assert json.loads(closed["content"][0]["text"])["closed"] == [tab["tab"]]
                 peer.stdin.close()
                 return status
 
@@ -291,12 +305,12 @@ def verify_browse() -> None:
                         "PASS installed Sky client, service, doctor and browser discovery",
                         flush=True,
                     )
-                    yield pid
+                    yield pid, client
                 finally:
                     stop_service(service, pid)
 
         before = Fixture.visible
-        with desktop() as first_pid:
+        with desktop() as (first_pid, _):
             subprocess.run([*js, "create"], cwd=root, env=env, check=True, timeout=90)
             assert Fixture.clicks == 1 and Fixture.visible > before and not Fixture.lost
             print("PASS one server-side counter increment and foreground retained", flush=True)
@@ -313,11 +327,21 @@ def verify_browse() -> None:
         assert status["relay"]["instanceId"] != original
         (recovered,) = status["tabs"]
         assert recovered["targetId"] == target["targetId"]
-        with desktop() as second_pid:
+        with desktop() as (second_pid, client):
             assert first_pid != second_pid
             subprocess.run([*js, "restart"], cwd=root, env=env, check=True, timeout=45)
             assert not relay_status()["tabs"]
             assert Fixture.clicks == 1 and not Fixture.lost
+
+            before = Fixture.visible
+            tab_id = verify_mcp_click(client, url + "/counter")
+            assert Fixture.clicks == 2 and Fixture.visible > before and not Fixture.lost
+            relay_status(close_fixture_tab=tab_id)
+            assert not relay_status()["tabs"]
+            print(
+                "PASS installed MCP ref click, stale refusal and one independent increment",
+                flush=True,
+            )
 
             def press_toolbar():
                 subprocess.run(
@@ -353,6 +377,33 @@ def verify_browse() -> None:
             print(
                 "PASS previous desktop health after rollback, paired profile retained", flush=True
             )
+
+
+def verify_mcp_click(client: McpClient, url: str) -> str:
+    opened = client.tools_call(5, "browser_open", {"target": "user_chrome", "url": url})
+    assert not opened.get("isError"), "MCP failed to open the counter"
+    tab_id = grouped_structured_result(opened)["tab"]["tab_id"]
+    target = {"target": "user_chrome", "tab_id": tab_id}
+    observe = {"surface": "browser", **target}
+    initial = client.tools_call(6, "observe", observe)
+    assert not initial.get("isError"), "MCP failed to observe the counter"
+    shot = grouped_structured_result(initial)
+    assert shot["tab_id"] == tab_id and shot["coverage"]["semantics_complete"] is False
+    snapshot = shot["semantic_snapshot"]
+    assert "Counter 0" in snapshot["text"]
+    (button,) = [
+        e for e in snapshot["elements"] if e["role"] == "button" and e["name"] == "Increment"
+    ]
+    click = {**target, "operation": "click", "appshot_id": shot["appshot_id"], "ref": button["ref"]}
+    assert not client.tools_call(7, "browser_input", click).get("isError"), "MCP click failed"
+    replay = client.tools_call(8, "browser_input", click)
+    assert replay.get("isError") and "AppShotRequired" in json.dumps(replay)
+    after = client.tools_call(9, "observe", observe)
+    assert (
+        not after.get("isError")
+        and "Counter 1" in grouped_structured_result(after)["semantic_snapshot"]["text"]
+    )
+    return tab_id
 
 
 def stop_service(endpoint: Path, pid: int) -> None:
