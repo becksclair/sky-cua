@@ -6,47 +6,54 @@ The Apple Silicon archive includes the Sky service, browser-use skill and
 and a paired Chromium extension. The supported interface is
 `browse mcp --tools plain` over standard input and output. Sky starts a client
 for each scheduled operation and leaves the shared relay and pairing intact.
-The Darwin archive ships no Chrome native host, native-messaging manifest,
-ChatGPT extension or Node runtime. An existing MCP host can use the installed
-client directly. JS callers supply their usual trusted native pipe.
+The Darwin archive ships no Chrome native host, native-messaging manifest
+or ChatGPT extension. It includes a native `cua_node` runtime. An existing
+MCP host can use the installed client directly. JS callers supply their
+usual trusted native pipe.
 
 ## Select one profile
 
-1. Run `browse --version` and `browse pair --list` as the account running Sky.
-   Use the id and display name on the first line for the intended profile.
-   Keep the private profile key and pairing material out of config and logs.
-   If necessary, follow [Browse setup](https://opencode.ai/product/browse)
-   in the intended profile. Sky never installs an extension or pairs for you.
-2. Merge these keys into the existing machine file, normally
-   `~/.config/sky-cua/sky-cua.toml`. Replace the examples. Use a short absolute
-   socket path inside a private directory owned by the account. The same
-   `SKY_CUA_CONFIG_PATH` must reach the launcher and the service when overridden.
+1. Check `browse --version` and pair the extension in Brave's `Default`
+   profile using [Browse setup](https://opencode.ai/product/browse).
+   Run Sky and Browse under the same account. Sky never installs an
+   extension or pairs for you.
+2. Merge these keys into your machine file, normally
+   `~/.config/sky-cua/sky-cua.toml`. Replace the synthetic paths. Use a short
+   socket path inside a private directory you own. A custom
+   `SKY_CUA_CONFIG_PATH` must reach setup, the launcher and the service.
 
 ```toml
 [browser_control]
 mode = "browse"
 browse_binary = "/Users/example/.local/bin/browse"
-browse_id = "work"
-browse_name = "Work Chromium"
 codex_socket_path = "/Users/example/.config/sky-cua/browser.sock"
 ```
 
-3. Restart the Sky service and MCP client after changing the selection. Check
-   `sky-cua-client doctor` and `status(component="browser")` for
-   `opencode_browse`, the id, profile, versions and effective commands. Check
-   `list_resources(surface="browser", resource="tabs")` before opening a tab.
+3. Run **`sky-cua-service setup-browse`** once. Sky launches Brave with
+   `--profile-directory=Default` and opens a single-use loopback page.
+   Confirm the profile directory in `brave://version` in the same window,
+   return to the setup page and click OpenCode Browse in the toolbar to
+   lend only that tab. Never copy the URL to another profile. Close the
+   setup tab when finished, including after cancellation or a 90-second
+   timeout. No personal tab needs to be lent.
+4. Restart Sky and the MCP client. Sky now automatically selects that
+   pairing across restarts, regardless of which profile connects first.
+   Check `sky-cua-client doctor` and `status(component="browser")` for
+   `opencode_browse`, the id, profile, versions and effective commands.
+   Check `list_resources(surface="browser", resource="tabs")` before opening a tab.
    Use `browser_open`, `observe(surface="browser", tab_id=...)`, then
    `browser_input(operation="click", tab_id=..., ref=..., appshot_id=...)`.
    Read the result from a new observation. Use `capture_screen(surface="browser", tab_id=...)`
    for a separate image.
-4. For JS, expose `SKY_CUA_CODEX_BROWSER_SOCKET_PATH` with that exact Sky socket
+5. For JS, expose `SKY_CUA_CODEX_BROWSER_SOCKET_PATH` with that exact Sky socket
    through the host's trusted bridge. Start the Sky service first. The in-app
    browser (`iab`) stays a separate, host-provided, session-scoped endpoint.
+   Replace the synthetic id below with the one verified in Sky status.
 
 ```js
 await setupBrowserRuntime({ globals: globalThis })
-const info = (await agent.browsers.list()).find(b => b.id === "browse:work")
-if (info?.transport !== "opencode_browse" || info.metadata.profile !== "Work Chromium")
+const info = (await agent.browsers.list()).find(b => b.id === "browse:example-personal")
+if (info?.transport !== "opencode_browse")
   throw new Error("Check the selected Browse profile")
 const browser = await agent.browsers.get(info.id)
 const tab = await browser.tabs.new()
@@ -62,14 +69,49 @@ try {
 }
 ```
 
+### Explicit override
+
+To select another profile instead, set **both** fields in the existing
+`[browser_control]` table and restart. Use the id shown in that profile's
+Browse options and its exact display name from Browse status. Never infer
+an id from the name, version or position in the list.
+
+```toml
+browse_id = "example-team"
+browse_name = "Example Chromium"
+```
+
+The override works without setup and takes precedence even when that
+profile is offline. Remove both fields and restart to resume Brave Default.
+An incomplete override fails closed.
+
+### What Sky remembers
+
+Browse 0.4.x exposes no profile directory in status. Setup matches a
+newly lent target on the same relay to one paired extension. Sky checks
+`browse pair --list` locally on every connection. It keeps only the
+public id and a fingerprint of that id, name and profile UUID beside
+the machine file in `sky-cua.toml.browse-Brave-Default.json`. An explicit
+selection gets a separate `sky-cua.toml.browse-override-<id>.json` before its first
+mutation. Discovery never opens a setup tab or writes a binding. Keep
+these files private. Never share pairing output or copy it into config.
+
 ## Boundaries and recovery
 
 - A missing executable needs an absolute `browse_binary` or a corrected
   service PATH. Browse 0.4.x must offer `status` and `tabs` in plain mode.
   On protocol mismatch, update the CLI and extension together. For an
-  offline, ambiguous or renamed selection, open the paired Chromium profile,
-  compare both fields with Browse, correct the selection and restart Sky.
-  Sky refuses to guess from the default, browser family or current window.
+  offline or ambiguous selection, open the intended profile and check its
+  Browse options and pairing. Reconnect the original profile before retrying.
+  Sky never substitutes a connected neighbor. Connect each newly paired
+  profile once so Sky can check its id and name. Browse can resolve an id as
+  a display name after disconnection. If another profile's name matches the
+  selected id (ignoring case), give the other profile a distinct Browse
+  name and check the pairing again. If you deliberately renamed
+  or replaced the pairing, stop Sky, verify the new identity and move only
+  the affected binding aside. Repeat setup for Default or update the explicit
+  fields, restart and verify status before acting. Reopen tabs after changing
+  identity. Setup never overwrites an existing binding.
 - A user can lend a tab through Browse's toolbar button. Inspect
   `browser.user.openTabs()`, claim only a requested tab with
   `browser.user.claimTab(id)`, then call `tab.close()` to return it.
@@ -81,11 +123,12 @@ try {
 - Use `(await tab.capabilities.get("browserAuth")).request({message})` for
   Browse's human handoff when advertised. The user completes the step and
   chooses Continue within 12 seconds. A timeout does not imply consent.
-  After handoff, restart or navigation, re-list and observe again. Re-run
-  setup after a broken Sky socket. Recovery requires the same caller and exact
-  live targets. Sky drops confirmed closures and refuses changed targets. A stale
-  AppShot refusal includes a fresh observation when available. After a lost
-  mutation reply, verify page state independently and never replay the action.
+  After handoff, restart or navigation, re-list and observe again. Call
+  `setupBrowserRuntime()` again after a broken Sky socket. Recovery requires
+  the same caller and exact live targets. Sky drops confirmed closures and
+  refuses changed targets. A stale AppShot refusal includes a fresh observation
+  when available. After a lost mutation reply, verify page state independently
+  and never replay the action.
 - If Browse confirms a new tab but Sky cannot register it, Sky checks the
   original relay, profile, tab and target again before closing it. When
   cleanup is uncertain, check the reported tab id in the paired profile.
@@ -108,7 +151,9 @@ try {
 
 ## Upgrade and rollback
 
-Save the previous package and browser-control settings. Install the new
+Save the previous package and browser-control settings. Close or return
+existing task tabs first. Older tab handles lack the pairing fingerprint
+and cannot be recovered by this release. Install the new
 archive normally, merge the keys above, restart and verify the profile before
 using a tab. Existing Linux installations keep their selected legacy, hybrid
 or strict mode until explicitly migrated. For rollback, close or return
@@ -121,7 +166,9 @@ desktop health after rollback.
 
 ## Disposable acceptance
 
-Build the upstream v0.4.0 extension with its frozen lockfile and set
+Prepare the [Darwin runtime](../operations/cua-node-dependency-bumps.md)
+and keep `SKY_CUA_CUA_NODE_CACHE_ROOT` set. Build the upstream v0.4.0
+extension with its frozen lockfile and set
 `MACOS_QA_BROWSE_EXTENSION` to its unpacked dist directory and
 `MACOS_QA_CHROMIUM_APP` to Chrome for Testing. Run
 `just verify-macos-smokes browse` on macOS with Node and the standalone
@@ -129,9 +176,15 @@ arm64 Browse binary on PATH. If `browse` is an npm launcher, point
 `MACOS_QA_BROWSE_BINARY` at the native executable for guest staging.
 `MACOS_QA_BROWSE_ARCHIVE` can select an existing archive for a rerun.
 Set `MACOS_QA_PREVIOUS_ARCHIVE` to a trusted desktop-only release to test
-upgrade and rollback as part of the same run. The Sky Box runner uses a
-guest-only profile and local fixture. Keep the guest's screenshot, pairing
-and process logs outside Git.
+upgrade and rollback as part of the same run. Sky Box uses two disposable Chrome for
+Testing profiles with the same Browse name. A guest launcher routes Brave's
+exact Default switch into the test browser. JS and MCP clicks must change
+only the chosen profile's counter in both startup orders and after an
+override. Set `MACOS_QA_BRAVE_APP` to a local Brave Browser app bundle for
+a separate directory check in the same guest. That check uses one disposable
+data root, focuses the other profile, then opens a page in Default and
+reads back its profile-local marker. Only Chrome for Testing runs Browse.
+Keep the guest's screenshot, pairing and process logs outside Git.
 
 The macOS 26.6.2 arm64 run used Chrome for Testing 159.0.8154.6 and Browse
 CLI, relay and unpacked extension 0.4.0. The installed client discovered the

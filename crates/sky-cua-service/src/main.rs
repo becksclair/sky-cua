@@ -53,6 +53,8 @@ async fn async_main() -> Result<()> {
             ipc_server::run_service().await
         }
         "doctor" => run_doctor().await,
+        #[cfg(unix)]
+        "setup-browse" if rest.is_empty() => browser::BrowserControlRuntime::setup_browse().await,
         "setup-accessibility" => run_setup_accessibility().await,
         "setup-window-targeting" => run_setup_window_targeting().await,
         "session-presence" => run_session_presence(rest).await,

@@ -36,6 +36,7 @@ if [ "$sky_cua_platform" = darwin-arm64 ]; then
       exit 127
     fi
     case "${1:-daemon}" in
+      setup-browse) exec "$app/Contents/MacOS/sky-cua-service" "$@" ;;
       daemon) exec /usr/bin/open -n -g -W "$app" --args daemon ;;
       doctor|setup-accessibility|setup-window-targeting|session-presence)
         exec "$runtime_dir/sky-cua-client" "$@" ;;

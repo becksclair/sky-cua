@@ -38,8 +38,13 @@ if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
     else
         rm -f "$stage/previous.tar.gz"
     fi
+    if [[ -n ${MACOS_QA_BRAVE_APP:-} ]]; then
+        [[ -x "$MACOS_QA_BRAVE_APP/Contents/MacOS/Brave Browser" ]]
+        COPYFILE_DISABLE=1 tar -cf "$stage/Brave.tar" -C "$(dirname "$MACOS_QA_BRAVE_APP")" "$(basename "$MACOS_QA_BRAVE_APP")"
+    else
+        rm -f "$stage/Brave.tar"
+    fi
     cp "$browse" "$stage/bin/browse"
-    cp "$(node -p 'process.execPath')" "$stage/bin/node"
     COPYFILE_DISABLE=1 tar -cf "$stage/Browse.tar" -C "$MACOS_QA_BROWSE_EXTENSION" .
 fi
 if [[ ${MACOS_QA_SUITE:-} == packaging || ${MACOS_QA_SUITE:-} == browse ]]; then
