@@ -508,7 +508,7 @@ def main() -> int:
         verify_host_runtime_artifacts()
     else:
         build_host_runtime_artifacts()
-    if profile.name == "codex-cua":
+    if profile.name in {"codex-cua", "all"}:
         # The guest receives neither Git metadata nor a seed cache. Package
         # the verified host binaries and development REPL before syncing.
         from build_plugin import stage_bundle

@@ -1310,6 +1310,26 @@ def test_vm_installs_the_staged_plugin_without_a_guest_build(
     assert install[install.index("--bundle-root") + 1] == str(bundle)
 
 
+@pytest.mark.parametrize("profile", ["codex-cua", "all"])
+def test_profiles_with_codex_cua_stage_before_sync(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import build_plugin
+
+    staged: list[Path] = []
+    monkeypatch.setattr(sys, "argv", ["vm", "--profile", profile, "--host", "fixture"])
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", lambda: None)
+    monkeypatch.setattr(build_plugin, "stage_bundle", staged.append)
+
+    def verify_stage(*args: object) -> None:
+        assert staged == [run_gui_testing_vm_smoke.REPO_ROOT / "target/codex-cua-plugin"]
+        raise SystemExit("reached sync")
+
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "sync_checkout", verify_stage)
+    with pytest.raises(SystemExit, match="reached sync"):
+        run_gui_testing_vm_smoke.main()
+
+
 def test_codex_cua_profile_requires_browse() -> None:
     assert "codex-cua" in run_gui_testing_vm_smoke.PROFILES
     descriptor = run_gui_testing_vm_smoke.VM_PROFILE_DESCRIPTORS["codex-cua"]
