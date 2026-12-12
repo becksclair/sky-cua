@@ -128,6 +128,7 @@ struct Visited {
 pub(crate) struct WalkStats {
     pub read: usize,
     pub round_trips: usize,
+    pub web_areas: usize,
     /// `AXWebArea` elements with no children: the signature of a Chromium
     /// web view whose accessibility tree has not been built.
     pub empty_web_areas: usize,
@@ -197,8 +198,9 @@ pub(crate) fn walk(
         if parent.is_none() {
             window_frame = vocab::desktop_frame(&attrs);
         }
-        if children.is_empty() && attrs.role.as_deref() == Some("AXWebArea") {
-            stats.empty_web_areas += 1;
+        if attrs.role.as_deref() == Some("AXWebArea") {
+            stats.web_areas += 1;
+            stats.empty_web_areas += usize::from(children.is_empty());
         }
         let draft = vocab::draft(&attrs, window_frame);
         if parent.is_none() || draft.is_informative() {

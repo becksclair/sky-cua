@@ -24,9 +24,10 @@ pass and are the first work to pick up once it is proven.
   - [x] Live proof through the MCP client on a real macOS session: doctor,
         app and window listing, observe with screenshot, semantic action,
         pointer and keyboard input (2026-11-11, single Retina display)
-  - [ ] Live proof on multiple displays with mixed scale factors, of the
-        missing-permission guidance, and of the Chromium/Electron tree
-        wake-up against a dormant application
+  - [x] [Live probes and dormant Chromium/Electron trees](docs/research/2026-12-macos-desktop-probes.md)
+        including a slow AX responder and obscured-window activation
+  - [ ] Live proof on multiple displays with mixed scale factors and of the
+        missing-permission guidance
   - [ ] Dialog-aware window model: attribute sheets, popovers, and other
         child windows to their parent (focus from Accessibility instead of
         z-order, child windows included in the parent's capture), and
@@ -69,8 +70,9 @@ pass and are the first work to pick up once it is proven.
         activation point for applications that need them (2026-11-14)
   - [ ] Secondary clicks, drags, scrolling, and pointer moves on an unfocused
         window; scroll events addressed to a window had no effect when probed
-  - [ ] Live proof of process-targeted clicks on Chromium and Electron
-        windows through the daemon, including their native toolbars
+  - [x] [Daemon clicks in Brave and Electron](docs/research/2026-12-macos-desktop-probes.md)
+        on content, Brave Back and Electron Close. Both element presses
+        and coordinate clicks kept the cover and sibling above the target.
   - [ ] Menu shortcuts (Command and Control chords) to an unfocused window
   - [x] Agent cursor overlay ordered directly above the target window, so
         windows in front of the target also cover the cursor (2026-11-15)

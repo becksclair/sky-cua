@@ -21,6 +21,15 @@ use crate::types::{MacWindow, WINDOW_BACKEND};
 /// the toolkit that drew it, so this names the platform and nothing more.
 const CLIENT_TYPE: &str = "macos";
 
+/// Sample stacking around a posted click without querying each process.
+pub(crate) fn application_window_order() -> Vec<u32> {
+    list::read_window_list()
+        .iter()
+        .filter(|window| list::is_application_window(window))
+        .map(|window| window.window_id)
+        .collect()
+}
+
 /// Enumerates on-screen, normal-layer application windows in front-to-back
 /// order. Never requires Accessibility; titles are `None` without Screen
 /// Recording permission.

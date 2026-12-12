@@ -461,8 +461,12 @@ fn only_pointer_addressed_input_uses_a_snapshot_point() {
             value: String::new(),
         },
     ];
-    assert!(pointed.iter().all(PhysicalInput::uses_snapshot_point));
-    assert!(!keyboard.iter().any(PhysicalInput::uses_snapshot_point));
+    assert!(pointed.iter().all(|input| input.snapshot_point() == at));
+    assert!(
+        keyboard
+            .iter()
+            .all(|input| input.snapshot_point().is_none())
+    );
 }
 
 #[test]

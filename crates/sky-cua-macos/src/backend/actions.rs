@@ -13,10 +13,11 @@ use sky_cua_platform::model::{
     ActionName, ActionOutcome, ActionRequest, CoordinateSpace, ElementNode, RectF,
 };
 
-use super::delivery::DeliveryRoute;
+use super::delivery::{self, DeliveryRoute};
 use crate::coords::{action_point_to_desktop, desktop_rect};
 use crate::input::{self, Route, window_events};
 use crate::types::MouseButton;
+use crate::windows;
 
 /// Wheel units per notch in the shared action contract (`delta_y`, and one
 /// notch per page), the same unit the Windows and Linux backends use.
@@ -64,13 +65,13 @@ pub(super) enum PhysicalInput {
 }
 
 impl PhysicalInput {
-    /// Whether the input is posted at a point taken from the snapshot.
-    /// Keyboard input goes to the key focus and has none.
-    pub(super) fn uses_snapshot_point(&self) -> bool {
+    /// Where the input starts. A drag can end outside the source window.
+    pub(super) fn snapshot_point(&self) -> Option<(f64, f64)> {
         match self {
-            Self::Move { .. } | Self::Click { .. } | Self::Drag { .. } => true,
-            Self::Scroll { at, .. } | Self::SetValue { at, .. } => at.is_some(),
-            Self::TypeText(_) | Self::PressKeys(_) => false,
+            Self::Move { at } | Self::Click { at, .. } => Some(*at),
+            Self::Drag { from, .. } => Some(*from),
+            Self::Scroll { at, .. } | Self::SetValue { at, .. } => *at,
+            Self::TypeText(_) | Self::PressKeys(_) => None,
         }
     }
 
@@ -223,8 +224,16 @@ pub(super) fn perform(
             activation,
         } = route =>
         {
+            let before = windows::application_window_order();
             window_events::click(&address, activation, at, count)?;
-            Ok(success("CGEvent click completed"))
+            let after = windows::application_window_order();
+            let mut outcome = success("CGEvent click completed");
+            outcome.diagnostics.extend(delivery::raised_after_click(
+                address.window_id,
+                &before,
+                &after,
+            ));
+            Ok(outcome)
         }
         PhysicalInput::Click {
             at: (x, y),

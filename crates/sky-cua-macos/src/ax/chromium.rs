@@ -2,10 +2,9 @@
 //!
 //! Chromium-based applications build their web-content accessibility tree
 //! only once an assistive technology announces itself. On macOS that signal
-//! is an attribute write on the application element: `AXManualAccessibility`
-//! (Electron's documented switch) or `AXEnhancedUserInterface` (what
-//! VoiceOver sets, honoured by Chromium). Until then a window reports only
-//! its native frame and an empty `AXWebArea`.
+//! can be a read of the application's `AXRole`. Brave exposes its toolbar
+//! but no web area until that read, even when both attribute writes report
+//! failure. Electron also supports `AXManualAccessibility`.
 //!
 //! `AXEnhancedUserInterface` has side effects in some native applications
 //! (window moves animate), so the write is limited to processes whose bundle
@@ -21,10 +20,6 @@ use sky_cua_platform::process::darwin::ProcessGeneration;
 use super::element::{AxElement, cf_string};
 use super::lane::JobGuard;
 use super::tree::WalkStats;
-
-/// A walk that read at most this many elements is treated as a dormant
-/// Chromium window (a woken Chromium window has hundreds).
-pub(crate) const SHALLOW_TREE_ELEMENTS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Engine {
@@ -84,9 +79,10 @@ pub(crate) fn engine(executable: &str) -> Option<Engine> {
     detected
 }
 
-/// Whether a walk looks like an unbuilt Chromium tree.
+/// A large toolbar can surround an unbuilt web view. Count web areas
+/// directly, since even a fully built document can be very small.
 pub(crate) fn looks_dormant(stats: &WalkStats) -> bool {
-    stats.read <= SHALLOW_TREE_ELEMENTS || stats.empty_web_areas > 0
+    stats.web_areas == 0 || stats.empty_web_areas > 0
 }
 
 /// Processes that accepted an activation write, plus any whose activation is
@@ -114,10 +110,12 @@ impl ActivationAttempts {
     }
 }
 
-/// Writes both activation attributes on the application element. Returns
-/// which writes the application accepted. A write is skipped once the
-/// caller has stopped waiting.
+/// Announce the reader to the application, then request full accessibility.
+/// Only a subsequent observation establishes what the renderer exposed.
 pub(crate) fn activate(app: &AxElement, guard: &JobGuard<'_>) -> Vec<&'static str> {
+    if !guard.is_abandoned() {
+        let _ = app.copy_attribute(&cf_string("AXRole"));
+    }
     ["AXManualAccessibility", "AXEnhancedUserInterface"]
         .into_iter()
         .filter(|attribute| {
@@ -206,19 +204,21 @@ mod tests {
     }
 
     #[test]
-    fn dormancy_is_a_shallow_walk_or_an_empty_web_area() {
-        let shallow = WalkStats {
-            read: 6,
+    fn a_browser_toolbar_can_hide_the_absence_of_a_web_area() {
+        let toolbar = WalkStats {
+            read: 58,
             ..WalkStats::default()
         };
-        assert!(looks_dormant(&shallow));
+        assert!(looks_dormant(&toolbar));
         let woken = WalkStats {
-            read: 400,
+            read: 12,
+            web_areas: 1,
             ..WalkStats::default()
         };
         assert!(!looks_dormant(&woken));
         let empty_web = WalkStats {
             read: 120,
+            web_areas: 1,
             empty_web_areas: 1,
             ..WalkStats::default()
         };

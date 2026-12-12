@@ -80,8 +80,8 @@ const KEY_WINDOW_WAIT: Duration = Duration::from_secs(6);
 /// Chromium builds the views tree within ~150 ms (the Linux backend measured
 /// the same on AT-SPI).
 const ACTIVATION_SETTLE: Duration = Duration::from_millis(200);
-/// Attribute writes one activation sends; see `chromium::activate`.
-const ACTIVATION_WRITES: u32 = 2;
+/// The role read and two attribute writes in `chromium::activate`.
+const ACTIVATION_MESSAGES: u32 = 3;
 /// Budget a post-activation re-read needs to be worth starting.
 const MIN_REREAD: Duration = Duration::from_millis(250);
 
@@ -269,6 +269,23 @@ impl AxRuntime {
             .await
     }
 
+    /// Whether a physical pointer event at `point` would hit exactly `window`.
+    pub(crate) async fn window_receives_pointer(
+        &self,
+        window: &MacWindow,
+        app_windows: &[MacWindow],
+        point: (f64, f64),
+    ) -> Result<bool, BackendError> {
+        let window = window.clone();
+        let app_windows = app_windows.to_vec();
+        self.inner
+            .lanes
+            .run(window.pid, KEY_WINDOW_WAIT, move |context, guard| {
+                window::receives_pointer(context, guard, &window, &app_windows, point)
+            })
+            .await
+    }
+
     /// A point of `window` where a left click only makes the window key; see
     /// `window::priming_point`.
     pub async fn window_priming_point(
@@ -339,6 +356,12 @@ fn read_on_lane(
     request: &TreeRequest,
     inner: &Inner,
 ) -> Result<WalkOutput, BackendError> {
+    tracing::debug!(
+        pid = context.pid,
+        window_id = request.window.window_id,
+        worker = std::thread::current().name(),
+        "reading macOS Accessibility window on lane"
+    );
     let names = Names::new();
     let root = window::find_window(
         context,
@@ -358,7 +381,7 @@ fn read_on_lane(
         )
     };
     let first = walk(request.deadline)?;
-    if first.tree.timed_out || !chromium::looks_dormant(&first.stats) {
+    if first.tree.timed_out || first.tree.truncated || !chromium::looks_dormant(&first.stats) {
         return Ok(first);
     }
     let Some(engine) = request
@@ -379,11 +402,11 @@ fn read_on_lane(
         // Waking the tree writes to the application; an expired read must not.
         return Ok(first);
     }
-    if Instant::now() + ACTIVATION_WRITES * lane::MESSAGING_TIMEOUT
+    if Instant::now() + ACTIVATION_MESSAGES * lane::MESSAGING_TIMEOUT
         > request.deadline + DEADLINE_GRACE
     {
-        // Each activation write can wait out the messaging timeout. Without
-        // room for both inside the caller's wait the lane would be abandoned
+        // Each activation message can wait out the messaging timeout. Without
+        // room for all three inside the caller's wait the lane would be abandoned
         // and this tree lost; the next read wakes the application instead.
         return Ok(first);
     }
@@ -411,12 +434,17 @@ fn read_on_lane(
         ?engine,
         ?accepted,
         before = first.stats.read,
+        web_areas = first.stats.web_areas,
+        empty_web_areas = first.stats.empty_web_areas,
+        web_areas_after = second.stats.web_areas,
         after = second.stats.read,
-        "activated a dormant Chromium accessibility tree"
+        "re-read Chromium accessibility tree after activation request"
     );
-    Ok(if second.stats.read > first.stats.read {
-        second
-    } else {
-        first
-    })
+    Ok(
+        if second.stats.read > first.stats.read || !chromium::looks_dormant(&second.stats) {
+            second
+        } else {
+            first
+        },
+    )
 }

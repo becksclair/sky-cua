@@ -83,3 +83,9 @@ verify-kotlin:
 # desktop session is available, so headless CI containers stay green.
 verify-cosmic-smokes:
     python3 scripts/run_cosmic_smokes.py --skip-if-no-desktop --json
+
+# Runs live probes and desktop MCP checks only in the worktree's Sky Box guest.
+# See docs/research/2026-12-macos-desktop-probes.md for the two engine runtimes.
+[macos]
+verify-macos-smokes suite="all":
+    ~/.agents/skills/sky-box/scripts/sky-box test -- {{quote(suite)}}

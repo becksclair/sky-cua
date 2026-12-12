@@ -1,0 +1,159 @@
+// Synthetic windows for desktop MCP tests. No input is posted by the fixture.
+import AppKit
+import ApplicationServices
+
+let args = CommandLine.arguments
+guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
+
+func emit(_ object: [String: Any]) {
+    let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    print(String(decoding: data, as: UTF8.self))
+    fflush(stdout)
+}
+
+// Ignore tiny helper surfaces consistently in both snapshots and the trace.
+func visibleWindows() -> [[String: Any]] {
+    let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                         kCGNullWindowID) as! [[String: Any]]
+    return rows.filter { row in
+        guard let bounds = row["kCGWindowBounds"] as? [String: Double],
+              let width = bounds["Width"], let height = bounds["Height"] else { return false }
+        return width > 50 && height > 50
+    }
+}
+
+// Independent of both the daemon's window list and its notion of focus.
+if args[1] == "sample" || args[1] == "front" {
+    if args[1] == "front" {
+        let pid = Int32(args[2])!
+        guard let target = NSRunningApplication(processIdentifier: pid),
+              target.bundleIdentifier == "org.sky-cua.qa." + args[3] else { exit(3) }
+        let status = AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid),
+                                                  kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        emit(["activation": status.rawValue])
+        exit(0)
+    }
+    var sample: [String: Any] = [
+        "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+        "windows": visibleWindows().map { row -> [String: Any] in
+            return ["id": row["kCGWindowNumber"]!, "pid": row["kCGWindowOwnerPID"]!,
+                    "alpha": row["kCGWindowAlpha"] ?? -1, "owner": row["kCGWindowOwnerName"] ?? "", "layer": row["kCGWindowLayer"]!,
+                    "title": row["kCGWindowName"] ?? "", "bounds": row["kCGWindowBounds"]!]
+        }
+    ]
+    if let point = CGEvent(source: nil)?.location {
+        sample["pointer"] = [point.x, point.y]
+    }
+    if args.count == 4, AXIsProcessTrusted() {
+        var hit: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),
+                                                      Float(args[2])!, Float(args[3])!, &hit)
+        sample["hitStatus"] = status.rawValue
+        if let hit = hit {
+            var pid: pid_t = 0
+            AXUIElementGetPid(hit, &pid)
+            sample["hit"] = pid
+        }
+    }
+    emit(sample)
+    exit(0)
+}
+
+let role = args[1]
+let control = URL(fileURLWithPath: args[2], isDirectory: true)
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+
+final class TestWindow: NSWindow {
+    var label = ""
+    var count = 0
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            emit(["down": label, "button": event.buttonNumber, "window": windowNumber])
+        }
+        super.sendEvent(event)
+    }
+}
+
+final class Counter: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func rightMouseDown(with event: NSEvent) { increment() }
+
+    @objc func increment() {
+        let target = window as! TestWindow
+        target.count += 1
+        target.title = "\(target.label) \(target.count)"
+        emit(["changed": target.label, "value": target.count, "window": target.windowNumber])
+    }
+
+    override func accessibilityLabel() -> String? {
+        let marker = control.appendingPathComponent("armed")
+        if role == "Slow" && FileManager.default.fileExists(atPath: marker.path) {
+            try! FileManager.default.moveItem(at: marker, to: control.appendingPathComponent("waiting"))
+            Thread.sleep(forTimeInterval: 5)
+            try! Data().write(to: control.appendingPathComponent("answered"))
+        }
+        return title
+    }
+}
+
+func makeWindow(_ name: String, frame: NSRect) -> TestWindow {
+    let window = TestWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable],
+                            backing: .buffered, defer: false)
+    window.label = name
+    window.title = "\(name) 0"
+    window.isReleasedWhenClosed = false
+    window.tabbingMode = .disallowed
+    let content = window.contentView!
+    let button = Counter(title: "Count \(name)", target: nil, action: #selector(Counter.increment))
+    button.target = button
+    button.bezelStyle = .regularSquare
+    button.frame = name == "Cover" ? content.bounds : NSRect(x: 60, y: 120, width: 200, height: 72)
+    if name == "Cover" { button.autoresizingMask = [.width, .height] }
+    content.addSubview(button)
+    window.makeKeyAndOrderFront(nil)
+    emit(["created": name, "window": window.windowNumber,
+          "pid": ProcessInfo.processInfo.processIdentifier])
+    return window
+}
+
+let screen = NSScreen.screens[0].visibleFrame.insetBy(dx: 10, dy: 20)
+let partial = NSRect(x: 25, y: 380, width: 385, height: 430)
+var windows = [TestWindow]()
+if role == "Target" {
+    windows.append(makeWindow("Sibling", frame: NSRect(x: 220, y: 120, width: 420, height: 310)))
+}
+let frame = NSRect(x: 120, y: 120, width: 510, height: 330)
+let cover = args.count > 3 ? partial : screen
+let main = makeWindow(role, frame: role == "Cover" ? cover : frame)
+windows.append(main)
+// The cover's run loop keeps sampling while the MCP call blocks the driver.
+// Limit the trace to the two fixture processes and normal-layer windows.
+if role == "Cover", args.count == 5, let target = Int32(args[4]) {
+    let owner = ProcessInfo.processInfo.processIdentifier
+    Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in
+        let order = visibleWindows().compactMap { row -> Int? in
+            guard let pid = row["kCGWindowOwnerPID"] as? Int32, pid == owner || pid == target,
+                  row["kCGWindowLayer"] as? Int == 0 else { return nil }
+            return row["kCGWindowNumber"] as? Int
+        }
+        let point = CGEvent(source: nil)!.location
+        emit(["order": order, "active": app.isActive, "pointer": [point.x, point.y],
+              "time": Date().timeIntervalSince1970])
+    }
+}
+app.activate()
+let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+    let request = control.appendingPathComponent(role)
+    guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
+    try? FileManager.default.removeItem(at: request)
+    if command == "full" {
+        main.setFrame(main.frameRect(forContentRect: screen), display: true)
+    }
+    main.level = command == "float" ? .floating : .normal
+    main.makeKeyAndOrderFront(nil)
+    app.activate()
+    emit(["command": command, "active": app.isActive, "level": main.level.rawValue])
+}
+app.run()

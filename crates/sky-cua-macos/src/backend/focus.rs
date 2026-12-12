@@ -103,7 +103,7 @@ pub(super) async fn focus_window(
 /// What the request's window needs before input may go through the HID tap.
 #[derive(Debug)]
 pub(super) enum FocusNeed<'a> {
-    AlreadyFocused,
+    AlreadyFocused(&'a MacWindow),
     Activate(&'a MacWindow),
 }
 
@@ -173,10 +173,29 @@ pub(super) fn physical_input_focus_need<'a>(
         ));
     }
     Ok(if window.focused {
-        FocusNeed::AlreadyFocused
+        FocusNeed::AlreadyFocused(window)
     } else {
         FocusNeed::Activate(window)
     })
+}
+
+/// Confirm the original recipient still owns this window at the same frame.
+pub(super) fn pointer_recipient<'a>(
+    original: &MacWindow,
+    windows: &'a [MacWindow],
+) -> Result<&'a MacWindow, BackendError> {
+    let id = original.window_id;
+    match physical_input_focus_need(id, windows, Some(&original.bounds))? {
+        FocusNeed::AlreadyFocused(window) if window.pid == original.pid => Ok(window),
+        FocusNeed::AlreadyFocused(_) => Err(BackendError::new(
+            BackendErrorCode::SnapshotStale,
+            format!("macOS window {id} changed owners before input, observe again"),
+        )),
+        FocusNeed::Activate(_) => Err(BackendError::new(
+            BackendErrorCode::ActionRequiresPhysicalInput,
+            format!("macOS window {id} lost focus before physical input could be sent"),
+        )),
+    }
 }
 
 /// Gates physical input on the focus attempt: input is posted only when the
@@ -388,12 +407,41 @@ mod tests {
 
         assert!(matches!(
             physical_input_focus_need(30, &windows, None),
-            Ok(FocusNeed::AlreadyFocused)
+            Ok(FocusNeed::AlreadyFocused(window)) if window.window_id == 30
         ));
         assert!(matches!(
             physical_input_focus_need(10, &windows, None),
             Ok(FocusNeed::Activate(window)) if window.window_id == 10
         ));
+    }
+
+    #[test]
+    fn a_pointer_target_must_survive_activation_at_its_original_frame() {
+        let original = window(30, 7, 1);
+        let mut current = original.clone();
+        let check = |current: &MacWindow| {
+            pointer_recipient(&original, std::slice::from_ref(current))
+                .map(|w| w.z_index)
+                .map_err(|e| e.code)
+        };
+        assert_eq!(
+            check(&current),
+            Err(BackendErrorCode::ActionRequiresPhysicalInput.as_str())
+        );
+        current.focused = true;
+        current.z_index = 0;
+        assert_eq!(check(&current), Ok(0));
+        current.pid = 8;
+        assert_eq!(
+            check(&current),
+            Err(BackendErrorCode::SnapshotStale.as_str())
+        );
+        current.pid = 7;
+        current.bounds.x += 20.0;
+        assert_eq!(
+            check(&current),
+            Err(BackendErrorCode::SnapshotStale.as_str())
+        );
     }
 
     #[test]
