@@ -148,7 +148,7 @@ isolated() {
   while IFS='=' read -r key _; do
     [[ "$key" == SKY_CUA_* ]] && strip+=(-u "$key")
   done < <(env)
-  mkdir -p "$ROOT/state" "$ROOT/config" "$ROOT/browser-sockets"
+  mkdir -p "$ROOT/state" "$ROOT/config"
   env "${strip[@]}" -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS \
     XDG_STATE_HOME="$ROOT/state" \
     XDG_CONFIG_HOME="$ROOT/config" \
@@ -159,7 +159,6 @@ isolated() {
     SKY_CUA_ISOLATED_DESKTOP_LIFECYCLE=persistent \
     SKY_CUA_SURFACES=desktop \
     SKY_CUA_PHONE=0 \
-    SKY_CUA_CODEX_BROWSER_SOCKET_PATH="$ROOT/browser-sockets/browse.sock" \
     SKY_CUA_SERVICE_PATH="$SERVICE" \
     SKY_CUA_REPO_ROOT="$SRC" \
     "$@"

@@ -262,6 +262,17 @@ impl ServiceClient {
                     }
                 },
             )?;
+            #[cfg(unix)]
+            crate::launch_environment::ensure_health_satisfies_browser_env(
+                &response,
+                launch_environment.repaired_desktop_var("XDG_RUNTIME_DIR"),
+                self.is_isolated(),
+            )
+            .map_err(|error| {
+                anyhow!(SharedDaemonConflict {
+                    detail: error.to_string()
+                })
+            })?;
         }
         if let Err(error) = launch_environment.ensure_startup_health(&response, true) {
             // Desktop session staleness (DISPLAY rotation, XDG_RUNTIME_DIR change, etc.)
@@ -269,7 +280,6 @@ impl ServiceClient {
             // The browser daemon is unusable with a stale display; leaving it
             // running (SharedDaemonConflict) produces a permanent
             // "server unavailable" instead of converging to the new session.
-            // Only browser-mode incompatibility stays fail-closed.
             return Err(anyhow!(StaleStartupService {
                 detail: error.to_string(),
                 owner,
@@ -866,7 +876,7 @@ fn ensure_browser_control_mode_compatible(
     }
     Err(format!(
         "browser-control mode mismatch: client requested {requested:?}, daemon reported {}",
-        reported.map_or("legacy/unknown".to_owned(), |mode| format!("{mode:?}"))
+        reported.map_or("unknown".to_owned(), |mode| format!("{mode:?}"))
     ))
 }
 
@@ -2259,26 +2269,12 @@ mod tests {
         .expect("write successor owner");
         let mut successor_desktop_env = HealthEnv::new();
         successor_desktop_env.insert("DISPLAY".to_string(), ":test".to_string());
-        // The first owner is stale on every platform through a conflicting
-        // browser selection (Linux additionally compares DISPLAY).
-        let stale_browser_env = HealthEnv::from([(
-            "SKY_CUA_CONFIG_PATH".to_string(),
-            "/other/config.toml".to_string(),
-        )]);
-        let successor_browser_env = HealthEnv::from([(
-            "SKY_CUA_CONFIG_PATH".to_string(),
-            "/current/config.toml".to_string(),
-        )]);
+        // A pre-control-plane service lacks a mode on every platform.
+        let successor_browser_env = sky_cua_platform::config::browser_health_paths(None).unwrap();
         let server = spawn_health_sequence(
             socket_path.clone(),
             vec![
-                (
-                    sky_cua_platform::model::browser_control_mode_capability(
-                        PlatformBrowserControlMode::Browse,
-                    ),
-                    Default::default(),
-                    stale_browser_env,
-                ),
+                ("no-mode".into(), Default::default(), Default::default()),
                 (
                     sky_cua_platform::model::browser_control_mode_capability(
                         PlatformBrowserControlMode::Browse,
@@ -2336,8 +2332,6 @@ mod tests {
         let old_browser = std::env::var_os("SKY_CUA_CONFIG_PATH");
         unsafe {
             std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-            // Conflicts with the helper's reported browser so the owner is
-            // stale on every platform, not only where DISPLAY is compared.
             std::env::set_var("SKY_CUA_CONFIG_PATH", "/current/config.toml");
         }
         let temp_dir = test_temp_dir("waiter-generation-fence");
@@ -2519,7 +2513,7 @@ mod tests {
         let socket_path = temp_dir.join("service.sock");
         let spawn_count_path = temp_dir.join("spawn-count");
         let release_path = temp_dir.join("release");
-        fs::write(&service_script, FAKE_SERVICE).expect("write fake service script");
+        fs::write(&service_script, fake_service()).expect("write fake service script");
         fs::set_permissions(&service_script, fs::Permissions::from_mode(0o755))
             .expect("make fake service executable");
         let old_service_path = std::env::var_os("SKY_CUA_SERVICE_PATH");
@@ -2588,7 +2582,7 @@ mod tests {
         fs::create_dir_all(&temp_dir).expect("create test temp dir");
         let service_script = temp_dir.join("fake-sky-cua-service");
         let socket_path = temp_dir.join("service.sock");
-        fs::write(&service_script, FAKE_SERVICE).expect("write fake service script");
+        fs::write(&service_script, fake_service()).expect("write fake service script");
         fs::set_permissions(&service_script, fs::Permissions::from_mode(0o755))
             .expect("make fake service executable");
 
@@ -2687,7 +2681,7 @@ mod tests {
                 (
                     sky_cua_platform::model::browser_control_mode_capability(mode),
                     Default::default(),
-                    Default::default()
+                    sky_cua_platform::config::browser_health_paths(None).unwrap()
                 );
                 requests
             ],
@@ -2789,16 +2783,9 @@ mod tests {
                 service_socket: socket_path.display().to_string(),
                 protocol_version: 1,
                 service_version: "stale-test".to_string(),
-                capabilities: vec![sky_cua_platform::model::browser_control_mode_capability(
-                    PlatformBrowserControlMode::Browse,
-                )],
+                capabilities: vec![],
                 desktop_env: Default::default(),
-                browser_env: [(
-                    "SKY_CUA_CONFIG_PATH".to_string(),
-                    "/other/config.toml".to_string(),
-                )]
-                .into_iter()
-                .collect(),
+                browser_env: Default::default(),
             };
             serde_json::to_writer(&mut stream, &response).expect("write stale health response");
             stream.write_all(b"\n").expect("terminate stale response");
@@ -2863,6 +2850,11 @@ mod tests {
     /// The fake daemon exits once this pid is gone, so a failed test never
     /// leaves it serving a deleted temp directory forever.
     const FAKE_SERVICE_OWNER_PID_ENV: &str = "SKY_CUA_TEST_FAKE_SERVICE_OWNER_PID";
+
+    fn fake_service() -> String {
+        let paths = sky_cua_platform::config::browser_health_paths(None).unwrap();
+        FAKE_SERVICE.replace("__BROWSER_PATHS__", &serde_json::to_string(&paths).unwrap())
+    }
 
     const FAKE_SERVICE: &str = r#"#!/usr/bin/env python3
 import json
@@ -2940,13 +2932,7 @@ while True:
                     ]
                     if os.environ.get(key)
                 },
-                "browser_env": {
-                    key: os.environ[key] for key in [
-                        "SKY_CUA_CODEX_BROWSER_SOCKET_PATH",
-                        "SKY_CUA_CONFIG_PATH",
-                    ]
-                    if os.environ.get(key)
-                },
+                "browser_env": __BROWSER_PATHS__,
             }
         else:
             response = {"type": "error", "code": "UnexpectedRequest", "message": request.get("type", "<missing>")}

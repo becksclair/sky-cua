@@ -108,6 +108,7 @@ pub struct ServiceDaemon {
     socket_path: PathBuf,
     cua_cancellations: std::sync::Mutex<HashMap<(String, String), CuaCancellation>>,
     cua_screenshot_planes: std::sync::Mutex<HashMap<String, CuaScreenshotCoordinatePlane>>,
+    browser_health_paths: BTreeMap<String, String>,
     browser_control_mode: Result<crate::browser::BrowserControlMode, DiagnosticEntry>,
     browser_control_runtime: Option<std::sync::Arc<crate::browser::BrowserControlRuntime>>,
     browser_control_startup_diagnostics: std::sync::Mutex<Vec<DiagnosticEntry>>,
@@ -219,6 +220,8 @@ impl ServiceDaemon {
             socket_path,
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
+            browser_health_paths: sky_cua_platform::config::browser_health_paths(None)
+                .unwrap_or_default(),
             browser_control_mode,
             browser_control_runtime,
             browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),
@@ -472,6 +475,7 @@ impl ServiceDaemon {
             socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
+            browser_health_paths: Default::default(),
             browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),
             browser_control_runtime: None,
             browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),
@@ -499,7 +503,7 @@ impl ServiceDaemon {
                     service_version: sky_cua_platform::model::CUA_SERVICE_VERSION.to_string(),
                     capabilities,
                     desktop_env: desktop_env_values_present(),
-                    browser_env: crate::browser::browser_env_values_present(),
+                    browser_env: self.browser_health_paths.clone(),
                 }
             }
             ServiceRequest::Click {

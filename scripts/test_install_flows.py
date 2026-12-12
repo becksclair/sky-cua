@@ -1143,8 +1143,7 @@ def test_codex_exec_plugin_mention_rejects_stale_compat_root(tmp_path: Path) -> 
 def test_host_installers_do_not_inject_browser_selection_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Browser selection lives in the machine config file, not in every host
-    # registration's environment.
+    # Never copy a retired selector into a new host registration.
     monkeypatch.setenv("SKY_CUA_BROWSER", "brave")
     target_dir = tmp_path / "installed"
     target_dir.mkdir()

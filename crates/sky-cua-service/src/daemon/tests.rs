@@ -2669,6 +2669,7 @@ fn daemon_with_phone_and_overlay(
         socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
         cua_cancellations: std::sync::Mutex::new(std::collections::HashMap::new()),
         cua_screenshot_planes: std::sync::Mutex::new(std::collections::HashMap::new()),
+        browser_health_paths: Default::default(),
         browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),
         browser_control_runtime: None,
         browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),

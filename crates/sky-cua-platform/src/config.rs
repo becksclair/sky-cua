@@ -8,8 +8,7 @@
 //! - Windows: `%APPDATA%\sky-cua\sky-cua.toml`
 //!
 //! Environment variables remain per-process overrides on top of the file
-//! (e.g. `SKY_CUA_BROWSER` beats the file's `browser`). Browser selection is
-//! resolved on use. Longer-lived subsystem managers, such as phone-use, resolve
+//! (e.g. `SKY_CUA_SURFACES` overrides `[surfaces]`). Long-lived managers resolve
 //! their selection when the daemon constructs them, so changed values apply after
 //! rebuilding that manager/restarting the runtime. Tests can point
 //! `SKY_CUA_CONFIG_PATH` at fixtures.
@@ -527,6 +526,29 @@ pub fn resolve_agent_surface_policy(
 /// Resolve service-level browser-control ownership per field. Explicit process
 /// environment wins over the machine file. Browse is the only external transport.
 pub fn resolved_browser_control_config() -> Result<ResolvedBrowserControlConfig, String> {
+    resolve_browser_control(None)
+}
+
+/// Snapshot the selected machine file and listener when the daemon starts.
+/// A detached client's repaired runtime directory becomes the child's default.
+pub fn browser_health_paths(runtime_dir: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    let mut paths = BTreeMap::new();
+    if let Some(path) = machine_config_path() {
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        paths.insert(
+            MACHINE_CONFIG_PATH_ENV.to_string(),
+            path.to_string_lossy().into_owned(),
+        );
+    }
+    if let Some(socket) = resolve_browser_control(runtime_dir)?.codex_socket_path {
+        paths.insert(CODEX_BROWSER_SOCKET_PATH_ENV.to_string(), socket);
+    }
+    Ok(paths)
+}
+
+fn resolve_browser_control(
+    runtime_dir: Option<&str>,
+) -> Result<ResolvedBrowserControlConfig, String> {
     let mode_env = std::env::var_os(BROWSER_CONTROL_MODE_ENV);
     let socket_env = std::env::var_os(CODEX_BROWSER_SOCKET_PATH_ENV);
     let config = load_machine_config()?;
@@ -556,7 +578,9 @@ pub fn resolved_browser_control_config() -> Result<ResolvedBrowserControlConfig,
         return Err("Browse codex_socket_path must be an absolute Unix socket path".to_owned());
     }
     let codex_socket_path = codex_socket_path.unwrap_or_else(|| {
-        crate::paths::codex_browser_socket_path()
+        runtime_dir
+            .map(|dir| PathBuf::from(dir).join("sky-cua/codex-browser.sock"))
+            .unwrap_or_else(crate::paths::codex_browser_socket_path)
             .to_string_lossy()
             .into_owned()
     });

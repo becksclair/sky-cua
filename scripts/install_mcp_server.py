@@ -1150,7 +1150,7 @@ def install_local_mcp_server(
 
     seeded = _install_shared.seed_machine_config_from_environment()
     if seeded is not None:
-        print(f"Seeded machine config browser selection: {seeded}")
+        print(f"Updated machine browser-control settings at {seeded}")
 
     if host == "opencode":
         config_path = install_opencode(target_dir, client_path, resource_root, launch_policy)

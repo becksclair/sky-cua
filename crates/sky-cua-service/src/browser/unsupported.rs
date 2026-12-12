@@ -3,7 +3,6 @@ use sky_cua_platform::model::{
     BrowserRequest, BrowserRequestContext, BrowserResponse, BrowserStatusReport,
     BrowserTargetAvailability, BrowserTargetKind, DiagnosticEntry,
 };
-use std::collections::BTreeMap;
 
 /// Type-compatible non-Unix placeholder. Production construction is prevented
 /// by [`browser_control_mode`], which always reports browser control unsupported.
@@ -46,10 +45,6 @@ pub(crate) fn browser_status_deadline_exceeded(reason: impl Into<String>) -> Bro
         message: reason.into(),
         details: None,
     }])
-}
-
-pub(crate) fn browser_env_values_present() -> BTreeMap<String, String> {
-    BTreeMap::new()
 }
 
 fn unsupported_browser_status(diagnostics: Vec<DiagnosticEntry>) -> BrowserStatusReport {

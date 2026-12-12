@@ -249,10 +249,9 @@ and the idle auto-hide watchdog chain are documented in
   each MCP host spawns sky-cua-client with a different PATH and browser
   env, so exact-equality checks let the first spawning host starve every
   other host under the daemon singleton. Health equality is scoped to
-  `GRAPHICAL_SESSION_ENV_KEYS` (never PATH); browser keys reject only when
-  both sides pin different values. Accepted tradeoffs: a daemon spawned
-  with a genuinely broken PATH stays "healthy", and a daemon pinned to one
-  browser serves clients with no pin. The startup failure message includes
+  `GRAPHICAL_SESSION_ENV_KEYS` (never PATH). Browser clients require matching
+  effective config and caller socket paths. A mismatch leaves the shared
+  service running. Check settings and restart Sky. Startup failures include
   the last per-poll health error — read it before strace.
 - Machine-level settings live in `~/.config/sky-cua/sky-cua.toml`
   (`%APPDATA%\sky-cua\sky-cua.toml` on Windows). Use `[browser_control]` for

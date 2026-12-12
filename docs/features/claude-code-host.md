@@ -50,8 +50,8 @@ host.
   wrote, so it attests the actual file rather than a hardcoded path.
 - Claude Code stdio MCP servers inherit the parent process environment, so
   the desktop-session env-var passthrough list required by Codex is
-  unnecessary; the generated config pins only `SKY_CUA_REPO_ROOT` and an
-  explicit `SKY_CUA_BROWSER` selection when present.
+  unnecessary. The generated config pins `SKY_CUA_REPO_ROOT`. The daemon
+  resolves its paired Browse profile from `[browser_control]`.
 - `--kwin-effect` on `install_mcp_server.py` also builds, installs, and reloads the
   KWin agent-cursor effect on Plasma hosts, so one command refreshes binaries,
   the Claude registration, and the compositor effect:
