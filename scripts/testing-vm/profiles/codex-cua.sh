@@ -27,6 +27,6 @@ if [[ -z "${WAYLAND_DISPLAY:-}" || ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; 
 	exit 67
 fi
 
-remote_root="/workspace"
+remote_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 
-python3 "${remote_root}/scripts/live_codex_cua_smoke.py" "$@"
+python3 "${remote_root}/scripts/live_codex_cua_smoke.py" --plugin-bundle "$remote_root/target/codex-cua-plugin" "$@"

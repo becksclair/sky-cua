@@ -167,7 +167,7 @@ Phase B — browser tools
 B1. Check status(component="browser") for the configured Browse profile. Use browser_open to create an owned tab. Use browser_navigate on that tab_id to visit {fixture_url}.
 B2. List browser tabs to verify the new tab is present. It is already owned. Do not claim it or touch other tabs.
 B3. `observe(surface="browser", tab_id=...)` and `capture_screen(surface="browser", tab_id=...)` on that tab.
-B4. `browser_input(operation="click")` the text input, `browser_input(operation="type_text")` exactly `{browser_sentinel}`, and `browser_input(operation="press_key")` Enter (or click Submit) so the page copies your text into the marker.
+B4. `browser_input(operation="click")` the text input, `browser_input(operation="type_text")` exactly `{browser_sentinel}`, and `browser_input(operation="press_key")` Enter so the page copies your text into the marker.
 B5. Use `browser_scroll` with delta_y and no coordinates to scroll the viewport until the canvas is visible. Capture a fresh screenshot.
 B6. Read the high-contrast token rendered on the page <canvas> (format `CUA-XXXXXX`) from the browser screenshot image — it is pixels only and is NOT in the page text or DOM.
 
@@ -177,7 +177,7 @@ C2. Click the "Physical click target" button (desktop_pointer click).
 C3. Right-click the "Secondary-click region" (desktop_pointer secondary_click).
 C4. Drag inside the "Drag region" from one side to the other (desktop_pointer drag).
 C5. Scroll the "Scroll region" downward (desktop_scroll).
-C6. Focus the text entry and replace its contents with exactly `{entry_sentinel}` (desktop_set_value, or click then desktop_keyboard type_text); confirm via a fresh observe readback.
+C6. Focus the text entry and type `draft` with `desktop_keyboard type_text`. Observe the entry, then replace its contents with exactly `{entry_sentinel}` using `desktop_set_value`. Confirm via a fresh observe readback.
 C7. Press a key in the entry (desktop_keyboard press_key, e.g. End).
 C8. Toggle the "Enable smoke option" check button (desktop_toggle).
 C9. Expand the "Smoke details" expander (desktop_semantic expand).
@@ -232,6 +232,9 @@ def _ground_truth(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--plugin-bundle", type=Path, help="Use a complete development bundle staged by the host."
+    )
     parser.add_argument("--symlink", action="store_true", help="Symlink the built bundle.")
     parser.add_argument(
         "--model",
@@ -264,7 +267,7 @@ def main() -> int:
                 serve_html_fixture(browser_fixture_html(token), browser_evidence)
             )
             codex_home = prepare_chatgpt_plugin_test_home(
-                artifact_dir=artifact_dir, symlink=args.symlink
+                artifact_dir=artifact_dir, symlink=args.symlink, plugin_bundle=args.plugin_bundle
             )
             # Record which plugin surface resolved: the production compat
             # `computer-use@openai-bundled` (when its marketplace was staged) or the

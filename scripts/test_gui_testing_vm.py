@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+import _codex_exec
 import run_gui_testing_vm_smoke
 
 
@@ -1293,6 +1294,22 @@ def test_testing_vm_runner_syncs_essential_codex_settings(
     assert "plugins/" in command_text
 
 
+def test_vm_installs_the_staged_plugin_without_a_guest_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_codex_exec, "DEFAULT_CODEX_HOME", tmp_path)
+    (tmp_path / "auth.json").write_text("{}")
+    monkeypatch.setattr(_codex_exec, "update_codex_config", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_codex_exec, "durable_enabled_skill_names", lambda: ())
+    commands: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: commands.append(args))
+    bundle = tmp_path / "target/codex-cua-plugin"
+    _codex_exec.prepare_chatgpt_plugin_test_home(artifact_dir=tmp_path, plugin_bundle=bundle)
+    (install,) = commands
+    assert Path(install[1]).name == "install_plugin.py"
+    assert install[install.index("--bundle-root") + 1] == str(bundle)
+
+
 def test_codex_cua_profile_requires_browse() -> None:
     assert "codex-cua" in run_gui_testing_vm_smoke.PROFILES
     descriptor = run_gui_testing_vm_smoke.VM_PROFILE_DESCRIPTORS["codex-cua"]
@@ -1301,6 +1318,10 @@ def test_codex_cua_profile_requires_browse() -> None:
         Path(__file__).resolve().parents[1] / "scripts" / "testing-vm" / "profiles" / "codex-cua.sh"
     ).read_text(encoding="utf-8")
     assert "command -v browse" in profile
+    assert "--plugin-bundle" in profile
+    assert "target/codex-cua-plugin" in profile
+    args = run_gui_testing_vm_smoke.checkout_rsync("test", 22, [], Path("/workspace"), verify=False)
+    assert args.index("--include=/target/codex-cua-plugin/***") < args.index("dist/")
 
 
 def test_pi_provider_bootstrap_reconciles_centralized_model_into_existing_provider(

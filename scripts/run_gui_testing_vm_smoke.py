@@ -508,6 +508,12 @@ def main() -> int:
         verify_host_runtime_artifacts()
     else:
         build_host_runtime_artifacts()
+    if profile.name == "codex-cua":
+        # The guest receives neither Git metadata nor a seed cache. Package
+        # the verified host binaries and development REPL before syncing.
+        from build_plugin import stage_bundle
+
+        stage_bundle(REPO_ROOT / "target/codex-cua-plugin")
     if args.skip_sync:
         verify_checkout(ssh_target, args.port, args.ssh_option, remote_root)
     else:
@@ -1080,6 +1086,8 @@ def checkout_rsync(
         "--delete",
         "-e",
         rsync_ssh_command(port, ssh_options),
+        # Bundled npm modules have their own dist/ directories.
+        "--include=/target/codex-cua-plugin/***",
         *(arg for pattern in RSYNC_EXCLUDES for arg in ("--exclude", pattern)),
         f"{REPO_ROOT}/",
         f"{ssh_target}:{remote_root}/",

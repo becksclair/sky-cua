@@ -121,7 +121,9 @@ def ensure_plugin_ready(artifact_dir: Path, install: bool, symlink: bool = False
     )
 
 
-def prepare_chatgpt_plugin_test_home(*, artifact_dir: Path, symlink: bool = False) -> Path:
+def prepare_chatgpt_plugin_test_home(
+    *, artifact_dir: Path, symlink: bool = False, plugin_bundle: Path | None = None
+) -> Path:
     codex_home = (artifact_dir / "codex-home").resolve()
     auth_src = DEFAULT_CODEX_HOME / "auth.json"
     if not auth_src.exists():
@@ -132,14 +134,16 @@ def prepare_chatgpt_plugin_test_home(*, artifact_dir: Path, symlink: bool = Fals
     codex_home.mkdir(parents=True, exist_ok=True)
     shutil.copy2(auth_src, codex_home / "auth.json")
 
-    subprocess.run(["python3", str(REPO_ROOT / "scripts" / "build_plugin.py")], check=True)
+    if plugin_bundle is None:
+        subprocess.run(["python3", str(REPO_ROOT / "scripts" / "build_plugin.py")], check=True)
+        plugin_bundle = DIST_PLUGIN_ROOT
 
     subprocess.run(
         [
             "python3",
             str(REPO_ROOT / "scripts" / "install_plugin.py"),
             "--bundle-root",
-            str(DIST_PLUGIN_ROOT),
+            str(plugin_bundle),
             "--codex-home",
             str(codex_home),
             *(["--symlink"] if symlink else []),

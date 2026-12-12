@@ -2,7 +2,12 @@
 
 from urllib.request import urlopen
 
-from live_codex_cua_smoke import _ground_truth, browser_fixture_html, serve_html_fixture
+from live_codex_cua_smoke import (
+    _ground_truth,
+    browser_fixture_html,
+    build_prompt,
+    serve_html_fixture,
+)
 
 
 def test_browser_marker_and_viewport_scroll_require_page_evidence() -> None:
@@ -30,3 +35,15 @@ def test_browser_marker_and_viewport_scroll_require_page_evidence() -> None:
         assert not {"browser_marker_matches", "browser_scrolled", "vision_token_matches"} & set(
             failures()
         )
+
+
+def test_prompt_requires_all_scored_input_methods() -> None:
+    prompt = build_prompt(
+        window_title="test",
+        fixture_url="about:blank",
+        entry_sentinel="entry",
+        browser_sentinel="marker",
+    )
+    assert "or click Submit" not in prompt
+    assert "desktop_keyboard type_text" in prompt and "desktop_set_value" in prompt
+    assert "or click then" not in prompt
