@@ -433,6 +433,7 @@ def check_wake(report: Results, desktop: Desktop, engine: str, pid: int, window:
         stats = dict(re.findall(r"(\w+)=(\d+)", activation[0]))
         assert int(stats["web_areas"]) == 0 or int(stats["empty_web_areas"]) > 0
         assert int(stats["web_areas_after"]) > 0
+        assert int(stats["web_elements_after"]) > int(stats["web_elements"])
         report.record(engine + "_wake", "PASS")
     # Renderer actions can arrive later than the role and bounds. Refresh
     # only the observation. Never retry a click to learn whether it landed.

@@ -90,6 +90,11 @@ the `Increment fixture` button at (160, 317) in Brave and (180, 232) in
 Electron, each 225 × 63 desktop points. Both advertised `click` on a fresh
 observation 2.4 s later. The runner never retries an input.
 
+In the final run, both engines went from zero to four web descendants
+in the returned tree. A [unit test](../../crates/sky-cua-macos/src/ax/chromium.rs)
+exercises a separate case where both walks hit the same cap and the
+second returns more web content. The live pages fit within the budget.
+
 The cover left a strip visible during startup. Fully hiding a cold window
 could delay web content or actions. An already-active tree blocks the wake
 check. For every click the cover enclosed the entire target and the
@@ -132,8 +137,8 @@ or an independently observed raise. In addition to before and after
 snapshots, a timer in the cover samples its active state, the window
 order and the real pointer through delivery and the settling period.
 The runner requires a sample during the call and another after the
-settling period begins. Three runs of ten clicks yielded 792, 867 and
-799 samples. Every sample showed the original order, an active cover and
+settling period begins. Four runs of ten clicks yielded 792, 867, 799 and
+789 samples. Every sample showed the original order, an active cover and
 an unchanged pointer. The timer requested a 10 ms interval. The longest
-observed gap within a trace was 51 ms. Changes between samples or later
+observed gap within a trace was 54 ms. Changes between samples or later
 are possible. The experiment covers an inactive process on one display.

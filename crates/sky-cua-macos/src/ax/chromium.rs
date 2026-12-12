@@ -90,11 +90,19 @@ pub(super) fn should_activate(first: &WalkOutput) -> bool {
 /// Compare emitted elements because reads include pruned wrappers. Only a
 /// complete walk with populated web content can justify a smaller tree.
 pub(super) fn prefer_reread(first: &WalkOutput, second: &WalkOutput) -> bool {
-    second.tree.elements.len() > first.tree.elements.len()
-        || (!second.tree.timed_out
-            && !second.tree.truncated
-            && second.stats.web_areas > 0
-            && second.stats.empty_web_areas == 0)
+    let before = first.tree.elements.len();
+    let after = second.tree.elements.len();
+    if after > before {
+        return true;
+    }
+    if second.tree.timed_out {
+        return false;
+    }
+    if second.tree.truncated {
+        // A newly exposed page can fill the same element budget as the toolbar.
+        return after == before && second.stats.web_elements > first.stats.web_elements;
+    }
+    second.stats.web_areas > 0 && second.stats.empty_web_areas == 0
 }
 
 /// Processes that accepted an activation write, plus any whose activation is
@@ -270,5 +278,26 @@ mod tests {
         let mut larger = walk(65, 1);
         larger.tree.truncated = true;
         assert!(prefer_reread(&first, &larger));
+    }
+
+    #[test]
+    fn web_content_breaks_a_tie_between_capped_walks() {
+        let mut first = walk(58, 1);
+        first.tree.truncated = true;
+        first.stats.empty_web_areas = 1;
+        assert!(should_activate(&first));
+
+        let mut second = walk(58, 1);
+        second.tree.truncated = true;
+        // The cap may stop the walk before it reaches any page controls.
+        assert!(!prefer_reread(&first, &second));
+        second.stats.web_elements = 1;
+        assert!(prefer_reread(&first, &second));
+
+        second.tree.timed_out = true;
+        assert!(!prefer_reread(&first, &second));
+        second.tree.timed_out = false;
+        second.tree.elements.pop();
+        assert!(!prefer_reread(&first, &second));
     }
 }

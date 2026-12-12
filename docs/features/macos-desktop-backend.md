@@ -117,8 +117,9 @@ finds an empty one can trigger activation. A cap elsewhere in the tree
 does not invalidate an observed empty area. A timeout skips activation.
 The backend reads the application's `AXRole`, tries
 `AXManualAccessibility` and `AXEnhancedUserInterface`, and re-reads within
-the observation budget. A partial re-read replaces the first tree only
-if it returns more elements. An accepted write suppresses further activation
+the observation budget. A partial re-read wins if it returns more elements.
+On a tie, a capped re-read can win by returning more web content without
+timing out. An accepted write suppresses further activation
 attempts for that process generation. A role and bounds can appear before
 the renderer advertises a click action. Refresh the observation in that case.
 

@@ -437,6 +437,8 @@ fn read_on_lane(
         web_areas = first.stats.web_areas,
         empty_web_areas = first.stats.empty_web_areas,
         web_areas_after = second.stats.web_areas,
+        web_elements = first.stats.web_elements,
+        web_elements_after = second.stats.web_elements,
         after = second.stats.read,
         "re-read Chromium accessibility tree after activation request"
     );
