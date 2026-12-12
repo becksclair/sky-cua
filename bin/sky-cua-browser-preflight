@@ -12,4 +12,4 @@ while [ -h "$script_path" ]; do
   esac
 done
 script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd)
-exec python3 "$script_dir/../resources/chrome_preflight.py" "$@"
+exec python3 "$script_dir/../resources/browser_preflight.py" "$@"

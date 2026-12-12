@@ -85,6 +85,7 @@ pub(super) type Reply<T> = oneshot::Sender<T>;
 pub(super) enum Command {
     Cancel(OperationId, Option<ClientId>, Reply<CancelResult>),
     Executed(OperationId, super::operation::ExecutorOutcome),
+    #[cfg_attr(not(test), expect(dead_code))]
     Settle(OperationId, SettlementOutcome, Reply<SettlementResult>),
     // Sent only by the test-only ControlPlane::settlement_state.
     #[cfg_attr(not(test), expect(dead_code))]
@@ -110,6 +111,7 @@ pub(super) enum Command {
     },
     Group(GroupId, Reply<Result<GroupSnapshot, GroupError>>),
     Groups(Reply<Vec<GroupSnapshot>>),
+    #[cfg_attr(not(test), expect(dead_code))]
     BrowserLost(BrowserInstanceId, Reply<Vec<GroupId>>),
     Renew(
         LeaseProof,
@@ -336,6 +338,7 @@ impl ControlPlane {
             .unwrap_or(CancelResult::UnknownOperation)
     }
 
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) async fn settle(
         &self,
         operation_id: OperationId,
@@ -417,6 +420,7 @@ impl ControlPlane {
         self.call(Command::Groups).await.unwrap_or_default()
     }
 
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) async fn browser_lost(&self, browser: BrowserInstanceId) -> Vec<GroupId> {
         self.call(|reply| Command::BrowserLost(browser, reply))
             .await

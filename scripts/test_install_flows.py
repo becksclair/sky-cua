@@ -62,7 +62,7 @@ def test_install_plugin_skips_browser_preflight_on_non_linux(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destination = tmp_path / "installed"
-    preflight = destination / "resources" / "chrome_preflight.py"
+    preflight = destination / "resources" / "browser_preflight.py"
     preflight.parent.mkdir(parents=True)
     preflight.write_text("raise SystemExit(99)", encoding="utf-8")
     calls: list[list[str]] = []
@@ -695,7 +695,7 @@ def test_generic_mcp_next_steps_document_restart_runtime(
 def test_opencode_install_configures_browser_tools_without_enable_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(_install_shared.BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     target_dir = tmp_path / "installed"
     target_dir.mkdir()
     client_path = target_dir / "bin" / "sky-cua-client"
@@ -707,7 +707,7 @@ def test_opencode_install_configures_browser_tools_without_enable_flag(
     # SKY_CUA_REPO_ROOT is no longer pinned; sky-cua auto-detects it at startup.
     # The operator may still set it to override (it remains in the env_vars allowlist).
     assert "SKY_CUA_REPO_ROOT" not in env
-    assert _install_shared.BROWSER_SELECTION_ENV not in env
+    assert "SKY_CUA_BROWSER" not in env
 
 
 def test_hermes_install_manages_both_servers_and_skills_idempotently(
@@ -765,7 +765,7 @@ def test_hermes_install_manages_both_servers_and_skills_idempotently(
 def test_bundle_mode_opencode_does_not_pin_resource_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(_install_shared.BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     bundle_root = tmp_path / "package" / "plugin" / "sky-cua"
     app_index = bundle_root / "resources" / "app-instructions" / "index.json"
     app_index.parent.mkdir(parents=True)
@@ -1060,20 +1060,20 @@ def test_browser_control_runtime_env_is_optional_forwarded_and_idempotent(
     assert control_mode not in default_wrapper
     assert socket_path not in default_wrapper
 
-    monkeypatch.setenv(control_mode, "hybrid")
+    monkeypatch.setenv(control_mode, "browse")
     monkeypatch.setenv(socket_path, "/run/user/1000/sky cua/codex-browser.sock")
     monkeypatch.setenv("WAYLAND_DISPLAY", " wayland-0 ")
     monkeypatch.setenv("DISPLAY", "   ")
 
     direct = install_mcp_server.generate_mcp_config(client_path, target_dir)
     direct_env = direct["mcpServers"]["computer-use"]["env"]  # type: ignore[index]
-    assert direct_env[control_mode] == "hybrid"  # type: ignore[index]
+    assert direct_env[control_mode] == "browse"  # type: ignore[index]
     assert direct_env[socket_path] == "/run/user/1000/sky cua/codex-browser.sock"  # type: ignore[index]
 
     opencode_path = install_mcp_server.install_opencode(target_dir, client_path)
     first_opencode = opencode_path.read_bytes()
     opencode_env = json.loads(first_opencode)["mcp"]["sky_cua"]["environment"]
-    assert opencode_env[control_mode] == "hybrid"
+    assert opencode_env[control_mode] == "browse"
     assert opencode_env[socket_path] == "/run/user/1000/sky cua/codex-browser.sock"
     # Session variables (WAYLAND_DISPLAY/DISPLAY) are inherited by the spawned
     # MCP child at runtime, not pinned in the environment block.
@@ -1089,7 +1089,7 @@ def test_browser_control_runtime_env_is_optional_forwarded_and_idempotent(
     first_pi_config = pi_path.read_bytes()
     first_wrapper = (target_dir / "pi_mcp_wrapper.sh").read_bytes()
     wrapper_text = first_wrapper.decode()
-    assert f"export {control_mode}=hybrid\n" in wrapper_text
+    assert f"export {control_mode}=browse\n" in wrapper_text
     assert f"export {socket_path}='/run/user/1000/sky cua/codex-browser.sock'\n" in wrapper_text
     install_mcp_server.install_pi(
         target_dir, client_path, pi_agent_dir=tmp_path / "missing-pi-home"
@@ -1143,9 +1143,8 @@ def test_codex_exec_plugin_mention_rejects_stale_compat_root(tmp_path: Path) -> 
 def test_host_installers_do_not_inject_browser_selection_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Browser selection lives in the machine config file, not in every host
-    # registration's environment.
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "brave")
+    # Never copy a retired selector into a new host registration.
+    monkeypatch.setenv("SKY_CUA_BROWSER", "brave")
     target_dir = tmp_path / "installed"
     target_dir.mkdir()
     client_path = target_dir / "bin" / "sky-cua-client"
@@ -1159,8 +1158,8 @@ def test_host_installers_do_not_inject_browser_selection_env(
     desktop_env = json.loads(desktop_path.read_text(encoding="utf-8"))["mcpServers"][
         "computer-use"
     ]["env"]
-    assert _install_shared.BROWSER_SELECTION_ENV not in opencode_env
-    assert _install_shared.BROWSER_SELECTION_ENV not in desktop_env
+    assert "SKY_CUA_BROWSER" not in opencode_env
+    assert "SKY_CUA_BROWSER" not in desktop_env
 
 
 def test_claude_code_permissions_deny_builtin_and_approve_sky_cua(tmp_path: Path) -> None:
@@ -1300,7 +1299,7 @@ def test_install_local_mcp_server_threads_claude_config_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The claude-code dispatch must forward claude_config_dir to install_claude_code.
-    monkeypatch.delenv(_install_shared.BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     client_path = tmp_path / "bin" / "sky-cua-client"
     monkeypatch.setattr(install_mcp_server, "install_binaries", lambda _target: client_path)
     received: dict[str, object] = {}
@@ -1366,47 +1365,6 @@ def test_durable_surface_policy_reconciles_installed_skills(
         _install_shared.durable_enabled_surfaces()
 
 
-def test_machine_config_seeding_writes_and_updates_browser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import tomllib
-
-    config_path = tmp_path / "sky-cua.toml"
-    monkeypatch.setenv(_install_shared.MACHINE_CONFIG_PATH_ENV, str(config_path))
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "brave")
-    monkeypatch.delenv(_install_shared.CODEX_BROWSER_SOCKET_PATH_ENV, raising=False)
-
-    assert _install_shared.seed_machine_config_from_environment() == config_path
-    assert tomllib.loads(config_path.read_text(encoding="utf-8"))["browser"] == "brave"
-
-    # Existing unrelated keys survive a selection change.
-    config_path.write_text('future_knob = 3\nbrowser = "chrome"\n', encoding="utf-8")
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "brave")
-    assert _install_shared.seed_machine_config_from_environment() == config_path
-    parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    assert parsed == {"future_knob": 3, "browser": "brave"}
-
-    # Same value is a no-op; unset env never writes.
-    before = config_path.read_text(encoding="utf-8")
-    assert _install_shared.seed_machine_config_from_environment() == config_path
-    assert config_path.read_text(encoding="utf-8") == before
-    monkeypatch.delenv(_install_shared.BROWSER_SELECTION_ENV)
-    assert _install_shared.seed_machine_config_from_environment() is None
-
-
-def test_machine_config_seeding_normalizes_legacy_origin_aliases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import tomllib
-
-    config_path = tmp_path / "sky-cua.toml"
-    monkeypatch.setenv(_install_shared.MACHINE_CONFIG_PATH_ENV, str(config_path))
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "brave-origin")
-
-    assert _install_shared.seed_machine_config_from_environment() == config_path
-    assert tomllib.loads(config_path.read_text(encoding="utf-8"))["browser"] == "brave"
-
-
 def test_machine_config_seeding_persists_browser_control_idempotently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1419,8 +1377,8 @@ def test_machine_config_seeding_persists_browser_control_idempotently(
     )
     config_path.write_text(original, encoding="utf-8")
     monkeypatch.setenv(_install_shared.MACHINE_CONFIG_PATH_ENV, str(config_path))
-    monkeypatch.delenv(_install_shared.BROWSER_SELECTION_ENV, raising=False)
-    monkeypatch.setenv(_install_shared.BROWSER_CONTROL_MODE_ENV, "hybrid")
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
+    monkeypatch.setenv(_install_shared.BROWSER_CONTROL_MODE_ENV, "browse")
     monkeypatch.setenv(_install_shared.CODEX_BROWSER_SOCKET_PATH_ENV, "/run/user/1000/codex.sock")
 
     assert _install_shared.seed_machine_config_from_environment() == config_path
@@ -1429,7 +1387,7 @@ def test_machine_config_seeding_persists_browser_control_idempotently(
     assert parsed["future_knob"] == 3
     assert parsed["phone"] == {"enabled": True}
     assert parsed["browser_control"] == {
-        "mode": "hybrid",
+        "mode": "browse",
         "future_control_knob": "keep",
         "codex_socket_path": "/run/user/1000/codex.sock",
     }
@@ -1439,17 +1397,17 @@ def test_machine_config_seeding_persists_browser_control_idempotently(
 
     # Per-field seeding does not erase a durable path when only mode is explicit.
     monkeypatch.delenv(_install_shared.CODEX_BROWSER_SOCKET_PATH_ENV)
-    monkeypatch.setenv(_install_shared.BROWSER_CONTROL_MODE_ENV, "strict")
+    monkeypatch.setenv(_install_shared.BROWSER_CONTROL_MODE_ENV, "browse")
     assert _install_shared.seed_machine_config_from_environment() == config_path
     parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    assert parsed["browser_control"]["mode"] == "strict"
+    assert parsed["browser_control"]["mode"] == "browse"
     assert parsed["browser_control"]["codex_socket_path"] == "/run/user/1000/codex.sock"
 
 
 @pytest.mark.parametrize(
     ("key", "value", "message"),
     [
-        (_install_shared.BROWSER_CONTROL_MODE_ENV, "automatic", "unsupported"),
+        (_install_shared.BROWSER_CONTROL_MODE_ENV, "strict", "pair OpenCode Browse"),
         (_install_shared.CODEX_BROWSER_SOCKET_PATH_ENV, "", "must not be empty"),
     ],
 )
@@ -1465,7 +1423,7 @@ def test_machine_config_seeding_rejects_invalid_browser_control_atomically(
     original = 'future_knob = 3\n[browser_control]\nmode = "legacy"\n'
     config_path.write_text(original, encoding="utf-8")
     monkeypatch.setenv(_install_shared.MACHINE_CONFIG_PATH_ENV, str(config_path))
-    monkeypatch.delenv(_install_shared.BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     monkeypatch.delenv(_install_shared.BROWSER_CONTROL_MODE_ENV, raising=False)
     monkeypatch.delenv(_install_shared.CODEX_BROWSER_SOCKET_PATH_ENV, raising=False)
     monkeypatch.setenv(key, value)
@@ -1475,25 +1433,13 @@ def test_machine_config_seeding_rejects_invalid_browser_control_atomically(
     assert message in capsys.readouterr().err
 
 
-def test_machine_config_seeding_rejects_unknown_browser(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config_path = tmp_path / "sky-cua.toml"
-    monkeypatch.setenv(_install_shared.MACHINE_CONFIG_PATH_ENV, str(config_path))
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "future-browser")
-
-    assert _install_shared.seed_machine_config_from_environment() is None
-    assert not config_path.exists()
-    assert "unsupported SKY_CUA_BROWSER" in capsys.readouterr().err
-
-
 def test_machine_config_seeding_refuses_unparseable_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     config_path = tmp_path / "sky-cua.toml"
     config_path.write_text("browser = ", encoding="utf-8")
     monkeypatch.setenv(_install_shared.MACHINE_CONFIG_PATH_ENV, str(config_path))
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "brave")
+    monkeypatch.setenv(_install_shared.BROWSER_CONTROL_MODE_ENV, "browse")
 
     assert _install_shared.seed_machine_config_from_environment() is None
 
@@ -1505,7 +1451,7 @@ def test_pi_install_merges_mcp_config_without_touching_legacy_skill_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(_install_shared.BROWSER_SELECTION_ENV, "brave")
+    monkeypatch.setenv("SKY_CUA_BROWSER", "brave")
     target_dir = tmp_path / "installed"
     target_dir.mkdir()
     client_path = target_dir / "bin" / "sky-cua-client"
@@ -1523,7 +1469,7 @@ def test_pi_install_merges_mcp_config_without_touching_legacy_skill_root(
 
     wrapper = target_dir / "pi_mcp_wrapper.sh"
     wrapper_text = wrapper.read_text(encoding="utf-8")
-    assert _install_shared.BROWSER_SELECTION_ENV not in wrapper_text
+    assert "SKY_CUA_BROWSER" not in wrapper_text
     assert snippet_path == target_dir / "pi_mcp.json"
     snippet = json.loads(snippet_path.read_text(encoding="utf-8"))
     assert snippet["mcpServers"]["sky_cua"]["command"] == str(wrapper)

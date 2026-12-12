@@ -72,6 +72,7 @@ pub(crate) enum OperationClass {
 pub(crate) enum OperationScope {
     Tab(TabKey),
     BridgeGlobal(BrowserInstanceId),
+    #[cfg_attr(not(test), expect(dead_code))]
     DaemonGlobal,
 }
 
@@ -104,16 +105,13 @@ pub(crate) enum ExecutorOutcome {
 pub(crate) const SETTLEMENT_DEADLINE_MS: u64 = 30_000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+// Shared scheduler tests submit late outcomes. Browse itself never replays an ambiguous call.
+#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) enum SettlementOutcome {
     DefinitiveSuccess(String),
-    // Constructed only in control_plane::tests.
-    #[cfg_attr(not(test), expect(dead_code))]
     ProvenPreDispatchFailure(String),
     Error(String),
-    // Constructed only in control_plane::tests.
-    #[cfg_attr(not(test), expect(dead_code))]
     TargetLost(TabKey),
-    BrowserLost(BrowserInstanceId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

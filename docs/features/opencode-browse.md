@@ -1,17 +1,20 @@
 # OpenCode Browse for external Chromium
 
-The Apple Silicon archive includes the Sky service, browser-use skill and
-`browser/browser-client.mjs`. The external browser needs an existing
+Linux x64 and Apple Silicon archives include the Sky service, browser-use
+skill and `browser/browser-client.mjs`. External Chromium needs an existing
 [OpenCode Browse](https://github.com/anomalyco/browse/tree/v0.4.0) installation
 and a paired Chromium extension. Sky uses
 `browse mcp --tools all` over standard input and output. Sky starts a client
 for each scheduled operation and leaves the shared relay and pairing intact.
-The Darwin archive ships no Chrome native host, native-messaging manifest
-or ChatGPT extension. It includes a native `cua_node` runtime. An existing
-MCP host can use the installed client directly. JS callers supply their
-usual trusted native pipe.
+Both archives include a native `cua_node` runtime. An existing MCP host
+can use the installed client directly. JS callers supply their usual
+trusted native pipe.
 
 ## Select one profile
+
+On Linux, use the [explicit override](#explicit-override) with an existing
+pairing. Set `browse_binary` to the absolute CLI path if it isn't on the
+service PATH. The Brave setup steps below apply to macOS.
 
 1. Check `browse --version` and pair the extension in Brave's `Default`
    profile using [Browse setup](https://opencode.ai/product/browse).
@@ -190,8 +193,7 @@ Save the previous package and browser-control settings. Close or return
 existing task tabs first. Older tab handles lack the pairing fingerprint
 and cannot be recovered by this release. Install the new
 archive normally, merge the keys above, restart and verify the profile before
-using a tab. Existing Linux installations keep their selected legacy, hybrid
-or strict mode until explicitly migrated. For rollback, close or return
+using a tab. See [migration and recovery](../operations/browser-control-plane-migration.md). For rollback, close or return
 task tabs, restore the previous package and selection, remove the Browse
 socket override if added, and restart both Sky processes. Leave Browse and
 its pairing in place. Darwin's earlier desktop-only build has no external

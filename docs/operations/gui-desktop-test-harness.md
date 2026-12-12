@@ -212,11 +212,8 @@ fixtures:
   a check button / an expander / horizontal and vertical sliders / a spin
   button / a combo box / a switch / a 2D drag pad / drag-and-drop) for the
   desktop tools, and
-- a live Chrome tab — the profile opens Chrome at `chrome://extensions` and
-  registers the native-messaging host, then the **agent installs the Codex
-  extension itself** with computer-use (Developer mode → Load unpacked → the
-  folder chooser); that unlocks the browser tools, including reading a pixels-only
-  token rendered on a page `<canvas>` (the model-image vision proof).
+- an owned tab using the VM's [paired Browse profile](../features/opencode-browse.md).
+  The loopback page tests a form, scrolling and a token rendered only on a canvas.
 
 ```bash
 uv run python scripts/run_gui_testing_vm_smoke.py \
@@ -226,14 +223,9 @@ uv run python scripts/run_gui_testing_vm_smoke.py \
   --profile codex-cua --sync-codex-settings
 ```
 
-The run exercises the **production `computer-use@openai-bundled` compat surface**.
-The runner stages the openai-bundled marketplace into the VM from
-`--openai-bundled-resource-root` (default the host's
-`codex-desktop-linux/codex-app/resources`); when that source is absent it falls
-back to the `sky-cua@local` dev surface (the tool surface is identical either
-way — same `sky-cua-client` server and skills). The resolved surface is recorded
-as `plugin_surface` in `coverage-summary.json`. Pass `--skip-openai-bundled-sync`
-to force the dev fallback.
+
+The checkout supplies the compatibility marketplace. Inspect `plugin_surface`
+in `coverage-summary.json` to confirm the plugin identity.
 
 Two gates apply:
 

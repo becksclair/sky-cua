@@ -13,17 +13,19 @@ use sky_cua_platform::model::{
     AppShotCoverage, AppShotEnvelope, AppShotTrigger, AppStateSnapshot,
     BROWSER_SNAPSHOT_MAX_ELEMENT_LIMIT, BROWSER_SNAPSHOT_MAX_TEXT_LIMIT, BrowserCallerKind,
     BrowserCallerProvenance, BrowserLogicalIdentity, BrowserOperationIdentity,
-    BrowserProvenanceSource, BrowserRequest, BrowserRequestContext, BrowserResponse,
-    BrowserTargetKind, CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode,
-    ContentPersistence, ContentRef, ContentSource, CoordinateSpace, CuaActionRequest,
-    CuaBackendResponse, CuaCancellation, CuaRequestContext, DiagnosticEntry, DisplayTarget,
-    ElementNode, EnvironmentInfo, FocusedApp, InputBackendKind, ModelImageFormat,
-    PhoneAppListRequest, PhoneAppResponseKind, PhoneCallerProvenance, PhoneConnectRequest,
-    PhoneListDevicesRequest, PhoneMcpClientInfo, PhoneRequest, PhoneRequestContext, PhoneResponse,
-    PhoneStatusRequest, PhoneTapRequest, PixelSize, PortalCapabilities, RectF, SemanticBackendKind,
-    ServiceRequest, ServiceResponse, SessionKind, SessionPresenceAction, SessionPresenceIntent,
-    SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
+    BrowserProvenanceSource, BrowserRequest, BrowserRequestContext, BrowserTargetKind,
+    CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, ContentPersistence,
+    ContentRef, ContentSource, CoordinateSpace, CuaActionRequest, CuaBackendResponse,
+    CuaCancellation, CuaRequestContext, DisplayTarget, ElementNode, EnvironmentInfo, FocusedApp,
+    InputBackendKind, ModelImageFormat, PhoneAppListRequest, PhoneAppResponseKind,
+    PhoneCallerProvenance, PhoneConnectRequest, PhoneListDevicesRequest, PhoneMcpClientInfo,
+    PhoneRequest, PhoneRequestContext, PhoneResponse, PhoneStatusRequest, PhoneTapRequest,
+    PixelSize, PortalCapabilities, RectF, SemanticBackendKind, ServiceRequest, ServiceResponse,
+    SessionKind, SessionPresenceAction, SessionPresenceIntent, SessionPresenceStatus,
+    ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
 };
+#[cfg(unix)]
+use sky_cua_platform::model::{BrowserResponse, DiagnosticEntry};
 use tokio::sync::Notify;
 
 mod appshot_fence;
@@ -1819,21 +1821,7 @@ async fn service_runtime_browser_open_bypasses_blocked_desktop_request() {
     })
     .await
     .expect("browser_open should bypass the blocked desktop lane");
-    match browser_open {
-        ServiceResponse::Browser {
-            response: BrowserResponse::Open { response },
-        } => {
-            assert!(response.tab.is_none());
-            assert_eq!(response.diagnostics.len(), 1);
-            let expected_code = if cfg!(target_os = "windows") {
-                "BrowserBridgeUnsupported"
-            } else {
-                "BrowserOpenUrlUnsupported"
-            };
-            assert_eq!(response.diagnostics[0].code, expected_code);
-        }
-        other => panic!("unexpected response: {other:?}"),
-    }
+    assert!(matches!(browser_open, ServiceResponse::Error { .. }));
 
     release_first.notify_one();
     match action_task.await.expect("action task") {
@@ -1872,64 +1860,13 @@ async fn service_runtime_browser_status_bypasses_blocked_desktop_request() {
     })
     .await
     .expect("browser_status should bypass the blocked desktop lane");
-    match browser_status {
-        ServiceResponse::Browser {
-            response: BrowserResponse::Status { report },
-        } => {
-            assert_eq!(report.browser_integration, None);
-            let expected_code = if cfg!(target_os = "windows") {
-                "BrowserBridgeUnsupported"
-            } else {
-                "BrowserIntegrationDeferred"
-            };
-            assert!(
-                report
-                    .diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.code == expected_code)
-            );
-        }
-        other => panic!("unexpected response: {other:?}"),
-    }
+    assert!(matches!(browser_status, ServiceResponse::Error { .. }));
 
     release_first.notify_one();
     match action_task.await.expect("action task") {
         ServiceResponse::ExecuteAction { outcome } => assert!(outcome.success),
         other => panic!("unexpected response: {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn service_runtime_browser_status_defers_a_hung_doctor_probe() {
-    let daemon = daemon_with_backend(Box::new(HangingBackend::default()));
-    let response = tokio::time::timeout(
-        Duration::from_millis(500),
-        daemon.handle(ServiceRequest::Browser {
-            request: BrowserRequest::Status,
-            identity: None,
-            context: None,
-        }),
-    )
-    .await
-    .expect("browser status must abandon a hung doctor probe");
-
-    match response {
-        ServiceResponse::Browser {
-            response: BrowserResponse::Status { report },
-        } => {
-            let diagnostic = report
-                .diagnostics
-                .iter()
-                .find(|diagnostic| diagnostic.code == "BrowserIntegrationDeferred")
-                .expect("timed-out doctor should produce a deferred diagnostic");
-            assert!(diagnostic.message.contains("status deadline"));
-        }
-        other => panic!("unexpected response: {other:?}"),
-    }
-    assert!(
-        daemon.desktop_lane.try_lock().is_ok(),
-        "browser status timeout must release the desktop lane"
-    );
 }
 
 #[cfg(unix)]
@@ -2073,6 +2010,7 @@ async fn browse_status_uses_request_deadline() {
     );
 }
 
+#[cfg(unix)]
 fn browser_status_request() -> ServiceRequest {
     ServiceRequest::Browser {
         request: BrowserRequest::Status,
@@ -2098,17 +2036,13 @@ fn browser_status_request() -> ServiceRequest {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn hybrid_browser_status_reports_codex_ingress_bind_degradation() {
-    let backend = FakeBackend {
-        snapshot: snapshot(Some(capture_with_rect()), Vec::new()),
-        outcome: success_outcome(),
-        presence: None,
-        recorded_action: None,
-    };
-    let mut daemon = daemon_with_backend(Box::new(backend));
-    daemon.browser_control_mode = Ok(crate::browser::BrowserControlMode::Hybrid);
-    daemon.browser_control_runtime = Some(crate::browser::BrowserControlRuntime::new());
+async fn browse_status_reports_js_ingress_bind_degradation() {
+    let dir = std::env::temp_dir().join(format!("browse-status-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let daemon = daemon_with_browse(&dir, "#!/bin/sh\nexit 1\n");
+    std::fs::remove_dir_all(&dir).unwrap();
     daemon.record_browser_control_startup_diagnostic(DiagnosticEntry {
         code: "CodexBrowserIngressUnavailable".to_owned(),
         message: "fixture".to_owned(),
@@ -2735,11 +2669,11 @@ fn daemon_with_phone_and_overlay(
         session_presence_config,
         session_presence_held: tokio::sync::Mutex::new(false),
         desktop_lane: tokio::sync::Mutex::new(()),
-        browser_eval_enabled: false,
         socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
         cua_cancellations: std::sync::Mutex::new(std::collections::HashMap::new()),
         cua_screenshot_planes: std::sync::Mutex::new(std::collections::HashMap::new()),
-        browser_control_mode: Ok(crate::browser::BrowserControlMode::Legacy),
+        browser_health_paths: Default::default(),
+        browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),
         browser_control_runtime: None,
         browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),
         health_capability_snapshot: std::sync::RwLock::new(

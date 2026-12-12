@@ -73,7 +73,7 @@ is off, the daemon rejects explicit `Ensure` and `Release` session-presence
 requests (MCP tools and CLI alike) with `ActionUnsupportedForEnvironment`, so
 no local socket client can unlock or inhibit the desktop while the feature is
 disabled. `Status` requests remain available and report support honestly. `.mcp.json`, `scripts/install_mcp_server.py`, and
-`resources/chrome_preflight.py` include the six `SKY_CUA_PRESENCE_*` names in
+`resources/browser_preflight.py` include the six `SKY_CUA_PRESENCE_*` names in
 the installed MCP env allowlists so host-launched clients can forward the
 opt-in.
 
@@ -157,7 +157,7 @@ and `lock_state_readable` are ok.
   `crates/sky-cua-service/src/ipc_server.rs` - env-gated lifecycle and idle
   watchdog
 - `crates/sky-cua-service/src/main.rs` - direct service CLI
-- `.mcp.json`, `resources/chrome_preflight.py`, and
+- `.mcp.json`, `resources/browser_preflight.py`, and
   `scripts/install_mcp_server.py` - installed host env allowlists
 - `crates/sky-cua-client/src/mcp_tools.rs`,
   `crates/sky-cua-client/src/mcp_tools/definitions.rs`, and

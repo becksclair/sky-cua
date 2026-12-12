@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     future::Future,
     path::PathBuf,
     pin::Pin,
@@ -11,59 +11,54 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
-    BROWSER_CONTROL_PROTOCOL_VERSION, BrowserBridgeState, BrowserBridgeTransport,
-    BrowserCallerKind, BrowserCallerProvenance, BrowserClientSurface, BrowserControlActorSnapshot,
-    BrowserControlClientSummary, BrowserControlEventKind, BrowserControlPlaneSnapshot,
-    BrowserIntegrationReport, BrowserMcpClientInfo, BrowserMigrationMode, BrowserRequest,
+    BROWSER_CONTROL_PROTOCOL_VERSION, BrowserCallerKind, BrowserCallerProvenance,
+    BrowserClientSurface, BrowserControlClientSummary, BrowserControlEventKind,
+    BrowserControlPlaneSnapshot, BrowserMcpClientInfo, BrowserMigrationMode, BrowserRequest,
     BrowserRequestContext, BrowserResponse, BrowserSessionIdentity, BrowserStatusReport,
-    BrowserTabKey, BrowserTargetAvailability, BrowserTargetKind, DiagnosticEntry,
+    BrowserTargetAvailability, BrowserTargetKind, DiagnosticEntry,
 };
 use tokio::sync::Mutex;
 
 use super::introspection;
 use super::{
-    AdmissionError, BridgeActor, BridgeActorConfig, BridgeActorError, BridgeActorEvent,
-    BridgeActorRequest, BridgeActorState, BridgeOwnerMode, BrowserInstanceId, CancelResult,
-    ClientId, Completion, CompletionCertainty, CompletionDisposition, ControlPlane, Executor,
-    ExecutorOutcome, GroupAdmission, GroupError, GroupId, GroupSnapshot, OperationClass,
-    OperationId, OperationScope, Principal, QueueLimits, SettlementOutcome, SettlementResult,
-    SubmitOperation, TabKey, UpstreamCorrelation, fixed_width_daemon_generation,
-    persistent_proxy::{self, ChildTracker, ProxyContext},
+    AdmissionError, BrowserInstanceId, CancelResult, ClientId, Completion, CompletionCertainty,
+    CompletionDisposition, ControlPlane, Executor, ExecutorOutcome, GroupAdmission, GroupError,
+    GroupId, GroupSnapshot, OperationClass, OperationId, OperationScope, Principal, QueueLimits,
+    SubmitOperation, TabKey, UpstreamCorrelation,
 };
-use crate::{
-    browser::sockets::{browser_socket_selection_from_env, find_bridge_sockets},
-    codex_browser_compat::{
-        CodexBackendReply, CodexBrowserBackend, CodexCallerLifecycle, CodexConnectionContext,
-        CodexNormalizedRequest, CodexOperationClass, CodexOperationScope,
-    },
+use crate::codex_browser_compat::{
+    CodexBackendReply, CodexBrowserBackend, CodexCallerLifecycle, CodexConnectionContext,
+    CodexNormalizedRequest, CodexOperationClass, CodexOperationScope,
 };
 
-mod actor_events;
 mod browse;
 mod codex;
 mod executor;
-mod raw_host;
 mod runtime;
 mod state;
 mod support;
 
-#[cfg(test)]
-pub(in crate::browser::control_plane) use actor_events::spawn_actor_event_receiver_for_test;
-pub(in crate::browser::control_plane) use actor_events::spawn_actor_events;
-#[cfg(test)]
-pub(in crate::browser::control_plane) use actor_events::{
-    settle_actor_message, settle_late_response,
-};
-pub(crate) use executor::execute_high_level;
 pub(crate) use state::BrowserControlRuntime;
-pub(super) use state::{
-    ActorEntry, IntegrationExecutor, IntegrationPayload, OperationReservation, ServerRequestId,
-    SettlementAckIdentity, SettlementFence, Shared, TerminalSettlementOperation,
-};
+pub(super) use state::{IntegrationExecutor, IntegrationPayload, OperationReservation, Shared};
 pub(in crate::browser::control_plane) use support::*;
 
 const RUNTIME_ERROR_CODE: i64 = -32072;
 const CLIENT_RESULT_LIMIT: usize = 64;
 const CLIENT_LABEL_LIMIT: usize = 128;
-const ACTOR_RESULT_LIMIT: usize = 32;
 const LEASE_TICK_INTERVAL: Duration = Duration::from_secs(1);
+
+use std::sync::atomic::{AtomicU64, Ordering};
+static DAEMON_GENERATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A lexically sortable, fixed-width daemon generation. Nanoseconds establish
+/// startup order and the process-local suffix prevents clock-resolution
+/// collisions during rapid replacement or deterministic tests.
+pub(crate) fn fixed_width_daemon_generation() -> String {
+    let epoch_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .min(u128::from(u64::MAX)) as u64;
+    let sequence = DAEMON_GENERATION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{epoch_ns:020}{:010}{sequence:020}", std::process::id())
+}

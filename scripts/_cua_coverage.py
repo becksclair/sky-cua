@@ -41,8 +41,6 @@ REQUIRED_BROWSER_TOOLS: frozenset[str] = frozenset(
     {
         "browser_open",
         "browser_navigate",
-        "browser_claim_tab",
-        "browser_move_mouse",
         "browser_input",
         "browser_scroll",
         "capture_screen",

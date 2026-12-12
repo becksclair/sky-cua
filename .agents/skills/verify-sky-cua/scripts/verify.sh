@@ -140,7 +140,7 @@ current_run_dir() {
 }
 
 # Run a command with the isolated, hermetic client environment. Every inherited
-# SKY_CUA_* key is dropped so a shell pin (for example SKY_CUA_BROWSER from
+# SKY_CUA_* key is dropped so a shell pin (for example SKY_CUA_SURFACES from
 # ~/.bashrc) cannot leak into the instance.
 isolated() {
   local -a strip=()
@@ -148,7 +148,7 @@ isolated() {
   while IFS='=' read -r key _; do
     [[ "$key" == SKY_CUA_* ]] && strip+=(-u "$key")
   done < <(env)
-  mkdir -p "$ROOT/state" "$ROOT/config" "$ROOT/browser-sockets"
+  mkdir -p "$ROOT/state" "$ROOT/config"
   env "${strip[@]}" -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS \
     XDG_STATE_HOME="$ROOT/state" \
     XDG_CONFIG_HOME="$ROOT/config" \
@@ -159,7 +159,6 @@ isolated() {
     SKY_CUA_ISOLATED_DESKTOP_LIFECYCLE=persistent \
     SKY_CUA_SURFACES=desktop \
     SKY_CUA_PHONE=0 \
-    SKY_CUA_BROWSER_USE_SOCKET_DIR="$ROOT/browser-sockets" \
     SKY_CUA_SERVICE_PATH="$SERVICE" \
     SKY_CUA_REPO_ROOT="$SRC" \
     "$@"

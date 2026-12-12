@@ -53,7 +53,7 @@ Guaranteed by this contract and proven by tests:
 - The client locates `sky-cua-service` as a sibling of the real client binary
   inside `runtimes/<platform>/`; no working-directory or checkout assumption
   (`crates/sky-cua-client/src/service_launcher.rs::service_path`). The same
-  sibling rule covers the overlay host and chrome host.
+  sibling rule covers the overlay host.
 - App-instruction resources are found from the runtime binary's ancestors
   when the launch cwd is unrelated to the payload
   (`crates/sky-cua-platform/src/app_instructions.rs::repo_root`).
@@ -84,8 +84,7 @@ For the fallback `browser@openai-bundled`, the fixed-root producer directory con
 `RELEASE.json` `paths.browser_client` file and exports
 `setupBrowserRuntime`. Its routing skill selects only an entry with
 `type === "iab"` and `transport === "host_provided_iab"` for Codex Desktop.
-The shared client retains its `extension_native_host` lane for OpenClaw and
-other external Chrome-family consumers. These fallback instructions and the
+The same client exposes OpenCode Browse for external Chromium. These fallback instructions and the
 `transport` field are not the native app's Browser bootstrap contract; use
 the native plugin's own skill and returned documentation there.
 

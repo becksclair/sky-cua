@@ -25,7 +25,6 @@ COSMIC_HOST_AGENT_POINT = (360.0, 260.0)
 COSMIC_HOST_OBSERVED_AGENT_MARKER_POINT = (360.0, 295.0)
 COSMIC_HOST_RESTORED_CURSOR_POINT = (160.0, 171.0)
 RUNTIME_PACKAGES = (
-    "sky-cua-chrome-host",
     "sky-cua-client",
     "sky-cua-service",
     "sky-cua-cosmic-helper",
@@ -198,18 +197,6 @@ MCP_LAUNCH_POLICY_ENV_KEYS = (
     "SKY_CUA_BROWSER_EVAL",
     "SKY_CUA_MODEL_SUPPORTS_IMAGES",
 )
-# Host dir whose `plugins/openai-bundled` holds the OpenAI bundled marketplace
-# (the production compat surface). Matches build_plugin.py's default parent. When
-# present, codex-cua runs against `computer-use@openai-bundled` instead of the
-# `sky-cua@local` dev fallback; the tool surface is identical (same sky-cua-client
-# server + skills), so only the plugin identity and resolution path change.
-DEFAULT_OPENAI_BUNDLED_RESOURCE_ROOT = (
-    REPO_ROOT.parent / "codex-desktop-linux" / "codex-app" / "resources"
-)
-# Fixed VM-relative location the compat resources are staged to; codex-cua.sh
-# points SKY_CUA_OPENAI_BUNDLED_RESOURCE_ROOT here.
-OPENAI_BUNDLED_REMOTE_REL = ".cache/sky-cua/openai-bundled/plugins/openai-bundled"
-OPENAI_BUNDLED_PROFILES = {"codex-cua", "all"}
 # OpenCode stores its zen API key here, keyed by provider. The pi smoke config
 # authenticates its `opencode` provider via `$OPENCODE_API_KEY`, so we source the
 # key from OpenCode's own store when the caller did not export it, instead of
@@ -433,21 +420,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Verify guest checkout checksums instead of syncing.",
     )
     parser.add_argument(
-        "--openai-bundled-resource-root",
-        type=Path,
-        default=DEFAULT_OPENAI_BUNDLED_RESOURCE_ROOT,
-        help=(
-            "Host dir whose plugins/openai-bundled holds the compat marketplace; "
-            "synced to the VM so codex-cua tests the computer-use@openai-bundled surface "
-            f"(default: {DEFAULT_OPENAI_BUNDLED_RESOURCE_ROOT})."
-        ),
-    )
-    parser.add_argument(
-        "--skip-openai-bundled-sync",
-        action="store_true",
-        help="Do not stage the openai-bundled compat resources for codex-cua/all.",
-    )
-    parser.add_argument(
         "--skip-codex-settings",
         action="store_true",
         help="Deprecated compatibility flag; Codex settings are copied only when --sync-codex-settings is set and this flag is absent.",
@@ -536,6 +508,12 @@ def main() -> int:
         verify_host_runtime_artifacts()
     else:
         build_host_runtime_artifacts()
+    if profile.name in {"codex-cua", "all"}:
+        # The guest receives neither Git metadata nor a seed cache. Package
+        # the verified host binaries and development REPL before syncing.
+        from build_plugin import stage_bundle
+
+        stage_bundle(REPO_ROOT / "target/codex-cua-plugin")
     if args.skip_sync:
         verify_checkout(ssh_target, args.port, args.ssh_option, remote_root)
     else:
@@ -546,10 +524,6 @@ def main() -> int:
         sync_opencode_settings(ssh_target, args.port, args.ssh_option)
     if args.sync_pi_settings:
         sync_pi_settings(ssh_target, args.port, args.ssh_option)
-    if args.profile in OPENAI_BUNDLED_PROFILES and not args.skip_openai_bundled_sync:
-        sync_openai_bundled_resources(
-            ssh_target, args.port, args.ssh_option, args.openai_bundled_resource_root
-        )
     reset_guest_sky_cua_processes(ssh_target, args.port, args.ssh_option)
     wake_guest_display(ssh_target, args.port, args.ssh_option)
     if args.desktop_env:
@@ -983,21 +957,6 @@ def run_codex_cua_judge_profile(
         print(f"codex-cua: could not pull artifacts for the judge: {pulled}", flush=True)
         return 1
 
-    # Best-effort: pull Chrome's verbose log and the captured stderr (which carries
-    # the sky-cua-chrome-host relay trace) if the run produced them (absent when the
-    # browser never launched). Never gates the judge.
-    for chrome_log_name in ("chrome-debug.log", "chrome-stderr.log"):
-        if pull_remote_file(
-            ssh_target,
-            port,
-            ssh_options,
-            remote_artifact_dir / chrome_log_name,
-            local_dir / chrome_log_name,
-        ):
-            print(
-                f"codex-cua: pulled {chrome_log_name} -> {local_dir / chrome_log_name}", flush=True
-            )
-
     judge = subprocess.run(
         [
             "python3",
@@ -1127,6 +1086,8 @@ def checkout_rsync(
         "--delete",
         "-e",
         rsync_ssh_command(port, ssh_options),
+        # Bundled npm modules have their own dist/ directories.
+        "--include=/target/codex-cua-plugin/***",
         *(arg for pattern in RSYNC_EXCLUDES for arg in ("--exclude", pattern)),
         f"{REPO_ROOT}/",
         f"{ssh_target}:{remote_root}/",
@@ -1160,56 +1121,6 @@ def sync_checkout(
         cwd=REPO_ROOT,
         check=True,
     )
-
-
-def sync_openai_bundled_resources(
-    ssh_target: str,
-    port: int,
-    ssh_options: list[str],
-    resource_root: Path,
-) -> bool:
-    """Stage the OpenAI bundled compat marketplace into the VM for codex-cua.
-
-    Returns True when the resources were synced. When the host source is absent,
-    codex-cua falls back to the sky-cua@local dev surface, so this is a best-effort
-    step rather than a hard failure.
-    """
-    source = resource_root.expanduser() / "plugins" / "openai-bundled"
-    marketplace = source / ".agents" / "plugins" / "marketplace.json"
-    if not marketplace.exists():
-        print(
-            f"openai-bundled compat source not found at {marketplace}; "
-            "codex-cua will fall back to the sky-cua@local surface",
-            flush=True,
-        )
-        return False
-    subprocess.run(
-        [
-            *ssh_base_command(port, ssh_options),
-            ssh_target,
-            "mkdir",
-            "-p",
-            OPENAI_BUNDLED_REMOTE_REL,
-        ],
-        cwd=REPO_ROOT,
-        check=True,
-    )
-    command = [
-        "rsync",
-        "-a",
-        "--delete",
-        "--human-readable",
-        "-e",
-        rsync_ssh_command(port, ssh_options),
-        f"{source}/",
-        f"{ssh_target}:{OPENAI_BUNDLED_REMOTE_REL}/",
-    ]
-    subprocess.run(command, cwd=REPO_ROOT, check=True)
-    print(
-        f"synced openai-bundled compat resources -> {ssh_target}:{OPENAI_BUNDLED_REMOTE_REL}",
-        flush=True,
-    )
-    return True
 
 
 def sync_codex_settings(

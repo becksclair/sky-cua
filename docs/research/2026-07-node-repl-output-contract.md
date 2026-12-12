@@ -49,14 +49,11 @@ K -->|"nodeRepl.emitImage"| M
 
 Only two output paths exist in the architecture.
 
-### Source: Recovered build-5307 fixture
+### Current regression evidence
 
-File: `runtime/cua-node/test/fixtures/upstream-5307/`
-
-The fixture README states it is "contract evidence, not a copy of upstream
-implementation code." Every recorded output in `kernel.json` and
-`mcp-transcripts.json` originates from a `nodeRepl.write()` call. No record
-exists of a bare expression producing output.
+The [v1 black-box comparison](../../runtime/cua-node/contracts/2026-12-12.md)
+records an empty text item upstream and no content in Sky for an empty success.
+The synthetic replay checks explicit output and empty cells independently.
 
 ### Implementation evidence
 

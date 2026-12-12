@@ -315,8 +315,7 @@ var sourceCanvas = canvasMedia.createCanvas(720, 160);
 var sourceContext = sourceCanvas.getContext("2d");
 sourceContext.fillStyle = "#ffffff";
 sourceContext.fillRect(0, 0, 720, 160);
-sourceContext.fillStyle = "#1769aa";
-sourceContext.fill(canvasPath);
+// Keep the single-line OCR fixture free of non-text shapes.
 sourceContext.fillStyle = "#000000";
 sourceContext.font = "bold 48px sans-serif";
 sourceContext.textBaseline = "middle";
@@ -327,6 +326,8 @@ var webpCanvas = canvasMedia.createCanvas(64, 48);
 var webpContext = webpCanvas.getContext("2d");
 webpContext.fillStyle = "#183153";
 webpContext.fillRect(0, 0, 64, 48);
+webpContext.fillStyle = "#1769aa";
+webpContext.fill(canvasPath);
 webpContext.fillStyle = "#ffb000";
 webpContext.fillRect(16, 12, 32, 24);
 var canvasWebpBytes = await webpCanvas.encode("webp", 90);

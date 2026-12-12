@@ -14,7 +14,7 @@ The work is complete only when all of these are true:
 - Build: a clean checkout runs `python3 install.py build` without manual component
   preparation and produces one complete target archive.
 - Install: checkout and extracted-archive `python3 install.py install` both deploy
-  the same fixed layout, plugins, skills, launchers, native host, and detected host
+  the same fixed layout, plugins, skills, launchers, and detected host
   integration without a hash argument.
 - Shape: `~/.local/share/sky-cua` contains no `current`, `releases`, retained
   generation, activation receipt, or rollback state.
@@ -25,6 +25,6 @@ The work is complete only when all of these are true:
   plugin bytes.
 - Replacement: artifact B overwrites artifact A; after ordinary process restarts,
   both consumers use B without source changes.
-- Live: Computer Use and external-extension Browser Use succeed in both consumers;
+- Live: Computer Use and OpenCode Browse succeed in both consumers;
   OpenClaw uses the requested Codex model with no fallback, and Browser Use reports
-  `extension_native_host` and `isIab=false`.
+  `opencode_browse` with the selected profile.

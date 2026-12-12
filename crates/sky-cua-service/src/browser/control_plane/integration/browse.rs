@@ -251,7 +251,19 @@ impl Adapter {
         }
     }
 
+    pub(super) fn profile_changed(&self) -> bool {
+        match (&self.config, profile::Selection::load()) {
+            (Ok(startup), Ok(current)) => !startup.same_profile(&current),
+            (Err(_), Err(_)) => false,
+            _ => true,
+        }
+    }
+
     fn config(&self) -> Result<&profile::Selection> {
+        ensure!(
+            !self.profile_changed(),
+            "Browse selection changed. Restart Sky before using the browser."
+        );
         self.config
             .as_ref()
             .map_err(|error| anyhow::anyhow!("{error}"))

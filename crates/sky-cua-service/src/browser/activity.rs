@@ -1,22 +1,7 @@
-//! Browser-session activity tracking for the daemon idle gate.
-//!
-//! The daemon's 5-minute idle exit kills the heartbeat keepalive
-//! (`browser/keepalive.rs`), and ~30s later the extension's driver-liveness
-//! check detaches `chrome.debugger` from every tab. Agents routinely think for
-//! longer than the idle timeout between browser actions, so every resumed
-//! input operation landed on a freshly detached session (live incident,
-//! 2026-07-08). The idle gate therefore must not fire while a browser session
-//! is plausibly still in use: any browser bridge request marks activity here,
-//! and the daemon stays alive for [`BROWSER_SESSION_LINGER`] past the last one.
-
+//! Keep the daemon and its Browse leases alive between browser requests.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-/// How long past the last browser bridge request the daemon keeps itself (and
-/// with it the heartbeat keepalive, and so every tab's debugger attachment)
-/// alive. Sized for agent think-time between actions; after it elapses the
-/// normal idle exit applies and the extension detaches ~30s later.
 const BROWSER_SESSION_LINGER: Duration = Duration::from_secs(30 * 60);
 
 /// Milliseconds since [`anchor`] of the most recent browser bridge request;
@@ -37,7 +22,7 @@ pub(crate) fn mark_bridge_activity() {
 }
 
 /// Whether a browser session was active recently enough that the daemon must
-/// not idle-exit (which would kill the keepalive and detach every tab).
+/// not idle-exit.
 pub(crate) fn browser_session_lingering() -> bool {
     let last_ms = LAST_BRIDGE_ACTIVITY_MS.load(Ordering::Relaxed);
     if last_ms == 0 {

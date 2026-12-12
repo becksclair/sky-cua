@@ -67,33 +67,6 @@ def _sync_codex_bundled_marketplace(
     )
     dest_marketplace.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_marketplace, dest_marketplace)
-    try:
-        manifest = json.loads(dest_marketplace.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        manifest = None
-    if isinstance(manifest, dict):
-        plugins = manifest.get("plugins")
-        if isinstance(plugins, list):
-            existing = {p.get("name") for p in plugins if isinstance(p, dict)}
-            # Preserve chrome if the standalone marketplace does not ship it;
-            # Codex Desktop still expects chrome alongside our two plugins.
-            changed = False
-            for extra in ("chrome",):
-                if extra not in existing:
-                    plugins.append(
-                        {
-                            "name": extra,
-                            "source": {"source": "local", "path": f"./plugins/{extra}"},
-                            "policy": {
-                                "installation": "AVAILABLE",
-                                "authentication": "ON_INSTALL",
-                            },
-                            "category": "Engineering",
-                        }
-                    )
-                    changed = True
-            if changed:
-                dest_marketplace.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     for plugin_name in plugin_names:
         if plugin_name == "browser" and native_browser is not None:
             continue

@@ -90,18 +90,7 @@ LAUNCHER_NAMES = (
     "sky-cua-cosmic-helper",
     "sky-cua-input-helper",
     "node_repl",
-    "sky-cua-chrome-host",
 )
-NATIVE_HOST_NAME = "com.openai.codexextension"
-EXTENSION_ID = "hehggadaopoacecdllhhajmbjkdcmajg"
-NATIVE_MANIFEST_DIRS = (
-    Path(".config/google-chrome/NativeMessagingHosts"),
-    Path(".config/chromium/NativeMessagingHosts"),
-    Path(".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
-    Path(".config/BraveSoftware/Brave-Browser-Nightly/NativeMessagingHosts"),
-    Path(".config/BraveSoftware/Brave-Origin/NativeMessagingHosts"),
-)
-
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
@@ -117,16 +106,6 @@ def _copy_file(source: Path, destination: Path, *, executable: bool = False) -> 
     shutil.copy2(source, destination)
     if executable:
         destination.chmod(destination.stat().st_mode | 0o111)
-
-
-def _single_extension_root(core_root: Path) -> Path:
-    parent = core_root / "resources/chrome-extension/codex"
-    candidates = sorted(
-        path for path in parent.iterdir() if path.is_dir() and not path.is_symlink()
-    )
-    if len(candidates) != 1:
-        raise ValueError(f"expected one Chrome extension tree under {parent}, found {candidates}")
-    return candidates[0]
 
 
 standalone_target = _plugin_bundle.cua_node_target
@@ -261,8 +240,6 @@ def _linux_manifest() -> dict[str, object]:
             "node_repl": "bin/node_repl",
             "browser_client": "browser/browser-client.mjs",
             "browser_enhancements": "browser/sky-enhancements.mjs",
-            "browser_extension": "browser/extension",
-            "browser_native_host": "browser/native-host/sky-cua-chrome-host",
             "codex_marketplace": "codex/openai-bundled/.agents/plugins/marketplace.json",
             "skills": "skills",
             "documentation": "docs",
@@ -337,15 +314,6 @@ def _assemble_linux(payload_root: Path, core_root: Path) -> None:
         REPO_ROOT / "resources/sky-browser-enhancements",
         payload_root / "resources/sky-browser-enhancements",
     )
-    _copy_tree(_single_extension_root(core_root), payload_root / "browser/extension")
-    _remove_path(payload_root / "resources/chrome-extension")
-    native_host = core_root / "bin/runtimes/linux-x64/sky-cua-chrome-host"
-    _copy_file(
-        native_host,
-        payload_root / "browser/native-host/sky-cua-chrome-host",
-        executable=True,
-    )
-
     compat = REPO_ROOT / "resources/codex-compat/openai-bundled"
     _copy_tree(compat, payload_root / "codex/openai-bundled")
     _copy_tree(REPO_ROOT / "skills", payload_root / "skills")
@@ -364,6 +332,16 @@ def validate_payload(payload_root: Path) -> None:
         raise ValueError(
             f"standalone RELEASE.json is incompatible: expected {target}, got {manifest.get('target')}"
         )
+    retired_paths = (
+        "resources/release",
+        "resources/model-documentation",
+        "resources/chrome-extension",
+        "browser/extension",
+        "browser/native-host",
+    )
+    retained = [relative for relative in retired_paths if (payload_root / relative).exists()]
+    if retained:
+        raise ValueError(f"standalone payload contains retired producer contracts: {retained}")
     _validate_cua_node(payload_root, target)
     common = (
         "install.py",
@@ -394,8 +372,6 @@ def validate_payload(payload_root: Path) -> None:
         "browser/browser-client.mjs",
         "browser/sky-enhancements.mjs",
         "resources/sky-browser-enhancements/SKILL.md",
-        "browser/extension/manifest.json",
-        "browser/native-host/sky-cua-chrome-host",
         "codex/openai-bundled/.agents/plugins/marketplace.json",
         "codex/openai-bundled/plugins/computer-use/.codex-plugin/plugin.json",
         "codex/openai-bundled/plugins/computer-use/assets/app-icon.png",
@@ -470,14 +446,6 @@ def validate_payload(payload_root: Path) -> None:
     present = [name for name in forbidden if (payload_root / name).exists()]
     if present:
         raise ValueError(f"standalone payload contains generation state: {present}")
-    retired_paths = (
-        "resources/release",
-        "resources/model-documentation",
-        "resources/chrome-extension",
-    )
-    retained = [relative for relative in retired_paths if (payload_root / relative).exists()]
-    if retained:
-        raise ValueError(f"standalone payload contains retired producer contracts: {retained}")
     forbidden_contract_terms = (
         "".join(("NODE_REPL_TRUSTED_", "BROWSER_CLIENT_SHA256S")),
         "".join(("trusted_browser_", "client_sha256s")),
@@ -618,7 +586,6 @@ def _install_launchers(
         "sky-cua-cosmic-helper": install_root / "bin/runtimes/linux-x64/sky-cua-cosmic-helper",
         "sky-cua-input-helper": install_root / "bin/runtimes/linux-x64/sky-cua-input-helper",
         "node_repl": install_root / "bin/node_repl",
-        "sky-cua-chrome-host": install_root / "browser/native-host/sky-cua-chrome-host",
     }
     names = (*RUNTIME_BINARY_BASE_NAMES, "node_repl") if desktop_only else LAUNCHER_NAMES
     for name in names:
@@ -627,25 +594,6 @@ def _install_launchers(
             raise FileNotFoundError(f"launcher target is missing: {target}")
         _replace_symlink(target, bin_root / name)
     return tuple(bin_root / name for name in names)
-
-
-def _install_native_manifests(home: Path, launcher: Path) -> tuple[Path, ...]:
-    value = {
-        "name": NATIVE_HOST_NAME,
-        "description": "sky-cua browser automation native host",
-        "path": str(launcher),
-        "type": "stdio",
-        "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
-    }
-    content = json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
-    paths: list[Path] = []
-    for relative in NATIVE_MANIFEST_DIRS:
-        path = home / relative / f"{NATIVE_HOST_NAME}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        path.chmod(0o600)
-        paths.append(path)
-    return tuple(paths)
 
 
 def _durable_skill_names(home: Path, env: Mapping[str, str]) -> tuple[str, ...]:
@@ -839,9 +787,6 @@ def install_payload(
             "launchers": [str(path) for path in launchers],
             "skills": [str(path) for path in skills],
         }
-    manifests = _install_native_manifests(
-        install_home, install_home / ".local/bin/sky-cua-chrome-host"
-    )
     portal_desktop_entry = _portal_desktop_entry.install_portal_desktop_entry(
         install_home, active_env, install_home / ".local/bin/sky-cua-service"
     )
@@ -905,7 +850,6 @@ def install_payload(
         "install_root": str(install_root),
         "public_root": str(public_root),
         "launchers": [str(path) for path in launchers],
-        "native_manifests": [str(path) for path in manifests],
         "portal_desktop_entry": str(portal_desktop_entry),
         "session_accessibility_env": str(session_accessibility_env),
         "skills": [str(path) for path in skills],

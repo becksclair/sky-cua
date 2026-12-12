@@ -220,51 +220,12 @@ and the idle auto-hide watchdog chain are documented in
 
 ## Smoke harnesses
 
-- Browser-use `Detached`/`Page.enable` failures originate in the extension's
-  driver-liveness heartbeat, not a broken CDP relay. The legacy daemon keepalive
-  fixed idle detach but still left lifecycle split. In
-  `SKY_CUA_BROWSER_CONTROL_MODE=hybrid|strict`, the persistent control-plane
-  actor owns heartbeat and browser traffic through one canonical host role;
-  absence still defaults to `legacy`. Full history:
-  [`docs/research/2026-06-chrome-debugger-relay-wedge.md`](docs/research/2026-06-chrome-debugger-relay-wedge.md).
-- Browser control-plane identity invariant: canonical extension identity is
-  `sky-cua-control-plane-v1` / `control-plane-lease-v1`; caller provenance,
-  logical session/thread/turn, principal, browser instance, bridge generation,
-  tab key, group lease/fence/revision, and operation ID remain separate daemon
-  records. Never infer host role or tab authority from a caller session, bare
-  tab ID, PID, socket mtime, URL, or title.
+- [Browse migration and recovery](docs/operations/browser-control-plane-migration.md)
+  covers the service-owned socket, paired profile and independent in-app browser.
 - Browser mutation safety: queued cancellation is definitive; after dispatch,
   timeout/EOF/reconnect/restart/debugger detach is not proof of non-execution.
   Do not replay an ambiguous mutation. Its group stays non-transferable until a
   matching retained completion or exact target/browser loss settles it.
-- Control-plane rollout facts: raw Codex ingress is a distinct owner-only UDS
-  selected by env over `[browser_control].codex_socket_path`; mode resolution is
-  likewise env over machine config over legacy/unset. Raw `getInfo` maps to
-  `type="iab"`, trusted-session `codexSessionId`, and peer-derived
-  `codexAppBuildFlavor` while preserving Codex's exact filter. The persistent
-  authority-free journal restores only suspended, freshly fenced groups and
-  never replays operations. Typed external control frames intentionally have no
-  bound listener until a real non-MCP adapter demonstrates demand. See
-  [`docs/features/unified-browser-bridge-control-plane.md`](docs/features/unified-browser-bridge-control-plane.md).
-- Control-plane identity/reentrancy edges: connection-only browser IDs die at
-  reconnect even if repeated; native-host control-plane role requires hello
-  before dispatch and is immutable afterward; allowlisted raw Fetch
-  continuations may reenter only their in-flight connection/tab parent to avoid
-  event-driven FIFO deadlock. Codex requests mark the same 30-minute browser
-  activity gate as MCP requests, preventing five-minute idle teardown.
-- Installed control-plane acceptance on 2026-07-19 proves exact Codex
-  navigation, click, type, keyboard scroll, screenshots, reset/disconnect, and
-  direct MCP overlap. Three simultaneous installed clients declared as
-  OpenClaw/OpenCode/Pi opened separate tabs. Replacing the native host preserved
-  the daemon PID and both service/Codex socket inodes and recovered raw
-  `getInfo`. Focused VM Codex Desktop/OpenCode/Pi profiles pass; `codex-cua` is
-  blocked before tools by a revoked Codex refresh token, and aggregate `all`
-  still stops at the unrelated Wayland-pointer scroll acknowledgement.
-- Local deployment republishes Codex Desktop's packaged Browser plugin through
-  its installed cache synchronizer and verifies one exact package/cache/latest/
-  `cua_node`/runtime-env trust identity before reporting success. On 2026-07-20
-  this replaced stale `browser-use/latest -> 0.1.0-alpha2` with the trusted
-  `26.707.72221` client and live-proved `setupBrowserRuntime` browser actions.
 - Lease ticks must not emit no-op lifecycle events: a one-second timer otherwise
   erases the useful 256-event diagnostic window. Ambiguous tab claims retain an
   operation reservation until settlement, and MCP disconnect cleanup waits for
@@ -288,16 +249,13 @@ and the idle auto-hide watchdog chain are documented in
   each MCP host spawns sky-cua-client with a different PATH and browser
   env, so exact-equality checks let the first spawning host starve every
   other host under the daemon singleton. Health equality is scoped to
-  `GRAPHICAL_SESSION_ENV_KEYS` (never PATH); browser keys reject only when
-  both sides pin different values. Accepted tradeoffs: a daemon spawned
-  with a genuinely broken PATH stays "healthy", and a daemon pinned to one
-  browser serves clients with no pin. The startup failure message includes
+  `GRAPHICAL_SESSION_ENV_KEYS` (never PATH). Browser clients require matching
+  effective config and caller socket paths. A mismatch leaves the shared
+  service running. Check settings and restart Sky. Startup failures include
   the last per-poll health error — read it before strace.
 - Machine-level settings live in `~/.config/sky-cua/sky-cua.toml`
-  (`%APPDATA%\sky-cua\sky-cua.toml` on Windows), starting with `browser`
-  selection. Env (`SKY_CUA_BROWSER`) overrides the file per process;
-  `SKY_CUA_CONFIG_PATH` overrides the file location for tests. Prefer the
-  file over baking selection env into per-host MCP registrations.
+  (`%APPDATA%\sky-cua\sky-cua.toml` on Windows). Use `[browser_control]` for
+  the paired Browse profile and `SKY_CUA_CONFIG_PATH` for an isolated file.
   Decision: per-request browser selection is rejected — the daemon uses
   its machine config, full stop; do not add per-call selection plumbing.
 - `sky-cua-service` must handle SIGTERM through normal teardown. Process

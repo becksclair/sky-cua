@@ -83,7 +83,7 @@ actually is, in the mover's coordinate space. `state` remains the target;
 `wait_for_arrival` request with `arrived`, `deadline_elapsed`, `superseded`, or
 `unavailable` as its structured outcome.
 
-Environment variables (allowlisted in `resources/chrome_preflight.py`):
+Environment variables (allowlisted in `resources/browser_preflight.py`):
 
 - `SKY_CUA_AGENT_CURSOR` — `auto` (default), `on`, `off`
 - `SKY_CUA_OVERLAY_BACKEND` — `auto`, `wayland_layer_shell`, `x11`,

@@ -28,7 +28,7 @@ finish without resetting the persistent runtime, and replace `url`:
 ```
 
 If no exact match exists, report the emitted browser list and stop; never probe
-the extension or direct Browser tools as a fallback. If setup leaves no global
+Browse or direct Browser tools as a fallback. If setup leaves no global
 `agent`, report a setup failure. Consult `browser.documentation()` once only
 when an unfamiliar command is needed. Reset the VM only when persistent state
 may be incomplete.

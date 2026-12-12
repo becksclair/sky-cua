@@ -56,7 +56,7 @@ pub mod cursor_asset {
     pub const AGENT_CURSOR_WIDTH: u32 = 23;
     pub const AGENT_CURSOR_HEIGHT: u32 = 24;
 
-    // The Chrome extension renders the 2x PNG at 23x24 CSS pixels.
+    // The logical cursor is 23x24 pixels at 1x scale.
     pub const AGENT_CURSOR_HOTSPOT_X: i32 = 10;
     pub const AGENT_CURSOR_HOTSPOT_Y: i32 = 11;
 

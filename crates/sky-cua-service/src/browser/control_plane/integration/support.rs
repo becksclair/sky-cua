@@ -1,7 +1,5 @@
 use super::*;
 
-const TERMINAL_SETTLEMENT_OPERATION_LIMIT: usize = 2_048;
-
 pub(in crate::browser::control_plane) fn authoritative_tab_owners(
     groups: Vec<super::GroupSnapshot>,
 ) -> HashMap<TabKey, GroupId> {
@@ -30,47 +28,6 @@ pub(in crate::browser::control_plane) fn default_recovery_path() -> Option<std::
 pub(in crate::browser::control_plane) fn default_recovery_path() -> Option<std::io::Result<PathBuf>>
 {
     None
-}
-
-pub(in crate::browser::control_plane) async fn clear_operation_correlations(
-    shared: &Shared,
-    operation_id: &OperationId,
-) {
-    shared.operation_browsers.lock().await.remove(operation_id);
-    shared.operation_clients.lock().await.remove(operation_id);
-    shared.settlement_fences.lock().await.remove(operation_id);
-    shared
-        .settlement_parents
-        .lock()
-        .await
-        .retain(|child, parent| child != operation_id && parent != operation_id);
-}
-
-pub(in crate::browser::control_plane) async fn remember_terminal_settlement_operation(
-    shared: &Shared,
-    operation_id: &OperationId,
-) {
-    let daemon_generation = shared
-        .settlement_fences
-        .lock()
-        .await
-        .get(operation_id)
-        .map(|fence| fence.daemon_generation.clone());
-    let Some(daemon_generation) = daemon_generation else {
-        return;
-    };
-    let key = TerminalSettlementOperation {
-        operation_id: operation_id.clone(),
-        daemon_generation,
-    };
-    let mut terminal = shared.terminal_settlement_operations.lock().await;
-    if terminal.contains(&key) {
-        return;
-    }
-    terminal.push_back(key);
-    while terminal.len() > TERMINAL_SETTLEMENT_OPERATION_LIMIT {
-        terminal.pop_front();
-    }
 }
 
 pub(in crate::browser::control_plane) async fn remember_operation_reservation(
@@ -129,136 +86,6 @@ pub(in crate::browser::control_plane) async fn release_operation_reservation_if_
     }
 }
 
-pub(in crate::browser::control_plane) async fn settle_operation_reservation(
-    shared: &Shared,
-    control: &ControlPlane,
-    completion: &Completion,
-) {
-    let reservation = shared
-        .operation_reservations
-        .lock()
-        .await
-        .remove(&completion.operation_id);
-    let Some(reservation) = reservation else {
-        return;
-    };
-    if completion.disposition == CompletionDisposition::Success {
-        if control
-            .add_member(
-                reservation.group_id.clone(),
-                reservation.principal,
-                reservation.tab.clone(),
-            )
-            .await
-            .is_ok()
-        {
-            shared
-                .tab_owners
-                .lock()
-                .await
-                .insert(reservation.tab, reservation.group_id);
-        } else {
-            control.events.record(
-                BrowserControlEventKind::MigrationDiagnostic {
-                    code: "claim_settlement_membership_commit_failed".to_owned(),
-                },
-                super::super::introspection::EventContext {
-                    group_id: Some(reservation.group_id.0),
-                    tab_key: Some(BrowserTabKey {
-                        browser_instance_id: reservation.tab.browser_instance_id.0,
-                        extension_tab_id: reservation.tab.tab_id,
-                    }),
-                    operation_id: Some(completion.operation_id.0.clone()),
-                    ..Default::default()
-                },
-            );
-        }
-        return;
-    }
-    shared
-        .tab_owners
-        .lock()
-        .await
-        .retain(|tab, owner| tab != &reservation.tab || owner != &reservation.group_id);
-}
-
-#[cfg(test)]
-pub(in crate::browser::control_plane) async fn install_test_operation_correlations(
-    shared: &Shared,
-    operation_id: OperationId,
-    connection_id: &str,
-    fence: SettlementFence,
-) {
-    shared
-        .operation_clients
-        .lock()
-        .await
-        .insert(operation_id.clone(), connection_id.to_owned());
-    shared
-        .operation_browsers
-        .lock()
-        .await
-        .insert(operation_id.clone(), fence.browser_instance_id.clone());
-    shared
-        .settlement_fences
-        .lock()
-        .await
-        .insert(operation_id, fence);
-}
-
-#[cfg(test)]
-pub(in crate::browser::control_plane) async fn correlation_counts(
-    shared: &Shared,
-) -> (usize, usize, usize, usize, usize, usize) {
-    (
-        shared.operation_clients.lock().await.len(),
-        shared.operation_browsers.lock().await.len(),
-        shared.settlement_fences.lock().await.len(),
-        shared.settlement_parents.lock().await.len(),
-        shared
-            .codex_by_browser
-            .lock()
-            .await
-            .values()
-            .map(HashSet::len)
-            .sum(),
-        shared.server_request_routes.lock().await.len(),
-    )
-}
-
-pub(in crate::browser::control_plane) fn bridge_state(
-    state: BridgeActorState,
-) -> BrowserBridgeState {
-    match state {
-        BridgeActorState::Connecting => BrowserBridgeState::Connecting,
-        BridgeActorState::HostHandshake => BrowserBridgeState::HostHandshake,
-        BridgeActorState::Ready => BrowserBridgeState::Ready,
-        BridgeActorState::Reconnecting => BrowserBridgeState::Reconnecting,
-        BridgeActorState::Quarantined => BrowserBridgeState::Quarantined,
-        BridgeActorState::Lost => BrowserBridgeState::Lost,
-    }
-}
-
-pub(in crate::browser::control_plane) fn persistent_target_availability(
-    bridge_ready: bool,
-    integration: Option<&BrowserIntegrationReport>,
-) -> BrowserTargetAvailability {
-    BrowserTargetAvailability {
-        target: BrowserTargetKind::UserChrome,
-        available: bridge_ready,
-        detail: if bridge_ready {
-            "Persistent Chrome native-host browser actor is responsive.".to_owned()
-        } else if let Some(integration) = integration {
-            format!(
-                "No canonical browser actor is ready. Native host installation: {}",
-                integration.native_host_manifest.detail
-            )
-        } else {
-            "No persistent Chrome native-host browser actor is ready.".to_owned()
-        },
-    }
-}
-
 pub(in crate::browser::control_plane) fn bounded_label(value: &str) -> String {
     value.chars().take(CLIENT_LABEL_LIMIT).collect()
 }
@@ -300,60 +127,6 @@ pub(in crate::browser::control_plane) fn logical_group_key(
         Some(thread) => format!("session:{session_id}:thread:{thread}"),
         None => format!("session:{session_id}"),
     }
-}
-pub(in crate::browser::control_plane) fn one_actor(
-    actors: &[ActorEntry],
-) -> Result<&ActorEntry, DiagnosticEntry> {
-    match actors {
-        [actor] => Ok(actor),
-        [] => Err(runtime_diagnostic(
-            "BrowserControlUnavailable",
-            "no persistent browser instance is ready",
-        )),
-        _ => Err(runtime_diagnostic(
-            "BrowserInstanceAmbiguous",
-            "multiple eligible browser instances require an explicit instance-qualified tab",
-        )),
-    }
-}
-
-pub(in crate::browser::control_plane) fn canonical_ready_actors(
-    actors: impl IntoIterator<Item = ActorEntry>,
-) -> Vec<ActorEntry> {
-    let mut actors = actors
-        .into_iter()
-        .filter(|entry| {
-            let health = entry.actor.health();
-            entry.socket.exists()
-                && health.state == BridgeActorState::Ready
-                && health.browser_instance_id.as_deref() == Some(entry.browser_id.as_str())
-        })
-        .collect::<Vec<_>>();
-    actors.sort_by(|left, right| left.socket.cmp(&right.socket));
-
-    let mut stable_browsers = HashSet::new();
-    actors.retain(|entry| {
-        let health = entry.actor.health();
-        health.browser_instance_stability
-            != sky_cua_platform::model::BrowserInstanceStability::Stable
-            || stable_browsers.insert(entry.browser_id.clone())
-    });
-    actors
-}
-
-pub(in crate::browser::control_plane) fn is_upfront_unattached_upstream_error(
-    error: &Value,
-) -> bool {
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| error.to_string());
-    crate::browser::session::is_upfront_unattached_diagnostic(&DiagnosticEntry {
-        code: "BrowserBridgeRequestFailed".to_owned(),
-        message,
-        details: None,
-    })
 }
 pub(in crate::browser::control_plane) fn high_level_tab_id(
     request: &BrowserRequest,
@@ -399,37 +172,6 @@ pub(in crate::browser::control_plane) fn codex_class(class: CodexOperationClass)
     }
 }
 
-pub(in crate::browser::control_plane) fn operation_class_name(
-    class: OperationClass,
-) -> &'static str {
-    match class {
-        OperationClass::ReadOnly => "read_only",
-        OperationClass::AbsoluteSet => "absolute_set",
-        OperationClass::Mutation => "mutation",
-        OperationClass::BrowserGlobal => "browser_global",
-    }
-}
-
-pub(in crate::browser::control_plane) fn operation_target(scope: &OperationScope) -> Option<Value> {
-    match scope {
-        OperationScope::Tab(tab) => {
-            Some(json!({"browser_instance_id":tab.browser_instance_id.0,"tab_id":tab.tab_id}))
-        }
-        OperationScope::BridgeGlobal(browser) => Some(json!({"browser_instance_id":browser.0})),
-        OperationScope::DaemonGlobal => None,
-    }
-}
-pub(in crate::browser::control_plane) fn returned_tab_id(
-    response: &BrowserResponse,
-) -> Option<String> {
-    match response {
-        BrowserResponse::Open { response } => response.tab.as_ref().map(|tab| tab.tab_id.clone()),
-        BrowserResponse::ClaimTab { response } => {
-            response.tab.as_ref().map(|tab| tab.tab_id.clone())
-        }
-        _ => None,
-    }
-}
 pub(in crate::browser::control_plane) fn append_response_diagnostic(
     response: &mut BrowserResponse,
     diagnostic: DiagnosticEntry,
@@ -451,34 +193,6 @@ pub(in crate::browser::control_plane) fn append_response_diagnostic(
         BrowserResponse::AppShotRequired { .. } => {}
         BrowserResponse::Status { report } => report.diagnostics.push(diagnostic),
     }
-}
-pub(in crate::browser::control_plane) fn raw_returned_tab_id(value: &Value) -> Option<String> {
-    value
-        .pointer("/tab/id")
-        .or_else(|| value.get("tabId"))
-        .or_else(|| value.get("id"))
-        .and_then(|id| {
-            id.as_str()
-                .map(str::to_owned)
-                .or_else(|| id.as_u64().map(|id| id.to_string()))
-        })
-}
-pub(in crate::browser::control_plane) fn contains_tab(value: &Value, id: &str) -> bool {
-    value
-        .as_array()
-        .or_else(|| value.get("tabs").and_then(Value::as_array))
-        .is_some_and(|tabs| {
-            tabs.iter().any(|tab| {
-                tab.get("id")
-                    .or_else(|| tab.get("tabId"))
-                    .is_some_and(|value| {
-                        value.as_str() == Some(id)
-                            || value
-                                .as_u64()
-                                .is_some_and(|number| number.to_string() == id)
-                    })
-            })
-        })
 }
 pub(in crate::browser::control_plane) fn completion_response<T: serde::de::DeserializeOwned>(
     completion: Completion,

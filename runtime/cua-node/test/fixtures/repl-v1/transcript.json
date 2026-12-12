@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "source": "2026-12-12.md",
+  "sourceSha256": "cf2d8f1e4106e397a4bcb7cc608a168903c44d8b3a2dd845b394cec30b6c0f44",
+  "initialize": {
+    "protocolVersion": "2025-11-25",
+    "clientInfo": { "name": "probe", "version": "1" },
+    "capabilities": {}
+  },
+  "observedUpstream": {
+    "app": "26.1209.22210 (38863)",
+    "server": "rmcp 3.5.1",
+    "tools": ["js", "js_add_node_module_dir", "js_reset", "turn_ended"],
+    "standaloneAndWrapperWithoutBanner": {
+      "afterThrowAndStop": "number,number",
+      "missingTitle": null,
+      "emptySuccess": [""],
+      "cancelled": "no cell reply observed",
+      "afterCancellation": "undefined"
+    }
+  },
+  "sky": {
+    "contractSha256": "599e7a27515e3e2b7f2ab83b0c14fbc6652a669aadad70e56b38c468c29eb626",
+    "tools": ["js", "js_reset", "js_add_node_module_dir"],
+    "hostOnly": "turn_ended",
+    "image": { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png", "_meta": { "codex/imageDetail": "original" } },
+    "sequenceA": [
+      { "code": "var x=1; const k=2; throw Error('synthetic')", "error": "Error: synthetic" },
+      { "code": "nodeRepl.write([typeof x,typeof k].join(','))", "text": "number,number" },
+      { "tool": "turn_ended", "invalid": -32602 },
+      { "tool": "turn_ended", "event": "Stop", "text": "{}" },
+      { "code": "nodeRepl.write([typeof x,typeof k].join(','))", "text": "number,number" },
+      { "code": "const k=33; nodeRepl.write(k)", "text": "Warning: k was declared with const. Use let for reassignment.\n33" },
+      { "code": "k=23; nodeRepl.write(k)", "text": "Warning: k was declared with const. Use let for reassignment.\n23" },
+      { "code": "const a=1; const a=2", "error": "Identifier 'a' has already been declared (1:17)" },
+      { "code": "nodeRepl.write(JSON.stringify([nodeRepl.requestMeta.test, 'toolTitle' in nodeRepl.requestMeta]))", "text": "[42,false]" },
+      { "code": "nodeRepl.write(JSON.stringify([nodeRepl.requestMeta.test,nodeRepl.requestMeta.toolTitle]))", "title": "sandbox", "text": "[42,\"sandbox\"]" },
+      { "code": "nodeRepl.write('A'.repeat(2000000))", "repeatA": 2000000 },
+      { "code": "await nodeRepl.emitImage('data:image/png;base64,iVBORw0KGgo=')", "image": true },
+      { "code": "await nodeRepl.emitAudio('data:audio/wav;base64,UklGRg==')", "error": "TypeError: nodeRepl.emitAudio is not a function" },
+      { "code": "await new Promise(r=>setTimeout(r,300))", "timeout_ms": 40, "error": "js execution timed out; kernel reset, rerun your request" },
+      { "code": "nodeRepl.write(typeof k)", "text": "undefined" },
+      { "code": "let mutable=1; const read=()=>mutable" },
+      { "code": "mutable++; nodeRepl.write([mutable,read()].join(','))", "text": "2,1" },
+      { "code": "let mutable=7; nodeRepl.write([mutable,read()].join(','))", "text": "7,1" }
+    ],
+    "sequenceB": [
+      { "tool": "js_add_node_module_dir", "text": "true" },
+      { "code": "const fixture=await import('fixture'); nodeRepl.write(fixture.default)", "text": "93" },
+      { "code": "nodeRepl.write(fixture.default)", "text": "93" },
+      { "code": "import fs from 'node:fs'", "error": "Top-level static import is not supported in node_repl. Use await import(\"...\") instead." },
+      { "tool": "js_reset", "text": "true" },
+      { "code": "nodeRepl.write([typeof fixture,(await import('fixture')).default].join(','))", "text": "undefined,93" },
+      { "code": "const k=1; globalThis.tick=0; setTimeout(()=>globalThis.tick=k,130)" },
+      { "tool": "turn_ended", "event": "Stop", "text": "{}" },
+      { "code": "await new Promise(r=>setTimeout(r,250)); nodeRepl.write([k,globalThis.tick].join(','))", "text": "1,1" },
+      { "code": "await new Promise(r=>setTimeout(r,700)); nodeRepl.write(k)", "during": "Interrupt", "text": "1" },
+      { "code": "nodeRepl.write(k)", "text": "1" },
+      { "code": "await new Promise(r=>setTimeout(r,700)); nodeRepl.write(k)", "during": "cancel", "error": "js execution cancelled; kernel reset" },
+      { "code": "nodeRepl.write(typeof k)", "text": "undefined" },
+      { "code": "nodeRepl.write((await import('node:path')).basename('/a/b'))", "text": "b" }
+    ]
+  }
+}

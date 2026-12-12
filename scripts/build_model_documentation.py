@@ -169,9 +169,7 @@ def build(output: Path, *, phone_declaration_root: Path | None = None) -> None:
     if not declaration_paths:
         raise ValueError(f"Phone declaration inventory is empty: {declaration_root}")
     computer_protocol_path = REPO_ROOT / "packages/sky-cua-js/src/protocol/generated.ts"
-    node_repl_tools_path = (
-        REPO_ROOT / "runtime/cua-node/test/fixtures/upstream-5307/tools-list.json"
-    )
+    node_repl_tools_path = REPO_ROOT / "runtime/cua-node/contracts/repl.contract.json"
     node_repl_tools = json.loads(node_repl_tools_path.read_text(encoding="utf-8"))
     api_inventory = {
         "schema_version": 1,

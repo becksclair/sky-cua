@@ -146,7 +146,7 @@ fn browser_action_schemas_explain_simple_control_contract() {
     let claim_description = find_tool("browser_claim_tab")["description"]
         .as_str()
         .expect("browser_claim_tab description");
-    assert!(claim_description.contains("controllable"));
+    assert!(claim_description.contains("explicitly lent"));
 
     let observe_description = find_tool("observe")["description"]
         .as_str()
@@ -161,20 +161,19 @@ fn browser_action_schemas_explain_simple_control_contract() {
     let input_description = find_tool("browser_input")["description"]
         .as_str()
         .expect("browser_input description");
-    assert!(input_description.contains("click"));
+    assert!(input_description.contains("Click"));
     assert!(input_description.contains("type text"));
 
     let move_description = find_tool("browser_move_mouse")["description"]
         .as_str()
         .expect("browser_move_mouse description");
     assert!(move_description.contains("without clicking"));
-    assert!(move_description.contains("without clicking"));
 
     let scroll_description = find_tool("browser_scroll")["description"]
         .as_str()
         .expect("browser_scroll description");
-    assert!(scroll_description.contains("move the visible browser agent cursor"));
-    assert!(scroll_description.contains("Omit x/y for viewport scroll"));
+    assert!(!scroll_description.contains("cursor"));
+    assert!(scroll_description.contains("Omit x/y"));
     assert!(scroll_description.contains("non-zero delta_x or delta_y"));
 
     let scroll_properties = &find_tool("browser_scroll")["inputSchema"]["properties"];
@@ -282,7 +281,7 @@ fn browser_input_schema_accepts_element_ref_alternative() {
         ref_property["description"]
             .as_str()
             .expect("ref description")
-            .contains("opaque element reference from observe(surface=browser)")
+            .contains("opaque element reference from the latest browser AppShot")
     );
 
     // click accepts either coordinates or a ref.
@@ -695,14 +694,14 @@ fn browser_open_summary_reports_failure_without_tab() {
         destination_appshot: None,
         diagnostics: vec![DiagnosticEntry {
             code: "BrowserBridgeDisconnected".to_string(),
-            message: "No browser bridge is connected.".to_string(),
+            message: "No Browse profile is connected.".to_string(),
             details: None,
         }],
     };
 
     let summary = browser_open_summary(&response);
     assert!(summary.contains("Could not open browser tab"));
-    assert!(summary.contains("No browser bridge is connected"));
+    assert!(summary.contains("No Browse profile is connected"));
 }
 
 #[test]
@@ -755,14 +754,14 @@ fn browser_status_summary_mentions_targets_and_diagnostics() {
         available_targets: vec![BrowserTargetAvailability {
             target: BrowserTargetKind::UserChrome,
             available: true,
-            detail: "Chrome native-host browser bridge is responsive.".to_string(),
+            detail: "Browse is responsive.".to_string(),
         }],
         tabs_known: None,
         browser_integration: None,
         control_plane: None,
         diagnostics: vec![DiagnosticEntry {
             code: "BrowserBridgeDisconnected".to_string(),
-            message: "No browser bridge is connected.".to_string(),
+            message: "No Browse profile is connected.".to_string(),
             details: None,
         }],
     };
@@ -771,7 +770,7 @@ fn browser_status_summary_mentions_targets_and_diagnostics() {
     assert!(summary.contains("Browser MCP tools are available"));
     assert!(summary.contains("user_chrome=available"));
     assert!(summary.contains("Tabs known: unknown"));
-    assert!(summary.contains("No browser bridge is connected"));
+    assert!(summary.contains("No Browse profile is connected"));
 }
 
 #[test]
@@ -785,13 +784,11 @@ fn browser_status_structured_content_preserves_control_plane_snapshot() {
             control_plane: Some(Box::new(BrowserControlPlaneSnapshot {
                 protocol_version: 1,
                 daemon_generation: "generation-1".to_owned(),
-                migration_mode: BrowserMigrationMode::Strict,
+                migration_mode: BrowserMigrationMode::Browse,
                 ready: false,
                 client_count: 3,
                 clients: Vec::new(),
                 clients_omitted: 0,
-                actors: Vec::new(),
-                actors_omitted: 0,
                 scheduler: BrowserControlSchedulerSnapshot::default(),
                 events: BrowserControlEventWindow::default(),
             })),
@@ -832,7 +829,7 @@ fn browser_list_tabs_summary_mentions_target_and_diagnostics() {
         total: 1,
         diagnostics: vec![DiagnosticEntry {
             code: "BrowserBridgeDisconnected".to_string(),
-            message: "No browser bridge is connected.".to_string(),
+            message: "No Browse profile is connected.".to_string(),
             details: None,
         }],
     };
@@ -842,7 +839,7 @@ fn browser_list_tabs_summary_mentions_target_and_diagnostics() {
     assert!(summary.contains("[tab-1]"));
     assert!(summary.contains("title=\"Example\""));
     assert!(summary.contains("url=\"https://example.com\""));
-    assert!(summary.contains("No browser bridge is connected"));
+    assert!(summary.contains("No Browse profile is connected"));
 }
 
 #[test]
@@ -1751,7 +1748,7 @@ fn browser_list_tabs_marks_bridge_failure_as_mcp_error() {
             total: 0,
             diagnostics: vec![DiagnosticEntry {
                 code: "BrowserBridgeDisconnected".to_string(),
-                message: "No browser bridge is connected.".to_string(),
+                message: "No Browse profile is connected.".to_string(),
                 details: None,
             }],
         },
@@ -1782,7 +1779,7 @@ fn browser_list_tabs_marks_unsupported_bridge_as_mcp_error() {
             total: 0,
             diagnostics: vec![DiagnosticEntry {
                 code: "BrowserBridgeUnsupported".to_string(),
-                message: "Browser MCP tools require the native-host socket bridge.".to_string(),
+                message: "Browser MCP tools require a connected Browse profile.".to_string(),
                 details: None,
             }],
         },

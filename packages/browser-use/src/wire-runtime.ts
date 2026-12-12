@@ -6,7 +6,6 @@ import type { BrowserCommand, CommandEnvelope } from "./commands.ts";
 
 type RawBackend = {
   raw(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  finalizeStaleNodeReplSession?(sessionId: string): Promise<void>;
   onNotification?(method: string, listener: (params: unknown) => void): () => void;
 };
 
@@ -173,13 +172,6 @@ function rawTabId(value: string | number): string | number {
   return /^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : value;
 }
 
-function staleNodeReplOwner(error: unknown): string | undefined {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.match(
-    /already part of browser session (node-repl-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:\s|$)/iu,
-  )?.[1];
-}
-
 function isUpfrontDebuggerUnattached(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (
@@ -214,7 +206,7 @@ async function cdp(
       await backend.raw("detach", { tabId: rawTabId(tab) });
     } catch {
       // An upfront unattached response normally means there is nothing to
-      // detach. The reset remains useful when extension bookkeeping drifted.
+      // detach. The reset remains useful when host bookkeeping drifted.
     }
     await backend.raw("attach", { tabId: rawTabId(tab) });
     await backend.raw("executeCdp", {
@@ -775,18 +767,7 @@ export async function executeBrowserCommand(backend: RawBackend, command: Comman
         throw new Error("browser_user_claim_tab requires a tab id");
       }
       const tabId = rawTabId(value);
-      try {
-        return await attachClaimedTab(backend, await backend.raw("claimUserTab", { tabId }));
-      } catch (error) {
-        if (object(command.options).reclaimStale !== true) throw error;
-        const staleSessionId = staleNodeReplOwner(error);
-        if (staleSessionId === undefined) throw error;
-        if (backend.finalizeStaleNodeReplSession === undefined) {
-          throw new Error("Browser backend cannot reclaim stale node_repl sessions", { cause: error });
-        }
-        await backend.finalizeStaleNodeReplSession(staleSessionId);
-        return attachClaimedTab(backend, await backend.raw("claimUserTab", { tabId }));
-      }
+      return attachClaimedTab(backend, await backend.raw("claimUserTab", { tabId }));
     }
     case "create_tab": return attachClaimedTab(backend, await backend.raw("createTab"));
     case "list_tabs": return tabsFromRaw(await backend.raw("getTabs"));

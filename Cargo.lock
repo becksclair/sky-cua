@@ -2634,18 +2634,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sky-cua-chrome-host"
-version = "0.3.1"
-dependencies = [
- "anyhow",
- "libc",
- "serde",
- "serde_json",
- "sky-cua-platform",
- "url",
-]
-
-[[package]]
 name = "sky-cua-client"
 version = "0.3.1"
 dependencies = [

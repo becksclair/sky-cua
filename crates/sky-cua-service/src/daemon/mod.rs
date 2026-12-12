@@ -9,12 +9,12 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     ActionName, ActionRequest, AppShotCapture, AppStateSnapshot, BROWSER_CONTROL_CAPABILITY_V1,
     BROWSER_SNAPSHOT_MAX_ELEMENT_LIMIT, BROWSER_SNAPSHOT_MAX_TEXT_LIMIT, BrowserRequest,
-    BrowserResponse, BrowserSessionIdentity, CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX, CaptureInfo,
-    CaptureScreenMode, CoordinateSpace, CuaActionRequest, CuaBackendResponse, CuaCancelStatus,
-    CuaCancellation, CuaRequestContext, CuaScreenshot, DiagnosticEntry, DisplayTarget,
-    EnvironmentInfo, InputBackendKind, PhoneBackendKind, PhoneRequest, PhoneRequestContext, RectF,
-    ServiceRequest, ServiceResponse, SessionPresenceAction, SessionPresenceIntent, WindowInfo,
-    WindowTarget, browser_control_mode_capability, browser_eval_enabled,
+    BrowserResponse, CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX, CaptureInfo, CaptureScreenMode,
+    CoordinateSpace, CuaActionRequest, CuaBackendResponse, CuaCancelStatus, CuaCancellation,
+    CuaRequestContext, CuaScreenshot, DiagnosticEntry, DisplayTarget, EnvironmentInfo,
+    InputBackendKind, PhoneBackendKind, PhoneRequest, PhoneRequestContext, RectF, ServiceRequest,
+    ServiceResponse, SessionPresenceAction, SessionPresenceIntent, WindowInfo, WindowTarget,
+    browser_control_mode_capability,
 };
 use tracing::debug;
 
@@ -105,10 +105,10 @@ pub struct ServiceDaemon {
     session_presence_config: SessionPresenceConfig,
     session_presence_held: tokio::sync::Mutex<bool>,
     desktop_lane: tokio::sync::Mutex<()>,
-    browser_eval_enabled: bool,
     socket_path: PathBuf,
     cua_cancellations: std::sync::Mutex<HashMap<(String, String), CuaCancellation>>,
     cua_screenshot_planes: std::sync::Mutex<HashMap<String, CuaScreenshotCoordinatePlane>>,
+    browser_health_paths: BTreeMap<String, String>,
     browser_control_mode: Result<crate::browser::BrowserControlMode, DiagnosticEntry>,
     browser_control_runtime: Option<std::sync::Arc<crate::browser::BrowserControlRuntime>>,
     browser_control_startup_diagnostics: std::sync::Mutex<Vec<DiagnosticEntry>>,
@@ -191,7 +191,6 @@ impl ServiceDaemon {
             .as_ref()
             .ok()
             .copied()
-            .filter(|mode| mode.uses_persistent_actor())
             .map(crate::browser::BrowserControlRuntime::new_with_mode);
         #[cfg(unix)]
         let (phone, phone_direct) = {
@@ -218,10 +217,11 @@ impl ServiceDaemon {
             session_presence_config: SessionPresenceConfig::from_env(),
             session_presence_held: tokio::sync::Mutex::new(false),
             desktop_lane: tokio::sync::Mutex::new(()),
-            browser_eval_enabled: browser_eval_enabled(),
             socket_path,
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
+            browser_health_paths: sky_cua_platform::config::browser_health_paths(None)
+                .unwrap_or_default(),
             browser_control_mode,
             browser_control_runtime,
             browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),
@@ -234,13 +234,6 @@ impl ServiceDaemon {
         &self,
     ) -> Result<crate::browser::BrowserControlMode, &DiagnosticEntry> {
         self.browser_control_mode.as_ref().copied()
-    }
-
-    #[cfg(unix)]
-    pub(crate) async fn shutdown_browser_control(&self) {
-        if let Some(runtime) = &self.browser_control_runtime {
-            runtime.shutdown().await;
-        }
     }
 
     #[cfg(unix)]
@@ -295,12 +288,7 @@ impl ServiceDaemon {
     pub(crate) fn codex_browser_backend(
         &self,
     ) -> std::sync::Arc<dyn crate::codex_browser_compat::CodexBrowserBackend> {
-        if self
-            .browser_control_mode
-            .as_ref()
-            .is_ok_and(|mode| mode.uses_persistent_actor())
-            && let Some(runtime) = &self.browser_control_runtime
-        {
+        if let Some(runtime) = &self.browser_control_runtime {
             return runtime.clone();
         }
         std::sync::Arc::new(crate::codex_browser_compat::UnavailableCodexBrowserBackend::new())
@@ -484,11 +472,11 @@ impl ServiceDaemon {
             session_presence_config: SessionPresenceConfig::disabled(),
             session_presence_held: tokio::sync::Mutex::new(false),
             desktop_lane: tokio::sync::Mutex::new(()),
-            browser_eval_enabled: false,
             socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
-            browser_control_mode: Ok(crate::browser::BrowserControlMode::Legacy),
+            browser_health_paths: Default::default(),
+            browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),
             browser_control_runtime: None,
             browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),
             health_capability_snapshot: std::sync::RwLock::new(HealthCapabilitySnapshot::default()),
@@ -506,20 +494,18 @@ impl ServiceDaemon {
                     );
                 if let Ok(mode) = self.browser_control_mode.as_ref().copied() {
                     capabilities.push(BROWSER_CONTROL_CAPABILITY_V1.to_owned());
-                    capabilities.push(browser_control_mode_capability(match mode {
-                        crate::browser::BrowserControlMode::Browse => {
-                            sky_cua_platform::config::BrowserControlMode::Browse
-                        }
-                        crate::browser::BrowserControlMode::Legacy => {
-                            sky_cua_platform::config::BrowserControlMode::Legacy
-                        }
-                        crate::browser::BrowserControlMode::Hybrid => {
-                            sky_cua_platform::config::BrowserControlMode::Hybrid
-                        }
-                        crate::browser::BrowserControlMode::Strict => {
-                            sky_cua_platform::config::BrowserControlMode::Strict
-                        }
-                    }));
+                    capabilities.push(browser_control_mode_capability(mode));
+                }
+                let mut browser_env = self.browser_health_paths.clone();
+                if self
+                    .browser_control_runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.profile_changed())
+                {
+                    browser_env.insert(
+                        sky_cua_platform::BROWSE_RESTART_REQUIRED.into(),
+                        "true".into(),
+                    );
                 }
                 ServiceResponse::Health {
                     ok: true,
@@ -528,7 +514,7 @@ impl ServiceDaemon {
                     service_version: sky_cua_platform::model::CUA_SERVICE_VERSION.to_string(),
                     capabilities,
                     desktop_env: desktop_env_values_present(),
-                    browser_env: crate::browser::browser_env_values_present(),
+                    browser_env,
                 }
             }
             ServiceRequest::Click {
@@ -641,13 +627,8 @@ impl ServiceDaemon {
                 reason,
             } => self.handle_cua_cancel(session_id, turn_id, reason),
             ServiceRequest::Browser {
-                request,
-                identity,
-                context,
-            } => {
-                self.handle_browser_request(request, identity, context)
-                    .await
-            }
+                request, context, ..
+            } => self.handle_browser_request(request, context).await,
             ServiceRequest::CancelBrowserOperation {
                 connection_id,
                 operation_id,
@@ -666,7 +647,7 @@ impl ServiceDaemon {
                     let Some(runtime) = &self.browser_control_runtime else {
                         return error_response(
                             "BrowserControlUnavailable",
-                            "browser cancellation requires hybrid/strict control runtime",
+                            "browser cancellation requires an active Browse runtime",
                         );
                     };
                     match runtime

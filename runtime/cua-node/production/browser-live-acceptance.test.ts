@@ -7,7 +7,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +24,6 @@ import {
   selectBrowserInfoForAcceptance,
   validateInstalledSelection,
   validateShutdownResponse,
-  verifyBraveOriginNativeHost,
   type BrowserAcceptanceOptions,
 } from "./browser-live-acceptance.ts";
 
@@ -174,7 +172,7 @@ function fixture(): { options: BrowserAcceptanceOptions } {
   };
 }
 
-test("keeps IAB and Brave Origin parameterized while rejecting every Skynet selection", () => {
+test("requires the IAB scenario and rejects Skynet selection", () => {
   const common = [
     "--url=https://example.test/acceptance",
     "--session-id=session-1",
@@ -184,11 +182,7 @@ test("keeps IAB and Brave Origin parameterized while rejecting every Skynet sele
     parseBrowserAcceptanceArgs(["--scenario=iab", ...common], {}).scenario,
     "iab",
   );
-  assert.equal(
-    parseBrowserAcceptanceArgs(["--scenario=brave-origin-extension", ...common], {})
-      .scenario,
-    "brave-origin-extension",
-  );
+  assert.throws(() => parseBrowserAcceptanceArgs(["--scenario=unknown", ...common], {}), /must be iab/u);
   assert.throws(
     () =>
       parseBrowserAcceptanceArgs(["--scenario=iab", ...common], {
@@ -196,12 +190,6 @@ test("keeps IAB and Brave Origin parameterized while rejecting every Skynet sele
       }),
     /forbidden/u,
   );
-  for (const scenario of ["iab", "brave-origin-extension"] as const) {
-    const parsed = parseBrowserAcceptanceArgs([`--scenario=${scenario}`, ...common], {
-      CODEX_BROWSER_PROVIDER: "",
-    });
-    assert.equal(parsed.scenario, scenario);
-  }
 });
 
 test("acceptance selects only truthful session-matched native transports", () => {
@@ -210,19 +198,19 @@ test("acceptance selects only truthful session-matched native transports", () =>
     id: "iab:compatibility-extension",
     name: "Chrome",
     type: "iab",
-    transport: "extension_native_host",
+    transport: "opencode_browse",
     metadata: {
       codexSessionId: "session-1",
       skyCuaBridgeType: "extension",
-      skyCuaBridgeTransport: "extension_native_host",
+      skyCuaBridgeTransport: "opencode_browse",
     },
   };
   const extension = {
-    id: "extension:daemon",
+    id: "browse:fixture",
     name: "Chrome",
     type: "extension",
-    transport: "extension_native_host",
-    metadata: { skyCuaBridgeTransport: "extension_native_host" },
+    transport: "opencode_browse",
+    metadata: { skyCuaBridgeTransport: "opencode_browse" },
   };
   assert.equal(browserInfoMatchesAcceptance(iab, "iab", "session-1"), true);
   assert.equal(
@@ -236,14 +224,6 @@ test("acceptance selects only truthful session-matched native transports", () =>
       "session-1",
     ),
     iab,
-  );
-  assert.equal(
-    selectBrowserInfoForAcceptance(
-      [relabelledExtension, extension, iab],
-      "brave-origin-extension",
-      "session-1",
-    ),
-    extension,
   );
 });
 
@@ -734,80 +714,5 @@ test("rejects identical decoded before and after screenshots", () => {
         options,
       ),
     /identical decoded pixels/u,
-  );
-});
-
-test("constructs Brave-primary Origin extension scenario with extension selection", () => {
-  const { options } = fixture();
-  options.scenario = "brave-origin-extension";
-  const code = buildAcceptanceCode(options, validateInstalledSelection(options));
-  assert.match(code, /agent\.browsers\.get\(selectedInfo\.id\)/u);
-  assert.match(code, /browser\.type === "extension"/u);
-  assert.match(code, /extension_native_host/u);
-  // The upstream protocol reports the logical extension backend as Chrome even
-  // when the native host belongs to Brave Origin. Browser provenance is a live
-  // acceptance precondition, not an API display-name assertion.
-  assert.doesNotMatch(code, /includes\("brave"\)/u);
-  assert.doesNotMatch(code, /agent\.browsers\.get\("iab"\)/u);
-  assert.match(code, /await acceptanceTab\.screenshot\(\)/u);
-  assert.match(code, /await nodeRepl\.emitImage\(beforeScreenshot\)/u);
-  assert.match(code, /await nodeRepl\.emitImage\(afterScreenshot\)/u);
-  assert.doesNotMatch(code, /skynet/iu);
-});
-
-test("proves the extension native host is parented by Brave Origin", () => {
-  const { options } = fixture();
-  const procRoot = mkdtempSync(join(realpathSync(tmpdir()), "browser-live-proc-"));
-  const braveExecutable = join(procRoot, "brave-origin");
-  const hostExecutable = join(procRoot, "sky-cua-chrome-host");
-  writeFileSync(braveExecutable, "brave", "utf8");
-  writeFileSync(hostExecutable, "host", "utf8");
-  chmodSync(braveExecutable, 0o755);
-  chmodSync(hostExecutable, 0o755);
-  options.braveExecutable = braveExecutable;
-  mkdirSync(join(procRoot, "100"));
-  mkdirSync(join(procRoot, "200"));
-  symlinkSync(braveExecutable, join(procRoot, "100", "exe"));
-  symlinkSync(hostExecutable, join(procRoot, "200", "exe"));
-  writeFileSync(join(procRoot, "200", "status"), "Name:\thost\nPPid:\t100\n");
-  writeFileSync(
-    join(procRoot, "200", "cmdline"),
-    "sky-cua-chrome-host\0chrome-extension://hehggadaopoacecdllhhajmbjkdcmajg/\0",
-  );
-
-  assert.deepEqual(verifyBraveOriginNativeHost(options, procRoot), {
-    executable: braveExecutable,
-    browser_pid: 100,
-    native_host_pid: 200,
-    native_host: hostExecutable,
-    extension_origin: "chrome-extension://hehggadaopoacecdllhhajmbjkdcmajg/",
-  });
-});
-
-test("rejects ambiguous simultaneous extension native hosts", () => {
-  const { options } = fixture();
-  const procRoot = mkdtempSync(join(tmpdir(), "browser-live-proc-ambiguous-"));
-  const braveExecutable = join(procRoot, "brave-origin");
-  const otherBrowserExecutable = join(procRoot, "other-browser");
-  const hostExecutable = join(procRoot, "sky-cua-chrome-host");
-  for (const executable of [braveExecutable, otherBrowserExecutable, hostExecutable]) {
-    writeFileSync(executable, "executable", "utf8");
-    chmodSync(executable, 0o755);
-  }
-  options.braveExecutable = braveExecutable;
-  for (const pid of ["100", "200", "300", "400"]) mkdirSync(join(procRoot, pid));
-  symlinkSync(braveExecutable, join(procRoot, "100", "exe"));
-  symlinkSync(hostExecutable, join(procRoot, "200", "exe"));
-  symlinkSync(otherBrowserExecutable, join(procRoot, "300", "exe"));
-  symlinkSync(hostExecutable, join(procRoot, "400", "exe"));
-  const origin = "chrome-extension://hehggadaopoacecdllhhajmbjkdcmajg/";
-  writeFileSync(join(procRoot, "200", "status"), "Name:\thost\nPPid:\t100\n");
-  writeFileSync(join(procRoot, "200", "cmdline"), `host\0${origin}\0`);
-  writeFileSync(join(procRoot, "400", "status"), "Name:\thost\nPPid:\t300\n");
-  writeFileSync(join(procRoot, "400", "cmdline"), `host\0${origin}\0`);
-
-  assert.throws(
-    () => verifyBraveOriginNativeHost(options, procRoot),
-    /ambiguous .* native hosts: 2 candidates/u,
   );
 });

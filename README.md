@@ -75,12 +75,8 @@ packaged adapter around that runtime, not the runtime boundary itself.
   `cosmic_transparent_xcursor` VM session mode
 - `doctor`, `setup_accessibility`, and `setup_window_targeting` MCP tools with
   structured readiness reports
-- Codex Desktop compatibility as a `computer-use` companion bundle: Linux
-  installs can sync OpenAI-bundled `chrome` and `browser-use` resources beside
-  a sky-cua-backed `computer-use` compatibility plugin
-- Chrome/Brave/Chromium native-host manifest preflight on Linux through
-  `resources/chrome_preflight.py` and the `bin/sky-cua-browser-preflight`
-  wrapper
+- External Chromium through [OpenCode Browse](docs/features/opencode-browse.md)
+  on Linux and Apple Silicon, plus independent Codex Desktop in-app browsing
 
 ## Build and install
 
@@ -106,22 +102,21 @@ explains restart and upgrade behavior. Local builds use an ad hoc signature.
 Run `just verify-macos-smokes packaging` in a clean disposable Sky Box guest to
 check installation, attribution and reinstallation. The Mac package includes the
 [Browse client and setup instructions](docs/features/opencode-browse.md).
+The user supplies Browse and its pairing.
 The installed `node_repl` launcher uses private arm64 Node, Canvas and sharp
 binaries. The smoke sends a real MCP request to render and decode a PNG
-without a global Node installation. Host registration and the Linux Chrome
-native host are outside the Mac package.
+without a global Node installation.
 
 On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,
 `out/components/cua-node-linux-x64-glibc`, and
 `dist/standalone/sky-cua-linux-x64-glibc`. It emits the checkout-free archive
-`dist/sky-cua-linux-x64-glibc.tar.gz`. The payload contains only the latest
-bundled Chrome extension version.
+`dist/sky-cua-linux-x64-glibc.tar.gz`.
 
 Install replaces the physical root `${XDG_DATA_HOME:-~/.local/share}/sky-cua`.
 The stable consumer ABI is always `~/.local/share/sky-cua`; when custom XDG
 storage differs, that path is a single rendezvous symlink to the physical tree.
-Launchers, native-host manifests, skills, and detected consumer registrations
+Launchers, skills, and detected consumer registrations
 all use the stable path. There are no generations, `current` selector, rollback
 operation, or hash-selected install arguments. Extracted artifacts use the same
 `python3 install.py install` command. Details in
@@ -189,36 +184,10 @@ python3 scripts/build_plugin.py
 python3 scripts/install_plugin.py --bundle-root dist/plugin/sky-cua
 ```
 
-On Linux, `install_plugin.py` also runs browser preflight when the built bundle
-contains `resources/chrome_preflight.py`. That preflight syncs the local
-OpenAI-bundled marketplace cache for `chrome`, `browser-use`, and the
-`computer-use` compatibility entry, writes native-host manifests for Google
-Chrome, Brave, and Chromium, and enables `chrome@openai-bundled` plus
-`browser-use@openai-bundled` in `config.toml`. When the compat root points at
-the installed sky-cua payload, `computer-use@openai-bundled` is the enabled
-Computer Use plugin id and `sky-cua@local` stays a disabled payload carrier; if
-the compat root cannot be materialized, the installer falls back to enabling
-`sky-cua@local` directly.
-
-Run the browser preflight directly when debugging Codex Desktop browser
-integration:
-
-```bash
-bin/sky-cua-browser-preflight --codex-home ~/.codex
-```
-
-To stage OpenAI bundled Chrome/Browser Use resources during build, point the
-builder at an upstream Codex Desktop resource root:
-
-```bash
-SKY_CUA_UPSTREAM_CODEX_RESOURCES=/path/to/codex/resources \
-  python3 scripts/build_plugin.py
-```
-
-`SKY_CUA_OPENAI_BUNDLED_RESOURCE_ROOT` may also point directly at an
-`openai-bundled` marketplace root. If neither variable is set, the builder
-checks the sibling `../codex-desktop-linux/codex-app/resources/plugins/openai-bundled`
-path and skips Chrome/Browser Use staging with a warning when it is absent.
+Linux plugin preflight uses the repository's Computer Use compatibility
+entry and preserves the app-owned in-app Browser. To inspect that integration
+see [Codex Desktop compatibility](docs/features/codex-desktop-compat.md).
+For existing installations follow the [Browse migration guide](docs/operations/browser-control-plane-migration.md).
 
 Install the runtime as a plain MCP server for non-Codex hosts:
 
@@ -336,8 +305,8 @@ host Codex auth/config into the VM when `--sync-codex-settings` is set.
 
 The substantive codex tool-use gate is the `codex-cua` profile: one `codex exec`
 run that exercises the full computer-use and browser-use tool surface against
-live fixtures (it brings up Chrome + the sky-cua extension + native host in the
-VM), enforces a deterministic coverage/no-error gate, then runs a host-side
+live fixtures in a VM with a disposable paired Browse profile. It enforces
+a deterministic coverage gate and runs a
 configured host judge that scores tool-use quality and emits a triage list. Harness model
 defaults live in `scripts/model_profiles.yaml`:
 
@@ -356,10 +325,6 @@ For the full installed-plugin ChatGPT-auth E2E investigation, see
 
 For the portable runtime boundary and host-adapter expectations, see
 `docs/runtime/mcp-boundary.md`.
-
-For the current Codex Desktop compatibility surface, including the Browser
-Use / Chrome companion plugin coverage and the native messaging host, see
-`docs/features/codex-desktop-compat.md`.
 
 ## Current Limitations
 

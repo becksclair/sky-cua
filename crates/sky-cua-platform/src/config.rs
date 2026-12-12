@@ -8,8 +8,7 @@
 //! - Windows: `%APPDATA%\sky-cua\sky-cua.toml`
 //!
 //! Environment variables remain per-process overrides on top of the file
-//! (e.g. `SKY_CUA_BROWSER` beats the file's `browser`). Browser selection is
-//! resolved on use. Longer-lived subsystem managers, such as phone-use, resolve
+//! (e.g. `SKY_CUA_SURFACES` overrides `[surfaces]`). Long-lived managers resolve
 //! their selection when the daemon constructs them, so changed values apply after
 //! rebuilding that manager/restarting the runtime. Tests can point
 //! `SKY_CUA_CONFIG_PATH` at fixtures.
@@ -22,7 +21,6 @@ use serde::Deserialize;
 pub const MACHINE_CONFIG_PATH_ENV: &str = "SKY_CUA_CONFIG_PATH";
 pub const REPO_ROOT_ENV: &str = "SKY_CUA_REPO_ROOT";
 
-pub const BROWSER_SELECTION_ENV: &str = "SKY_CUA_BROWSER";
 pub const AGENT_SURFACES_ENV: &str = "SKY_CUA_SURFACES";
 pub const BROWSER_CONTROL_MODE_ENV: &str = "SKY_CUA_BROWSER_CONTROL_MODE";
 pub const CODEX_BROWSER_SOCKET_PATH_ENV: &str = "SKY_CUA_CODEX_BROWSER_SOCKET_PATH";
@@ -87,15 +85,12 @@ pub const MODEL_SCREENSHOT_JPEG_QUALITY_ENV: &str = "SKY_CUA_MODEL_SCREENSHOT_JP
 /// Model-facing WebP encode quality (0-100), shared by the desktop capture
 /// pipeline and the browser viewport capture pipeline.
 pub const MODEL_SCREENSHOT_WEBP_QUALITY_ENV: &str = "SKY_CUA_MODEL_SCREENSHOT_WEBP_QUALITY";
-/// Browser-use bridge socket directory override, shared by the service's
-/// browser socket discovery and the standalone Chrome extension host process.
-pub const BROWSER_USE_SOCKET_DIR_ENV: &str = "SKY_CUA_BROWSER_USE_SOCKET_DIR";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct MachineConfig {
-    /// Chrome-family browser selection: `brave`, `chrome`, `chromium`, or
-    /// `all`. Unset means probe every Chrome-family browser.
-    pub browser: Option<String>,
+    /// Detect old profile selectors only when resolving browser tools.
+    #[serde(rename = "browser")]
+    pub obsolete_browser_selector: Option<serde_json::Value>,
     /// Opt in to advisory browser target ranking. Absent means disabled.
     pub browser_ranking: Option<bool>,
     /// Agent-facing MCP surfaces. Absent means all three are enabled.
@@ -158,9 +153,6 @@ pub struct BrowserControlConfig {
 #[serde(rename_all = "lowercase")]
 pub enum BrowserControlMode {
     Browse,
-    Legacy,
-    Hybrid,
-    Strict,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -365,7 +357,7 @@ pub struct ResolvedPhoneSelection {
 /// crate (`config.rs`, `paths.rs`, and the crate root). This is the set of
 /// keys `sky-cua-platform` owns as the canonical declaration site; it does
 /// NOT include keys declared only in downstream crates (`sky-cua-service`,
-/// `sky-cua-capture`, `sky-cua-overlay-host`, `sky-cua-chrome-host`,
+/// `sky-cua-capture`, `sky-cua-overlay-host`,
 /// `sky-cua-input-helper`), since this crate has no dependency on them.
 /// Exposed via `sky-cua-client env-keys` for operator/CI inspection; a unit
 /// test below asserts no duplicates and the `SKY_CUA_` prefix invariant.
@@ -373,7 +365,6 @@ pub fn all_env_keys() -> &'static [&'static str] {
     &[
         MACHINE_CONFIG_PATH_ENV,
         REPO_ROOT_ENV,
-        BROWSER_SELECTION_ENV,
         AGENT_SURFACES_ENV,
         BROWSER_CONTROL_MODE_ENV,
         CODEX_BROWSER_SOCKET_PATH_ENV,
@@ -413,7 +404,6 @@ pub fn all_env_keys() -> &'static [&'static str] {
         MODEL_SCREENSHOT_FORMAT_ENV,
         MODEL_SCREENSHOT_JPEG_QUALITY_ENV,
         MODEL_SCREENSHOT_WEBP_QUALITY_ENV,
-        BROWSER_USE_SOCKET_DIR_ENV,
         crate::paths::SERVICE_SOCKET_PATH_ENV,
         crate::paths::SERVICE_TCP_ADDR_ENV,
         crate::paths::OVERLAY_HOST_TCP_ADDR_ENV,
@@ -471,37 +461,6 @@ pub fn load_machine_config() -> Result<MachineConfig, String> {
 
 fn parse_machine_config(text: &str) -> Result<MachineConfig, toml::de::Error> {
     toml::from_str(text)
-}
-
-/// Effective browser selection: the `SKY_CUA_BROWSER` environment override
-/// beats the machine config's `browser`; both unset means no selection.
-/// Config-file errors are returned so the caller can attach a diagnostic.
-pub fn resolved_browser_selection() -> Result<Option<String>, String> {
-    if let Some(env_value) = browser_selection_env_value() {
-        return Ok(Some(env_value));
-    }
-    Ok(load_machine_config()?
-        .browser
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(normalize_browser_selection_alias))
-}
-
-fn browser_selection_env_value() -> Option<String> {
-    std::env::var(BROWSER_SELECTION_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(normalize_browser_selection_alias)
-}
-
-fn normalize_browser_selection_alias(value: String) -> String {
-    match value.as_str() {
-        "brave-origin" => "brave".to_owned(),
-        "chrome-origin" => "chrome".to_owned(),
-        "chromium-origin" => "chromium".to_owned(),
-        _ => value,
-    }
 }
 
 /// Resolve the effective agent-facing surface policy. `SKY_CUA_SURFACES`, when
@@ -565,17 +524,40 @@ pub fn resolve_agent_surface_policy(
 }
 
 /// Resolve service-level browser-control ownership per field. Explicit process
-/// environment wins over the machine file; absent values remain unset so the
-/// service preserves its legacy behavior.
+/// environment wins over the machine file. Browse is the only external transport.
 pub fn resolved_browser_control_config() -> Result<ResolvedBrowserControlConfig, String> {
+    resolve_browser_control(None)
+}
+
+/// Snapshot the selected machine file and listener when the daemon starts.
+/// A detached client's repaired runtime directory becomes the child's default.
+pub fn browser_health_paths(runtime_dir: Option<&str>) -> Result<BTreeMap<String, String>, String> {
+    let mut paths = BTreeMap::new();
+    if let Some(path) = machine_config_path() {
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        paths.insert(
+            MACHINE_CONFIG_PATH_ENV.to_string(),
+            path.to_string_lossy().into_owned(),
+        );
+    }
+    if let Some(socket) = resolve_browser_control(runtime_dir)?.codex_socket_path {
+        paths.insert(CODEX_BROWSER_SOCKET_PATH_ENV.to_string(), socket);
+    }
+    Ok(paths)
+}
+
+fn resolve_browser_control(
+    runtime_dir: Option<&str>,
+) -> Result<ResolvedBrowserControlConfig, String> {
     let mode_env = std::env::var_os(BROWSER_CONTROL_MODE_ENV);
     let socket_env = std::env::var_os(CODEX_BROWSER_SOCKET_PATH_ENV);
-    let socket_env_was_set = socket_env.is_some();
-    let machine = if mode_env.is_none() || socket_env.is_none() {
-        load_machine_config()?.browser_control
-    } else {
-        BrowserControlConfig::default()
-    };
+    let config = load_machine_config()?;
+    if config.obsolete_browser_selector.is_some() || std::env::var_os("SKY_CUA_BROWSER").is_some() {
+        return Err(
+            "Remove the top-level browser setting and SKY_CUA_BROWSER, configure OpenCode Browse in [browser_control], then restart Sky".into(),
+        );
+    }
+    let machine = config.browser_control;
 
     let mode = match mode_env {
         Some(raw) => Some(parse_browser_control_mode_env(raw)?),
@@ -584,27 +566,27 @@ pub fn resolved_browser_control_config() -> Result<ResolvedBrowserControlConfig,
             .map(|value| parse_browser_control_mode_value(value, "[browser_control].mode"))
             .transpose()?,
     };
-    let machine_socket_was_set = machine.codex_socket_path.is_some();
     let codex_socket_path = match socket_env {
         Some(raw) => Some(parse_nonempty_utf8_env(CODEX_BROWSER_SOCKET_PATH_ENV, raw)?),
         None => machine
             .codex_socket_path
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                Some(
-                    crate::paths::codex_browser_socket_path()
-                        .to_string_lossy()
-                        .into_owned(),
-                )
-            }),
+            .map(|value| value.trim().to_owned()),
     };
-    if machine_socket_was_set && codex_socket_path.is_none() && !socket_env_was_set {
-        return Err("[browser_control].codex_socket_path must not be empty".to_owned());
+    if let Some(path) = &codex_socket_path
+        && !std::path::Path::new(path).is_absolute()
+    {
+        return Err("Browse codex_socket_path must be an absolute Unix socket path".to_owned());
     }
+    let codex_socket_path = codex_socket_path.unwrap_or_else(|| {
+        runtime_dir
+            .map(|dir| PathBuf::from(dir).join("sky-cua/codex-browser.sock"))
+            .unwrap_or_else(crate::paths::codex_browser_socket_path)
+            .to_string_lossy()
+            .into_owned()
+    });
     Ok(ResolvedBrowserControlConfig {
-        mode,
-        codex_socket_path,
+        mode: Some(mode.unwrap_or(BrowserControlMode::Browse)),
+        codex_socket_path: Some(codex_socket_path),
     })
 }
 
@@ -620,11 +602,8 @@ fn parse_browser_control_mode_value(
     let value = value.trim();
     match value {
         "browse" => Ok(BrowserControlMode::Browse),
-        "legacy" => Ok(BrowserControlMode::Legacy),
-        "hybrid" => Ok(BrowserControlMode::Hybrid),
-        "strict" => Ok(BrowserControlMode::Strict),
         _ => Err(format!(
-            "invalid {source}: unsupported value {value:?}; use browse, legacy, hybrid, or strict"
+            "invalid {source}: unsupported value {value:?}; set mode to browse or remove the override, configure OpenCode Browse and restart Sky"
         )),
     }
 }
@@ -669,7 +648,7 @@ fn env_u64(key: &str) -> Option<u64> {
 
 /// Resolve the effective phone-use selection: per-process environment overrides
 /// beat the machine config's `[phone]` table, and concrete defaults fill the
-/// rest. Mirrors [`resolved_browser_selection`]; config-file errors are returned
+/// rest. Config-file errors are returned
 /// so the caller can attach a diagnostic.
 pub fn resolved_phone_selection() -> Result<ResolvedPhoneSelection, String> {
     let machine = load_machine_config()?;
@@ -885,12 +864,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_browser_selection() {
-        let config = parse_machine_config("browser = \"brave\"\n").expect("valid config");
-        assert_eq!(config.browser.as_deref(), Some("brave"));
-    }
-
-    #[test]
     fn parses_optional_browser_ranking() {
         assert_eq!(
             parse_machine_config("")
@@ -907,9 +880,10 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_tolerated_for_forward_compatibility() {
-        let config =
-            parse_machine_config("browser = \"chrome\"\nfuture_knob = 3\n").expect("valid config");
-        assert_eq!(config.browser.as_deref(), Some("chrome"));
+        assert_eq!(
+            parse_machine_config("future_knob = 3"),
+            Ok(MachineConfig::default())
+        );
     }
 
     #[test]
@@ -920,10 +894,10 @@ mod tests {
     #[test]
     fn parses_browser_control_table_and_rejects_unknown_mode() {
         let config = parse_machine_config(
-            "[browser_control]\nmode = \"hybrid\"\ncodex_socket_path = \"/run/user/1000/codex.sock\"\n",
+            "[browser_control]\nmode = \"browse\"\ncodex_socket_path = \"/run/user/1000/codex.sock\"\n",
         )
         .expect("valid config");
-        assert_eq!(config.browser_control.mode.as_deref(), Some("hybrid"));
+        assert_eq!(config.browser_control.mode.as_deref(), Some("browse"));
         assert_eq!(
             config.browser_control.codex_socket_path.as_deref(),
             Some("/run/user/1000/codex.sock")
@@ -945,9 +919,14 @@ mod tests {
             "sky-cua-browser-control-config-{}.toml",
             std::process::id()
         ));
+        let machine_socket = path.with_extension("machine.sock");
+        let env_socket = path.with_extension("env.sock");
         std::fs::write(
             &path,
-            "[browser_control]\nmode = \"hybrid\"\ncodex_socket_path = \"/machine/codex.sock\"\n",
+            format!(
+                "[browser_control]\nmode = \"browse\"\ncodex_socket_path = {}\n",
+                toml::Value::from(machine_socket.to_str().unwrap())
+            ),
         )
         .expect("write config");
         let path_text = path.to_string_lossy().into_owned();
@@ -956,53 +935,63 @@ mod tests {
             EnvGuard::clear(&[BROWSER_CONTROL_MODE_ENV, CODEX_BROWSER_SOCKET_PATH_ENV]);
 
         let resolved = resolved_browser_control_config().expect("machine config resolves");
-        assert_eq!(resolved.mode, Some(BrowserControlMode::Hybrid));
+        assert_eq!(resolved.mode, Some(BrowserControlMode::Browse));
         assert_eq!(
             resolved.codex_socket_path.as_deref(),
-            Some("/machine/codex.sock")
+            machine_socket.to_str()
         );
 
-        let _mode_env = EnvGuard::set(&[(BROWSER_CONTROL_MODE_ENV, "strict")]);
+        for mode in ["legacy", "hybrid", "strict"] {
+            let _bad = EnvGuard::set(&[(BROWSER_CONTROL_MODE_ENV, mode)]);
+            assert!(
+                resolved_browser_control_config()
+                    .unwrap_err()
+                    .contains("OpenCode Browse")
+            );
+        }
+        let _mode_env = EnvGuard::set(&[(BROWSER_CONTROL_MODE_ENV, "browse")]);
         let resolved = resolved_browser_control_config().expect("env config resolves");
-        assert_eq!(resolved.mode, Some(BrowserControlMode::Strict));
+        assert_eq!(resolved.mode, Some(BrowserControlMode::Browse));
         assert_eq!(
             resolved.codex_socket_path.as_deref(),
-            Some("/machine/codex.sock")
+            machine_socket.to_str()
         );
 
-        let _socket_env = EnvGuard::set(&[(CODEX_BROWSER_SOCKET_PATH_ENV, "/env/codex.sock")]);
+        {
+            let _relative = EnvGuard::set(&[(CODEX_BROWSER_SOCKET_PATH_ENV, "relative.sock")]);
+            assert!(
+                resolved_browser_control_config()
+                    .unwrap_err()
+                    .contains("absolute")
+            );
+        }
+        let _socket_env =
+            EnvGuard::set(&[(CODEX_BROWSER_SOCKET_PATH_ENV, env_socket.to_str().unwrap())]);
         let resolved = resolved_browser_control_config().expect("both env fields resolve");
-        assert_eq!(resolved.mode, Some(BrowserControlMode::Strict));
-        assert_eq!(
-            resolved.codex_socket_path.as_deref(),
-            Some("/env/codex.sock")
-        );
+        assert_eq!(resolved.mode, Some(BrowserControlMode::Browse));
+        assert_eq!(resolved.codex_socket_path.as_deref(), env_socket.to_str());
         drop(_socket_env);
         drop(_mode_env);
 
+        std::fs::write(&path, "browser = \"brave\"\n[surfaces]\nbrowser = false\n").unwrap();
+        assert!(!resolved_agent_surface_policy().unwrap().browser);
+        assert!(
+            resolved_browser_control_config()
+                .unwrap_err()
+                .contains("OpenCode Browse")
+        );
+
         std::fs::remove_file(&path).expect("remove config");
-        let resolved = resolved_browser_control_config().expect("missing config is legacy/unset");
+        let resolved = resolved_browser_control_config().expect("missing config selects Browse");
         let expected_socket = crate::paths::codex_browser_socket_path()
             .to_string_lossy()
             .into_owned();
         assert_eq!(
             resolved,
             ResolvedBrowserControlConfig {
-                mode: None,
+                mode: Some(BrowserControlMode::Browse),
                 codex_socket_path: Some(expected_socket),
             }
-        );
-    }
-
-    #[test]
-    fn browser_selection_normalizes_legacy_origin_aliases_from_runtime_env() {
-        let _serial = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _guard = EnvGuard::set(&[(BROWSER_SELECTION_ENV, "chrome-origin")]);
-        assert_eq!(
-            resolved_browser_selection()
-                .expect("selection resolves")
-                .as_deref(),
-            Some("chrome")
         );
     }
 
@@ -1063,28 +1052,6 @@ mod tests {
                 .unwrap_err()
                 .contains("telepathy")
         );
-    }
-
-    #[test]
-    fn browser_selection_normalizes_legacy_origin_aliases_from_machine_config() {
-        let _serial = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let path = std::env::temp_dir().join(format!(
-            "sky-cua-browser-alias-config-{}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, "browser = \"brave-origin\"\n").expect("write config");
-        let path_text = path.to_string_lossy().into_owned();
-        let _path = EnvGuard::set(&[(MACHINE_CONFIG_PATH_ENV, &path_text)]);
-        let _selection = EnvGuard::clear(&[BROWSER_SELECTION_ENV]);
-
-        assert_eq!(
-            resolved_browser_selection()
-                .expect("selection resolves")
-                .as_deref(),
-            Some("brave")
-        );
-
-        std::fs::remove_file(path).expect("remove config");
     }
 
     const PHONE_TABLE: &str = r#"

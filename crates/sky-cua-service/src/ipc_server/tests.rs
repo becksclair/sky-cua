@@ -23,20 +23,6 @@ async fn maintenance_tick_fires_despite_continuous_accept_errors() {
 
 #[cfg(unix)]
 #[test]
-fn strict_mode_requires_codex_ingress_while_hybrid_can_report_degraded() {
-    assert!(codex_ingress_bind_failure_is_fatal(
-        crate::browser::BrowserControlMode::Strict
-    ));
-    assert!(!codex_ingress_bind_failure_is_fatal(
-        crate::browser::BrowserControlMode::Hybrid
-    ));
-    assert!(!codex_ingress_bind_failure_is_fatal(
-        crate::browser::BrowserControlMode::Legacy
-    ));
-}
-
-#[cfg(unix)]
-#[test]
 fn flock_retries_eintr_until_a_terminal_outcome() {
     let mut results = vec![
         Err(std::io::Error::from_raw_os_error(libc::EINTR)),

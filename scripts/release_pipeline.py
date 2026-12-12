@@ -37,8 +37,6 @@ REQUIRED_MEMBERS = (
     "bin/node",
     "bin/node_repl",
     "browser/browser-client.mjs",
-    "browser/extension/manifest.json",
-    "browser/native-host/sky-cua-chrome-host",
     "codex/openai-bundled/.agents/plugins/marketplace.json",
     "codex/openai-bundled/plugins/computer-use/.codex-plugin/plugin.json",
     "codex/openai-bundled/plugins/computer-use/assets/app-icon.png",

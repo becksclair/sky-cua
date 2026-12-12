@@ -49,8 +49,8 @@ duplicated `NOTES.md` bullet was removed later.
   can still double-press a chord after plan 009's post-injection error. Needs
   its own fix.
 - Close Dependabot PR #22 (zbus 6); plan 010 only ignores semver-major.
-- The prebuilt cosmic-helper binaries under `opencode/bin` still embed the old
-  GPL `cosmic-protocols` rev until rebuilt.
+- Resolved with the retirement of the tracked OpenCode runtime snapshots.
+  The Linux build compiles cosmic-helper from source.
 - Plan 009's regression test needs XKB keymap data on the host.
 - No live smokes were run on the plan batch.
 
@@ -75,9 +75,6 @@ Security (project policy favours performance over hardening; these have a
 concrete defect)
 - `SECURITY-02` The Windows service TCP listener `127.0.0.1:48931` has no
   handshake and keeps reading after malformed lines (`ipc_server.rs:420-447`). S-M.
-- `SECURITY-04` The Chrome-host app-server proxy strips `Origin` and checks it
-  on WebSocket upgrades only when an extension id is known; `serve` mode
-  passes none (`chrome-host/src/app_server/proxy.rs`). S.
 - `SECURITY-05` No production path revokes an enrolled direct-LAN phone;
   `FileStateStore::revoke` and `LinkRegistry::revoke` are dead code
   (`phone/direct/mod.rs`). S-M.
@@ -94,8 +91,6 @@ Performance
   re-encodes PNG, then WebP-encodes (`portal/pipewire.rs`, `portal/screenshot.rs`). M.
 - `PERF-04` The AT-SPI walk is strictly sequential, about 8 D-Bus round trips
   per node (`atspi/tree.rs`). M.
-- `PERF-06` Browser screenshots travel as multi-MiB base64 PNG through three
-  hops before a WebP re-encode (`browser/cdp.rs`, `model_image.rs`). M.
 - `PERF-07` The Windows UIA walk makes about 20 cross-process calls per
   element with no `CacheRequest` (`windows/src/uia.rs`). M.
 - `PERF-08` Targeted AppShots orphan the full-frame PNG on tmpfs;
@@ -111,8 +106,6 @@ Tests
   `docs/runtime/fixtures/phone-control-v2/*` fixtures. S.
 - `TESTS-07` No headless client-service-daemon test over a real socket; the
   one that exists is excluded from `verify-python`. M.
-- `TESTS-08` Settlement protocol constants are duplicated between service and
-  chrome-host; the cross-component regression is covered only by mirrored copies. M.
 - `TESTS-09`-`TESTS-15`: phone mutating actions, the input-helper seam, the
   Claude Code `mcp add-json` flow, the Windows crate never compiled in CI,
   sleep-based sync in socket tests, 1.3 MB snapshot fixtures, and a misnamed
@@ -120,7 +113,7 @@ Tests
 
 Tech debt
 - `DEBT-01` (remaining) Blanket dead-code allows outside the browser control
-  plane (`phone/protocol/mod.rs`, `phone/direct/lan.rs`, `browser/transport.rs`). S.
+  plane (`phone/protocol/mod.rs`, `phone/direct/lan.rs`). S.
 - `DEBT-02` About 27.6k lines of inline `mod tests` inflate the 800-line
   god-file signal. S-M, mechanical.
 - `DEBT-03` The service depends on the overlay-host binary crate for its IPC
@@ -129,10 +122,10 @@ Tech debt
   `DiagnosticEntry` struct literals, drifted path-resolution copies,
   process-identity helpers, PATH lookup, env parsers, four WebP encode sites. S-M each.
 - `DEBT-07..12` Named seams for the production god files
-  (`phone/direct/mod.rs`, `windows/backend.rs`, `browser/bridge.rs`,
+  (`phone/direct/mod.rs`, `windows/backend.rs`,
   `linux/actions/mod.rs`, `mcp_tools.rs` dispatch, `daemon/mod.rs`,
-  `virtual_input.rs`, `chrome-host/host.rs`, `service_launcher.rs`, `model.rs`). M-L.
-- `DEBT-13/14` Five browser-control-mode enums; stringly-typed error codes. S-M.
+  `virtual_input.rs`, `service_launcher.rs`, `model.rs`). M-L.
+- `DEBT-13/14` stringly-typed error codes. S-M.
 - `DEBT-15` (remaining) Python installer write/merge helpers drifted: atomic
   write copies, regex TOML upserters, two Pi installers. M.
 - `DEBT-20/21` Unused deps (`tracing-log`, `calloop-wayland-source`), orphan
@@ -149,7 +142,7 @@ Dependencies
 
 DX and docs
 - `DX-03` (remaining) No request span. S.
-- `DX-05` No pre-commit hook; `resources/chrome_preflight.py` is outside
+- `DX-05` No pre-commit hook; `resources/browser_preflight.py` is outside
   ruff/basedpyright scope. S.
 - `DX-06` Ten forwarded operator knobs are documented nowhere. S.
 - `DX-07`, `DX-08` as reported by the audit.
@@ -165,8 +158,6 @@ DX and docs
   2026-07-08 file splits. S.
 
 Direction options (strategy is the maintainer's call)
-- `DIRECTION-01` Expose extension capabilities the MCP browser tools lack:
-  close tab, JS dialogs, file chooser, select/set_checked, double-click/drag. L.
 - `DIRECTION-02` Add `click_count`, `mouse_button` and modifiers to
   `desktop_pointer`; the Linux executor already carries them. S.
 - `DIRECTION-03` Prove and retire the configurable surfaces, cross-surface
@@ -188,7 +179,6 @@ Direction options (strategy is the maintainer's call)
   packed artifacts.
 - Splitting the two largest Python smoke harnesses by size alone: little
   cross-file churn; `DEBT-21` helper extraction is the better lever.
-- Removing the legacy browser-control mode: still the default when unset.
 - Managed browser profile, macOS backend, arm64 release, consumer action
   broker, multi-sandbox fleet: no evidence of demand.
 - `PERF-15` moving instead of cloning tool results: sub-millisecond; fold

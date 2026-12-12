@@ -101,17 +101,13 @@ KNOWN_PYTHON_ONLY: dict[str, str] = {
 # .mcp.json or exempted here with a reason -- the forced decision point this
 # plan exists to create.
 KNOWN_NOT_FORWARDED: dict[str, str] = {
+    "SKY_CUA_BROWSER": "retired selector recognized only for an actionable migration error",
     "SKY_CUA_AX_PROBE_APPS": "test-only knob of the ignored macOS live probes (sky-cua-macos ax/live_tests.rs)",
     "SKY_CUA_AX_PROBE_PID": "test-only knob of the ignored macOS live probes (sky-cua-macos ax/live_tests.rs)",
     "SKY_CUA_AX_PROBE_ROOT": "test-only knob of the ignored macOS live probes (sky-cua-macos ax/live_tests.rs)",
-    "SKY_CUA_BROWSER_USE_SESSIONS_DIR": "read only by the standalone chrome-host native-messaging process, launched by the browser itself, not through the MCP host env",
-    "SKY_CUA_BROWSER_USE_SOCKET_DIR": "forwarded through the client's dedicated launch-environment repair path (service_launcher.rs), not the generic env_vars allowlist",
     "SKY_CUA_CAPTURE_DIR": "overlay-host motion/gesture capture-harness dev knob (renderer/motion_capture.rs, renderer/shaders.rs), not an operator toggle",
     "SKY_CUA_CAPTURE_GESTURES": "overlay-host gesture capture-harness dev knob (renderer/shaders.rs), not an operator toggle",
     "SKY_CUA_CAPTURE_MOTION": "overlay-host motion capture-harness dev knob (renderer/motion_capture.rs), not an operator toggle",
-    "SKY_CUA_CHROME_HOST_COMPAT_CODEX": "read only by the standalone chrome-host native-messaging process, not through the MCP host env",
-    "SKY_CUA_CHROME_HOST_NAME": "read only by the standalone chrome-host native-messaging process, not through the MCP host env",
-    "SKY_CUA_CHROME_HOST_TRACE": "chrome-host debug tracing toggle, set alongside the native-messaging manifest, not through the MCP host env",
     "SKY_CUA_CLIENT_CLEARED_SESSION_ENV_KEYS": "set by the client for its own spawned service child; never sourced externally",
     "SKY_CUA_CLIENT_SESSION_ENV_REPAIRS": "set by the client for its own spawned service child; never sourced externally",
     "SKY_CUA_COSMIC_CURSOR_BRIDGE": "internal IPC path between overlay-host and sky-cua-cosmic-helper, not operator config",
@@ -125,7 +121,6 @@ KNOWN_NOT_FORWARDED: dict[str, str] = {
     "SKY_CUA_OVERLAY_CAPTURE_EXCLUSION": "macOS overlay-host development switch that makes the panels capturable for visual debugging, not an operator toggle",
     "SKY_CUA_PHONE_COMMAND_TIMEOUT_MS": "internal phone-backend command timeout tuning, not a documented operator override",
     "SKY_CUA_POINTER_TRACKING_DEBUG": "overlay-host pointer-tracking debug logging toggle, not an operator toggle",
-    "SKY_CUA_TEST_BRIDGE_REQUEST_TIMEOUT_MS": "test-only (browser/transport.rs test fixture)",
     "SKY_CUA_UPDATE_MCP_FIXTURES": "dev-only MCP tool-fixture regeneration toggle (mcp_tools/definitions.rs)",
     # Test-only IPC paths in sky-cua-client — parent/child test-process
     # rendezvous that never appears in an operator environment.

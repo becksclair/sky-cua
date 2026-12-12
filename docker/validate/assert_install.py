@@ -26,11 +26,9 @@ def check_shape() -> None:
         "bin/sky-cua-client",
         "bin/node_repl",
         "browser/browser-client.mjs",
-        "browser/extension/manifest.json",
-        "browser/native-host/sky-cua-chrome-host",
         "codex/openai-bundled/.agents/plugins/marketplace.json",
         "codex/openai-bundled/plugins/computer-use/.mcp.json",
-        "codex/openai-bundled/plugins/browser-use/.mcp.json",
+        "codex/openai-bundled/plugins/browser/.mcp.json",
         "skills/computer-use/SKILL.md",
         "skills/browser-use/SKILL.md",
         "skills/phone-use/SKILL.md",
@@ -45,6 +43,13 @@ def check_shape() -> None:
     release = json.loads((TARGET_DIR / "RELEASE.json").read_text(encoding="utf-8"))
     if release.get("target") != "linux-x64-glibc":
         fail(f"unexpected release target: {release}")
+    for root in (PACKAGE_ROOT, TARGET_DIR):
+        if (
+            any(root.rglob("sky-cua-chrome-host"))
+            or any(root.rglob("chrome-extension"))
+            or (root / "browser/extension").exists()
+        ):
+            fail("retired external browser assets in distribution")
     print("ok: one complete fixed install tree")
 
 
@@ -52,23 +57,8 @@ def check_projections() -> None:
     launcher = Path("/root/.local/bin/sky-cua-client")
     if not launcher.is_symlink() or launcher.resolve() != CLIENT.resolve():
         fail(f"stable client launcher is incorrect: {launcher}")
-    manifest_path = Path(
-        "/root/.config/google-chrome/NativeMessagingHosts/com.openai.codexextension.json"
-    )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    expected_host = str(Path("/root/.local/bin/sky-cua-chrome-host"))
-    if manifest.get("path") != expected_host:
-        fail(f"native host path is not stable: {manifest}")
-    for skill in ("computer-use", "browser-use", "phone-use"):
-        projection = Path("/root/.agents/skills") / skill
-        expected_link = Path(f"../../.local/share/sky-cua/skills/{skill}")
-        if (
-            not projection.is_symlink()
-            or projection.readlink() != expected_link
-            or not projection.resolve().is_relative_to(TARGET_DIR.resolve())
-        ):
-            fail(f"skill projection is incorrect: {projection}")
-    print("ok: stable launchers, native host, and skills")
+    if any((Path.home() / ".config").rglob("NativeMessagingHosts")):
+        fail("installation unexpectedly registered a browser host")
 
 
 def check_doctor() -> None:

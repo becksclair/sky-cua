@@ -4,9 +4,9 @@
     {
       "browser_eval_enabled": false,
       "can_receive_images": false,
-      "description_bytes": 6068,
-      "largest_schema_bytes": 3846,
-      "serialized_bytes": 74591,
+      "description_bytes": 5892,
+      "largest_schema_bytes": 3837,
+      "serialized_bytes": 73947,
       "surface": "grouped",
       "tool_count": 43,
       "tools_list": {
@@ -142,7 +142,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -383,7 +383,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -391,7 +391,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -618,7 +618,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -626,7 +626,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -1310,12 +1310,12 @@
               "openWorldHint": false,
               "readOnlyHint": false
             },
-            "description": "Claim an existing browser tab and make it controllable for observe, capture_screen, navigation, input, scroll, and eval.",
+            "description": "Claim an explicitly lent user tab. Never claim an already owned tab.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -1323,7 +1323,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -1363,7 +1363,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -1371,7 +1371,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -2000,7 +2000,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Scroll an open-world browser page. Omit x/y for viewport scroll; provide at least one non-zero delta_x or delta_y. Targeted scroll will move the visible browser agent cursor first.",
+            "description": "Scroll the viewport. Omit x/y and provide a non-zero delta_x or delta_y.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -2018,7 +2018,7 @@
                   "type": "number"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -2026,7 +2026,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -2643,14 +2643,14 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Create and claim a browser tab at url, or about:blank when url is omitted. Returns a tab_id for later browser calls.",
+            "description": "Create an owned browser tab at url or about:blank. Reuse its tab_id without claiming it again.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -2698,7 +2698,7 @@
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -2706,7 +2706,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -2741,7 +2741,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Click, type text, or press a key in a claimed browser tab. click uses x/y CSS pixels; keys look like Enter, Escape, Tab, Ctrl+K.",
+            "description": "Click, type text, or press a key in an owned or claimed browser tab. Prefer a fresh ref for controls. Use CSS pixels for point clicks.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -2764,12 +2764,12 @@
                   "type": "string"
                 },
                 "ref": {
-                  "description": "An opaque element reference from observe(surface=browser). Prefer it over x/y for reliable clicks on dynamic pages; the service re-resolves the element's live position. Do not construct or parse it.",
+                  "description": "An opaque element reference from the latest browser AppShot. Observe again when the page changes.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -2777,7 +2777,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -5858,9 +5858,9 @@
     {
       "browser_eval_enabled": true,
       "can_receive_images": false,
-      "description_bytes": 6171,
-      "largest_schema_bytes": 3846,
-      "serialized_bytes": 75462,
+      "description_bytes": 5995,
+      "largest_schema_bytes": 3837,
+      "serialized_bytes": 74765,
       "surface": "grouped",
       "tool_count": 44,
       "tools_list": {
@@ -5996,7 +5996,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -6237,7 +6237,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -6245,7 +6245,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -6472,7 +6472,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -6480,7 +6480,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -7164,12 +7164,12 @@
               "openWorldHint": false,
               "readOnlyHint": false
             },
-            "description": "Claim an existing browser tab and make it controllable for observe, capture_screen, navigation, input, scroll, and eval.",
+            "description": "Claim an explicitly lent user tab. Never claim an already owned tab.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -7177,7 +7177,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -7217,7 +7217,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -7225,7 +7225,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -7854,7 +7854,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Scroll an open-world browser page. Omit x/y for viewport scroll; provide at least one non-zero delta_x or delta_y. Targeted scroll will move the visible browser agent cursor first.",
+            "description": "Scroll the viewport. Omit x/y and provide a non-zero delta_x or delta_y.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -7872,7 +7872,7 @@
                   "type": "number"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -7880,7 +7880,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -8497,14 +8497,14 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Create and claim a browser tab at url, or about:blank when url is omitted. Returns a tab_id for later browser calls.",
+            "description": "Create an owned browser tab at url or about:blank. Reuse its tab_id without claiming it again.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -8552,7 +8552,7 @@
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -8560,7 +8560,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -8595,7 +8595,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Click, type text, or press a key in a claimed browser tab. click uses x/y CSS pixels; keys look like Enter, Escape, Tab, Ctrl+K.",
+            "description": "Click, type text, or press a key in an owned or claimed browser tab. Prefer a fresh ref for controls. Use CSS pixels for point clicks.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -8618,12 +8618,12 @@
                   "type": "string"
                 },
                 "ref": {
-                  "description": "An opaque element reference from observe(surface=browser). Prefer it over x/y for reliable clicks on dynamic pages; the service re-resolves the element's live position. Do not construct or parse it.",
+                  "description": "An opaque element reference from the latest browser AppShot. Observe again when the page changes.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -8631,7 +8631,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -11727,7 +11727,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -11735,7 +11735,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -11766,9 +11766,9 @@
     {
       "browser_eval_enabled": false,
       "can_receive_images": true,
-      "description_bytes": 6068,
-      "largest_schema_bytes": 3846,
-      "serialized_bytes": 74802,
+      "description_bytes": 5892,
+      "largest_schema_bytes": 3837,
+      "serialized_bytes": 74158,
       "surface": "grouped",
       "tool_count": 43,
       "tools_list": {
@@ -11904,7 +11904,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -12145,7 +12145,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -12153,7 +12153,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -12380,7 +12380,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -12388,7 +12388,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -13087,12 +13087,12 @@
               "openWorldHint": false,
               "readOnlyHint": false
             },
-            "description": "Claim an existing browser tab and make it controllable for observe, capture_screen, navigation, input, scroll, and eval.",
+            "description": "Claim an explicitly lent user tab. Never claim an already owned tab.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -13100,7 +13100,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -13140,7 +13140,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -13148,7 +13148,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -13777,7 +13777,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Scroll an open-world browser page. Omit x/y for viewport scroll; provide at least one non-zero delta_x or delta_y. Targeted scroll will move the visible browser agent cursor first.",
+            "description": "Scroll the viewport. Omit x/y and provide a non-zero delta_x or delta_y.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -13795,7 +13795,7 @@
                   "type": "number"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -13803,7 +13803,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -14420,14 +14420,14 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Create and claim a browser tab at url, or about:blank when url is omitted. Returns a tab_id for later browser calls.",
+            "description": "Create an owned browser tab at url or about:blank. Reuse its tab_id without claiming it again.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -14475,7 +14475,7 @@
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -14483,7 +14483,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -14518,7 +14518,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Click, type text, or press a key in a claimed browser tab. click uses x/y CSS pixels; keys look like Enter, Escape, Tab, Ctrl+K.",
+            "description": "Click, type text, or press a key in an owned or claimed browser tab. Prefer a fresh ref for controls. Use CSS pixels for point clicks.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -14541,12 +14541,12 @@
                   "type": "string"
                 },
                 "ref": {
-                  "description": "An opaque element reference from observe(surface=browser). Prefer it over x/y for reliable clicks on dynamic pages; the service re-resolves the element's live position. Do not construct or parse it.",
+                  "description": "An opaque element reference from the latest browser AppShot. Observe again when the page changes.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -14554,7 +14554,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -17635,9 +17635,9 @@
     {
       "browser_eval_enabled": true,
       "can_receive_images": true,
-      "description_bytes": 6171,
-      "largest_schema_bytes": 3846,
-      "serialized_bytes": 75673,
+      "description_bytes": 5995,
+      "largest_schema_bytes": 3837,
+      "serialized_bytes": 74976,
       "surface": "grouped",
       "tool_count": 44,
       "tools_list": {
@@ -17773,7 +17773,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -18014,7 +18014,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -18022,7 +18022,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -18249,7 +18249,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -18257,7 +18257,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -18956,12 +18956,12 @@
               "openWorldHint": false,
               "readOnlyHint": false
             },
-            "description": "Claim an existing browser tab and make it controllable for observe, capture_screen, navigation, input, scroll, and eval.",
+            "description": "Claim an explicitly lent user tab. Never claim an already owned tab.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -18969,7 +18969,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -19009,7 +19009,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -19017,7 +19017,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -19646,7 +19646,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Scroll an open-world browser page. Omit x/y for viewport scroll; provide at least one non-zero delta_x or delta_y. Targeted scroll will move the visible browser agent cursor first.",
+            "description": "Scroll the viewport. Omit x/y and provide a non-zero delta_x or delta_y.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -19664,7 +19664,7 @@
                   "type": "number"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -19672,7 +19672,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -20289,14 +20289,14 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Create and claim a browser tab at url, or about:blank when url is omitted. Returns a tab_id for later browser calls.",
+            "description": "Create an owned browser tab at url or about:blank. Reuse its tab_id without claiming it again.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -20344,7 +20344,7 @@
               "additionalProperties": false,
               "properties": {
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -20352,7 +20352,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -20387,7 +20387,7 @@
               "openWorldHint": true,
               "readOnlyHint": false
             },
-            "description": "Click, type text, or press a key in a claimed browser tab. click uses x/y CSS pixels; keys look like Enter, Escape, Tab, Ctrl+K.",
+            "description": "Click, type text, or press a key in an owned or claimed browser tab. Prefer a fresh ref for controls. Use CSS pixels for point clicks.",
             "inputSchema": {
               "additionalProperties": false,
               "properties": {
@@ -20410,12 +20410,12 @@
                   "type": "string"
                 },
                 "ref": {
-                  "description": "An opaque element reference from observe(surface=browser). Prefer it over x/y for reliable clicks on dynamic pages; the service re-resolves the element's live position. Do not construct or parse it.",
+                  "description": "An opaque element reference from the latest browser AppShot. Observe again when the page changes.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -20423,7 +20423,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],
@@ -23519,7 +23519,7 @@
                   "type": "string"
                 },
                 "tab_id": {
-                  "description": "Browser tab_id returned by browser_open or list_resources(surface=\"browser\", resource=\"tabs\"). Claim listed existing tabs before acting.",
+                  "description": "Tab id returned by browser_open or list_resources. Claim only an explicitly lent tab.",
                   "minLength": 1,
                   "pattern": ".*\\S.*",
                   "type": "string"
@@ -23527,7 +23527,7 @@
                 "target": {
                   "anyOf": [
                     {
-                      "description": "Browser bridge target. Defaults to user_chrome.",
+                      "description": "External browser target. Defaults to user_chrome.",
                       "enum": [
                         "user_chrome"
                       ],

@@ -181,18 +181,14 @@ class SilentConnection implements NativePipeConnection {
 
 function fixture(browserInfo: Record<string, unknown> = {}, responseChunkBytes?: number) {
   const connection = new FakeConnection(browserInfo, responseChunkBytes);
-  const browserType = browserInfo.type ?? "iab";
-  const hostProvidedIab = browserType === "iab";
   const iabSocketName = "11111111-1111-4111-8111-111111111111.sock";
   const iabSocketPath = `/tmp/codex-browser-use/${iabSocketName}`;
-  const extensionSocketPath = "/run/user/1000/sky-cua/browser.sock";
   let connectionCount = 0;
   const responseMeta: Array<Record<string, unknown>> = [];
   const globals = {
     console,
     nodeRepl: {
       env: {
-        ...(hostProvidedIab ? {} : { SKY_CUA_CODEX_BROWSER_SOCKET_PATH: extensionSocketPath }),
         SKY_CUA_MCP_CALLER_PROVENANCE: "codex_desktop",
       },
       requestMeta: {
@@ -208,11 +204,10 @@ function fixture(browserInfo: Record<string, unknown> = {}, responseChunkBytes?:
       nativePipe: {
         createConnection: async (path: string) => {
           connectionCount += 1;
-          if (hostProvidedIab) assert.equal(path, iabSocketPath);
-          else assert.match(path, /(?:\/run\/user\/1000\/sky-cua\/browser\.sock|\/tmp\/codex-browser-use\/extension-[a-z0-9._-]+\.sock)$/iu);
+          assert.equal(path, iabSocketPath);
           return connectionCount === 1 ? connection : connection.fork();
         },
-        listDirectory: async () => hostProvidedIab ? [iabSocketName] : [],
+        listDirectory: async () => [iabSocketName],
       },
       setResponseMeta: (meta: Record<string, unknown>) => responseMeta.push(meta),
       write: () => {},
@@ -349,21 +344,15 @@ describe("canonical Browser runtime", () => {
       metadata: { codexSessionId: "another-session" },
     });
     const extension = new FakeConnection({
-      id: "iab:legacy-extension",
-      type: "iab",
-      name: "Chrome",
-      metadata: {
-        codexSessionId: "session-1",
-        skyCuaBridgeType: "extension",
-        skyCuaBridgeTransport: "extension_native_host",
-      },
+      id: "browse:test", type: "extension", name: "Chromium", commands: [],
+      metadata: { provider: "browse", skyCuaBridgeTransport: "opencode_browse" },
     });
     const directoryExtension = new FakeConnection({
       id: "iab:directory-extension",
       type: "iab",
       metadata: {
         codexSessionId: "session-1",
-        skyCuaBridgeTransport: "extension_native_host",
+        skyCuaBridgeTransport: "other",
       },
     });
     const state = routingFixture({
@@ -395,12 +384,12 @@ describe("canonical Browser runtime", () => {
       transport: info.transport,
     })), [
       { id: "iab:session-1", type: "iab", transport: "host_provided_iab" },
-      { id: "extension:codex-browser", type: "extension", transport: "extension_native_host" },
+      { id: "browse:test", type: "extension", transport: "opencode_browse" },
     ]);
     assert.equal((await agent.browsers.get("iab")).info.id, "iab:session-1");
     assert.equal(
       (await agent.browsers.get("extension")).info.id,
-      "extension:codex-browser",
+      "browse:test",
     );
     assert.equal(foreign.ended, true);
     assert.equal(directoryExtension.ended, true);
@@ -433,65 +422,22 @@ describe("canonical Browser runtime", () => {
     ]);
   });
 
-  test("OpenClaw discovery is extension-only without a socket selector", async () => {
-    const iabName = "11111111-1111-4111-8111-111111111111.sock";
-    const extensionName = "extension-openclaw.sock";
-    const extensionPath = `/tmp/codex-browser-use/${extensionName}`;
-    const extension = new FakeConnection({
-      id: "iab:legacy-extension",
-      type: "iab",
-      name: "Chrome",
-      metadata: { skyCuaBridgeTransport: "extension_native_host" },
-    });
-    const state = routingFixture({
-      entries: [iabName, extensionName],
-      peers: new Map([[extensionPath, extension]]),
-    });
+  test("OpenClaw requires the configured Browse endpoint and never scans unrelated sockets", async () => {
+    const state = routingFixture({ entries: ["11111111-1111-4111-8111-111111111111.sock", "foreign.sock"], peers: new Map() });
     delete state.globals.nodeRepl!.env!.SKY_CUA_MCP_CALLER_PROVENANCE;
     state.globals.nodeRepl!.requestMeta!.caller_provenance = "openclaw";
     await setupBrowserRuntime({ globals: state.globals });
-
-    if (process.platform !== "linux") {
-      await assert.rejects(() => (state.globals.agent as any).browsers.list(), /SKY_CUA_CODEX_BROWSER_SOCKET_PATH/u);
-      assert.deepEqual(state.attempted, []);
-      return;
-    }
-    const available = await (state.globals.agent as any).browsers.list();
-    assert.deepEqual(state.attempted, [extensionPath]);
-    assert.deepEqual(available.map((info: Record<string, unknown>) => ({
-      id: info.id,
-      type: info.type,
-      transport: info.transport,
-    })), [{
-      id: "extension:extension-openclaw",
-      type: "extension",
-      transport: "extension_native_host",
-    }]);
+    await assert.rejects(() => (state.globals.agent as any).browsers.list(), /SKY_CUA_CODEX_BROWSER_SOCKET_PATH/u);
+    assert.deepEqual(state.attempted, []);
   });
 
-  test("an extension-native compatibility label never satisfies get iab", async () => {
-    const extensionPath = "/run/user/1000/sky-cua/codex-browser.sock";
-    const extension = new FakeConnection({
-      id: "iab",
-      type: "iab",
-      name: "Chrome",
-      metadata: {
-        skyCuaBridgeType: "extension",
-        skyCuaBridgeTransport: "extension_native_host",
-      },
-    });
-    const state = routingFixture({
-      entries: [],
-      explicit: extensionPath,
-      peers: new Map<string, FakeConnection | Error>([[extensionPath, extension]]),
-    });
-
+  test("an explicit socket must report Browse and cannot impersonate the IAB", async () => {
+    const path = "/run/sky-cua/browser.sock";
+    const peer = new FakeConnection({ type: "iab", metadata: { codexSessionId: "session-1" } });
+    const state = routingFixture({ entries: [], explicit: path, peers: new Map([[path, peer]]) });
     await setupBrowserRuntime({ globals: state.globals });
-    const agent = state.globals.agent as any;
-    await assert.rejects(() => agent.browsers.get("iab"), /Browser is not available: iab/u);
-    assert.deepEqual((await agent.browsers.list()).map((info: Record<string, unknown>) => info.id), [
-      "iab",
-    ]);
+    await assert.rejects(() => (state.globals.agent as any).browsers.list(), /Invalid Browse service identity/u);
+    assert.equal(peer.ended, true);
   });
 
   test("returns the current-session IAB without waiting for an unrelated silent task socket", async () => {
@@ -536,14 +482,17 @@ describe("canonical Browser runtime", () => {
 
   test("full object graph implements the documented API and routes canonical commands", async () => {
     const state = fixture({
-      id: "extension:actor",
-      type: "extension",
-      name: "Chrome Extension",
-      apiSupportOverrides: { "Tabs.content": true },
+      id: "iab:actor",
+      type: "iab",
+      name: "In-app Browser",
+      apiSupportOverrides: Object.fromEntries(
+        Object.entries(API_SURFACE).flatMap(([name, members]) =>
+          members.map(member => [`${name}.${member}`, true])),
+      ),
     });
     await setupBrowserRuntime({ globals: state.globals });
     const agent = state.globals.agent as any;
-    const browser = await agent.browsers.get("extension");
+    const browser = await agent.browsers.get("iab");
     const tab = await browser.tabs.new();
     const locator = tab.playwright.getByRole("button", { name: "Save" });
     const frame = tab.playwright.frameLocator("iframe");
@@ -597,9 +546,9 @@ describe("canonical Browser runtime", () => {
   });
 
   test("per-tab retention marks never finalize peer tabs", async () => {
-    const state = fixture({ id: "extension:marks", type: "extension", name: "Chrome Extension" });
+    const state = fixture({ id: "iab:marks", type: "iab", name: "In-app Browser" });
     await setupBrowserRuntime({ globals: state.globals });
-    const browser = await (state.globals.agent as any).browsers.get("extension");
+    const browser = await (state.globals.agent as any).browsers.get("iab");
     const deliverable = await browser.tabs.get("17");
     const handoff = await browser.tabs.get("peer-tab");
 
@@ -617,51 +566,14 @@ describe("canonical Browser runtime", () => {
     assert.equal(state.connection.requests.some((request) => request.method === "finalizeTabs"), false);
   });
 
-  test("explicitly reclaims a prior synthetic node_repl tab owner and retries once", async () => {
-    const state = fixture({
-      id: "extension:extension-123-reclaim",
-      type: "extension",
-      name: "Chrome Extension",
-    });
-    state.connection.queueClaimError(
-      "Tab 17 is already part of browser session node-repl-0f197108-1ada-4147-8646-f41d8fa8bb87",
-    );
-    await setupBrowserRuntime({ globals: state.globals });
-    const browser = await (state.globals.agent as any).browsers.get("extension");
-
-    const tab = await browser.user.claimTab("17", { reclaimStale: true });
-
-    assert.equal(tab.id, "tab-claimed");
-    const lifecycle = state.connection.requests.filter((request) =>
-      request.method === "claimUserTab" || request.method === "finalizeTabs"
-    );
-    assert.deepEqual(lifecycle.map((request) => request.method), [
-      "claimUserTab",
-      "finalizeTabs",
-      "claimUserTab",
-    ]);
-    const finalize = lifecycle[1];
-    const retry = lifecycle[2];
-    assert.ok(finalize !== undefined);
-    assert.ok(retry !== undefined);
-    const finalizeParams = finalize.params as Record<string, unknown>;
-    assert.equal(
-      finalizeParams.session_id,
-      "node-repl-0f197108-1ada-4147-8646-f41d8fa8bb87",
-    );
-    assert.equal(finalizeParams.turn_id, "browser-use-reclaim-stale-tabs");
-    assert.deepEqual(finalizeParams.keep, []);
-    assert.equal((retry.params as Record<string, unknown>).session_id, "session-1");
-  });
-
   test("attaches claimed tabs and recovers one upfront debugger detach", async () => {
     const state = fixture({
-      id: "extension:extension-attach",
-      type: "extension",
-      name: "Chrome Extension",
+      id: "iab:attach", apiSupportOverrides: { "BrowserUser.claimTab": true },
+      type: "iab",
+      name: "In-app Browser",
     });
     await setupBrowserRuntime({ globals: state.globals });
-    const browser = await (state.globals.agent as any).browsers.get("extension");
+    const browser = await (state.globals.agent as any).browsers.get("iab");
 
     const claimed = await browser.user.claimTab("17");
     assert.deepEqual(
@@ -684,48 +596,30 @@ describe("canonical Browser runtime", () => {
     assert.equal(replay.method, failed.method);
   });
 
-  test("never reclaims a stale claim implicitly or from a non-node_repl owner", async () => {
-    const implicit = fixture({ id: "extension:implicit", type: "extension", name: "Chrome Extension" });
-    implicit.connection.queueClaimError(
-      "Tab 17 is already part of browser session node-repl-0f197108-1ada-4147-8646-f41d8fa8bb87",
-    );
-    await setupBrowserRuntime({ globals: implicit.globals });
-    const implicitBrowser = await (implicit.globals.agent as any).browsers.get("extension");
-    await assert.rejects(() => implicitBrowser.user.claimTab("17"), /already part of browser session/u);
-    assert.equal(
-      implicit.connection.requests.some((request) => request.method === "finalizeTabs"),
-      false,
-    );
-
-    const foreign = fixture({ id: "extension:foreign", type: "extension", name: "Chrome Extension" });
-    foreign.connection.queueClaimError("Tab 17 is already part of browser session codex-browser-use");
-    await setupBrowserRuntime({ globals: foreign.globals });
-    const foreignBrowser = await (foreign.globals.agent as any).browsers.get("extension");
-    await assert.rejects(
-      () => foreignBrowser.user.claimTab("17", { reclaimStale: true }),
-      /codex-browser-use/u,
-    );
-    assert.equal(
-      foreign.connection.requests.some((request) => request.method === "finalizeTabs"),
-      false,
-    );
+  test("a rejected claim never finalizes another session", async () => {
+    const state = fixture({ apiSupportOverrides: { "BrowserUser.claimTab": true } });
+    state.connection.queueClaimError("already owned");
+    await setupBrowserRuntime({ globals: state.globals });
+    const browser = await (state.globals.agent as any).browsers.get("iab");
+    await assert.rejects(() => browser.user.claimTab("17"), /already owned/u);
+    assert.deepEqual(state.connection.requests.map(request => request.method), ["getInfo", "claimUserTab"]);
   });
 
   test("daemon-local tab capabilities are reachable without extension capability mappings", async () => {
     const state = fixture({
-      id: "extension:daemon-capabilities",
-      type: "extension",
-      name: "Chrome Extension",
+      id: "iab:daemon-capabilities",
+      type: "iab",
+      name: "In-app Browser",
       capabilities: {
         tab: [
-          { id: "cdp", description: "Extension CDP" },
+          { id: "cdp", description: "Host CDP" },
           { id: "botDetection", description: "Daemon bot detection" },
           { id: "browserAuth", description: "Daemon browser auth" },
         ],
       },
     });
     await setupBrowserRuntime({ globals: state.globals });
-    const browser = await (state.globals.agent as any).browsers.get("extension");
+    const browser = await (state.globals.agent as any).browsers.get("iab");
     const tab = await browser.tabs.get("17");
 
     await (await tab.capabilities.get("botDetection")).report({ reason: "captcha" });
@@ -741,9 +635,9 @@ describe("canonical Browser runtime", () => {
   });
 
   test("expectNavigation ignores stale events, arms before action, and rejects non-navigation", async () => {
-    const state = fixture({ id: "extension:navigation", type: "extension", name: "Chrome Extension" });
+    const state = fixture({ id: "iab:navigation", type: "iab", name: "In-app Browser" });
     await setupBrowserRuntime({ globals: state.globals });
-    const browser = await (state.globals.agent as any).browsers.get("extension");
+    const browser = await (state.globals.agent as any).browsers.get("iab");
     const tab = await browser.tabs.get("17");
     state.connection.emitNotification("onCDPEvent", {
       source: { tabId: 17 },
@@ -779,15 +673,15 @@ describe("canonical Browser runtime", () => {
 
   test("manifest contains all current interfaces, supporting types, and declarations", () => {
     assert.equal(Object.keys(API_MANIFEST.interfaces).length, 22);
-    assert.equal(Object.keys(API_MANIFEST.types).length, 59);
+    assert.equal(Object.keys(API_MANIFEST.types).length, 58);
     assert.equal(Object.values(API_MANIFEST.interfaces).flatMap((members) => Object.values(members)).length, 135);
     assert.equal(COMMANDS.length, 72);
   });
 
   test("every command family decomposes onto the existing low-level wire", async () => {
-    const state = fixture({ id: "extension:actor", type: "extension", name: "Chrome Extension" });
+    const state = fixture({ id: "iab:actor", apiSupportOverrides: { "BrowserUser.history": true, "BrowserUser.openTabs": true, "BrowserUser.claimTab": true } });
     state.globals.nodeRepl!.requestMeta = {
-      session_id: "session-family",
+      session_id: "session-1",
       thread_id: "thread-family",
       turn_id: "turn-family",
       client_info: { name: "Codex Desktop", version: "test" },
@@ -795,7 +689,7 @@ describe("canonical Browser runtime", () => {
     };
     await setupBrowserRuntime({ globals: state.globals });
     const agent = state.globals.agent as any;
-    const browser = await agent.browsers.get("extension");
+    const browser = await agent.browsers.get("iab");
     await browser.user.openTabs();
     await browser.user.history({ limit: 1 });
     const claimed = await browser.user.claimTab("user-tab-1");
@@ -835,7 +729,7 @@ describe("canonical Browser runtime", () => {
     ]);
     for (const request of state.connection.requests) {
       const params = request.params as Record<string, unknown>;
-      assert.equal(params.session_id, "session-family");
+      assert.equal(params.session_id, "session-1");
       assert.equal(params.thread_id, "thread-family");
       assert.equal(params.turn_id, "turn-family");
       assert.equal(params.caller_provenance, "codex_desktop");
@@ -845,31 +739,12 @@ describe("canonical Browser runtime", () => {
     }
   });
 
-  test("manifest defaults and apiSupportOverrides produce truthful iab, extension, and cdp views", async () => {
-    const variants = [
-      { type: "iab", expectedHistory: false, expectedFinalize: true },
-      { type: "extension", expectedHistory: true, expectedFinalize: true },
-      { type: "cdp", expectedHistory: false, expectedFinalize: false },
-    ] as const;
-    for (const variant of variants) {
-      const state = fixture({ id: `${variant.type}:actor`, type: variant.type, name: variant.type });
-      await setupBrowserRuntime({ globals: state.globals });
-      const browser = await (state.globals.agent as any).browsers.get(variant.type);
-      const tab = await browser.tabs.new();
-      assert.equal(typeof browser.user.history === "function", variant.expectedHistory);
-      assert.equal(typeof browser.tabs.finalize === "function", variant.expectedFinalize);
-      assert.notEqual(tab.clipboard, undefined);
-      assert.notEqual(tab.content, undefined);
-      assert.notEqual(tab.dev, undefined);
-      assert.equal(typeof tab.getJsDialog, "function");
-      assert.equal(typeof tab.playwright.elementScreenshot, "function");
-      assert.equal(typeof tab.playwright.waitForEvent, "function");
-      assert.equal(typeof tab.playwright.locator("a").downloadMedia, "function");
-      if (variant.type === "iab") {
-        assert.equal(typeof tab.markDeliverable, "function");
-        assert.equal(typeof tab.markHandoff, "function");
-      }
-    }
+  test("IAB support follows the host overrides", async () => {
+    const defaults = fixture();
+    await setupBrowserRuntime({ globals: defaults.globals });
+    const iab = await (defaults.globals.agent as any).browsers.get("iab");
+    assert.equal(iab.user.history, undefined);
+    assert.equal(typeof iab.tabs.finalize, "function");
 
     const overridden = fixture({
       id: "iab:overridden",
@@ -894,9 +769,9 @@ describe("canonical Browser runtime", () => {
   });
 
   test("locator descriptors preserve top-level scope, relative has/hasNot filters, and wait states", async () => {
-    const state = fixture({ id: "extension:dom", type: "extension" });
+    const state = fixture({ id: "iab:dom", type: "iab" });
     await setupBrowserRuntime({ globals: state.globals });
-    const browser = await (state.globals.agent as any).browsers.get("extension");
+    const browser = await (state.globals.agent as any).browsers.get("iab");
     const tab = await browser.tabs.new();
     const has = tab.playwright.getByText("Save", { exact: true });
     const hasNot = tab.playwright.getByRole("alert");
@@ -958,9 +833,9 @@ describe("canonical Browser runtime", () => {
         <section><div role="alert">Blocked</div><span>Save</span><button>Wrong</button></section>
         <label>Email <input aria-label="Email"></label>
       `);
-      const state = fixture({ id: "extension:real-dom", type: "extension" });
+      const state = fixture({ id: "iab:real-dom", type: "iab" });
       await setupBrowserRuntime({ globals: state.globals });
-      const browser = await (state.globals.agent as any).browsers.get("extension");
+      const browser = await (state.globals.agent as any).browsers.get("iab");
       const tab = await browser.tabs.new();
       const matching = tab.playwright
         .locator("section", {
@@ -992,12 +867,12 @@ describe("canonical Browser runtime", () => {
   });
 
   test("missing explicit socket requires a task-scoped discovery candidate", async () => {
-    const state = fixture({ id: "extension:actor", type: "extension" });
+    const state = fixture({ id: "iab:actor", type: "iab" });
     delete state.globals.nodeRepl!.env!.SKY_CUA_CODEX_BROWSER_SOCKET_PATH;
     state.globals.nodeRepl!.nativePipe!.listDirectory = async () => [];
     await setupBrowserRuntime({ globals: state.globals });
     const agent = state.globals.agent as any;
-    await assert.rejects(() => agent.browsers.list(), /No external extension/u);
+    await assert.rejects(() => agent.browsers.list(), /No Browse/u);
     assert.equal(state.connectionCount(), 0);
   });
 });

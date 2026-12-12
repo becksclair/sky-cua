@@ -63,11 +63,9 @@ See [TypeSafe images](https://docs.typesafe.ai/images),
   name, description, value, state flags, supported semantic actions and bounds.
   A classifier should not overwrite observed capabilities or manufacture
   widget semantics absent from the backend.
-- The [browser snapshot producer](../../crates/sky-cua-service/src/browser/snapshot.rs)
-  emits DOM-derived tags, roles, labels, values, disabled state, bounds and
-  opaque references. The [element resolver](../../crates/sky-cua-service/src/browser/resolve.rs)
-  checks live identity and actionability. Semantic selection cannot replace
-  those checks.
+- [Browse snapshots](../../crates/sky-cua-service/src/browser/control_plane/integration/browse/high_level.rs)
+  supply opaque page references. The projection lacks the visibility, bounds and
+  generation guarantees required for ranking.
 - [Phone snapshots](../../crates/sky-cua-service/src/phone/snapshot.rs)
   validate session, device, age, orientation and resolution. These are exact
   conditions, not model judgments.

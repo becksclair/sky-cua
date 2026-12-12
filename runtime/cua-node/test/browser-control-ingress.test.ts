@@ -106,13 +106,13 @@ async function startBrowserPeer(socketPath: string): Promise<BrowserPeer> {
         const result =
           request.method === "getInfo"
             ? {
-                type: "extension",
+                id: "browse:fixture", type: "extension", commands: ["list_tabs"],
                 name: "sky-cua compatibility fixture",
                 capabilities: {},
                 metadata: {
                   codexAppBuildFlavor: CODEX_APP_BUILD_FLAVOR,
                   codexSessionId: "session-control-ingress",
-                  skyCuaBridgeTransport: "extension_native_host",
+                  provider: "browse", skyCuaBridgeTransport: "opencode_browse",
                 },
               }
             : {};

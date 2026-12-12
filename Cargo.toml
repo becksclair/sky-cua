@@ -14,7 +14,6 @@ members = [
   "crates/sky-cua-service",
   "crates/sky-cua-client",
   "crates/sky-cua-model-client",
-  "crates/sky-cua-chrome-host",
   "crates/sky-cua-cosmic-helper",
   "crates/sky-cua-input-helper",
   "crates/sky-cua-overlay-host",
@@ -24,7 +23,6 @@ default-members = [
   "crates/sky-cua-service",
   "crates/sky-cua-client",
   "crates/sky-cua-model-client",
-  "crates/sky-cua-chrome-host",
   "crates/sky-cua-input-helper",
   "crates/sky-cua-overlay-host",
 ]

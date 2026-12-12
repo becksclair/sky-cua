@@ -33,7 +33,7 @@ async function startBrowserPeer(socketPath: string) {
           jsonrpc: "2.0",
           id: request.id,
           result: request.method === "getInfo"
-            ? { id: "iab:trust", type: "iab", name: "Trust fixture", capabilities: {}, metadata: { provider: "extension" } }
+            ? { id: "browse:fixture", type: "extension", commands: ["list_tabs"], name: "Trust fixture", capabilities: {}, metadata: { provider: "browse", skyCuaBridgeTransport: "opencode_browse" } }
             : {},
         }));
         const frame = Buffer.alloc(payload.byteLength + 4);
@@ -133,7 +133,7 @@ test("the real cua_node loader trusts only the fixed installed Browser package p
 
     const correct = await dispatch(join(moduleRoot, "build", "browser-client.mjs"));
     assert.equal(correct.result?.isError, false, JSON.stringify(correct));
-    assert.match(correct.result?.content?.[0]?.text ?? "", /extension:browser/u);
+    assert.match(correct.result?.content?.[0]?.text ?? "", /browse:fixture/u);
     assert.equal(peer.connectionCount(), 1);
   } finally {
     await peer.close();

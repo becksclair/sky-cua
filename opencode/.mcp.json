@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "computer-use": {
-      "command": "/home/bex/projects/sky-cua/opencode/bin/sky-cua-client",
+      "command": "sky-cua-client",
       "args": [
         "mcp"
       ],
@@ -14,12 +14,11 @@
         "DESKTOP_SESSION",
         "DISPLAY",
         "SKY_CUA_AGENT_CURSOR",
-        "SKY_CUA_BROWSER",
         "SKY_CUA_BROWSER_EVAL",
         "SKY_CUA_AT_SPI_WALK_TIMEOUT_MS",
-        "SKY_CUA_BROWSER_REQUEST_TIMEOUT_MS",
         "SKY_CUA_BROWSER_CONTROL_MODE",
         "SKY_CUA_CODEX_BROWSER_SOCKET_PATH",
+        "SKY_CUA_CONFIG_PATH",
         "SKY_CUA_COSMIC_HELPER",
         "SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS",
         "SKY_CUA_INPUT_BACKEND",
@@ -71,8 +70,7 @@
         "XDG_RUNTIME_DIR",
         "XDG_SESSION_TYPE",
         "YDOTOOL_SOCKET"
-      ],
-      "cwd": "/home/bex/projects/sky-cua/opencode"
+      ]
     }
   }
 }

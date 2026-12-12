@@ -39,7 +39,7 @@ async function startPeer(path: string) {
         const payload = Buffer.from(JSON.stringify({
           jsonrpc: "2.0", id: request.id,
           result: request.method === "getInfo"
-            ? { id: "iab:fallback", type: "iab", name: "Fallback fixture", capabilities: {}, metadata: { provider: "extension" } }
+            ? { id: "browse:fixture", type: "extension", commands: ["list_tabs"], name: "Fallback fixture", capabilities: {}, metadata: { provider: "browse", skyCuaBridgeTransport: "opencode_browse" } }
             : {},
         }));
         const frame = Buffer.alloc(payload.length + 4);
@@ -123,8 +123,8 @@ test.skipIf(!existsSync(join(assembledRuntime, "bin/node_repl")))("development a
     const stagedBundle = join(root, "staged-bundle");
     const staging = join(stagedBundle, "resources/plugins/openai-bundled/plugins/browser");
     const stage = Bun.spawn([
-      "uv", "run", "python", "-c",
-      "import sys; from pathlib import Path; sys.path.insert(0,'scripts'); import build_plugin; build_plugin.build_development_browser_runtime = lambda: Path(sys.argv[2]); build_plugin.bundled_resource_root = lambda: Path(sys.argv[1]) / 'absent-legacy'; build_plugin.stage_openai_bundled_plugins(Path(sys.argv[1]))",
+      "python3", "-c",
+      "import sys; from pathlib import Path; sys.path.insert(0,'scripts'); import build_plugin; build_plugin.build_development_browser_runtime = lambda: Path(sys.argv[2]); build_plugin.stage_openai_bundled_plugins(Path(sys.argv[1]))",
       stagedBundle, assembledRuntime,
     ], { cwd: repo, stdout: "pipe", stderr: "pipe" });
     const [status, stageError] = await Promise.all([stage.exited, new Response(stage.stderr).text()]);
@@ -141,7 +141,7 @@ test.skipIf(!existsSync(join(assembledRuntime, "bin/node_repl")))("development a
     assert.equal(existsSync(join(root, "absent-standalone/sky-cua/RELEASE.json")), false);
     const dev = await dispatch(command, adapter, socketPath, root, cwd);
     assert.equal(dev.result?.isError, false, JSON.stringify(dev));
-    assert.match(dev.result?.content?.[0]?.text ?? "", /extension:browser/u);
+    assert.match(dev.result?.content?.[0]?.text ?? "", /browse:fixture/u);
     assert.equal(peer.connections(), 1);
 
     // The installed source adapter requires RELEASE metadata but imports the
@@ -158,7 +158,7 @@ test.skipIf(!existsSync(join(assembledRuntime, "bin/node_repl")))("development a
     await copyFile(canonical, join(installed, "browser/browser-client.mjs"));
     const standalone = await dispatch(command, adapter, socketPath, root, cwd);
     assert.equal(standalone.result?.isError, false, JSON.stringify(standalone));
-    assert.match(standalone.result?.content?.[0]?.text ?? "", /extension:browser/u);
+    assert.match(standalone.result?.content?.[0]?.text ?? "", /browse:fixture/u);
     assert.equal(peer.connections(), 2);
 
     const wrong = await dispatch(command, join(installed, "browser/browser-client.mjs"), socketPath, root, cwd);

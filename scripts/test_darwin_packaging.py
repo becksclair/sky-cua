@@ -154,7 +154,6 @@ def test_desktop_build_and_reinstall(
         (tmp_path / folder).symlink_to(bundle.REPO_ROOT / folder)
     shutil.copy2(bundle.REPO_ROOT / "install.py", tmp_path / "install.py")
     assert bundle.runtime_binary_names() == list(NAMES)
-    assert bundle.chrome_extension_host_path(DARWIN) is None
     assert not (desktop_core / "resources/plugins/openai-bundled").exists()
     assert not (desktop_core / "resources/chrome-extension").exists()
     assert {path.name for path in (desktop_core / "bin").iterdir()} == {"runtimes", *NAMES}
@@ -195,6 +194,10 @@ def test_desktop_build_and_reinstall(
     extracted = tmp_path / "extracted" / payload.name
     manifest = json.loads((extracted / "RELEASE.json").read_text())
     assert manifest["target"] == DARWIN
+    assert not list(extracted.rglob("sky-cua-chrome-host"))
+    assert not list(extracted.rglob("NativeMessagingHosts"))
+    assert not (extracted / "browser/extension").exists()
+    assert not (extracted / "resources/chrome-extension").exists()
     assert set(manifest["paths"].values()) == {
         "skills",
         "browser/browser-client.mjs",

@@ -1,8 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(unix)]
-use anyhow::Context;
 use anyhow::Result;
 use sky_cua_platform::model::{ServiceRequest, ServiceResponse};
 #[cfg(windows)]
@@ -118,41 +116,23 @@ pub async fn run_service() -> Result<()> {
     let _fd_census = crate::fd_budget::spawn_fd_census();
     let connections = Arc::new(ConnectionTracker::default());
     let codex_backend: Arc<dyn CodexBrowserBackend> = daemon.codex_browser_backend();
-    let effective_browser_control_mode = daemon.effective_browser_control_mode().ok();
-    let strict_browser_control =
-        effective_browser_control_mode.is_some_and(codex_ingress_bind_failure_is_fatal);
-    let codex_bind =
-        if effective_browser_control_mode == Some(crate::browser::BrowserControlMode::Legacy) {
-            Ok(None)
-        } else {
-            CodexBrowserCompatListener::bind_configured(&socket_path)
-        };
-    let mut codex_browser = match codex_bind {
-        Ok(Some(listener)) => Some(listener),
-        Ok(None) if strict_browser_control => {
-            anyhow::bail!(
-                "selected browser-control mode requires an explicit Codex browser compatibility socket"
-            );
-        }
-        Ok(None) => None,
-        Err(error) => {
-            if strict_browser_control {
-                return Err(error).context(
-                    "selected browser-control mode requires the configured Codex compatibility ingress",
-                );
-            }
-            // Hybrid remains available for ordinary MCP traffic. The runtime
-            // reports the degraded compatibility ingress through browser status.
+    // A JS socket failure must not disable desktop or direct MCP operations.
+    let mut codex_browser = if daemon.effective_browser_control_mode().is_ok() {
+        CodexBrowserCompatListener::bind_configured(&socket_path).unwrap_or_else(|error| {
             daemon.record_browser_control_startup_diagnostic(
                 sky_cua_platform::model::DiagnosticEntry {
                     code: "CodexBrowserIngressUnavailable".to_owned(),
-                    message: "Codex browser compatibility ingress failed to bind; ordinary MCP browser control remains available in hybrid mode.".to_owned(),
+                    message:
+                        "Browse JS socket unavailable. Check codex_socket_path and restart Sky."
+                            .to_owned(),
                     details: Some(error.to_string()),
                 },
             );
-            warn!("failed to bind Codex browser compatibility ingress: {error:#}");
+            warn!("failed to bind Browse JS socket: {error:#}");
             None
-        }
+        })
+    } else {
+        None
     };
     if let Some(listener) = &codex_browser {
         info!(
@@ -251,10 +231,6 @@ pub async fn run_service() -> Result<()> {
         }
     }
 
-    // Clean strict ownership while this daemon still owns its actors and the
-    // native-host stream. Idle actors acknowledge the generation-checked
-    // transition to hybrid; unsettled actors remain strict and fail closed.
-    daemon.shutdown_browser_control().await;
     daemon.shutdown_phone_direct().await;
 
     // Unload this process's persistent KWin focus watcher so it does not
@@ -270,14 +246,6 @@ pub async fn run_service() -> Result<()> {
     }
     drop(singleton_lock);
     Ok(())
-}
-
-#[cfg(unix)]
-fn codex_ingress_bind_failure_is_fatal(mode: crate::browser::BrowserControlMode) -> bool {
-    matches!(
-        mode,
-        crate::browser::BrowserControlMode::Browse | crate::browser::BrowserControlMode::Strict
-    )
 }
 
 #[cfg(unix)]
@@ -470,9 +438,7 @@ pub async fn run_service() -> Result<()> {
 async fn service_idle_timed_out(daemon: &ServiceDaemon, connections: &ConnectionTracker) -> bool {
     connections.is_idle().await
         && daemon.idle_for().await >= IDLE_TIMEOUT
-        // An idle exit kills the browser heartbeat keepalive, and the
-        // extension then detaches the debugger from every tab; stay alive
-        // while a browser session lingers (see browser/activity.rs).
+        // Keep recent Browse leases alive between requests.
         && !crate::browser::browser_session_lingering()
         // Companion Direct is a persistent inbound listener. Once explicitly
         // enabled it must remain available for a phone to reconnect even when

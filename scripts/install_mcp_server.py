@@ -36,7 +36,6 @@ import _hermes_config
 import _install_shared
 from _install_shared import (
     BROWSER_RANKING_ENV,
-    BROWSER_SELECTION_ENV,
     DEFAULT_LOCAL_INSTALL_DIR,
     MCP_HOST_CHOICES,
     atomic_sibling_path,
@@ -454,11 +453,9 @@ def generate_mcp_config(
                     "DESKTOP_SESSION",
                     "DISPLAY",
                     "SKY_CUA_AGENT_CURSOR",
-                    BROWSER_SELECTION_ENV,
                     BROWSER_RANKING_ENV,
                     MCP_BROWSER_EVAL_ENV,
                     "SKY_CUA_AT_SPI_WALK_TIMEOUT_MS",
-                    "SKY_CUA_BROWSER_REQUEST_TIMEOUT_MS",
                     MCP_BROWSER_CONTROL_MODE_ENV,
                     MCP_CODEX_BROWSER_SOCKET_PATH_ENV,
                     "SKY_CUA_COSMIC_HELPER",
@@ -1153,7 +1150,7 @@ def install_local_mcp_server(
 
     seeded = _install_shared.seed_machine_config_from_environment()
     if seeded is not None:
-        print(f"Seeded machine config browser selection: {seeded}")
+        print(f"Updated machine browser-control settings at {seeded}")
 
     if host == "opencode":
         config_path = install_opencode(target_dir, client_path, resource_root, launch_policy)

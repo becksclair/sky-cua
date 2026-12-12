@@ -94,7 +94,7 @@ pub(crate) fn handle_session_tool_call_with_browser_identity(
             ),
             Some(InactiveToolReason::BrowserRankingDisabled) => tool_error(
                 "FeatureDisabled",
-                "browser_rank is disabled for this MCP process; enable SKY_CUA_BROWSER_RANKING",
+                "browser_rank is unavailable on this browser backend",
             ),
             None => tool_error("UnknownTool", format!("unknown tool: {tool_name}")),
         };
@@ -1703,6 +1703,43 @@ mod tests {
             model_supports_images_override: None,
             diagnostics: Vec::new(),
         }
+    }
+
+    #[test]
+    fn browse_refuses_unsupported_tools_even_with_old_switches() {
+        let service = FakeService::default();
+        let heuristics = HeuristicsRegistry::load_from_repo().expect("heuristics");
+        let model = ModelSessionInfo::default();
+        // nextest runs each test in its own process.
+        unsafe {
+            std::env::set_var("SKY_CUA_CONFIG_PATH", "");
+            std::env::set_var("SKY_CUA_SURFACES", "browser");
+            std::env::set_var("SKY_CUA_BROWSER_RANKING", "1");
+            std::env::set_var("SKY_CUA_BROWSER_EVAL", "1");
+            std::env::remove_var("SKY_CUA_BROWSER_CONTROL_MODE");
+        }
+        for mode in [None, Some("browse")] {
+            if let Some(value) = mode {
+                unsafe { std::env::set_var("SKY_CUA_BROWSER_CONTROL_MODE", value) };
+            }
+            let process = super::definitions::mcp_process_config_from_env().unwrap();
+            let registry = build_tool_registry(&process, &model);
+            assert!(registry.contains("browser_input"));
+            for tool in ["browser_move_mouse", "browser_rank", "browser_eval"] {
+                assert!(!registry.contains(tool));
+                let refused = handle_session_tool_call(
+                    &service,
+                    &heuristics,
+                    &model,
+                    &registry,
+                    tool,
+                    json!({"tab_id":"owned"}),
+                )
+                .unwrap();
+                assert_eq!(refused["isError"], true);
+            }
+        }
+        assert!(service.requests.borrow().is_empty());
     }
 
     #[test]

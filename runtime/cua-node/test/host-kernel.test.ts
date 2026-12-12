@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
-import outputMetadata from "./fixtures/upstream-5307/output-metadata.json";
+import transcript from "./fixtures/repl-v1/transcript.json";
 import contract from "../contracts/repl.contract.json";
 import capabilityContract from "../contracts/runtime-capabilities.contract.json";
 import {
@@ -715,7 +715,7 @@ test("unknown MCP notifications are silent", async () => {
   });
 });
 
-test("image content consumes the resolved output-metadata shape", async () => {
+test("image content matches the v1 PNG transcript and JPEG signature", async () => {
   await withServer(async (server) => {
     const response = result(
       (await server.dispatch(
@@ -725,20 +725,7 @@ test("image content consumes the resolved output-metadata shape", async () => {
         ),
       )) as Response,
     );
-    const expectedShape = outputMetadata.mcp_image_mapping.shape;
-    assert.deepEqual(
-      Object.keys(response?.content?.[0] ?? {}).sort(),
-      Object.keys(expectedShape).sort(),
-    );
-    assert.deepEqual(response?.content?.[0]?._meta, {
-      "codex/imageDetail": "original",
-    });
-    assert.deepEqual(response?.content?.[0], {
-      type: expectedShape.type,
-      data: "iVBORw0KGgo=",
-      mimeType: "image/png",
-      _meta: expectedShape._meta,
-    });
+    assert.deepEqual(response?.content?.[0], transcript.sky.image);
     assert.deepEqual(response?.content?.[1], {
       type: "image",
       data: "/9j/",

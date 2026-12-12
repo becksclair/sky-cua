@@ -51,3 +51,16 @@ Use `--skip-host-build` only when host release/dev artifacts were already rebuil
 - The layer-shell overlay profile uses sky-cua's service-backed screenshot request. A stale `WAYLAND_DISPLAY` can still prevent the overlay host from connecting; switch the guest session first when targeting a specific desktop.
 - The KWin system-install profile must run from Plasma. If the guest is still COSMIC, it can exit before `host-framebuffer-ready.json` appears and report remote exit 67.
 - The ydotool control socket can be a Unix datagram socket. Do not use `UnixStream::connect` as the readiness test; check that the path is a socket or prove it with a real `ydotool key ...` command.
+
+## Browser and desktop coverage
+
+The `codex-cua` profile needs a disposable, paired [Browse profile](../features/opencode-browse.md)
+in the guest. The Linux host stages the development plugin and its private
+REPL under `target/codex-cua-plugin` before syncing. Prepare the public
+[Linux runtime seed](cua-node-dependency-bumps.md) on the host. The guest
+uses this bundle without a Git checkout or runtime build. Run without
+`--skip-sync` the first time and after changing the bundle.
+
+The smoke opens its own tab and checks the submitted marker, viewport
+scroll and canvas token independently. Lending an existing tab is a
+separate test in the macOS Browse suite.

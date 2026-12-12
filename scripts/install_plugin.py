@@ -39,7 +39,7 @@ def install_bundle(bundle_root: Path, destination: Path, symlink: bool) -> None:
 def run_browser_preflight(destination: Path, codex_home: Path) -> None:
     if sys.platform != "linux":
         return
-    preflight = destination / "resources" / "chrome_preflight.py"
+    preflight = destination / "resources" / "browser_preflight.py"
     if not preflight.exists():
         return
     subprocess.run(

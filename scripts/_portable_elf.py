@@ -15,7 +15,6 @@ LINUX_X64_RUNTIME_NAMES = (
     "sky-cua-service",
     "sky-cua-overlay-host",
     "sky-cua-cosmic-helper",
-    "sky-cua-chrome-host",
     "sky-cua-input-helper",
 )
 LINUX_X64_RUNTIME_MEMBERS = tuple(

@@ -53,14 +53,12 @@ def test_browser_plugin_routes_directly_to_host_provided_iab(tmp_path: Path) -> 
     normalized_reference = " ".join(reference.split())
 
     assert "Browser plugin (by name, mention, or plugin reference)" in normalized_skill
-    assert (
-        "do not probe direct Browser tools or the Chrome extension bridge first" in normalized_skill
-    )
+    assert "do not probe direct Browser tools or Browse first" in normalized_skill
     assert 'transport === "host_provided_iab"' in skill
     assert "returns no Agent" in skill
     assert "never assign its result" in skill
     assert "Do not select, open, or test it" in skill
-    assert "without probing the Chrome extension bridge first" in normalized_reference
+    assert "without probing Browse first" in normalized_reference
     assert "does not require `markDeliverable()`" in normalized_reference
     assert "image emission does not require marking the tab deliverable" in recipe
     assert "only for an unfamiliar command or after the happy path fails" in normalized_skill

@@ -1,8 +1,6 @@
 # `@heliasar/browser-use`
 
-Browser components for the sky-cua release. The external client remains a
-first-party native-pipe implementation; the native Linux Browser layer delegates
-to the maintained OpenAI client and service. Bun
+Browser components for the sky-cua release. Sky handles external Chromium through OpenCode Browse. Bun
 builds the package and Node 26 runs the resulting `browser-client.mjs`. The
 client installs `agent` and `display` through:
 
@@ -15,8 +13,7 @@ The explicit `SKY_CUA_CODEX_BROWSER_SOCKET_PATH` selects a Sky service.
 [OpenCode Browse](../../docs/features/opencode-browse.md) reports
 `opencode_browse` with a pinned profile and effective command list. Select the
 exact `browse:<id>` after checking its profile. The [matrix](fixtures/browse.json)
-records every direct, composed and unavailable command. Linux retains the
-`extension_native_host` migration path. In Codex Desktop, the
+records every direct, composed and unavailable command. In Codex Desktop, the
 client also discovers task-scoped pipes under `/tmp/codex-browser-use`, probes
 them through trusted `nodeRepl.nativePipe.createConnection`, and accepts a
 `host_provided_iab` only when its native type and Codex session identity match
@@ -25,24 +22,12 @@ server, or proxy.
 
 `await agent.browsers.list()` reports the concrete `transport` for every
 accepted backend. `await agent.browsers.get("iab")` can resolve only
-`host_provided_iab`; a daemon extension entry cannot satisfy it even if an older
-compatibility response mislabeled the extension as `type: "iab"`.
+`host_provided_iab`. A Browse entry cannot satisfy an IAB request.
 
-The effective API is filtered from `api-manifest.json` for the selected `iab`,
-`extension`, or `cdp` surface, then adjusted by the daemon's
-`apiSupportOverrides`. On the legacy Linux path, the canonical 72-command surface is implemented with
-existing daemon raw methods, direct CDP calls, and ordered notifications; the
-only new daemon ingress reserved by the contract is `reportBotDetection` and
-`browserAuthHandoff`. There is no catch-all raw command. Clipboard, content,
-dev logs, dialogs, media/download/file-chooser workflows, page assets, and
-annotated WebP screenshots use those explicit primitives. `tabs.finalize()` is
-one atomic `finalizeTabs` request carrying exact tab/status dispositions.
-
-`bun run build` produces one canonical byte stream. `src/projection.ts`
-materializes `browser-use@openai-bundled` and `chrome@openai-bundled` by writing
-that exact stream to each projection path, then records the single SHA-256.
-There is no alternate implementation or Skynet projection.
-
+The `extension` API category describes the external browser in the public JS
+contract. Check its effective command list before use. Only the independent
+IAB path can route native CDP commands. `bun run build` produces the canonical
+client, which the installed package and the daemon socket tests consume.
 
 ## Native Linux enhancement layer
 
@@ -78,6 +63,5 @@ intended HTTP(S) page before CDP use. Lost/truncated history rejects the wait;
 same-origin navigation is the verified scope.
 
 Native clipboard, dialogs, downloads, assets, auth, screenshot and AX behavior
-remain upstream. Sky ranking, cursor, scheduling and stale-session recovery
-remain on their existing external-browser path; native ranking is not provided
-by this layer. See the [evidence-backed inventory](../../docs/research/2026-11-native-browser-enhancement-baseline.md).
+remain upstream. This layer does not add ranking.
+See the [evidence-backed inventory](../../docs/research/2026-11-native-browser-enhancement-baseline.md).

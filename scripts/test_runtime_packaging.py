@@ -33,7 +33,6 @@ def test_runtime_binary_names_match_host_platform() -> None:
     ]
     if plugin_bundle.current_runtime_platform().startswith("linux-"):
         expected.append("sky-cua-cosmic-helper")
-        expected.append("sky-cua-chrome-host")
         expected.append("sky-cua-input-helper")
 
     assert runtime_binary_names() == expected
@@ -45,13 +44,11 @@ def test_all_runtime_binary_names_include_all_supported_platforms() -> None:
         "runtimes/linux-x64/sky-cua-service",
         "runtimes/linux-x64/sky-cua-overlay-host",
         "runtimes/linux-x64/sky-cua-cosmic-helper",
-        "runtimes/linux-x64/sky-cua-chrome-host",
         "runtimes/linux-x64/sky-cua-input-helper",
         "runtimes/linux-arm64/sky-cua-client",
         "runtimes/linux-arm64/sky-cua-service",
         "runtimes/linux-arm64/sky-cua-overlay-host",
         "runtimes/linux-arm64/sky-cua-cosmic-helper",
-        "runtimes/linux-arm64/sky-cua-chrome-host",
         "runtimes/linux-arm64/sky-cua-input-helper",
         "sky-cua-client.exe",
         "sky-cua-service.exe",
@@ -74,9 +71,6 @@ def test_runtime_binary_paths_map_platform_variants() -> None:
     )
     assert runtime_binary_path("linux-x64", "sky-cua-cosmic-helper") == Path(
         "bin/runtimes/linux-x64/sky-cua-cosmic-helper"
-    )
-    assert runtime_binary_path("linux-arm64", "sky-cua-chrome-host") == Path(
-        "bin/runtimes/linux-arm64/sky-cua-chrome-host"
     )
     assert runtime_binary_path("windows-x64", "sky-cua-client") == Path("bin/sky-cua-client.exe")
     assert runtime_binary_path("windows-x64", "sky-cua-overlay-host") == Path(
@@ -109,16 +103,6 @@ def test_merge_runtime_artifacts_requires_all_platforms(tmp_path: Path) -> None:
 
     for relative_path in all_runtime_binary_paths():
         assert (bundle_root / relative_path).exists() == ("darwin-arm64" not in relative_path.parts)
-    linux_x64_host_path = plugin_bundle.chrome_extension_host_path("linux-x64")
-    linux_arm64_host_path = plugin_bundle.chrome_extension_host_path("linux-arm64")
-    assert linux_x64_host_path is not None
-    assert linux_arm64_host_path is not None
-    assert (bundle_root / linux_x64_host_path).read_text(
-        encoding="utf-8"
-    ) == "linux-x64/sky-cua-chrome-host"
-    assert (bundle_root / linux_arm64_host_path).read_text(
-        encoding="utf-8"
-    ) == "linux-arm64/sky-cua-chrome-host"
 
 
 def test_merge_runtime_artifacts_fails_when_variant_is_missing(tmp_path: Path) -> None:
@@ -175,7 +159,6 @@ def test_package_runtime_artifact_uses_platform_binary_contract(
     linux_root = package_runtime_artifact.package_runtime_artifact("linux-x64", output_root)
 
     assert sorted(path.name for path in linux_root.iterdir()) == [
-        "sky-cua-chrome-host",
         "sky-cua-client",
         "sky-cua-client.buildstamp.json",
         "sky-cua-cosmic-helper",
@@ -252,8 +235,6 @@ def test_build_runtime_packages_uses_packaging_contract(
             "sky-cua-overlay-host",
             "--package",
             "sky-cua-cosmic-helper",
-            "--package",
-            "sky-cua-chrome-host",
             "--package",
             "sky-cua-input-helper",
         ],

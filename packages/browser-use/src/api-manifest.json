@@ -58,7 +58,7 @@
       "list": {
         "declarations": [
           {
-            "text": "list(): Promise<Array<{ apiSupportOverrides?: Record<string, boolean>; capabilities: { browser?: Array<{ description: string; id: string }>; tab?: Array<{ description: string; id: string }> }; id: string; metadata?: Record<string, string>; name: string; transport: \"host_provided_iab\" | \"extension_native_host\" | \"opencode_browse\"; commands?: string[]; mcp?: string[]; type: \"iab\" | \"extension\" | \"cdp\" }>>; // List available browsers with their concrete native transport identity.",
+            "text": "list(): Promise<Array<{ apiSupportOverrides?: Record<string, boolean>; capabilities: { browser?: Array<{ description: string; id: string }>; tab?: Array<{ description: string; id: string }> }; id: string; metadata?: Record<string, string>; name: string; transport: \"host_provided_iab\" | \"opencode_browse\"; commands?: string[]; mcp?: string[]; type: \"iab\" | \"extension\" | \"cdp\" }>>; // List available browsers with their concrete native transport identity.",
             "references": []
           }
         ]
@@ -124,9 +124,8 @@
       "claimTab": {
         "declarations": [
           {
-            "text": "claimTab(tab: string | BrowserUserTabInfo, options?: BrowserClaimTabOptions): Promise<Tab>; // Claim a user tab; reclaimStale explicitly recovers a prior synthetic node_repl claim after js_reset.",
+            "text": "claimTab(tab: string | BrowserUserTabInfo): Promise<Tab>; // Claim a user tab.",
             "references": [
-              "BrowserClaimTabOptions",
               "BrowserUserTabInfo",
               "Tab"
             ]
@@ -1379,10 +1378,6 @@
     },
     "BrowserUserTabInfo": {
       "text": "interface BrowserUserTabInfo {\n  id: string; // Opaque identifier for this browser tab.\n  lastOpened?: string; // ISO 8601 timestamp for the last time the tab was opened or focused.\n  tabGroup?: string; // User-visible tab group name when the tab belongs to one.\n  title?: string; // User-visible tab title.\n  url?: string; // Current tab URL.\n}",
-      "references": []
-    },
-    "BrowserClaimTabOptions": {
-      "text": "interface BrowserClaimTabOptions {\n  reclaimStale?: boolean; // Finalize and retry only when the current owner is a prior synthetic node_repl session.\n}",
       "references": []
     },
     "BrowserHistoryOptions": {

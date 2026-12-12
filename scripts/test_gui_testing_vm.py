@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+import _codex_exec
 import run_gui_testing_vm_smoke
 
 
@@ -182,7 +183,6 @@ def test_gui_test_profiles_use_host_built_rust_artifacts() -> None:
     run_profile = (profile_root / "run-profile.sh").read_text(encoding="utf-8")
 
     assert "cargo build" not in wayland_pointer
-    assert "sky-cua-chrome-host" in run_gui_testing_vm_smoke.RUNTIME_PACKAGES
     assert "live_wayland_pointer_smoke.py" in wayland_pointer
     assert "cargo build" not in cosmic_helper
     assert "/workspace/target/release/sky-cua-cosmic-helper" in cosmic_helper
@@ -1240,8 +1240,6 @@ def test_testing_vm_runner_builds_runtimes_on_host(
             "build",
             "--release",
             "-p",
-            "sky-cua-chrome-host",
-            "-p",
             "sky-cua-client",
             "-p",
             "sky-cua-service",
@@ -1296,19 +1294,54 @@ def test_testing_vm_runner_syncs_essential_codex_settings(
     assert "plugins/" in command_text
 
 
-def test_codex_cua_profile_and_openai_bundled_compat_wiring() -> None:
+def test_vm_installs_the_staged_plugin_without_a_guest_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_codex_exec, "DEFAULT_CODEX_HOME", tmp_path)
+    (tmp_path / "auth.json").write_text("{}")
+    monkeypatch.setattr(_codex_exec, "update_codex_config", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_codex_exec, "durable_enabled_skill_names", lambda: ())
+    commands: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: commands.append(args))
+    bundle = tmp_path / "target/codex-cua-plugin"
+    _codex_exec.prepare_chatgpt_plugin_test_home(artifact_dir=tmp_path, plugin_bundle=bundle)
+    (install,) = commands
+    assert Path(install[1]).name == "install_plugin.py"
+    assert install[install.index("--bundle-root") + 1] == str(bundle)
+
+
+@pytest.mark.parametrize("profile", ["codex-cua", "all"])
+def test_profiles_with_codex_cua_stage_before_sync(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import build_plugin
+
+    staged: list[Path] = []
+    monkeypatch.setattr(sys, "argv", ["vm", "--profile", profile, "--host", "fixture"])
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", lambda: None)
+    monkeypatch.setattr(build_plugin, "stage_bundle", staged.append)
+
+    def verify_stage(*args: object) -> None:
+        assert staged == [run_gui_testing_vm_smoke.REPO_ROOT / "target/codex-cua-plugin"]
+        raise SystemExit("reached sync")
+
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "sync_checkout", verify_stage)
+    with pytest.raises(SystemExit, match="reached sync"):
+        run_gui_testing_vm_smoke.main()
+
+
+def test_codex_cua_profile_requires_browse() -> None:
     assert "codex-cua" in run_gui_testing_vm_smoke.PROFILES
     descriptor = run_gui_testing_vm_smoke.VM_PROFILE_DESCRIPTORS["codex-cua"]
     assert descriptor.dispatch == run_gui_testing_vm_smoke.CODEX_CUA_JUDGE_DISPATCH
-    # The compat marketplace is staged for codex-cua and the `all` sequence.
-    assert {"codex-cua", "all"} == run_gui_testing_vm_smoke.OPENAI_BUNDLED_PROFILES
-    # The runner stage target and the profile-script env must agree on the path.
-    assert ".cache/sky-cua/openai-bundled" in run_gui_testing_vm_smoke.OPENAI_BUNDLED_REMOTE_REL
     profile = (
         Path(__file__).resolve().parents[1] / "scripts" / "testing-vm" / "profiles" / "codex-cua.sh"
     ).read_text(encoding="utf-8")
-    assert "SKY_CUA_OPENAI_BUNDLED_RESOURCE_ROOT" in profile
-    assert "${HOME}/.cache/sky-cua/openai-bundled" in profile
+    assert "command -v browse" in profile
+    assert "--plugin-bundle" in profile
+    assert "target/codex-cua-plugin" in profile
+    args = run_gui_testing_vm_smoke.checkout_rsync("test", 22, [], Path("/workspace"), verify=False)
+    assert args.index("--include=/target/codex-cua-plugin/***") < args.index("dist/")
 
 
 def test_pi_provider_bootstrap_reconciles_centralized_model_into_existing_provider(

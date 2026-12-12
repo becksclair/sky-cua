@@ -16,16 +16,8 @@ from _plugin_bundle import SKY_CUA_SKILLS, remove_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BROWSER_RANKING_ENV = "SKY_CUA_BROWSER_RANKING"
-BROWSER_SELECTION_ENV = "SKY_CUA_BROWSER"
 BROWSER_CONTROL_MODE_ENV = "SKY_CUA_BROWSER_CONTROL_MODE"
 CODEX_BROWSER_SOCKET_PATH_ENV = "SKY_CUA_CODEX_BROWSER_SOCKET_PATH"
-CANONICAL_BROWSER_SELECTIONS = frozenset({"all", "brave", "chrome", "chromium"})
-BROWSER_CONTROL_MODES = frozenset({"legacy", "hybrid", "strict"})
-LEGACY_BROWSER_SELECTION_ALIASES = {
-    "brave-origin": "brave",
-    "chrome-origin": "chrome",
-    "chromium-origin": "chromium",
-}
 DEFAULT_LOCAL_INSTALL_DIR = Path.home() / ".local" / "share" / "sky-cua"
 MCP_HOST_CHOICES = (
     "generic",
@@ -345,15 +337,6 @@ def _replace_assignment(text: str, start: int, end: int, key: str, value: str) -
     return text[:start] + updated + text[end:]
 
 
-def _upsert_top_level_string(text: str, parsed: dict[str, object], key: str, value: str) -> str:
-    first_table = re.search(r"(?m)^\s*\[[^\n]+\]", text)
-    end = first_table.start() if first_table else len(text)
-    if key in parsed:
-        return _replace_assignment(text, 0, end, key, value)
-    separator = "" if end == 0 or text[:end].endswith("\n") else "\n"
-    return text[:end] + separator + f"{key} = {toml_basic_string(value)}\n" + text[end:]
-
-
 def _upsert_table_strings(
     text: str, parsed: dict[str, object], table: str, values: dict[str, str]
 ) -> str:
@@ -402,15 +385,10 @@ def _seed_machine_config(values: dict[str, str]) -> Path | None:
         return None
     new_text = text
     try:
-        if (browser := values.get("browser")) and existing.get("browser") != browser:
-            new_text = _upsert_top_level_string(new_text, existing, "browser", browser)
-        browser_control = {
-            key: value for key, value in values.items() if key in {"mode", "codex_socket_path"}
-        }
         existing_control = existing.get("browser_control", {})
         changed_control = {
             key: value
-            for key, value in browser_control.items()
+            for key, value in values.items()
             if not isinstance(existing_control, dict) or existing_control.get(key) != value
         }
         if changed_control:
@@ -436,34 +414,15 @@ def _seed_machine_config(values: dict[str, str]) -> Path | None:
     return path
 
 
-def seed_machine_config_browser(value: str) -> Path | None:
-    """Persist one already-validated browser selection."""
-    return _seed_machine_config({"browser": value})
-
-
 def seed_machine_config_from_environment() -> Path | None:
     """Persist explicitly supplied machine-owned browser settings atomically."""
     values: dict[str, str] = {}
-    browser = os.environ.get(BROWSER_SELECTION_ENV, "").strip()
-    if browser:
-        browser = LEGACY_BROWSER_SELECTION_ALIASES.get(browser, browser)
-        if browser not in CANONICAL_BROWSER_SELECTIONS:
-            choices = ", ".join(sorted(CANONICAL_BROWSER_SELECTIONS))
-            print(
-                f"warning: not updating machine config: unsupported {BROWSER_SELECTION_ENV} "
-                f"value {browser!r}; use {choices}.",
-                file=sys.stderr,
-            )
-            return None
-        values["browser"] = browser
-
     if BROWSER_CONTROL_MODE_ENV in os.environ:
         mode = os.environ[BROWSER_CONTROL_MODE_ENV].strip()
-        if mode not in BROWSER_CONTROL_MODES:
-            choices = ", ".join(sorted(BROWSER_CONTROL_MODES))
+        if mode != "browse":
             print(
                 f"warning: not updating machine config: unsupported {BROWSER_CONTROL_MODE_ENV} "
-                f"value {mode!r}; use {choices}.",
+                f"value {mode!r}. Set mode to browse and pair OpenCode Browse.",
                 file=sys.stderr,
             )
             return None

@@ -42,8 +42,7 @@ payload into a second tree.
 The installer projects these stable user-facing surfaces:
 
 - launchers in `~/.local/bin` for `sky-cua-client`, `sky-cua-service`,
-  `sky-cua-overlay-host`, `node_repl`, and `sky-cua-chrome-host`;
-- Chrome, Chromium, Brave, and Brave Origin native-messaging manifests;
+  `sky-cua-overlay-host` and `node_repl`;
 - the hidden `com.heliasar.SkyCua.desktop` portal-identity entry;
 - `$XDG_CONFIG_HOME/environment.d/60-sky-cua-accessibility.conf`
   (`ACCESSIBILITY_ENABLED=1`), so Chromium/Electron apps launched by a
@@ -76,7 +75,7 @@ That plugin carries a `scripts/browser-client.mjs` adapter which resolves the
 shared client through the `RELEASE.json` `paths.browser_client` semantic path.
 The shared client accepts Codex Desktop's task-scoped
 `type="iab"`/`transport="host_provided_iab"` backend and retains the distinct
-`extension_native_host` transport used by non-IAB consumers.
+`opencode_browse` transport for external Chromium.
 
 ## Behavior
 
@@ -94,10 +93,6 @@ install converges to the same tree and byte-identical shared skill-link text.
 Replacing the payload also removes files that existed only in the previous
 physical install, so stale contents cannot accumulate. An unrelated object at a
 custom-XDG public rendezvous is refused rather than overwritten.
-
-The native-host manifests target the stable `~/.local/bin/sky-cua-chrome-host`
-launcher. The installed standalone payload carries exactly one Chrome extension:
-the latest version selected during build.
 
 The OpenClaw policy projection is intentionally convenience-first and applies
 to the whole native Codex runtime, not only Computer Use calls. This is the
