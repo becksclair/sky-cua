@@ -425,6 +425,17 @@ impl ServiceDaemon {
 
     async fn handle_browser_status_request(&self) -> ServiceResponse {
         debug!("handling browser_status request");
+        if matches!(
+            self.browser_control_mode,
+            Ok(crate::browser::BrowserControlMode::Browse)
+        ) && let Some(runtime) = &self.browser_control_runtime
+        {
+            let mut report = runtime.status_report(None, None).await;
+            self.append_browser_control_startup_diagnostics(&mut report);
+            return ServiceResponse::Browser {
+                response: BrowserResponse::Status { report },
+            };
+        }
         deadline_bounded_browser_status(self.build_browser_status_response()).await
     }
 

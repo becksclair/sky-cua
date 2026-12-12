@@ -11,9 +11,12 @@ const { setupBrowserRuntime } = await import("@heliasar/browser-use");
 await setupBrowserRuntime({ globals: globalThis });
 ```
 
-The runtime connects over two distinct owner-only native transports. The
-explicit `SKY_CUA_CODEX_BROWSER_SOCKET_PATH` is the daemon-owned
-`extension_native_host` lane for Chrome-family browsers. In Codex Desktop, the
+The explicit `SKY_CUA_CODEX_BROWSER_SOCKET_PATH` selects a Sky service.
+[OpenCode Browse](../../docs/features/opencode-browse.md) reports
+`opencode_browse` with a pinned profile and effective command list. Select the
+exact `browse:<id>` after checking its profile. The [matrix](fixtures/browse.json)
+records every direct, composed and unavailable command. Linux retains the
+`extension_native_host` migration path. In Codex Desktop, the
 client also discovers task-scoped pipes under `/tmp/codex-browser-use`, probes
 them through trusted `nodeRepl.nativePipe.createConnection`, and accepts a
 `host_provided_iab` only when its native type and Codex session identity match
@@ -27,7 +30,7 @@ compatibility response mislabeled the extension as `type: "iab"`.
 
 The effective API is filtered from `api-manifest.json` for the selected `iab`,
 `extension`, or `cdp` surface, then adjusted by the daemon's
-`apiSupportOverrides`. The canonical 72-command surface is implemented with
+`apiSupportOverrides`. On the legacy Linux path, the canonical 72-command surface is implemented with
 existing daemon raw methods, direct CDP calls, and ordered notifications; the
 only new daemon ingress reserved by the contract is `reportBotDetection` and
 `browserAuthHandoff`. There is no catch-all raw command. Clipboard, content,

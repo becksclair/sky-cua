@@ -853,7 +853,9 @@ fn reported_browser_control_mode(response: &ServiceResponse) -> Option<PlatformB
 fn persistent_browser_control_mode(mode: PlatformBrowserControlMode) -> bool {
     matches!(
         mode,
-        PlatformBrowserControlMode::Hybrid | PlatformBrowserControlMode::Strict
+        PlatformBrowserControlMode::Browse
+            | PlatformBrowserControlMode::Hybrid
+            | PlatformBrowserControlMode::Strict
     )
 }
 
@@ -864,6 +866,9 @@ fn ensure_browser_control_mode_compatible(
     let compatible = matches!(
         (requested, reported),
         (
+            PlatformBrowserControlMode::Browse,
+            Some(PlatformBrowserControlMode::Browse)
+        ) | (
             PlatformBrowserControlMode::Legacy,
             None | Some(PlatformBrowserControlMode::Legacy)
         ) | (

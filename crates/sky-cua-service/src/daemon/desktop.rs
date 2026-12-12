@@ -75,9 +75,26 @@ impl ServiceDaemon {
             },
             ServiceRequest::Doctor => {
                 match self.with_desktop_deadline(self.backend.doctor()).await {
-                    Ok(report) => ServiceResponse::Doctor {
-                        report: Box::new(report),
-                    },
+                    Ok(mut report) => {
+                        #[cfg(unix)]
+                        if matches!(
+                            self.browser_control_mode,
+                            Ok(crate::browser::BrowserControlMode::Browse)
+                        ) && let Some(runtime) = &self.browser_control_runtime
+                        {
+                            let status = runtime.status_report(None, None).await;
+                            for target in status.available_targets {
+                                report.checks.push(sky_cua_platform::model::DoctorCheck {
+                                    name: "opencode_browse".into(),
+                                    ok: target.available,
+                                    detail: target.detail,
+                                });
+                            }
+                        }
+                        ServiceResponse::Doctor {
+                            report: Box::new(report),
+                        }
+                    }
                     Err(error) => error_response(error.code, error.message),
                 }
             }

@@ -53,6 +53,7 @@ class FakeConnection implements NativePipeConnection {
     const type = params.type;
     let result: unknown = {};
     const allowedMethods = new Set([
+      "browseCommand",
       "claimUserTab",
       "attach",
       "createTab",
@@ -449,6 +450,11 @@ describe("canonical Browser runtime", () => {
     state.globals.nodeRepl!.requestMeta!.caller_provenance = "openclaw";
     await setupBrowserRuntime({ globals: state.globals });
 
+    if (process.platform !== "linux") {
+      await assert.rejects(() => (state.globals.agent as any).browsers.list(), /SKY_CUA_CODEX_BROWSER_SOCKET_PATH/u);
+      assert.deepEqual(state.attempted, []);
+      return;
+    }
     const available = await (state.globals.agent as any).browsers.list();
     assert.deepEqual(state.attempted, [extensionPath]);
     assert.deepEqual(available.map((info: Record<string, unknown>) => ({
@@ -993,4 +999,38 @@ describe("canonical Browser runtime", () => {
     await assert.rejects(() => agent.browsers.list(), /No external extension/u);
     assert.equal(state.connectionCount(), 0);
   });
+});
+
+test("Browse exposes effective commands only and uses the service without CDP or attach", async () => {
+  const path = "/run/sky-cua/browser.sock";
+  const peer = new FakeConnection({
+    id: "browse:b1", type: "extension", capabilities: {},
+    metadata: { provider: "browse", skyCuaBridgeTransport: "opencode_browse" },
+    commands: ["create_tab", "list_tabs", "dom_cua_get_visible_dom", "dom_cua_click", "playwright_dom_snapshot"],
+  });
+  const state = routingFixture({ entries: ["extension-legacy.sock"], explicit: path, peers: new Map([[path, peer]]) });
+  await setupBrowserRuntime({ globals: state.globals });
+  const agent = state.globals.agent as { browsers: { get(id: string): Promise<any>; list(): Promise<any[]> } };
+  assert.equal((await agent.browsers.list())[0].transport, "opencode_browse");
+  const browser = await agent.browsers.get("browse:b1");
+  const tab = await browser.tabs.new();
+  assert.equal(tab.playwright?.evaluate, undefined);
+  assert.equal(tab.playwright.getByRole, undefined);
+  assert.doesNotMatch(await browser.documentation(), /getByRole/u);
+  assert.equal(tab.screenshot, undefined);
+  await tab.dom_cua.click({ node_id: "opaque" });
+  await assert.rejects(() => tab.command("tab_cdp_call"), /unavailable/u);
+  assert.deepEqual(peer.requests.map(r => r.method), ["getInfo", "createTab", "browseCommand"]);
+  assert.deepEqual(state.attempted, [path]);
+});
+
+test("Browse capability matrix covers the full command contract", async () => {
+  const matrix = await Bun.file(new URL("../fixtures/browse.json", import.meta.url)).json();
+  assert.deepEqual(Object.keys(matrix.commands).sort(), [...COMMANDS].sort());
+  for (const { support, tools } of Object.values({...matrix.commands,...matrix.mcp}) as any[]) {
+    assert.ok(["direct", "composed", "unavailable"].includes(support));
+    assert.equal(support === "unavailable", tools.length === 0);
+  }
+  assert.equal(matrix.commands.tab_cdp_call.support, "unavailable");
+  assert.equal(matrix.mcp.browser_eval.support, "unavailable");
 });

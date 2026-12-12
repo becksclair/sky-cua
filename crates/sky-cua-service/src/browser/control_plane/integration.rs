@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod actor_events;
+mod browse;
 mod codex;
 mod executor;
 mod raw_host;

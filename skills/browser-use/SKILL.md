@@ -11,6 +11,24 @@ permission UI, native file pickers, OS dialogs, and desktop windows require the
 desktop surface when it is enabled; Android or phone-browser UI requires the phone
 surface when enabled. Otherwise report that the task requires a disabled surface.
 
+## Identify the backend
+
+Run `status(component="browser")` first. For `opencode_browse`, verify the exact
+paired id and profile name and check the effective commands. If disconnected
+or mismatched, stop and report the selection problem. The user manages
+pairing. Never switch profiles, use a legacy extension as fallback or
+substitute a host-provided in-app browser.
+
+Browse lists this caller's tabs and explicitly lent tabs. Claim only a tab the
+user intended to lend. Respect read-only, site restrictions and revocation.
+Pause during handoff until the user continues. Re-observe after each action,
+navigation or reconnect. Use fresh refs from the latest AppShot. Browse
+supports viewport scroll deltas through MCP. Its snapshots can omit elements,
+so strict locators and counts are unavailable. It has no generic
+evaluation, mouse move, history or file bridge. Check the effective tool list.
+For JS, `tab.close()` returns a lent tab or closes a task-created tab. After
+a lost reply, inspect state and never replay the mutation.
+
 ## Ownership
 
 - List browser tabs with `list_resources(surface="browser", resource="tabs")`.
@@ -18,7 +36,7 @@ surface when enabled. Otherwise report that the task requires a disabled surface
 - Capture browser screenshots with `capture_screen(surface="browser", tab_id=...)`.
 - Send page input with `browser_input`.
 - Target only `user_chrome`, the user's running Chrome-family browser.
-- Pin a browser with `SKY_CUA_BROWSER=brave`, `chrome`, or `chromium`.
+- On the legacy Linux transport, pin a browser with `SKY_CUA_BROWSER=brave`, `chrome`, or `chromium`.
 - Prefer reusing an existing tab.
 - `browser_open` creates a new session-owned tab on every call, so repeated opens leave a pile of Codex tabs in the user's browser.
 - List tabs before opening a new tab.
@@ -29,15 +47,15 @@ surface when enabled. Otherwise report that the task requires a disabled surface
 - Never claim or drive privileged internal pages such as `chrome://*`, `devtools://*`, `view-source:*`, or the extensions page.
 - Privileged internal pages are not CDP page targets, and claiming or navigating them can hang and wedge the debugger transport.
 - Open a fresh tab when only internal tabs exist.
-- The runtime retries stale session/debugger attachment once per action; treat later attachment failures as real.
-- On the exact `Cannot access a chrome-extension:// URL of different extension` attach diagnostic, read [foreign-extension-attach.md](references/foreign-extension-attach.md) and follow its conditional recovery.
+- The legacy Linux runtime retries stale session/debugger attachment once per action; treat later attachment failures as real.
+- On legacy Linux, on the exact `Cannot access a chrome-extension:// URL of different extension` attach diagnostic, read [foreign-extension-attach.md](references/foreign-extension-attach.md) and follow its conditional recovery.
 
 ## Coordinates
 
 - Treat browser coordinates as normalized CSS pixels: screenshot pixels, observation bounds, and action coordinates line up one-to-one, so never divide them by `devicePixelRatio`.
 - Screenshots show only the visible viewport; scroll and re-capture for off-screen targets.
 - Any scroll, resize, navigation, or tab switch invalidates coordinates from the prior observation or capture.
-- An element `ref` does not go stale from page movement because the service re-resolves it live; prefer it after a re-render or scroll.
+- On legacy Linux, an element `ref` does not go stale from page movement because the service re-resolves it live; prefer it after a re-render or scroll.
 - Desktop coordinates are a different space; never reuse desktop screenshot or `observe(surface="desktop")` coordinates in browser actions.
 
 ## Observe and finish
@@ -49,7 +67,7 @@ surface when enabled. Otherwise report that the task requires a disabled surface
 - Use the image attached to browser `observe` for visual layout and pixel targeting; `capture_screen` remains a focused screenshot call but does not replace the AppShot action fence.
 - Pass the latest matching `appshot_id` to every state-changing browser input. A destination AppShot returned by open/navigation can supply it; an extra observe call is not required while it remains valid. `AppShotRequired` proves the rejected side effect did not run and includes a fresh recovery AppShot. Inspect that state before continuing with its id.
 - Tool success means only that input was dispatched, so verify consequential changes with a fresh observation or screenshot.
-- If fresh evidence shows no intended change, re-observe, correct the current field or target state, and retry the action once; if it is still unchanged, stop and report the failure.
+- After a definitive failure, if fresh evidence shows no intended change, re-observe, correct the current field or target state, and retry the action once; if it is still unchanged, stop and report the failure.
 - Stop only after fresh browser evidence confirms the requested page state, and report URL, text, or visual state from that evidence.
 
 ## Actions
@@ -65,11 +83,11 @@ surface when enabled. Otherwise report that the task requires a disabled surface
 - Reserve `x`/`y` for pixel targets with no discrete element, such as a canvas or map region.
 - Typing by `ref` focuses the field and types in one step, and `type_text` with `ref` requires non-empty `text`.
 - On `BrowserElementUnresolved` or `BrowserElementNotActionable`, re-observe for fresh refs and retry.
-- Do not discard a `ref` merely because a re-render may have moved it; the service re-resolves it live. Re-observe only when the diagnostic says it is unresolved or non-actionable.
+- On legacy Linux, do not discard a `ref` merely because a re-render may have moved it; the service re-resolves it live. Re-observe only when the diagnostic says it is unresolved or non-actionable.
 - `BrowserElementUnresolved` means the page changed and the ref matches nothing; `BrowserElementNotActionable` means the element is hidden, off-screen, or covered.
 - Do not pixel-guess an unresolved or non-actionable target, and do not use `browser_eval` to find and click elements.
 - `browser_scroll` requires non-zero `delta_x` or `delta_y`; omit x/y for viewport scroll, or provide both to move the cursor there and scroll the browser-selected container with viewport fallback.
-- `browser_scroll` is scripted DOM scrolling, not a real wheel event.
+- On Browse, omit x/y for viewport scroll. Legacy Linux uses scripted DOM scrolling.
 - `browser_input(operation="type_text")` inserts literal text into the focused control; without a `ref`, focus the control first.
 - `browser_input(operation="press_key")` handles focused controls and page shortcuts; use literal keys such as `Enter`, `Escape`, `Tab`, `Ctrl+K`, and `Ctrl+L`.
 - To replace field contents, focus the field and press `Ctrl+A` before typing or pressing `Backspace`.

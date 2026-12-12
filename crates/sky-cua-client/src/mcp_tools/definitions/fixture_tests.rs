@@ -199,6 +199,7 @@ fn read_only_tools_never_mutate_per_their_own_hints() {
 
 pub(super) fn process_config(browser_eval_enabled: bool) -> McpProcessConfig {
     McpProcessConfig {
+        browse: false,
         browser_eval_enabled,
         browser_ranking_enabled: false,
         surfaces: sky_cua_platform::config::AgentSurfacePolicy::default(),
@@ -248,6 +249,7 @@ pub(super) fn process_config_with_surfaces(
     browser_eval_enabled: bool,
 ) -> McpProcessConfig {
     McpProcessConfig {
+        browse: false,
         browser_eval_enabled,
         browser_ranking_enabled: false,
         surfaces: sky_cua_platform::config::AgentSurfacePolicy {
@@ -1628,4 +1630,16 @@ impl Drop for EnvGuard {
             }
         }
     }
+}
+
+#[test]
+fn browse_hides_unsupported_operations_even_with_legacy_features_enabled() {
+    let mut config = process_config(true);
+    config.browse = true;
+    config.browser_ranking_enabled = true;
+    let registry = build_tool_registry(&config, &ModelSessionInfo::default());
+    for name in ["browser_move_mouse", "browser_eval", "browser_rank"] {
+        assert!(!registry.contains(name));
+    }
+    assert!(registry.contains("browser_input"));
 }

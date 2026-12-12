@@ -36,9 +36,17 @@ impl BrowserControlRuntime {
         let owner_mode = match mode {
             crate::browser::BrowserControlMode::Legacy
             | crate::browser::BrowserControlMode::Hybrid => BridgeOwnerMode::Hybrid,
-            crate::browser::BrowserControlMode::Strict => BridgeOwnerMode::Strict,
+            crate::browser::BrowserControlMode::Browse
+            | crate::browser::BrowserControlMode::Strict => BridgeOwnerMode::Strict,
         };
-        Self::new_with_owner_mode(owner_mode)
+        let runtime = Self::new_with_owner_mode(owner_mode);
+        if mode == crate::browser::BrowserControlMode::Browse {
+            let _ = runtime
+                .shared
+                .browse
+                .set(browse::Adapter::configured(&runtime));
+        }
+        runtime
     }
 
     fn new_with_owner_mode(owner_mode: BridgeOwnerMode) -> Arc<Self> {
@@ -169,16 +177,16 @@ impl BrowserControlRuntime {
                 && !matches!(request, BrowserRequest::ClaimTab { .. })
             {
                 let expected = self
-                    .default_group(&principal, &logical_group, browser)
-                    .await;
+                    .request_group(&principal, &logical_group, browser)
+                    .await?;
                 let group = self
                     .group_for_tab(&principal, tab, Some(&expected.group_id))
                     .await?;
                 (Some(group.group_id.clone()), Some(group.lease.proof()))
             } else {
                 let group = self
-                    .default_group(&principal, &logical_group, browser)
-                    .await;
+                    .request_group(&principal, &logical_group, browser)
+                    .await?;
                 (Some(group.group_id.clone()), None)
             }
         } else {
@@ -302,7 +310,7 @@ impl BrowserControlRuntime {
                 ),
             );
         }
-        if matches!(
+        if self.shared.browse.get().is_none() && matches!(
             request,
             BrowserRequest::Open { .. } | BrowserRequest::ClaimTab { .. }
         ) && let (Some(browser), Some(group_id), Some(tab_id)) =
@@ -328,6 +336,16 @@ impl BrowserControlRuntime {
         integration: Option<BrowserIntegrationReport>,
         deferred_reason: Option<&str>,
     ) -> BrowserStatusReport {
+        if let Some(adapter) = self.shared.browse.get() {
+            let mut report = adapter.status().await;
+            let mut snapshot = self.control_plane_snapshot().await;
+            snapshot.ready = report
+                .available_targets
+                .iter()
+                .any(|target| target.available);
+            report.control_plane = Some(Box::new(snapshot));
+            return report;
+        }
         let mut diagnostics = Vec::new();
         let bridge_ready = match self.ready_actors().await {
             Ok(_) => true,
@@ -551,6 +569,7 @@ impl BrowserControlRuntime {
             protocol_version: BROWSER_CONTROL_PROTOCOL_VERSION,
             daemon_generation: self.generation.clone(),
             migration_mode: match self.owner_mode {
+                _ if self.shared.browse.get().is_some() => BrowserMigrationMode::Browse,
                 BridgeOwnerMode::Hybrid => BrowserMigrationMode::Hybrid,
                 BridgeOwnerMode::Strict => BrowserMigrationMode::Strict,
             },
@@ -684,6 +703,9 @@ impl BrowserControlRuntime {
     pub(in crate::browser::control_plane) async fn ready_actors(
         &self,
     ) -> Result<Vec<ActorEntry>, DiagnosticEntry> {
+        if self.shared.browse.get().is_some() {
+            return Ok(Vec::new());
+        }
         let selection = browser_socket_selection_from_env()?;
         let sockets = find_bridge_sockets(selection);
         let retired = {
@@ -766,6 +788,19 @@ impl BrowserControlRuntime {
         principal: &Principal,
         actors: &[ActorEntry],
     ) -> Result<(OperationScope, Option<BrowserInstanceId>, Option<TabKey>), DiagnosticEntry> {
+        if let Some(adapter) = self.shared.browse.get() {
+            let browser = adapter
+                .browser_id()
+                .map_err(|error| runtime_diagnostic("BrowseConfiguration", &error.to_string()))?;
+            let tab = high_level_tab_id(request).map(|id| TabKey::new(browser.clone(), id));
+            let scope = match &tab {
+                Some(tab) if !matches!(request, BrowserRequest::ClaimTab { .. }) => {
+                    OperationScope::Tab(tab.clone())
+                }
+                _ => OperationScope::BridgeGlobal(browser.clone()),
+            };
+            return Ok((scope, Some(browser), tab));
+        }
         if matches!(
             request,
             BrowserRequest::Status | BrowserRequest::ListTabs { .. }
@@ -826,6 +861,9 @@ impl BrowserControlRuntime {
         let pruned = self.control.prune_released().await;
         if !pruned.is_empty() {
             let pruned = pruned.into_iter().collect::<HashSet<_>>();
+            if let Some(adapter) = self.shared.browse.get() {
+                adapter.forget(&pruned).await;
+            }
             self.shared
                 .groups
                 .lock()
@@ -961,6 +999,24 @@ impl BrowserControlRuntime {
         }
     }
 
+    pub(super) async fn request_group(
+        &self,
+        principal: &Principal,
+        logical_group: &str,
+        browser: &BrowserInstanceId,
+    ) -> Result<super::GroupSnapshot, DiagnosticEntry> {
+        let group = self.default_group(principal, logical_group, browser).await;
+        if group.admission == GroupAdmission::Suspended
+            && let Some(adapter) = self.shared.browse.get()
+        {
+            return adapter
+                .resume(&self.control, &group, principal)
+                .await
+                .map_err(|error| runtime_diagnostic("BrowseRecoveryFailed", &error.to_string()));
+        }
+        Ok(group)
+    }
+
     pub(in crate::browser::control_plane) async fn default_group(
         &self,
         principal: &Principal,
@@ -973,35 +1029,24 @@ impl BrowserControlRuntime {
             browser.0.clone(),
         );
         let existing = self.shared.groups.lock().await.get(&key).cloned();
-        if let Some(group_id) = existing
-            && let Ok(group) = self.control.group(group_id).await
-        {
-            if matches!(group.admission, super::GroupAdmission::Released) {
-                return self
-                    .control
-                    .create_group(group.group_id, browser.clone(), principal.clone(), now_ms())
-                    .await;
-            }
-            if let Ok(lease) = self
-                .control
-                .renew(group.lease.proof(), principal.clone(), now_ms())
-                .await
-            {
-                return super::GroupSnapshot { lease, ..group };
-            }
-            return group;
-        }
-        let group_id = GroupId(format!(
-            "default:{}:{}:{}",
-            principal.id, logical_group, browser.0
-        ));
+        let group_id = existing.unwrap_or_else(|| {
+            GroupId(format!(
+                "default:{}:{}:{}",
+                principal.id, logical_group, browser.0
+            ))
+        });
         if let Ok(group) = self.control.group(group_id.clone()).await {
             self.shared
                 .groups
                 .lock()
                 .await
                 .insert(key, group_id.clone());
+            if group.admission == GroupAdmission::Suspended && self.shared.browse.get().is_some() {
+                return group;
+            }
             if matches!(group.admission, super::GroupAdmission::Released) {
+                self.remove_released_group_ownership(&group_id, &group)
+                    .await;
                 return self
                     .control
                     .create_group(group_id, browser.clone(), principal.clone(), now_ms())

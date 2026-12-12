@@ -132,6 +132,9 @@ def desktop_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (release / name).write_bytes(
             struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0) + name.encode()
         )
+    client = tmp_path / "browser-client.mjs"
+    client.write_text("export function setupBrowserRuntime() {}")
+    monkeypatch.setattr(build_plugin, "build_canonical_browser_client", lambda: client)
     core = tmp_path / "plugin"
     build_plugin.stage_bundle(core)
     return core
@@ -171,9 +174,14 @@ def test_desktop_build_and_reinstall(desktop_core: Path, tmp_path: Path) -> None
     extracted = tmp_path / "extracted" / payload.name
     manifest = json.loads((extracted / "RELEASE.json").read_text())
     assert manifest["target"] == DARWIN
-    assert set(manifest["paths"].values()) == {"skills", *(f"bin/{name}" for name in NAMES)}
+    assert set(manifest["paths"].values()) == {
+        "skills",
+        "browser/browser-client.mjs",
+        *(f"bin/{name}" for name in NAMES),
+    }
     assert not (extracted / "bin/node").exists()
-    assert not (extracted / "browser").exists()
+    assert {path.name for path in (extracted / "browser").iterdir()} == {"browser-client.mjs"}
+    assert (extracted / "skills/browser-use/SKILL.md").is_file()
     home = tmp_path / "home"
     env = {"HOME": str(home), "XDG_DATA_HOME": str(tmp_path / "data")}
     installed = home / ".local/share/sky-cua"

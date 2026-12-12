@@ -8,6 +8,8 @@ stage = [
     "scripts/deploy_freshness.py",
     "scripts/_plugin_bundle.py",
     "scripts/live_desktop_smoke.py",
+    "scripts/macos_qa/browse.py",
+    "scripts/macos_qa/browse.mjs",
     "scripts/macos_qa/delivery.py",
     "scripts/macos_qa/dialogs.py",
     "scripts/macos_qa/probes.py",

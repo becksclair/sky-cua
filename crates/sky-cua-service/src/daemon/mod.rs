@@ -507,6 +507,9 @@ impl ServiceDaemon {
                 if let Ok(mode) = self.browser_control_mode.as_ref().copied() {
                     capabilities.push(BROWSER_CONTROL_CAPABILITY_V1.to_owned());
                     capabilities.push(browser_control_mode_capability(match mode {
+                        crate::browser::BrowserControlMode::Browse => {
+                            sky_cua_platform::config::BrowserControlMode::Browse
+                        }
                         crate::browser::BrowserControlMode::Legacy => {
                             sky_cua_platform::config::BrowserControlMode::Legacy
                         }

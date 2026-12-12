@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { pathToFileURL } from "node:url";
+
+const [root, url, profile, screenshot, phase] = process.argv.slice(2);
+async function caller(session_id) {
+  const module = pathToFileURL(root + "/browser/browser-client.mjs");
+  module.searchParams.set("session", session_id);
+  const { setupBrowserRuntime } = await import(module.href);
+  const globals = {
+    console,
+    nodeRepl: {
+      env: {
+        SKY_CUA_CODEX_BROWSER_SOCKET_PATH:
+          process.env.SKY_CUA_CODEX_BROWSER_SOCKET_PATH,
+      },
+      nativePipe: {
+        createConnection: async (path) => createConnection(path),
+        listDirectory: async () => [],
+      },
+      requestMeta: { session_id, turn_id: "counter" },
+    },
+  };
+  await setupBrowserRuntime({ globals });
+  const [info] = await globals.agent.browsers.list();
+  assert.equal(info.transport, "opencode_browse");
+  assert.equal(info.metadata.profile, profile);
+  return globals.agent.browsers.get(info.id);
+}
+
+if (phase === "restart") {
+  const agent = await caller("fixture-restart");
+  const { id, node_id } = JSON.parse(await readFile("fixture.json", "utf8"));
+  assert.deepEqual(
+    (await agent.tabs.list()).map((t) => t.id),
+    [id],
+  );
+  const tab = await agent.tabs.get(id);
+  await assert.rejects(() => tab.dom_cua.click({ node_id }), /stale|ref/i);
+  assert.match(await tab.playwright.domSnapshot(), /Counter 0\b/);
+  await tab.close();
+  assert.deepEqual(await agent.tabs.list(), []);
+  console.log(
+    "PASS restored exact tab after both restarts and refused old ref",
+  );
+  process.exit(0);
+}
+if (phase === "lend") {
+  const agent = await caller("fixture-lend");
+  const [lent] = await agent.user.openTabs();
+  assert.equal(lent.url, new URL("/foreground", url).href);
+  const tab = await agent.user.claimTab(lent);
+  try {
+    assert.match(await tab.playwright.domSnapshot(), /Foreground/);
+    const handoff = await tab.capabilities.get("browserAuth");
+    const ack = await handoff.request({ message: "Confirm the QA fixture" });
+    assert.equal(ack.outcome, "continued");
+    assert.match(await tab.playwright.domSnapshot(), /Foreground/);
+  } finally {
+    await tab.close();
+  }
+  assert.deepEqual(await agent.user.openTabs(), []);
+  assert.deepEqual(await agent.tabs.list(), []);
+  console.log("PASS user lend, handoff, continuation and release");
+  process.exit(0);
+}
+
+const [a, b] = await Promise.all([caller("fixture-a"), caller("fixture-b")]);
+const [first, second] = await Promise.all([a.tabs.new(), b.tabs.new()]);
+try {
+  assert.deepEqual(
+    (await a.tabs.list()).map((t) => t.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    (await b.tabs.list()).map((t) => t.id),
+    [second.id],
+  );
+  const foreign = await b.tabs.get(first.id);
+  await assert.rejects(() => foreign.close(), /owner|group|belong/i);
+  await first.goto(url);
+  const nodes = await first.dom_cua.get_visible_dom();
+  const button = nodes.find(
+    (n) => n.role === "button" && n.text === "Increment",
+  );
+  assert.ok(button);
+  await first.dom_cua.click({ node_id: button.node_id });
+  await assert.rejects(
+    () => first.dom_cua.click({ node_id: button.node_id }),
+    /stale|ref/i,
+  );
+  assert.match(await first.playwright.domSnapshot(), /Counter 1\b/);
+  const bytes = await first.screenshot();
+  assert.equal(Buffer.from(bytes).subarray(1, 4).toString(), "PNG");
+  await writeFile(screenshot, bytes);
+  console.log(
+    "Sky JS: distinct callers, rejected foreign close, ref click, stale refusal, Counter 1, PNG",
+    bytes.length,
+  );
+} finally {
+  await Promise.all([first.close(), second.close()]);
+}
+assert.deepEqual(await a.tabs.list(), []);
+assert.deepEqual(await b.tabs.list(), []);
+const agent = await caller("fixture-restart");
+const tab = await agent.tabs.new();
+await tab.goto(url);
+const node = (await tab.dom_cua.get_visible_dom()).find(
+  (n) => n.role === "button",
+);
+assert.ok(node);
+await writeFile(
+  "fixture.json",
+  JSON.stringify({ id: tab.id, node_id: node.node_id }),
+);
+process.exit(0);

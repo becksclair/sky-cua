@@ -15,6 +15,7 @@ use super::protocol::{read_frame, write_frame};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BrowserControlMode {
+    Browse,
     Legacy,
     Hybrid,
     Strict,
@@ -22,7 +23,7 @@ pub(crate) enum BrowserControlMode {
 
 impl BrowserControlMode {
     pub(crate) fn uses_persistent_actor(self) -> bool {
-        matches!(self, Self::Hybrid | Self::Strict)
+        matches!(self, Self::Browse | Self::Hybrid | Self::Strict)
     }
 }
 
@@ -31,6 +32,7 @@ impl BrowserControlMode {
 pub(crate) fn browser_control_mode() -> Result<BrowserControlMode, DiagnosticEntry> {
     resolved_browser_control_config()
         .map(|config| match config.mode {
+            Some(MachineBrowserControlMode::Browse) => BrowserControlMode::Browse,
             None | Some(MachineBrowserControlMode::Legacy) => BrowserControlMode::Legacy,
             Some(MachineBrowserControlMode::Hybrid) => BrowserControlMode::Hybrid,
             Some(MachineBrowserControlMode::Strict) => BrowserControlMode::Strict,
@@ -46,7 +48,7 @@ fn browser_control_mode_error(detail: String) -> DiagnosticEntry {
             json!({
                 "environment_key": SKY_CUA_BROWSER_CONTROL_MODE_ENV,
                 "machine_config_table": "browser_control",
-                "allowed": ["legacy", "hybrid", "strict"],
+                "allowed": ["browse", "legacy", "hybrid", "strict"],
             })
             .to_string(),
         ),

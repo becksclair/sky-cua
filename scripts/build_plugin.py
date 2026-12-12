@@ -55,6 +55,7 @@ DARWIN_BUNDLE_SOURCES = [
     Path("assets"),
     Path("resources/app-instructions"),
     Path("skills/computer-use"),
+    Path("skills/browser-use"),
     *UNIX_RUNTIME_ENTRYPOINT_PATHS,
 ]
 
@@ -1034,6 +1035,9 @@ def stage_bundle(
             copy_build_stamp_sidecar(source, destination)
 
     if desktop_only:
+        client = build_canonical_browser_client()
+        (temp_root / "browser").mkdir(exist_ok=True)
+        shutil.copy2(client, temp_root / "browser/browser-client.mjs")
         sign_darwin_service(temp_root / "bin/runtimes" / platform_id)
 
     if release_core_commit is not None:

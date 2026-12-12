@@ -175,6 +175,9 @@ impl BrowserControlRuntime {
         group: &super::super::GroupSnapshot,
     ) {
         if matches!(group.admission, super::super::GroupAdmission::Released) {
+            if let Some(adapter) = self.shared.browse.get() {
+                adapter.forget(&HashSet::from([group_id.clone()])).await;
+            }
             self.shared
                 .tab_owners
                 .lock()
@@ -197,8 +200,19 @@ impl BrowserControlRuntime {
         drop(connections);
         self.initialize_ownership_indexes().await;
         let actors = self.ready_actors().await.map_err(|error| error.message)?;
-        let actor = one_actor(&actors).map_err(|error| error.message)?;
-        let browser = BrowserInstanceId(actor.browser_id.clone());
+        let browse = self.shared.browse.get();
+        let browser = if let Some(adapter) = browse {
+            adapter
+                .validate_raw(&request)
+                .map_err(|error| error.to_string())?
+        } else {
+            BrowserInstanceId(
+                one_actor(&actors)
+                    .map_err(|error| error.message)?
+                    .browser_id
+                    .clone(),
+            )
+        };
         let connections = self.shared.connections.lock().await;
         if !connections.contains_key(&connection_id) {
             return Err("raw browser connection closed before ownership".to_owned());
@@ -226,6 +240,7 @@ impl BrowserControlRuntime {
             _ => None,
         };
         if let Some(tab) = &tab
+            && let Some(actor) = actors.first()
             && is_reentrant_cdp_continuation(&request)
             && let Some(parent_operation) = self
                 .shared
@@ -263,8 +278,9 @@ impl BrowserControlRuntime {
             request.logical_identity.thread_id.as_deref(),
         );
         let group = self
-            .default_group(&principal, &logical_group, &browser)
-            .await;
+            .request_group(&principal, &logical_group, &browser)
+            .await
+            .map_err(|error| error.message)?;
         if !self
             .shared
             .connections
@@ -338,7 +354,7 @@ impl BrowserControlRuntime {
             .codex_by_browser
             .lock()
             .await
-            .entry(actor.browser_id.clone())
+            .entry(browser.0.clone())
             .or_default()
             .insert(connection_id.clone());
         self.track_operation(
@@ -393,12 +409,8 @@ impl BrowserControlRuntime {
             Err(error) => {
                 self.clear_operation_correlations(&operation_id).await;
                 if newly_associated {
-                    remove_browser_connection_association(
-                        &self.shared,
-                        &actor.browser_id,
-                        &connection_id,
-                    )
-                    .await;
+                    remove_browser_connection_association(&self.shared, &browser.0, &connection_id)
+                        .await;
                 }
                 release_operation_reservation(&self.shared, &operation_id).await;
                 return Err(format!("browser admission rejected: {error:?}"));
@@ -424,7 +436,7 @@ impl BrowserControlRuntime {
                 return Err(error.message);
             }
         };
-        if request.method == "getInfo" {
+        if browse.is_none() && request.method == "getInfo" {
             enrich_codex_get_info(
                 &mut value,
                 request.logical_identity.session_id.as_deref(),
@@ -433,7 +445,8 @@ impl BrowserControlRuntime {
                 request.identity_synthetic,
             )?;
         }
-        if membership_add
+        if browse.is_none()
+            && membership_add
             && let Some(tab_id) =
                 raw_returned_tab_id(&value).or_else(|| tab.as_ref().map(|tab| tab.tab_id.clone()))
         {

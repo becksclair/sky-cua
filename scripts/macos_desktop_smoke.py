@@ -32,6 +32,7 @@ def main() -> None:
         "suite",
         nargs="?",
         choices=(
+            "browse",
             "packaging",
             "preflight",
             "dialogs",
@@ -50,6 +51,11 @@ def main() -> None:
     suite = parser.parse_args().suite
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
+    if suite == "browse":
+        from macos_qa.browse import verify_browse
+
+        verify_browse()
+        return
     if suite == "packaging":
         from macos_qa.packaging import verify_package
 

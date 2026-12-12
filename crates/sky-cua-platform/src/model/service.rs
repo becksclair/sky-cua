@@ -158,6 +158,7 @@ pub fn browser_control_mode_capability(mode: BrowserControlMode) -> String {
     format!(
         "{BROWSER_CONTROL_MODE_CAPABILITY_PREFIX}{}",
         match mode {
+            BrowserControlMode::Browse => "browse",
             BrowserControlMode::Legacy => "legacy",
             BrowserControlMode::Hybrid => "hybrid",
             BrowserControlMode::Strict => "strict",
@@ -171,6 +172,7 @@ pub fn browser_control_mode_from_capabilities(
 ) -> Option<BrowserControlMode> {
     capabilities.iter().find_map(|capability| {
         match capability.strip_prefix(BROWSER_CONTROL_MODE_CAPABILITY_PREFIX)? {
+            "browse" => Some(BrowserControlMode::Browse),
             "legacy" => Some(BrowserControlMode::Legacy),
             "hybrid" => Some(BrowserControlMode::Hybrid),
             "strict" => Some(BrowserControlMode::Strict),

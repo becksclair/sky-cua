@@ -987,7 +987,7 @@ fn deadline_diagnostic(phase: &str, timeout_ms: u64) -> DiagnosticEntry {
     }
 }
 
-fn capture_content_ref(
+pub(super) fn capture_content_ref(
     capture: &super::model_image::PreparedBrowserCapture,
     private_artifact: Option<&Path>,
     private_expires_at_ms: Option<u64>,

@@ -1696,6 +1696,7 @@ mod tests {
 
     fn process_config(browser_eval_enabled: bool) -> McpProcessConfig {
         McpProcessConfig {
+            browse: false,
             browser_eval_enabled,
             browser_ranking_enabled: false,
             surfaces: sky_cua_platform::config::AgentSurfacePolicy::default(),
