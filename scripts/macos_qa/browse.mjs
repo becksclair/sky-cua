@@ -85,7 +85,62 @@ if (phase === "lend") {
   process.exit(0);
 }
 
+async function verifyLocators(owner, other) {
+  const page = await owner.tabs.new();
+  const href = new URL("/locators", url).href;
+  const hits = async () => (await fetch(new URL("/hits", url))).json();
+  const pw = page.playwright;
+  const save = pw.locator("#scope").getByRole("button", { name: "Save", exact: true });
+  try {
+    await page.goto(href);
+    assert.equal(pw.evaluate, undefined);
+    const missing = pw.getByText("Missing");
+    assert.equal(await missing.count(), 0);
+    await assert.rejects(() => missing.click({ timeoutMs: 200 }), /zero matches/i);
+
+    assert.equal(await pw.getByText('Save"); throw Error("not code').count(), 0);
+    assert.equal(await pw.getByLabel("city").count(), 1);
+    assert.equal(await pw.getByPlaceholder("Town", { exact: true }).count(), 1);
+    assert.equal(await pw.frameLocator("iframe").getByText("Save").count(), 1);
+    assert.equal(await pw.getByRole("button", { name: "Save" }).count(), 2);
+    assert.doesNotMatch(await pw.domSnapshot(), /Omitted/);
+    const omitted = pw.getByTestId("save");
+    assert.equal(await omitted.count(), 2);
+    await assert.rejects(() => omitted.click(), /multiple matches/i);
+
+    const changing = pw.getByText("Changing", { exact: true });
+    assert.equal(await changing.count(), 1);
+    await pw.getByText("Duplicate").click();
+    await assert.rejects(() => changing.click(), /multiple matches/i);
+    assert.equal(await changing.count(), 2);
+    const foreign = await other.tabs.get(page.id);
+    await assert.rejects(
+      () => foreign.playwright.locator("#scope").getByText("Save").click(),
+      /owner|group|belong/i,
+    );
+    assert.deepEqual(await hits(), []);
+    assert.equal(await save.count(), 1);
+    await save.click();
+    assert.deepEqual(await hits(), ["/hit/save"]);
+    await pw.getByRole("button", { name: "Twice" }).dblclick();
+    assert.deepEqual(await hits(), ["/hit/save", "/hit/double"]);
+  } finally {
+    await page.close();
+  }
+
+  const replacement = await owner.tabs.new();
+  try {
+    await replacement.goto(href);
+    await assert.rejects(() => save.click(), /owner|group|belong|missing|revoked|member|tab/i);
+    assert.deepEqual(await hits(), ["/hit/save", "/hit/double"]);
+  } finally {
+    await replacement.close();
+  }
+  console.log("PASS live zero, scoped, frame, omitted and changing matches, foreign and stale refusal, one click and one double-click");
+}
+
 const [a, b] = await Promise.all([caller("fixture-a"), caller("fixture-b")]);
+await verifyLocators(a, b);
 const [first, second] = await Promise.all([a.tabs.new(), b.tabs.new()]);
 try {
   assert.deepEqual(

@@ -657,7 +657,7 @@
       "getByLabel": {
         "declarations": [
           {
-            "text": "getByLabel(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by label text within the page.",
+            "text": "getByLabel(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by label text within the page.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -668,7 +668,7 @@
       "getByPlaceholder": {
         "declarations": [
           {
-            "text": "getByPlaceholder(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by placeholder text within the page.",
+            "text": "getByPlaceholder(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by placeholder text within the page.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -679,7 +679,7 @@
       "getByRole": {
         "declarations": [
           {
-            "text": "getByRole(role: string, options: { exact?: boolean; name?: TextMatcher }): PlaywrightLocator; // Find elements by ARIA role within the page.",
+            "text": "getByRole(role: string, options?: { exact?: boolean; name?: TextMatcher }): PlaywrightLocator; // Find elements by ARIA role within the page.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -700,7 +700,7 @@
       "getByText": {
         "declarations": [
           {
-            "text": "getByText(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by text within the page.",
+            "text": "getByText(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by text within the page.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -782,7 +782,7 @@
       "getByLabel": {
         "declarations": [
           {
-            "text": "getByLabel(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by label within this frame.",
+            "text": "getByLabel(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by label within this frame.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -793,7 +793,7 @@
       "getByPlaceholder": {
         "declarations": [
           {
-            "text": "getByPlaceholder(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by placeholder within this frame.",
+            "text": "getByPlaceholder(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by placeholder within this frame.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -804,7 +804,7 @@
       "getByRole": {
         "declarations": [
           {
-            "text": "getByRole(role: string, options: { exact?: boolean; name?: TextMatcher }): PlaywrightLocator; // Find elements by ARIA role within this frame.",
+            "text": "getByRole(role: string, options?: { exact?: boolean; name?: TextMatcher }): PlaywrightLocator; // Find elements by ARIA role within this frame.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -825,7 +825,7 @@
       "getByText": {
         "declarations": [
           {
-            "text": "getByText(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by text within this frame.",
+            "text": "getByText(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by text within this frame.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -886,7 +886,7 @@
       "click": {
         "declarations": [
           {
-            "text": "click(options: LocatorClickOptions): Promise<void>; // Click the element matched by this locator.",
+            "text": "click(options?: LocatorClickOptions): Promise<void>; // Click the element matched by this locator.",
             "references": [
               "LocatorClickOptions"
             ]
@@ -904,7 +904,7 @@
       "dblclick": {
         "declarations": [
           {
-            "text": "dblclick(options: LocatorClickOptions): Promise<void>; // Double-click the element matched by this locator.",
+            "text": "dblclick(options?: LocatorClickOptions): Promise<void>; // Double-click the element matched by this locator.",
             "references": [
               "LocatorClickOptions"
             ]
@@ -972,7 +972,7 @@
       "getByLabel": {
         "declarations": [
           {
-            "text": "getByLabel(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by label text, scoped to this locator.",
+            "text": "getByLabel(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by label text, scoped to this locator.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -983,7 +983,7 @@
       "getByPlaceholder": {
         "declarations": [
           {
-            "text": "getByPlaceholder(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by placeholder text, scoped to this locator.",
+            "text": "getByPlaceholder(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by placeholder text, scoped to this locator.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -994,7 +994,7 @@
       "getByRole": {
         "declarations": [
           {
-            "text": "getByRole(role: string, options: { exact?: boolean; name?: TextMatcher }): PlaywrightLocator; // Find elements by ARIA role, scoped to this locator.",
+            "text": "getByRole(role: string, options?: { exact?: boolean; name?: TextMatcher }): PlaywrightLocator; // Find elements by ARIA role, scoped to this locator.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -1015,7 +1015,7 @@
       "getByText": {
         "declarations": [
           {
-            "text": "getByText(text: TextMatcher, options: { exact?: boolean }): PlaywrightLocator; // Find elements by text content, scoped to this locator.",
+            "text": "getByText(text: TextMatcher, options?: { exact?: boolean }): PlaywrightLocator; // Find elements by text content, scoped to this locator.",
             "references": [
               "TextMatcher",
               "PlaywrightLocator"
@@ -1060,7 +1060,7 @@
       "locator": {
         "declarations": [
           {
-            "text": "locator(selector: string, options: LocatorLocatorOptions): PlaywrightLocator; // Create a descendant locator scoped to this locator.",
+            "text": "locator(selector: string, options?: LocatorLocatorOptions): PlaywrightLocator; // Create a descendant locator scoped to this locator.",
             "references": [
               "LocatorLocatorOptions",
               "PlaywrightLocator"

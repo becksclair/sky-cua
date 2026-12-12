@@ -46,6 +46,7 @@ tools = [
     "snapshot",
     "screenshot",
     "click",
+    "execute",
     "type",
     "press",
     "navigate",
@@ -57,10 +58,29 @@ for line in sys.stdin:
         continue
     params = message["params"]
     if message["method"] == "initialize":
-        assert sys.argv[1:] == ["mcp", "--tools", "plain"]
+        assert sys.argv[1:] == ["mcp", "--tools", "all"]
         result = {"serverInfo": {"name": "browse", "version": "0.4.0"}}
     elif message["method"] == "tools/list":
-        result = {"tools": [{"name": t} for t in tools if t != state.get("disabled")]}
+        inputs = {
+            "click": ["tab", "selector", "button", "clickCount", "modifiers", "force", "timeout"],
+            "execute": ["tab", "code", "timeoutMs"],
+        }
+        result = {
+            "tools": [
+                {
+                    "name": t,
+                    "inputSchema": {
+                        "properties": {
+                            key: {"type": "string"}
+                            for key in inputs.get(t, [])
+                            if key != state.get("missing")
+                        }
+                    },
+                }
+                for t in tools
+                if t != state.get("disabled")
+            ]
+        }
     else:
         tool, args = params["name"], params["arguments"]
         with (root / "calls").open("a") as log:
@@ -115,6 +135,20 @@ for line in sys.stdin:
                 sys.exit(0)
         elif tool == "snapshot":
             value = '- button "Increment" [ref=e1]\n' + state.get("body", "")
+        elif tool == "execute" or (tool == "click" and "selector" in args):
+            tab = next(t for t in tabs if args["tab"] == t.get("id", t["tab"]))
+            matches = state.get("matches", 1)
+            if tool == "execute":
+                code = args["code"]
+                selector = json.loads(
+                    code.removeprefix("return await page.locator(").removesuffix(").count()")
+                )
+                value = state.get("count_reply", f"tab: {tab['tab']}\n\n{matches}\n\nPage: 123")
+            else:
+                selector = args["selector"]
+                assert not {"ref", "x", "y"} & args.keys()
+                value = {"clicked": selector}
+            assert selector == state["selector"]
         elif tool == "click":
             assert args.get("ref") == "e1" or "x" in args
             if state.get("disconnect"):
@@ -141,7 +175,14 @@ for line in sys.stdin:
                 "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
             }
         result = {"content": [content]}
-        if tool == "navigate" and state.get("site_denied"):
+        if tool == "click" and "selector" in args and matches != 1:
+            reason = (
+                "No element matches selector X"
+                if matches == 0
+                else (f"Selector X matches {matches} elements; it must match one. PRIVATE")
+            )
+            result = {"isError": True, "content": [{"type": "text", "text": reason}]}
+        if tool in ("navigate", "click") and state.get("site_denied"):
             result = {
                 "isError": True,
                 "content": [

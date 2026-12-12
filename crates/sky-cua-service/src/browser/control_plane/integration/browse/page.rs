@@ -315,6 +315,7 @@ impl Adapter {
         ensure!(owned(tab), "Browse tab ownership or target changed");
         drop(bindings);
         match command {
+            "playwright_locator_count" => return locator::count(session, tab, params).await,
             "tab_id" => return Ok(json!(id)),
             "close_tab" => {
                 session.close(tab).await?;
@@ -378,8 +379,15 @@ impl Adapter {
                 );
                 "navigate"
             }
-            "cua_click" | "cua_double_click" | "dom_cua_click" | "dom_cua_double_click" => {
-                if command.starts_with("cua_") {
+            "cua_click"
+            | "cua_double_click"
+            | "dom_cua_click"
+            | "dom_cua_double_click"
+            | "playwright_locator_click"
+            | "playwright_locator_dblclick" => {
+                if command.starts_with("playwright_locator_") {
+                    locator::click_args(params, &mut args)?;
+                } else if command.starts_with("cua_") {
                     for key in ["x", "y"] {
                         args[key] = json!(
                             params[key]
@@ -402,7 +410,14 @@ impl Adapter {
                     );
                     args["modifiers"] = keys.clone();
                 }
-                args["clickCount"] = json!(if command.contains("double") { 2 } else { 1 });
+                args["clickCount"] = json!(if matches!(
+                    command,
+                    "cua_double_click" | "dom_cua_double_click" | "playwright_locator_dblclick"
+                ) {
+                    2
+                } else {
+                    1
+                });
                 args["button"] = json!(match params.get("button") {
                     None => "left",
                     Some(v) if *v == "left" || *v == 1 => "left",
@@ -451,6 +466,12 @@ impl Adapter {
             _ => bail!("Unsupported Browse command"),
         };
         let result = session.client.call(tool, args, true).await?;
+        if command.starts_with("playwright_locator_") {
+            ensure!(
+                result["clicked"].is_string(),
+                "Browse did not confirm locator click"
+            );
+        }
         if tool == "handoff" {
             ensure!(
                 result["outcome"] == "continued",

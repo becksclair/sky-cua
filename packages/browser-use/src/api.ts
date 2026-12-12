@@ -27,7 +27,11 @@ export const API_SURFACE = Object.freeze(Object.fromEntries(
   ]),
 ));
 
-export function renderApiReference(browserType?: string, apiSupportOverrides: Record<string, boolean> = {}): string {
+export function renderApiReference(
+  browserType?: string,
+  apiSupportOverrides: Record<string, boolean> = {},
+  typeOverrides: Record<string, string> = {},
+): string {
   const blocks: string[] = [];
   for (const [name, members] of Object.entries(API_MANIFEST.interfaces)) {
     const declarations = Object.entries(members).flatMap(([memberName, member]) => {
@@ -46,7 +50,7 @@ export function renderApiReference(browserType?: string, apiSupportOverrides: Re
     });
     if (declarations.length > 0) blocks.push(`interface ${name} {\n${declarations.join("\n")}\n}`);
   }
-  blocks.push(...Object.values(API_MANIFEST.types).map(({ text }) => text));
+  blocks.push(...Object.entries(API_MANIFEST.types).map(([name, { text }]) => typeOverrides[name] ?? text));
   return blocks.join("\n\n");
 }
 

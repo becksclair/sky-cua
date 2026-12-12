@@ -24,7 +24,12 @@ user intended to lend. Respect read-only, site restrictions and revocation.
 Pause during handoff until the user continues. Re-observe after each action,
 navigation or reconnect. Use fresh refs from the latest AppShot. Browse
 supports viewport scroll deltas through MCP. Its snapshots can omit elements,
-so strict locators and counts are unavailable. It has no generic
+so never infer uniqueness from the snapshot. In JS, check the selected
+browser's documentation for live locator support. Use literal text, role,
+label, placeholder, test id or CSS, scoped to a parent or frame as needed.
+`count()` returns the live total including zero. `click()` and `dblclick()`
+each require one live match at dispatch. Narrow ambiguous locators and
+verify the result independently. Browse has no generic
 evaluation, mouse move, history or file bridge. Check the effective tool list.
 For JS, `tab.close()` returns a lent tab or closes a task-created tab. After
 a lost reply, inspect state and never replay the mutation.

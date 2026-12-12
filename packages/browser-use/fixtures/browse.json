@@ -173,16 +173,22 @@
       "tools": []
     },
     "playwright_locator_click": {
-      "support": "unavailable",
-      "tools": []
+      "support": "composed",
+      "tools": [
+        "click.selector"
+      ]
     },
     "playwright_locator_count": {
-      "support": "unavailable",
-      "tools": []
+      "support": "composed",
+      "tools": [
+        "locator.count"
+      ]
     },
     "playwright_locator_dblclick": {
-      "support": "unavailable",
-      "tools": []
+      "support": "composed",
+      "tools": [
+        "click.selector"
+      ]
     },
     "playwright_locator_download_media": {
       "support": "unavailable",
