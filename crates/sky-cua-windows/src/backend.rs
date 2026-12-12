@@ -4,17 +4,15 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::Once;
 
-use image::{ImageBuffer, Rgb};
 use sky_cua_platform::backend::DesktopBackend;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{
     ActionName, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, CoordinateSpace, DisplayInfo,
     DisplayIntersection, DisplayRef, DisplayTarget, DoctorReport, ElementNode, EnvironmentInfo,
-    FocusedApp, InputBackendKind, ModelImageFormat, PixelSize, PortalCapabilities, RectF,
-    ScrollDirection, SemanticBackendKind, SessionKind, SessionPresenceIntent,
-    SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo as ModelWindowInfo,
-    WindowTarget,
+    FocusedApp, InputBackendKind, PixelSize, PortalCapabilities, RectF, ScrollDirection,
+    SemanticBackendKind, SessionKind, SessionPresenceIntent, SessionPresenceStatus,
+    ToolAvailability, ToolCapabilities, WindowInfo as ModelWindowInfo, WindowTarget,
 };
 use sky_cua_platform::{new_snapshot_id, sky_cua_state_dir};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -1085,35 +1083,14 @@ async fn capture_desktop_with_source(
 
     let CaptureImageResult { model, blank_frame } = image_result;
     let mut capture = CaptureInfo {
-        backend: CaptureBackendKind::WindowsGdi,
         image_backend: Some(CaptureBackendKind::WindowsGdi),
         capture_scope,
         display,
-        coordinate_space: Some(CoordinateSpace::StreamPixels),
-        stream_id: None,
-        source_type: None,
-        mapping_id: None,
         source_logical_rect: logical_rect.clone(),
         logical_rect,
-        pixel_size: model.pixel_size,
-        original_pixel_size: model.original_pixel_size,
-        // Derived below from the model pixel size and logical rect; the model
-        // image is downscaled, so the scale is no longer the identity.
-        logical_to_pixel_scale: None,
-        screenshot_path: Some(model.path.display().to_string()),
-        original_screenshot_path: model
-            .original_path
-            .as_ref()
-            .map(|path| path.display().to_string()),
-        model_image_format: Some(match model.format {
-            sky_cua_capture::ModelScreenshotFormat::Jpeg => ModelImageFormat::Jpeg,
-            sky_cua_capture::ModelScreenshotFormat::Webp => ModelImageFormat::Webp,
-        }),
-        model_image_quality: Some(model.quality),
-        model_image_bytes: model.bytes,
-        model_image_encode_ms: Some(model.encode_ms),
+        ..empty_capture()
     };
-    sky_cua_capture::update_model_capture_scale(&mut capture);
+    model.apply_to(&mut capture);
     Ok(CaptureResult {
         capture,
         blank_frame,
@@ -1324,24 +1301,8 @@ fn capture_desktop_blocking(
             return Err(win32_error("GetDIBits failed for screenshot capture"));
         }
 
-        let mut rgb_pixels = Vec::with_capacity(
-            usize::try_from(width)
-                .unwrap_or_default()
-                .saturating_mul(usize::try_from(height).unwrap_or_default())
-                .saturating_mul(3),
-        );
-        for &[blue, green, red, _] in pixels.as_chunks::<4>().0 {
-            rgb_pixels.extend_from_slice(&[red, green, blue]);
-        }
-        let blank_frame = detect_blank_rgb_frame(&rgb_pixels);
-        let image =
-            ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(width as u32, height as u32, rgb_pixels)
-                .ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::Internal,
-                        "failed to build image buffer from Windows screenshot bytes",
-                    )
-                })?;
+        let image = crate::pixels::dib_to_rgb(&pixels, width as u32, height as u32)?;
+        let blank_frame = detect_blank_rgb_frame(image.as_raw());
         // Persist the raw full-resolution capture as PNG, then derive the bounded,
         // re-encoded model image from it. Coordinate remapping relies on the raw
         // size being reported as the original pixel size.
@@ -1356,16 +1317,12 @@ fn capture_desktop_blocking(
                     ),
                 )
             })?;
-        let original_pixel_size = PixelSize {
-            width: width as u32,
-            height: height as u32,
-        };
         let model = sky_cua_capture::prepare_model_capture_from_image(
             captures_dir,
             snapshot_id,
             image::DynamicImage::ImageRgb8(image),
-            raw_path,
-            Some(original_pixel_size),
+            Some(raw_path),
+            None,
         )?;
         Ok(CaptureImageResult { model, blank_frame })
     }

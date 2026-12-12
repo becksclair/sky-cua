@@ -36,7 +36,7 @@ pub(super) fn append_semantic_value(text: &mut String, label: &str, projection: 
     text.push_str(" (bounded JSON):\n");
     text.push_str(&serialized);
     if truncated {
-        text.push_str("\n[Semantic projection truncated at 32768 bytes; structuredContent and the AppShot artifact retain the complete bounded projection.]");
+        text.push_str("\n[Semantic projection truncated at 32768 bytes; structuredContent retains the selected projection.]");
     }
 }
 
@@ -47,7 +47,29 @@ fn bounded_semantic_json(projection: &Value) -> serde_json::Result<(String, bool
     }
 
     let mut bounded = projection.clone();
-    while shrink_largest_array(&mut bounded, true) || shrink_largest_array(&mut bounded, false) {
+    while shrink_largest_array(&mut bounded, true) {
+        let candidate = serde_json::to_string(&bounded)?;
+        if candidate.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES {
+            return Ok((candidate, true));
+        }
+    }
+
+    // Shorten the remaining element's readbacks before reducing arrays
+    // that describe its available actions and state.
+    if let Some(element) = bounded.pointer_mut("/elements/0") {
+        for field in ["name", "description", "value"] {
+            shorten_readback(element.get_mut(field));
+        }
+        if shorten_readback(element.pointer_mut("/text/content")) {
+            element["text"]["truncated"] = Value::Bool(true);
+        }
+        let candidate = serde_json::to_string(&bounded)?;
+        if candidate.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES {
+            return Ok((candidate, true));
+        }
+    }
+
+    while shrink_largest_array(&mut bounded, false) {
         let candidate = serde_json::to_string(&bounded)?;
         if candidate.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES {
             return Ok((candidate, true));
@@ -55,6 +77,18 @@ fn bounded_semantic_json(projection: &Value) -> serde_json::Result<(String, bool
     }
 
     Ok((bounded_prefix_envelope(&serialized)?, true))
+}
+
+fn shorten_readback(value: Option<&mut Value>) -> bool {
+    const PREVIEW_BYTES: usize = 1024;
+    if let Some(Value::String(text)) = value
+        && text.len() > PREVIEW_BYTES
+    {
+        text.truncate(text.floor_char_boundary(PREVIEW_BYTES));
+        text.push('…');
+        return true;
+    }
+    false
 }
 
 fn shrink_largest_array(value: &mut Value, semantic_arrays_only: bool) -> bool {
