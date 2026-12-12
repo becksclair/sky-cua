@@ -168,6 +168,13 @@ def test_live_profile_edits_require_restart_without_dispatch(
         assert fresh.call("getInfo", _raw_params("fresh"))["result"]["id"] == "browse:test"
 
 
+def test_codex_preserves_browse_timeout(harness: BrowserControlHarness) -> None:
+    with harness.codex_client() as codex, harness.ordinary_client("peer") as peer:
+        assert codex.call("getInfo", _raw_params("js"))["result"]["id"] == "browse:test"
+        # Check after a reply because the frame reader used to reset the timeout.
+        assert codex._socket.gettimeout() == peer._socket.gettimeout() == 20
+
+
 def test_three_callers_reconnect_and_recover(harness: BrowserControlHarness) -> None:
     def connect(tabs: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
         return verify_callers(

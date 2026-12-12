@@ -21,6 +21,9 @@ from uuid import uuid4
 
 JsonObject = dict[str, Any]
 
+# Any caller can wait behind the other owners on the Browse queue.
+_BROWSER_SOCKET_TIMEOUT = 20.0
+
 
 def debug_service_binary(repo_root: Path) -> Path:
     """Return the debug binary path; callers decide whether absence is a skip."""
@@ -79,7 +82,7 @@ class ServiceClient(AbstractContextManager["ServiceClient"]):
         self.name = name
         self.transcript = transcript
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._socket.settimeout(20)
+        self._socket.settimeout(_BROWSER_SOCKET_TIMEOUT)
         self._socket.connect(str(socket_path))
         self._file = self._socket.makefile("rwb", buffering=0)
         self._lock = threading.Lock()
@@ -117,7 +120,7 @@ class RawCodexClient(AbstractContextManager["RawCodexClient"]):
     def __init__(self, socket_path: Path, transcript: Transcript) -> None:
         self.transcript = transcript
         self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._socket.settimeout(5)
+        self._socket.settimeout(_BROWSER_SOCKET_TIMEOUT)
         self._socket.connect(str(socket_path))
         self._next_id = 1
 
@@ -145,8 +148,7 @@ class RawCodexClient(AbstractContextManager["RawCodexClient"]):
         self.transcript.append("codex", "sent", message)
         _write_frame(self._socket, message)
 
-    def receive(self, timeout: float = 5.0) -> JsonObject:
-        self._socket.settimeout(timeout)
+    def receive(self) -> JsonObject:
         message = _read_frame(self._socket)
         self.transcript.append("codex", "received", message)
         return message
