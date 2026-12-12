@@ -1,5 +1,5 @@
 //! Screen enumeration, the per-screen geometry snapshot, and the window-list
-//! query behind the capture barrier.
+//! queries behind the capture barrier and the panels' stacking.
 //!
 //! Scene geometry is in `desktop_logical` (global points, top-left origin),
 //! which is what `CGDisplayBounds` reports. The AppKit frame is carried only
@@ -100,29 +100,61 @@ pub(super) fn windows_on_screen(window_ids: &[u32]) -> Option<usize> {
     Some(listed)
 }
 
-/// Whether the windows `ours` are the ones directly above `target` in the
-/// window order. `None` when `target` is not on screen or the window list is
-/// unavailable.
-pub(super) fn stacked_directly_above(target: u32, ours: &[u32]) -> Option<bool> {
+/// Where the windows `ours` sit above a stacking target.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Placement {
+    /// They are the windows directly above the target.
+    Directly,
+    /// They are together, directly above these windows (nearest the target
+    /// first), which are directly above the target.
+    Over(Vec<u32>),
+    /// At least one of them is below the target or apart from the others.
+    Apart,
+}
+
+/// Where the windows `ours` sit above `target` in the window order. `None`
+/// when `target` is not on screen or the window list is unavailable.
+pub(super) fn placement_above(target: u32, ours: &[u32]) -> Option<Placement> {
     if windows_on_screen(&[target])? == 0 {
         return None;
     }
     let above = CGWindowListCreate(CGWindowListOption::OptionOnScreenAboveWindow, target)?;
     // The list runs front to back, so the windows nearest the target end it.
-    let count = above.count();
-    let mut nearest = (count.saturating_sub(ours.len() as isize)..count).map(|index| {
-        // SAFETY: as in `windows_on_screen`.
-        let value = unsafe { above.value_at_index(index) } as usize;
-        u32::try_from(value).ok()
-    });
-    Some(count >= ours.len() as isize && nearest.all(|id| id.is_some_and(|id| ours.contains(&id))))
+    let nearest_first: Vec<u32> = (0..above.count())
+        .rev()
+        .map(|index| {
+            // SAFETY: as in `windows_on_screen`.
+            let value = unsafe { above.value_at_index(index) } as usize;
+            // No window has identifier 0, so it never matches one of ours.
+            u32::try_from(value).unwrap_or(0)
+        })
+        .collect();
+    Some(placement(&nearest_first, ours))
+}
+
+fn placement(nearest_first: &[u32], ours: &[u32]) -> Placement {
+    let Some(first) = nearest_first.iter().position(|id| ours.contains(id)) else {
+        return if ours.is_empty() {
+            Placement::Directly
+        } else {
+            Placement::Apart
+        };
+    };
+    let together = nearest_first[first..]
+        .get(..ours.len())
+        .is_some_and(|run| run.iter().all(|id| ours.contains(id)));
+    match (together, first) {
+        (false, _) => Placement::Apart,
+        (true, 0) => Placement::Directly,
+        (true, _) => Placement::Over(nearest_first[..first].to_vec()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
-    use super::display_geometry;
+    use super::{Placement, display_geometry, placement};
     use crate::surface_host::geometry::FALLBACK_PX_PER_MM;
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
@@ -163,5 +195,21 @@ mod tests {
 
         let empty = display_geometry(rect(0.0, 0.0, 0.0, 0.0), CGSize::new(0.0, 0.0), 2.0, 60);
         assert_eq!(empty.logical_size, None);
+    }
+
+    #[test]
+    fn placement_reads_the_windows_between_the_target_and_ours() {
+        // Nearest the target first; ours are 10 and 11.
+        assert_eq!(placement(&[10, 11, 5], &[10, 11]), Placement::Directly);
+        assert_eq!(placement(&[], &[]), Placement::Directly);
+        // A sheet (7) and a child (8) between the target and ours.
+        assert_eq!(
+            placement(&[7, 8, 11, 10, 5], &[10, 11]),
+            Placement::Over(vec![7, 8])
+        );
+        // Below the target, split by another window, or partly missing.
+        assert_eq!(placement(&[5, 6], &[10, 11]), Placement::Apart);
+        assert_eq!(placement(&[10, 5, 11], &[10, 11]), Placement::Apart);
+        assert_eq!(placement(&[7, 10], &[10, 11]), Placement::Apart);
     }
 }

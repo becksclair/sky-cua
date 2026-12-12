@@ -11,6 +11,7 @@ stage = [
     "scripts/macos_qa/delivery.py",
     "scripts/macos_qa/probes.py",
     "scripts/macos_qa/packaging.py",
+    "scripts/macos_qa/overlay.py",
     "scripts/macos_qa/electron.cjs",
     "scripts/macos_qa/page.html",
     "scripts/macos_desktop_smoke.py",

@@ -417,6 +417,12 @@ own application puts it in front of the panels; while the overlay is on
 screen the host checks every 100 ms that its panels are still directly above
 the target and orders them back otherwise. A target that is not on screen
 (minimized, closed, on another Space) leaves the panels where they are.
+The window server keeps a target's sheets and attached child windows between
+it and the panels, so the panels end up above them (observed on macOS 26.6).
+Windows still between the target and the panels after a re-order made for
+them stay there, and the host stops re-ordering until that set changes. The
+`overlay` suite of `just verify-macos-smokes` checks this with a sheet, a
+child window, a sibling and an unrelated cover.
 
 **Coordinates.** The scene is in `desktop_logical`: global points with a
 top-left origin, as `CGDisplayBounds`, Accessibility, and CGEvent report them.

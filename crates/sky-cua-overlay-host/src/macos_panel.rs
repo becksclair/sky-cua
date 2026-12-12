@@ -61,9 +61,11 @@ use crate::{
 mod display;
 mod presence;
 pub mod run_loop;
+mod stacking;
 
 use display::ScreenInfo;
 use presence::{FrameEnd, FrameStart, PanelPresence};
+use stacking::StackingRepair;
 
 /// How long a capture hide waits for the window server to report the panels
 /// off screen.
@@ -131,6 +133,7 @@ pub struct MacosPanelPlatform {
     stacking_target: Option<u32>,
     /// When the panels' place above `stacking_target` was last verified.
     stacking_checked: Option<Instant>,
+    stacking_repair: StackingRepair,
 }
 
 struct OverlayPanel {
@@ -203,6 +206,7 @@ impl MacosPanelPlatform {
             ),
             stacking_target: None,
             stacking_checked: None,
+            stacking_repair: StackingRepair::default(),
         })
     }
 
@@ -258,7 +262,8 @@ impl MacosPanelPlatform {
         self.stacking_checked = Some(Instant::now());
         // A target that is not on screen (minimized, closed, on another
         // Space) has no place to stack above; the panels stay where they are.
-        if display::stacked_directly_above(target, &self.window_ids()) == Some(false) {
+        let placement = display::placement_above(target, &self.window_ids());
+        if self.stacking_repair.needs_order(placement) {
             self.order_in();
         }
     }
@@ -268,6 +273,7 @@ impl MacosPanelPlatform {
             entry.panel.orderOut(None);
         }
         self.presence = PanelPresence::OrderedOut;
+        self.stacking_repair.reset();
     }
 
     fn window_ids(&self) -> Vec<u32> {
@@ -434,6 +440,7 @@ impl SurfacePlatform for MacosPanelPlatform {
             return;
         }
         self.stacking_target = target;
+        self.stacking_repair.reset();
         let level = self.panel_level();
         for entry in &self.panels {
             entry.panel.setLevel(level);
