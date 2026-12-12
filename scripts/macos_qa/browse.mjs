@@ -163,6 +163,11 @@ try {
     (n) => n.role === "button" && n.text === "Increment",
   );
   assert.ok(button);
+  await assert.rejects(
+    () => first.playwright.getByText("Missing").click({ timeoutMs: 200 }),
+    /zero matches/i,
+  );
+  // A confirmed refusal leaves the previous ref usable after revalidation.
   await first.dom_cua.click({ node_id: button.node_id });
   await assert.rejects(
     () => first.dom_cua.click({ node_id: button.node_id }),

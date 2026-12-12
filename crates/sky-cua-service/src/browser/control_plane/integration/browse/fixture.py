@@ -145,6 +145,8 @@ for line in sys.stdin:
                 )
                 value = state.get("count_reply", f"tab: {tab['tab']}\n\n{matches}\n\nPage: 123")
             else:
+                if state.get("disconnect"):
+                    sys.exit(0)
                 selector = args["selector"]
                 assert not {"ref", "x", "y"} & args.keys()
                 value = {"clicked": selector}

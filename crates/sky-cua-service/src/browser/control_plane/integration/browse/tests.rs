@@ -565,6 +565,44 @@ async fn browse_locators_resolve_live_without_snapshots_or_preflight_counts() {
 }
 
 #[tokio::test]
+async fn browse_locator_click_only_consumes_refs_after_possible_input() {
+    let f = Fixture::new();
+    let mut a = f.connect("a");
+    let id = a.open().await;
+    let click = json!({"type":"playwright_locator_click","tab_id":id,
+        "locator":{"kind":"locator","args":["button"]}});
+    let mut state = f.state();
+    state["selector"] = json!("css=button");
+    let mut invalid = click.clone();
+    invalid["button"] = json!("unsupported");
+    let node = a.observe(&id).await;
+    assert!(a.call("browseCommand", invalid).await["error"].is_object());
+    for matches in [0, 2] {
+        state["matches"] = json!(matches);
+        f.save(state.clone());
+        assert!(a.call("browseCommand", click.clone()).await["error"].is_object());
+    }
+    let by_ref = |node: Value| json!({"type":"dom_cua_click","tab_id":id,"node_id":node});
+    let reply = a.call("browseCommand", by_ref(node)).await;
+    assert!(reply["error"].is_null(), "{reply}");
+
+    for disconnect in [false, true] {
+        let node = a.observe(&id).await;
+        state["matches"] = json!(1);
+        state["disconnect"] = json!(disconnect);
+        f.save(state.clone());
+        let reply = a.call("browseCommand", click.clone()).await;
+        assert_eq!(reply["error"].is_object(), disconnect, "{reply}");
+        if disconnect {
+            assert!(reply.to_string().contains("unknown"), "{reply}");
+        }
+        let reply = a.call("browseCommand", by_ref(node)).await;
+        assert!(reply["error"].is_object(), "{reply}");
+    }
+    assert_eq!(f.calls("click"), 5);
+}
+
+#[tokio::test]
 async fn browse_locator_discovery_requires_live_inputs_and_never_advertises_scripts() {
     let f = Fixture::new();
     let mut a = f.connect("a");
