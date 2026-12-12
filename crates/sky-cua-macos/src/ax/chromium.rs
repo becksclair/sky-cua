@@ -19,7 +19,7 @@ use sky_cua_platform::process::darwin::ProcessGeneration;
 
 use super::element::{AxElement, cf_string};
 use super::lane::JobGuard;
-use super::tree::WalkStats;
+use super::tree::WalkOutput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Engine {
@@ -79,10 +79,22 @@ pub(crate) fn engine(executable: &str) -> Option<Engine> {
     detected
 }
 
-/// A large toolbar can surround an unbuilt web view. Count web areas
-/// directly, since even a fully built document can be very small.
-pub(crate) fn looks_dormant(stats: &WalkStats) -> bool {
-    stats.web_areas == 0 || stats.empty_web_areas > 0
+/// A cap can hide a web area, but it does not invalidate an empty one
+/// already observed elsewhere in the tree. Never write after a timeout.
+pub(super) fn should_activate(first: &WalkOutput) -> bool {
+    !first.tree.timed_out
+        && (first.stats.empty_web_areas > 0
+            || (!first.tree.truncated && first.stats.web_areas == 0))
+}
+
+/// Compare emitted elements because reads include pruned wrappers. Only a
+/// complete walk with populated web content can justify a smaller tree.
+pub(super) fn prefer_reread(first: &WalkOutput, second: &WalkOutput) -> bool {
+    second.tree.elements.len() > first.tree.elements.len()
+        || (!second.tree.timed_out
+            && !second.tree.truncated
+            && second.stats.web_areas > 0
+            && second.stats.empty_web_areas == 0)
 }
 
 /// Processes that accepted an activation write, plus any whose activation is
@@ -127,6 +139,7 @@ pub(crate) fn activate(app: &AxElement, guard: &JobGuard<'_>) -> Vec<&'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ax::{AxTree, tree::WalkStats, vocab};
 
     fn names(entries: &[(&str, bool)]) -> Vec<(String, bool)> {
         entries
@@ -203,25 +216,59 @@ mod tests {
         );
     }
 
+    fn walk(read: usize, web_areas: usize) -> WalkOutput {
+        let node =
+            vocab::draft(&vocab::RawAttrs::default(), None).into_node(0, None, String::new());
+        WalkOutput {
+            tree: AxTree {
+                elements: vec![node; read],
+                truncated: false,
+                timed_out: false,
+            },
+            handles: Vec::new(),
+            stats: WalkStats {
+                read,
+                web_areas,
+                ..WalkStats::default()
+            },
+        }
+    }
+
     #[test]
-    fn a_browser_toolbar_can_hide_the_absence_of_a_web_area() {
-        let toolbar = WalkStats {
-            read: 58,
-            ..WalkStats::default()
-        };
-        assert!(looks_dormant(&toolbar));
-        let woken = WalkStats {
-            read: 12,
-            web_areas: 1,
-            ..WalkStats::default()
-        };
-        assert!(!looks_dormant(&woken));
-        let empty_web = WalkStats {
-            read: 120,
-            web_areas: 1,
-            empty_web_areas: 1,
-            ..WalkStats::default()
-        };
-        assert!(looks_dormant(&empty_web));
+    fn truncation_can_hide_a_web_area_but_does_not_invalidate_an_empty_one() {
+        let mut toolbar = walk(58, 0);
+        assert!(should_activate(&toolbar));
+
+        toolbar.tree.truncated = true;
+        assert!(!should_activate(&toolbar));
+        toolbar.stats.web_areas = 1;
+        assert!(!should_activate(&toolbar));
+
+        toolbar.stats.empty_web_areas = 1;
+        assert!(should_activate(&toolbar));
+        toolbar.tree.timed_out = true;
+        assert!(!should_activate(&toolbar));
+    }
+
+    #[test]
+    fn a_smaller_populated_web_tree_must_be_complete_to_replace_the_toolbar() {
+        let first = walk(58, 0);
+        let mut second = walk(12, 1);
+        assert!(!should_activate(&second));
+        assert!(prefer_reread(&first, &second));
+
+        second.tree.timed_out = true;
+        assert!(!prefer_reread(&first, &second));
+        second.tree.timed_out = false;
+        second.tree.truncated = true;
+        assert!(!prefer_reread(&first, &second));
+
+        // Reading extra unnamed wrappers does not add useful elements.
+        second.stats.read = 65;
+        assert!(!prefer_reread(&first, &second));
+
+        let mut larger = walk(65, 1);
+        larger.tree.truncated = true;
+        assert!(prefer_reread(&first, &larger));
     }
 }

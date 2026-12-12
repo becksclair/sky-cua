@@ -112,10 +112,13 @@ role-gated batch. Scroll bars report their position as a numeric value on
 the unit interval.
 
 A Chromium or Electron window can expose a large toolbar while its web
-content is dormant. If a complete walk finds no `AXWebArea` or an empty
-one, the backend reads the application's `AXRole`, tries
+content is dormant. A complete walk with no `AXWebArea` or a walk that
+finds an empty one can trigger activation. A cap elsewhere in the tree
+does not invalidate an observed empty area. A timeout skips activation.
+The backend reads the application's `AXRole`, tries
 `AXManualAccessibility` and `AXEnhancedUserInterface`, and re-reads within
-the observation budget. An accepted write suppresses further activation
+the observation budget. A partial re-read replaces the first tree only
+if it returns more elements. An accepted write suppresses further activation
 attempts for that process generation. A role and bounds can appear before
 the renderer advertises a click action. Refresh the observation in that case.
 

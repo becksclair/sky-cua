@@ -381,7 +381,7 @@ fn read_on_lane(
         )
     };
     let first = walk(request.deadline)?;
-    if first.tree.timed_out || first.tree.truncated || !chromium::looks_dormant(&first.stats) {
+    if !chromium::should_activate(&first) {
         return Ok(first);
     }
     let Some(engine) = request
@@ -440,11 +440,9 @@ fn read_on_lane(
         after = second.stats.read,
         "re-read Chromium accessibility tree after activation request"
     );
-    Ok(
-        if second.stats.read > first.stats.read || !chromium::looks_dormant(&second.stats) {
-            second
-        } else {
-            first
-        },
-    )
+    Ok(if chromium::prefer_reread(&first, &second) {
+        second
+    } else {
+        first
+    })
 }
