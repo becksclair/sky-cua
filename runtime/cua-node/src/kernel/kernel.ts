@@ -408,13 +408,7 @@ async function endTurn(event) {
   const hooks = turnHooks.get(key);
   if (!hooks) return;
   turnHooks.delete(key);
-  let timer;
-  try {
-    await Promise.race([
-      Promise.allSettled([...hooks].map(run => Promise.resolve().then(() => run(cloneFreeze(event))))),
-      new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
-    ]);
-  } finally { clearTimeout(timer); }
+  await Promise.allSettled([...hooks].map(run => Promise.resolve().then(() => run(cloneFreeze(event)))));
 }
 
 function createTrustedSurface(untrusted) {

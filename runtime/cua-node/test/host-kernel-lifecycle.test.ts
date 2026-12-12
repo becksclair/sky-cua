@@ -620,6 +620,76 @@ setInterval(() => {}, 1000);
   }
 });
 
+async function withTurnHook(
+  source: string,
+  run: (server: McpServer, event: Record<string, string>) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "sky-turn-"));
+  const file = join(root, "browser-client.mjs");
+  const manager = new RuntimeManager({
+    nodePath: TEST_NODE_PATH,
+    runtimeMetadata: null,
+    env: { NODE_REPL_TRUSTED_CODE_PATHS: root },
+  });
+  const server = new McpServer({ manager, hostHooks: true });
+  const meta = { session_id: "s", turn_id: "t" };
+  try {
+    await writeFile(file, source);
+    const first = await manager.execute(`const client = await import(${JSON.stringify(file)})`, {
+      requestId: 1, requestMeta: meta,
+    });
+    assert.ok(first.ok, first.error ?? undefined);
+    await run(server, { ...meta, hook_event_name: "Stop" });
+  } finally {
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("turn cleanup reserves the kernel until the hook settles", async () => {
+  await withTurnHook(`
+    export const events = [];
+    nodeRepl.addTurnEndedHook(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      events.push("cleaned");
+    });
+  `, async ({ manager }, event) => {
+    const cleanup = manager.endTurn(event);
+    const duplicate = manager.endTurn(event);
+    const concurrent = manager.execute("client.events.push('overlap')", {
+      requestId: 2, requestMeta: null,
+    });
+    await Promise.all([cleanup, duplicate, assert.rejects(concurrent, /turn cleanup/u)]);
+    const after = await manager.execute("nodeRepl.write(client.events.join(','))", {
+      requestId: 3, requestMeta: null,
+    });
+    assert.equal(after.output, "cleaned");
+  });
+});
+
+test("overdue turn cleanup retires its kernel before admitting another cell", async () => {
+  await withTurnHook(`
+    nodeRepl.addTurnEndedHook(() => new Promise(() => {}));
+  `, async (server, event) => {
+    const { manager } = server;
+    const pid = manager.kernelPid;
+    assert.ok(pid);
+    const reply = await server.dispatch({
+      jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: { name: "turn_ended", arguments: event },
+    });
+    assert.deepEqual(reply?.result, {
+      isError: true, content: [{ type: "text", text: "turn cleanup timed out; kernel reset" }],
+    });
+    assert.equal(processIsAlive(pid), false);
+    assert.equal(manager.kernelPid, undefined);
+    const after = await manager.execute("nodeRepl.write(typeof client)", {
+      requestId: 3, requestMeta: null,
+    });
+    assert.equal(after.output, "undefined");
+  });
+});
+
 test("turn cleanup after idle kernel exit is a no-op until the next cell", async () => {
   const manager = new RuntimeManager({
     nodePath: TEST_NODE_PATH,

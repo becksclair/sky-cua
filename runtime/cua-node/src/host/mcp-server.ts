@@ -63,7 +63,6 @@ export class McpServer {
   private reader: Interface | null = null;
   private closed = false;
   private readonly hostHooks: boolean;
-  private readonly pendingCells = new Set<Promise<JsonRpcResponse>>();
   private nextRequestId = 1;
   private nextSyntheticTurn = 1;
   private formElicitationSupported = false;
@@ -219,21 +218,13 @@ export class McpServer {
       return toolError(id, "tools/call requires a tool name");
     const args = params.arguments;
     try {
-      if (params.name === "js") {
-        const cell = this.callJs(id, args, this.requestMetaForToolCall(params._meta));
-        this.pendingCells.add(cell);
-        try {
-          return await cell;
-        } finally {
-          this.pendingCells.delete(cell);
-        }
-      }
+      if (params.name === "js")
+        return await this.callJs(id, args, this.requestMetaForToolCall(params._meta));
       if (this.hostHooks && params.name === contract.hostHook.name) {
         const keys = contract.hostHook.inputSchema.required;
         if (!isObject(args) || Object.keys(args).length !== keys.length ||
             !keys.every(key => nonEmptyString(args[key])))
           return makeError(id, -32602, "turn_ended requires hook_event_name, session_id and turn_id");
-        await Promise.allSettled([...this.pendingCells]);
         await this.manager.endTurn(args);
         return toolSuccess(id, [{ type: "text", text: "{}" }]);
       }
