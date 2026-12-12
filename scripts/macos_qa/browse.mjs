@@ -26,7 +26,26 @@ async function caller(session_id) {
   const [info] = await globals.agent.browsers.list();
   assert.equal(info.transport, "opencode_browse");
   assert.equal(info.metadata.profile, profile);
+  if (phase === "profile") {
+    assert.ok(info.id === "browse:" + process.env.QA_EXPECTED_PROFILE);
+  }
   return globals.agent.browsers.get(info.id);
+}
+
+if (phase === "profile") {
+  const agent = await caller("fixture-profile");
+  const tab = await agent.tabs.new();
+  try {
+    await tab.goto(new URL("/profile-counter", url).href);
+    const nodes = await tab.dom_cua.get_visible_dom();
+    const button = nodes.find((n) => n.role === "button" && n.text === "Increment");
+    assert.ok(button);
+    await tab.dom_cua.click({ node_id: button.node_id });
+    assert.match(await tab.playwright.domSnapshot(), /Counter 1\b/);
+  } finally {
+    await tab.close();
+  }
+  process.exit(0);
 }
 
 if (phase === "restart") {

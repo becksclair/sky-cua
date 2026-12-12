@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 from _mcp_stdio import McpClient
 from live_desktop_smoke import grouped_structured_result
@@ -24,6 +25,10 @@ from macos_qa.probes import BUILD, EVIDENCE, ROOT
 
 
 class Fixture(BaseHTTPRequestHandler):
+    profile_clicks: ClassVar[list[str]] = []
+    profile_loads = 0
+    marked: ClassVar[set[str]] = set()
+    brave_pages: ClassVar[list[str]] = []
     clicks = 0
     visible = 0
     lost = False
@@ -38,6 +43,30 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
+        if self.path in ("/default-launch", "/work-launch", "/check-launch"):
+            self.wfile.write(b"""<script>
+            function report() {
+              if (!document.hasFocus()) return setTimeout(report, 100);
+              const page = location.pathname;
+              if (page !== '/check-launch') localStorage.marker = page;
+              fetch('/brave' + localStorage.marker);
+            }
+            report();
+            </script>""")
+        if self.path.startswith("/brave"):
+            Fixture.brave_pages.append(self.path)
+        if self.path in ("/personal", "/work"):
+            self.wfile.write(
+                f"<script>localStorage.side='{self.path[1:]}';fetch('/ready{self.path}')</script>".encode()
+            )
+        if self.path.startswith("/ready/"):
+            Fixture.marked.add(self.path.removeprefix("/ready"))
+        if self.path.startswith("/clicked/"):
+            Fixture.profile_clicks.append(self.path)
+        if self.path == "/profile-counter":
+            Fixture.profile_loads += 1
+            self.wfile.write(b"""<h1 id="output">Counter 0</h1>
+              <button onclick="output.innerText='Counter 1';fetch('/clicked/'+localStorage.side)">Increment</button>""")
         if self.path == "/foreground":
             self.wfile.write(b"""<title>Sky foreground</title><h1>Foreground</h1>
               <script>setInterval(()=>fetch(document.hidden?'/hidden':'/visible'),200)</script>""")
@@ -150,6 +179,13 @@ def verify_browse() -> None:
                 peer.stdin.close()
                 return status
 
+        from macos_qa.browse_profiles import verify_brave_launch, verify_profiles
+
+        if (BUILD / "Brave.tar").exists():
+            with tarfile.open(BUILD / "Brave.tar") as source:
+                source.extractall(root / "brave", filter="data")
+            verify_brave_launch(root, url)
+
         status = relay_status(tools=True)
 
         def stop_relay():
@@ -158,19 +194,6 @@ def verify_browse() -> None:
                 os.kill(relay_pid, signal.SIGTERM)
 
         stack.callback(stop_relay)
-        pair = subprocess.Popen(
-            [browse, "pair", "--wait-seconds", "45"],
-            env=env,
-            cwd=root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        stack.callback(pair.terminate)
-        assert pair.stdout
-        code = re.search(r"Pairing code: ([A-Za-z0-9-]+)", pair.stdout.readline())
-        assert code, "Guest Browse failed to offer pairing"
-        # Browse's public onboarding link consumes the guest-only code once.
         launch = [
             chrome,
             f"--user-data-dir={root}/profile",
@@ -180,24 +203,46 @@ def verify_browse() -> None:
             f"--disable-extensions-except={ext}",
             f"--load-extension={ext}",
         ]
-        browser = subprocess.Popen(
-            [*launch, "about:blank"],
-            cwd=root,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        stack.callback(browser.terminate)
-        time.sleep(6)
-        assert browser.poll() is None, f"Guest Chrome exited {browser.returncode}"
-        print("Guest Chromium started", flush=True)
-        setup = subprocess.run(
-            [*launch, f"chrome-extension://{extension_id}/welcome.html#code={code[1]}&port=19990"],
-            cwd=root,
-            capture_output=True,
-        )
-        assert setup.returncode == 0, "Extension onboarding page failed to open"
-        assert pair.wait(timeout=55) == 0, "Extension onboarding did not complete"
 
+        def start(launch, *, pair_extension=True):
+            browser = subprocess.Popen(
+                [*launch, "about:blank"],
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            stack.callback(browser.terminate)
+            time.sleep(6)
+            assert browser.poll() is None, f"Guest Chrome exited {browser.returncode}"
+            if not pair_extension:
+                return browser
+            pair = subprocess.Popen(
+                [browse, "pair", "--wait-seconds", "45"],
+                env=env,
+                cwd=root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            stack.callback(pair.terminate)
+            assert pair.stdout
+            code = re.search(r"Pairing code: ([A-Za-z0-9-]+)", pair.stdout.readline())
+            assert code, "Guest Browse failed to offer pairing"
+            # Browse's public onboarding link consumes the guest-only code once.
+            setup = subprocess.run(
+                [
+                    *launch,
+                    f"chrome-extension://{extension_id}/welcome.html#code={code[1]}&port=19990",
+                ],
+                cwd=root,
+                capture_output=True,
+            )
+            assert setup.returncode == 0, "Extension onboarding page failed to open"
+            assert pair.wait(timeout=55) == 0, "Extension onboarding did not complete"
+
+            return browser
+
+        browser = start(launch)
         status = relay_status()
         (profile,) = status["extension"]["browsers"]
         assert profile["connected"] and profile["driver"] == "cdp-extension"
@@ -205,15 +250,7 @@ def verify_browse() -> None:
             "Browse CLI and extension", status["relay"]["version"], profile["version"], flush=True
         )
         config.write_text(
-            '[browser_control]\nmode = "browse"\n'
-            + "".join(
-                f"{key} = {json.dumps(value)}\n"
-                for key, value in {
-                    "browse_id": profile["id"],
-                    "browse_name": profile["name"],
-                    "browse_binary": str(browse),
-                }.items()
-            )
+            f'[browser_control]\nmode = "browse"\nbrowse_binary = {json.dumps(str(browse))}\n'
         )
 
         def install_payload(source: Path):
@@ -257,14 +294,6 @@ def verify_browse() -> None:
             not (install / "browser/native-host").exists()
             and not (install / "resources/chrome-extension").exists()
         )
-        subprocess.run(
-            [*launch, url + "/foreground"], cwd=root, check=True, timeout=10, capture_output=True
-        )
-        for _ in range(50):
-            if Fixture.visible:
-                break
-            time.sleep(0.2)
-        assert Fixture.visible
         js = [
             BUILD / "bin/node",
             Path(__file__).with_suffix(".mjs"),
@@ -309,6 +338,29 @@ def verify_browse() -> None:
                 finally:
                     stop_service(service, pid)
 
+        browser = verify_profiles(
+            root,
+            env,
+            config,
+            sky,
+            service,
+            launch,
+            browser,
+            start,
+            relay_status,
+            desktop,
+            url,
+            profile,
+            js,
+        )
+        subprocess.run(
+            [*launch, url + "/foreground"], cwd=root, check=True, timeout=10, capture_output=True
+        )
+        for _ in range(50):
+            if Fixture.visible:
+                break
+            time.sleep(0.2)
+        assert Fixture.visible
         before = Fixture.visible
         with desktop() as (first_pid, _):
             subprocess.run([*js, "create"], cwd=root, env=env, check=True, timeout=90)
