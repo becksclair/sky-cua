@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "bun:test";
+import { releaseRoot, runtimeRoot, skipRuntime } from "../test/packaged-runtime.ts";
 
 type Report = {
   schema: string;
@@ -17,8 +18,6 @@ type Report = {
 };
 
 const script = resolve(__dirname, "full-subsystem-acceptance.ts");
-const repoRoot = resolve(__dirname, "..");
-const runtimeRoot = resolve(repoRoot, "out/linux-x64/cua_node");
 const chromiumCandidates = [
   process.env.CUA_NODE_CHROMIUM_EXECUTABLE,
   "/opt/brave-origin-bin/brave",
@@ -40,9 +39,9 @@ function executableExists(path: string): boolean {
 }
 
 const chromiumExecutable = chromiumCandidates.find(executableExists);
-const assembledRuntimeExists =
-  existsSync(resolve(runtimeRoot, "bin/node")) &&
-  existsSync(resolve(runtimeRoot, "lib/node_modules/playwright/package.json"));
+const skipFull =
+  process.platform !== "linux" || process.arch !== "x64" ||
+  skipRuntime || (releaseRoot === undefined && chromiumExecutable === undefined);
 const acceptanceModule = require(script) as {
   parseAcceptanceArgs(arguments_: string[]): {
     chromiumExecutable: string;
@@ -81,9 +80,10 @@ test("CLI fails closed when required offline inputs are missing", () => {
   assert.match(result.report.checks[0]?.error ?? "", /runtime-root/u);
 });
 
-test.skipIf(!assembledRuntimeExists || chromiumExecutable === undefined)(
+test.skipIf(skipFull)(
   "CLI discovers Brave Origin or another supported browser when omitted",
   () => {
+    assert.ok(chromiumExecutable, "offline acceptance requires a Chromium executable");
     const options = acceptanceModule.parseAcceptanceArgs([
       `--runtime-root=${runtimeRoot}`,
       "--target=linux-x64",
@@ -111,10 +111,10 @@ test("CLI rejects enabled network and unknown arguments before launching Node", 
   assert.match(result.report.checks[0]?.error ?? "", /unknown argument/u);
 });
 
-test.skipIf(!assembledRuntimeExists || chromiumExecutable === undefined)(
+test.skipIf(skipFull)(
   "assembled runtime passes every real offline subsystem operation under bundled Node",
   () => {
-    assert.ok(chromiumExecutable);
+    assert.ok(chromiumExecutable, "offline acceptance requires a Chromium executable");
     const result = run(
       [
         `--runtime-root=${runtimeRoot}`,

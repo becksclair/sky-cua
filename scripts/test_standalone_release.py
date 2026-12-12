@@ -270,7 +270,7 @@ def _fixture_repo(root: Path) -> tuple[Path, Path]:
     core = root / "core"
     for name in ("sky-cua-client", "sky-cua-service", "sky-cua-overlay-host"):
         _write(core / f"bin/{name}", executable=True)
-    for name in ("sky-cua-cosmic-helper", "sky-cua-input-helper"):
+    for name in standalone_release._plugin_bundle.LINUX_RUNTIME_BINARY_BASE_NAMES:
         _write(core / f"bin/runtimes/linux-x64/{name}", executable=True)
     _write(core / "resources/pi/sky-cua-image-capability.ts", "export default () => {};\n")
 
@@ -790,6 +790,48 @@ def test_payload_rejects_legacy_browser_use_plugin_alias(
         ValueError,
         match="standalone Codex plugin tree must contain exactly",
     ):
+        standalone_release.validate_payload(payload)
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "bin/sky-cua-client",
+        "bin/runtimes/linux-x64/sky-cua-service",
+        "bin/runtimes/linux-x64/sky-cua-input-helper",
+    ],
+)
+def test_payload_rejects_nonexecutable_linux_launcher_or_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    payload = _assemble_payload(tmp_path, monkeypatch)
+    (payload / relative).chmod(0o644)
+    with pytest.raises(ValueError, match=relative):
+        standalone_release.validate_payload(payload)
+
+
+def test_payload_rejects_misdirected_browser_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _assemble_payload(tmp_path, monkeypatch)
+    path = payload / "RELEASE.json"
+    manifest = json.loads(path.read_text())
+    manifest["paths"]["browser_client"] = "browser/absent.mjs"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=r"RELEASE\.json"):
+        standalone_release.validate_payload(payload)
+
+
+def test_payload_requires_checksummed_browser_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _assemble_payload(tmp_path, monkeypatch)
+    path = payload / "manifest.json"
+    manifest = json.loads(path.read_text())
+    files = manifest["checksums"]["files"]
+    files[:] = [entry for entry in files if "@heliasar/browser-use/" not in entry["path"]]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="@heliasar/browser-use"):
         standalone_release.validate_payload(payload)
 
 

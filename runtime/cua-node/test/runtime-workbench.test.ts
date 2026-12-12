@@ -1,32 +1,35 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { strict as assert } from "node:assert";
 import { test } from "bun:test";
+import { runtimeRoot, skipRuntime } from "./packaged-runtime.ts";
 import { RuntimeManager } from "../src/host/runtime-manager.ts";
 import {
   ACORN_LOADER_ACCEPTANCE_CODE,
   ACORN_LOADER_ACCEPTANCE_RESULT,
 } from "./fixtures/acorn-loader-acceptance";
 
-const candidates = [
-  process.env.SKY_CUA_RELEASE_ROOT,
-  resolve(import.meta.dir, "../out/linux-x64/cua_node"),
-].filter((root): root is string => root !== undefined);
-const runtimeRoot = candidates.find(
-  (root) =>
-    existsSync(`${root}/manifest.json`) &&
-    existsSync(`${root}/bin/node`) &&
-    existsSync(`${root}/lib/node_modules/pdfjs-dist/legacy/build/pdf.mjs`),
-);
+function checkBrowserPackage(): void {
+  const manifest = JSON.parse(readFileSync(join(runtimeRoot, "manifest.json"), "utf8"));
+  const component = manifest.components.browser_use;
+  const browser = join(runtimeRoot, "lib/node_modules/@heliasar/browser-use");
+  const pkg = JSON.parse(readFileSync(join(browser, "package.json"), "utf8"));
+  assert.equal(pkg.name, "@heliasar/browser-use");
+  assert.equal(pkg.name, component.package_name);
+  assert.equal(pkg.version, component.package_version);
+  assert.equal(join(browser, pkg.exports["."].import), join(runtimeRoot, component.entrypoint));
+  assert.equal(join(browser, pkg.exports["."].types), join(runtimeRoot, component.declarations));
+  assert.ok(existsSync(join(runtimeRoot, component.declarations)));
+}
 
-test.skipIf(runtimeRoot === undefined)(
+test.skipIf(skipRuntime)(
   "exact Node runtime imports PDF.js and preserves loader/package identity without a prelude",
   async () => {
-    assert.ok(runtimeRoot);
+    checkBrowserPackage();
     const manager = new RuntimeManager({
       nodePath: `${runtimeRoot}/bin/node`,
       runtimeRoot,
-      env: { NODE_REPL_NODE_MODULE_DIRS: `${runtimeRoot}/lib` },
+      env: { NODE_REPL_NODE_MODULE_DIRS: `${runtimeRoot}/lib/node_modules` },
     });
     try {
       const runtime = await manager.execute(
@@ -40,7 +43,7 @@ test.skipIf(runtimeRoot === undefined)(
       const runtimeEvidence = JSON.parse(runtime.output) as Record<string, unknown>;
       assert.equal(runtimeEvidence.version, "26.15.0");
       assert.equal(runtimeEvidence.frozen, true);
-       assert.deepEqual(runtimeEvidence.loaders, [
+      assert.deepEqual(runtimeEvidence.loaders, [
         "acorn",
         "acornWalk",
         "canvas",
@@ -77,14 +80,22 @@ test.skipIf(runtimeRoot === undefined)(
       });
 
       const identity = await manager.execute(
-        'var canvasLoader=await nodeRepl.loaders.canvas(); var canvasImport=await import("@napi-rs/canvas"); nodeRepl.write(JSON.stringify({namespace:canvasLoader===canvasImport,constructor:canvasImport.DOMMatrix===DOMMatrix}))',
+        `const browserUse = await import("@heliasar/browser-use");
+         const canvasLoader = await nodeRepl.loaders.canvas();
+         const canvasImport = await import("@napi-rs/canvas");
+         nodeRepl.write(JSON.stringify({
+           browser: typeof browserUse.setupBrowserRuntime,
+           namespace: canvasLoader === canvasImport,
+           constructor: canvasImport.DOMMatrix === DOMMatrix,
+         }));`,
         {
           requestId: 4,
           requestMeta: { session_id: "workbench", turn_id: "identity" },
         },
       );
-      assert.equal(identity.ok, true, identity.error ?? "Canvas identity failed");
+      assert.equal(identity.ok, true, identity.error ?? "Browser or Canvas identity failed");
       assert.deepEqual(JSON.parse(identity.output), {
+        browser: "function",
         namespace: true,
         constructor: true,
       });
