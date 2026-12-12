@@ -13,10 +13,6 @@ To produce or install the standalone distribution, use `install.py build` or
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -52,206 +48,6 @@ from _plugin_bundle import (
 from deploy_freshness import write_build_stamp
 from install_mcp_server import install_local_mcp_server, refresh_accessibility_bus
 from install_plugin import install_bundle, run_browser_preflight
-
-CODEX_BROWSER_CLIENT_RELATIVE_PATH = Path(
-    "plugins/openai-bundled/plugins/browser-use/scripts/browser-client.mjs"
-)
-CODEX_BROWSER_PLUGIN_MANIFEST_RELATIVE_PATH = Path(
-    "plugins/openai-bundled/plugins/browser-use/.codex-plugin/plugin.json"
-)
-CODEX_RELEASE_MODULE_NAME = "sky-cua-release.cjs"
-CODEX_RUNTIME_OVERRIDE_ENV_NAMES = (
-    "CODEX_BROWSER_USE_MODULE_SEARCH_ROOT",
-    "CODEX_BROWSER_USE_NODE_PATH",
-    "CODEX_CUA_NODE_LOCK_ROOT",
-    "CODEX_CUA_NODE_ROOT",
-    "CODEX_ELECTRON_RESOURCES_PATH",
-    "CODEX_NODE_REPL_LEGACY_FALLBACK",
-    "CODEX_NODE_REPL_PATH",
-    "CUA_NODE_BROWSER_CLIENT_PATH",
-    "NODE_REPL_NODE_MODULE_DIRS",
-    "NODE_REPL_NODE_PATH",
-    "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S",
-    "PLAYWRIGHT_BROWSERS_PATH",
-    "SKY_CUA_DOCUMENTATION_ROOT",
-    "SKY_CUA_DOCUMENTATION_ROUTING_INVENTORY",
-    "SKY_CUA_DOCUMENTATION_ROUTING_INVENTORY_SHA256",
-    "SKY_CUA_RELEASE_CANONICAL_BROWSER_SHA256",
-    "SKY_CUA_RELEASE_ID",
-    "SKY_CUA_RELEASE_MANIFEST_SHA256",
-    "SKY_CUA_RELEASE_PRODUCER_COMMIT",
-    "SKY_CUA_RELEASE_ROOT",
-)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _is_sha256(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    )
-
-
-def _codex_resources_root(explicit: Path | None) -> Path | None:
-    if explicit is not None:
-        candidates: list[Path | None] = [explicit]
-    else:
-        candidates = [
-            Path(value) if (value := os.environ.get("CODEX_ELECTRON_RESOURCES_PATH")) else None,
-            Path("/opt/chatgpt-desktop/resources"),
-            Path("/opt/codex-desktop/resources"),
-        ]
-    for candidate in candidates:
-        if candidate is None:
-            continue
-        resolved = candidate.expanduser().resolve()
-        runner = resolved.parent / "ChatGPT"
-        if (
-            (resolved / "browser-use-cache-sync.cjs").is_file()
-            and (resolved / CODEX_RELEASE_MODULE_NAME).is_file()
-            and (resolved / CODEX_BROWSER_PLUGIN_MANIFEST_RELATIVE_PATH).is_file()
-            and (resolved / CODEX_BROWSER_CLIENT_RELATIVE_PATH).is_file()
-            and runner.is_file()
-            and os.access(runner, os.X_OK)
-        ):
-            return resolved
-    return None
-
-
-def _packaged_codex_runtime_env() -> dict[str, str]:
-    env = os.environ.copy()
-    for name in CODEX_RUNTIME_OVERRIDE_ENV_NAMES:
-        env.pop(name, None)
-    env["ELECTRON_RUN_AS_NODE"] = "1"
-    return env
-
-
-def sync_and_verify_codex_browser_client(
-    codex_home: Path,
-    *,
-    resources_root: Path | None = None,
-) -> Path | None:
-    """Materialize Codex's packaged Browser plugin and verify its trust tuple.
-
-    Codex Desktop owns the cache publisher and consumes sky-cua's verified release
-    projection. sky-cua invokes that publisher during local deployment and checks
-    that the release, packaged projection, cache-latest bytes, and resolved runtime
-    identities agree; it never rewrites Codex's resolver or Browser projection.
-    """
-    if sys.platform != "linux":
-        return None
-
-    resolved_resources = _codex_resources_root(resources_root)
-    if resolved_resources is None:
-        raise RuntimeError(
-            "Packaged Codex Desktop sky-cua consumer resources were not found; "
-            "pass --codex-resources-root"
-        )
-
-    command_env = _packaged_codex_runtime_env()
-    node = resolved_resources.parent / "ChatGPT"
-    sync_script = resolved_resources / "browser-use-cache-sync.cjs"
-    resolved_env = subprocess.run(
-        [
-            str(node),
-            str(sync_script),
-            "resolve-env",
-            f"--resources-root={resolved_resources}",
-        ],
-        check=True,
-        capture_output=True,
-        env=command_env,
-        text=True,
-    )
-    try:
-        runtime_env = json.loads(resolved_env.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Codex sky-cua resolver returned invalid JSON") from exc
-    expected_hash = runtime_env.get("SKY_CUA_RELEASE_CANONICAL_BROWSER_SHA256")
-    trusted_hash = runtime_env.get("NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S")
-    release_root_value = runtime_env.get("SKY_CUA_RELEASE_ROOT")
-    release_id = runtime_env.get("SKY_CUA_RELEASE_ID")
-    manifest_sha256 = runtime_env.get("SKY_CUA_RELEASE_MANIFEST_SHA256")
-    if (
-        not _is_sha256(expected_hash)
-        or trusted_hash != expected_hash
-        or not _is_sha256(release_id)
-        or not _is_sha256(manifest_sha256)
-        or not isinstance(release_root_value, str)
-        or not Path(release_root_value).is_absolute()
-        or Path(release_root_value).resolve().name != release_id
-    ):
-        raise RuntimeError("Codex sky-cua resolver omitted a consistent verified release identity")
-
-    packaged_plugin_manifest_path = resolved_resources / CODEX_BROWSER_PLUGIN_MANIFEST_RELATIVE_PATH
-    packaged_client = resolved_resources / CODEX_BROWSER_CLIENT_RELATIVE_PATH
-    if _sha256(packaged_client) != expected_hash:
-        raise RuntimeError(
-            "Codex Browser packaged bytes do not match the verified sky-cua release trust hash"
-        )
-
-    sync = subprocess.run(
-        [
-            str(node),
-            str(sync_script),
-            "sync-cache",
-            f"--resources-root={resolved_resources}",
-            f"--codex-home={codex_home.expanduser().resolve()}",
-            "--require-resources",
-            "--json",
-        ],
-        check=True,
-        capture_output=True,
-        env=command_env,
-        text=True,
-    )
-    try:
-        sync_result = json.loads(sync.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Codex Browser cache sync returned invalid JSON") from exc
-
-    latest_link_value = sync_result.get("latestLink")
-    if not isinstance(latest_link_value, str):
-        raise RuntimeError("Codex Browser cache sync omitted latestLink")
-    latest_root = Path(latest_link_value)
-    cached_client = latest_root / "scripts/browser-client.mjs"
-    cached_plugin_manifest_path = latest_root / ".codex-plugin/plugin.json"
-
-    try:
-        packaged_plugin_manifest = json.loads(
-            packaged_plugin_manifest_path.read_text(encoding="utf-8")
-        )
-        cached_plugin_manifest = json.loads(cached_plugin_manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError("Codex Browser packaged or cached manifest is invalid") from exc
-
-    expected_version = packaged_plugin_manifest.get("version")
-    if (
-        not isinstance(expected_version, str)
-        or not expected_version
-        or cached_plugin_manifest.get("version") != expected_version
-        or sync_result.get("version") != expected_version
-    ):
-        raise RuntimeError("Codex Browser cache version does not match packaged resources")
-    if _sha256(cached_client) != expected_hash:
-        raise RuntimeError(
-            "Codex Browser cache-latest bytes do not match the verified sky-cua release trust hash"
-        )
-
-    print(f"codex_browser_version={expected_version}")
-    print(f"codex_browser_client={cached_client.resolve()}")
-    print(f"codex_browser_trusted_sha256={expected_hash}")
-    print(f"codex_sky_cua_release_id={release_id}")
-    print(f"codex_sky_cua_manifest_sha256={manifest_sha256}")
-    return cached_client.resolve()
 
 
 def drop_retired_channel_caches(
@@ -293,14 +89,6 @@ def retired_channel_cache_roots(codex_home: Path) -> list[Path]:
 
 
 def fast_deploy(args: argparse.Namespace) -> int:
-    # Verify the external Codex consumer contract before building, stopping
-    # runtimes, or replacing config. A pinned-consumer mismatch is expected to
-    # fail closed, but it must not leave a partially applied local deployment.
-    sync_and_verify_codex_browser_client(
-        args.codex_home,
-        resources_root=getattr(args, "codex_resources_root", None),
-    )
-
     if not args.no_build:
         # Build + stage the Android companion APK before bundling so build_bundle
         # picks up a fresh artifact. Automatic and toolchain-gated: it rebuilds
@@ -475,15 +263,6 @@ def main(argv: list[str] | None = None) -> int:
         default="claude-code",
         choices=MCP_HOST_CHOICES,
         help="Host config format for the installed MCP-server runtime (default: claude-code).",
-    )
-    parser.add_argument(
-        "--codex-resources-root",
-        type=Path,
-        default=None,
-        help=(
-            "Codex Desktop resources root containing sky-cua-release.cjs and "
-            "browser-use-cache-sync.cjs (auto-detected by default)."
-        ),
     )
     parser.add_argument(
         "--browser-eval",

@@ -128,7 +128,7 @@ def test_custom_config_home_and_explicit_overrides(tmp_path: Path) -> None:
         home=tmp_path,
         env={
             "XDG_CONFIG_HOME": str(config_home),
-            "SKY_CUA_BROWSER_CONTROL_MODE": " strict ",
+            "SKY_CUA_BROWSER_CONTROL_MODE": " browse ",
             "SKY_CUA_PHONE_DIRECT": " ",
             "SKY_CUA_PROJECT_ROOT": "/old-checkout",
             "DISPLAY": ":42",
@@ -136,7 +136,7 @@ def test_custom_config_home_and_explicit_overrides(tmp_path: Path) -> None:
     )
     assert report["desktop"]["config_path"] == str(desktop)
     servers = json.loads(desktop.read_text(encoding="utf-8"))["mcpServers"]
-    assert servers["sky-cua"]["env"] == {"SKY_CUA_BROWSER_CONTROL_MODE": "strict"}
+    assert servers["sky-cua"]["env"] == {"SKY_CUA_BROWSER_CONTROL_MODE": "browse"}
     assert servers["node_repl"]["env"] == servers["sky-cua"]["env"]
 
 

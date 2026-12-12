@@ -26,7 +26,7 @@ PLUGIN_ID = f"{PLUGIN_NAME}@{PLUGIN_CHANNEL}"
 # active payload is selected by retargeting the compat plugin root's .mcp.json
 # at the local cache payload (see docs/operations/plugin-release.md).
 COMPUTER_USE_COMPAT_PLUGIN_ID = "computer-use@openai-bundled"
-BROWSER_COMPAT_PLUGIN_IDS = ("browser@openai-bundled", "chrome@openai-bundled")
+BROWSER_COMPAT_PLUGIN_IDS = ("browser@openai-bundled",)
 RETIRED_BROWSER_PLUGIN_ID = "browser-use@openai-bundled"
 SKY_CUA_SKILLS = ("computer-use", "browser-use", "phone-use")
 SHARED_AGENT_SKILL_OVERRIDES_BEGIN = "# BEGIN sky-cua managed shared-agent skill overrides"
@@ -56,7 +56,6 @@ BUILD_STAMP_SUFFIX = ".buildstamp.json"
 LINUX_RUNTIME_BINARY_BASE_NAMES = (
     *RUNTIME_BINARY_BASE_NAMES,
     "sky-cua-cosmic-helper",
-    "sky-cua-chrome-host",
     "sky-cua-input-helper",
 )
 UNIX_RUNTIME_ENTRYPOINT_PATHS = tuple(Path("bin") / name for name in RUNTIME_BINARY_BASE_NAMES)
@@ -181,31 +180,6 @@ def runtime_binary_source_name(platform_id: str, binary_name: str) -> str:
     return f"{binary_name}.exe" if platform_id == WINDOWS_X64 else binary_name
 
 
-def chrome_extension_host_arch(platform_id: str) -> str | None:
-    if platform_id == LINUX_X64:
-        return "x64"
-    if platform_id == LINUX_ARM64:
-        return "arm64"
-    return None
-
-
-def chrome_extension_host_path(platform_id: str) -> Path | None:
-    arch = chrome_extension_host_arch(platform_id)
-    if arch is None:
-        return None
-    return (
-        Path("resources")
-        / "plugins"
-        / "openai-bundled"
-        / "plugins"
-        / "chrome"
-        / "extension-host"
-        / "linux"
-        / arch
-        / "extension-host"
-    )
-
-
 def platform_runtime_binary_base_names(platform_id: str) -> tuple[str, ...]:
     if platform_id in {LINUX_X64, LINUX_ARM64}:
         return LINUX_RUNTIME_BINARY_BASE_NAMES
@@ -315,13 +289,6 @@ def merge_runtime_artifacts(bundle_root: Path, artifacts_root: Path) -> None:
                 remove_path(destination_stamp)
             if not destination.name.endswith(".exe"):
                 ensure_executable(destination)
-            if binary_name == "sky-cua-chrome-host" and (
-                host_destination := chrome_extension_host_path(platform_id)
-            ):
-                bundled_host = bundle_root / host_destination
-                bundled_host.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, bundled_host)
-                ensure_executable(bundled_host)
     if missing:
         raise FileNotFoundError(f"runtime artifact set is missing required binaries: {missing}")
 
@@ -510,7 +477,6 @@ SKY_CUA_RUNTIME_BINARIES = frozenset(
         "sky-cua-client",
         "sky-cua-overlay-host",
         "sky-cua-service",
-        "sky-cua-chrome-host",
         "sky-cua-cosmic-helper",
         "sky-cua-input-helper",
     }
@@ -714,7 +680,7 @@ def upsert_toml_key(config_text: str, header: str, key: str, rendered_value: str
 def compat_plugin_cache_root(codex_home: Path) -> Path:
     """Cache root of the computer-use compat plugin.
 
-    Layout owner: `resources/chrome_preflight.py` (`OPENAI_BUNDLED_MARKETPLACE`,
+    Layout owner: `resources/browser_preflight.py` (`OPENAI_BUNDLED_MARKETPLACE`,
     `COMPUTER_USE_PLUGIN_NAME`, `sync_computer_use_compat_plugin`). The
     preflight ships inside the bundle and runs standalone, so it cannot import
     this module; keep the two spellings in sync.
@@ -725,7 +691,7 @@ def compat_plugin_cache_root(codex_home: Path) -> Path:
 def compat_plugin_available(codex_home: Path) -> bool:
     """Whether a materialized computer-use compat plugin root exists.
 
-    The chrome preflight only materializes the compat root when the payload
+    The browser preflight only materializes the compat root when the payload
     ships the bundled openai-bundled resources (Linux installs). Without it,
     enabling the compat id would leave no active computer-use MCP server, so
     callers fall back to enabling a sky-cua channel id directly.

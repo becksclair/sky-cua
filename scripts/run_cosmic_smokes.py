@@ -68,7 +68,6 @@ EXCLUDED: tuple[tuple[str, str], ...] = (
     ("agent_mcp", "needs an external agent binary (--agent)"),
     ("app_server_session_env", "needs the Codex app-server harness"),
     ("app_server_text_readback", "needs the Codex app-server harness"),
-    ("chrome_host_client", "needs the Codex Chrome extension"),
     ("codex_cua", "needs the Codex CLI"),
     ("codex_exec_session_env", "needs the Codex CLI"),
     ("codex_exec_text_readback", "needs the Codex CLI"),

@@ -44,7 +44,6 @@ BROWSER_TOOLS = frozenset(
     {
         "browser_claim_tab",
         "browser_input",
-        "browser_move_mouse",
         "browser_navigate",
         "browser_open",
         "browser_scroll",
@@ -71,7 +70,6 @@ PHONE_TOOLS = frozenset(
         "phone_storage",
     }
 )
-BROWSER_EVAL_TOOL = "browser_eval"
 SURFACE_NAMES = frozenset({"desktop", "browser", "phone"})
 GROUPED_TOOLS = frozenset(
     set(SHARED_TOOLS)
@@ -124,8 +122,6 @@ def require_exact_grouped_tools(names: set[str], surfaces: frozenset[str] = SURF
         expected.update(PHONE_TOOLS)
     if surfaces.intersection({"browser", "phone"}):
         expected.add("capture_screen")
-    if "browser" in surfaces and BROWSER_EVAL_TOOL in names:
-        expected.add(BROWSER_EVAL_TOOL)
     missing = sorted(expected - names)
     extra = sorted(names - expected)
     if missing or extra:
@@ -257,11 +253,8 @@ def require_hardened_schema_shape(by_name: dict[str, dict[str, Any]]) -> None:
     if "session_id" not in status_props:
         raise ProbeFailure("status must expose session_id")
 
-    browser_move = _tool_schema(by_name, "browser_move_mouse")
     browser_input = _tool_schema(by_name, "browser_input")
     browser_scroll = _tool_schema(by_name, "browser_scroll")
-    if "wait_for_arrival" not in _properties(browser_move):
-        raise ProbeFailure("browser_move_mouse must expose wait_for_arrival")
     for name, schema in [("browser_input", browser_input), ("browser_scroll", browser_scroll)]:
         if "wait_for_arrival" in _properties(schema):
             raise ProbeFailure(f"{name} must not expose wait_for_arrival")

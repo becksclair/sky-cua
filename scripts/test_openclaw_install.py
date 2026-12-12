@@ -11,14 +11,14 @@ import pytest
 
 import _install_shared
 import _openclaw_install
-from _install_shared import BROWSER_SELECTION_ENV, SKY_CUA_SKILLS
+from _install_shared import SKY_CUA_SKILLS
 
 
 def test_openclaw_install_sets_mcp_config_without_touching_workspace_skills(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(BROWSER_SELECTION_ENV, "brave")
+    monkeypatch.setenv("SKY_CUA_BROWSER", "brave")
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
     monkeypatch.setattr(_install_shared, "REPO_ROOT", repo_root)
@@ -64,7 +64,7 @@ def test_openclaw_install_sets_mcp_config_without_touching_workspace_skills(
     # SKY_CUA_MCP_CALLER_PROVENANCE in the server env.
     assert "SKY_CUA_REPO_ROOT" not in server["env"]
     assert _openclaw_install.MCP_CALLER_PROVENANCE_ENV not in server["env"]
-    assert BROWSER_SELECTION_ENV not in server["env"]
+    assert "SKY_CUA_BROWSER" not in server["env"]
     assert server["enabled"] is True
     # Codex "approve" mode approves every tool call without user interaction;
     # "auto" still prompts for annotated destructive/open-world sky-cua calls.
@@ -142,7 +142,7 @@ def test_openclaw_bundle_mode_pins_bundle_resource_root(
 def test_openclaw_codex_home_toml_upsert_is_idempotent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(BROWSER_SELECTION_ENV, "brave")
+    monkeypatch.setenv("SKY_CUA_BROWSER", "brave")
     config_path = tmp_path / "agents" / "sky" / "agent" / "codex-home" / "config.toml"
     config_path.parent.mkdir(parents=True)
     config_path.write_text('model = "gpt-5.6-luna"\n', encoding="utf-8")
@@ -153,19 +153,19 @@ def test_openclaw_codex_home_toml_upsert_is_idempotent(
     assert 'model = "gpt-5.6-luna"' in first
     assert "[mcp_servers.sky_cua]" in first
     assert f'command = "{client_path}"' in first
-    assert BROWSER_SELECTION_ENV not in first
+    assert "SKY_CUA_BROWSER" not in first
     # The codex-home TOML block no longer pins SKY_CUA_REPO_ROOT or provenance;
     # sky-cua auto-detects both at runtime.
     assert "SKY_CUA_REPO_ROOT" not in first
     assert 'SKY_CUA_MCP_CALLER_PROVENANCE = "openclaw"' not in first
 
     # Re-running replaces the managed block instead of appending a duplicate.
-    monkeypatch.delenv(BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     _openclaw_install.install_openclaw_agent_codex_mcp_servers(tmp_path, client_path)
     second = config_path.read_text(encoding="utf-8")
     assert second.count("[mcp_servers.sky_cua]") == 1
     assert 'SKY_CUA_MCP_CALLER_PROVENANCE = "openclaw"' not in second
-    assert BROWSER_SELECTION_ENV not in second.split("[mcp_servers")[1]
+    assert "SKY_CUA_BROWSER" not in second.split("[mcp_servers")[1]
 
     import tomllib
 
@@ -263,7 +263,7 @@ def test_openclaw_forwards_optional_browser_control_env_without_default(
         name not in default_server["env"] for name in _openclaw_install.OPTIONAL_MCP_RUNTIME_ENV
     )
 
-    monkeypatch.setenv("SKY_CUA_BROWSER_CONTROL_MODE", "strict")
+    monkeypatch.setenv("SKY_CUA_BROWSER_CONTROL_MODE", "browse")
     monkeypatch.setenv(
         "SKY_CUA_CODEX_BROWSER_SOCKET_PATH", "/run/user/1000/sky-cua/codex-browser.sock"
     )
@@ -277,7 +277,7 @@ def test_openclaw_forwards_optional_browser_control_env_without_default(
     assert configured_path.read_bytes() == first_snippet
     assert agent_config.read_bytes() == first_codex_config
     server_env = json.loads(first_snippet)["mcp"]["servers"]["sky_cua"]["env"]
-    assert server_env["SKY_CUA_BROWSER_CONTROL_MODE"] == "strict"
+    assert server_env["SKY_CUA_BROWSER_CONTROL_MODE"] == "browse"
     assert (
         server_env["SKY_CUA_CODEX_BROWSER_SOCKET_PATH"]
         == "/run/user/1000/sky-cua/codex-browser.sock"
@@ -286,7 +286,7 @@ def test_openclaw_forwards_optional_browser_control_env_without_default(
     import tomllib
 
     codex_env = tomllib.loads(first_codex_config.decode())["mcp_servers"]["sky_cua"]["env"]
-    assert codex_env["SKY_CUA_BROWSER_CONTROL_MODE"] == "strict"
+    assert codex_env["SKY_CUA_BROWSER_CONTROL_MODE"] == "browse"
     assert (
         codex_env["SKY_CUA_CODEX_BROWSER_SOCKET_PATH"]
         == "/run/user/1000/sky-cua/codex-browser.sock"
@@ -757,7 +757,7 @@ def test_openclaw_codex_home_toml_escapes_special_path_characters(
 
     weird_repo = tmp_path / 'repo "with" quotes\\and-backslash'
     monkeypatch.setattr(_install_shared, "REPO_ROOT", weird_repo)
-    monkeypatch.delenv(BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     config_path = tmp_path / "config.toml"
     client_path = tmp_path / 'bin "x"' / "sky-cua-client"
 
@@ -777,7 +777,7 @@ def test_openclaw_codex_home_toml_escapes_del_character(
 
     weird_repo = tmp_path / "repo\x7fdel"
     monkeypatch.setattr(_install_shared, "REPO_ROOT", weird_repo)
-    monkeypatch.delenv(BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     config_path = tmp_path / "config.toml"
     client_path = tmp_path / "sky-cua-client"
 
@@ -842,7 +842,7 @@ def test_openclaw_codex_home_toml_refuses_orphaned_marker(
 def test_openclaw_codex_home_toml_refuses_stray_marker_outside_managed_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv(BROWSER_SELECTION_ENV, raising=False)
+    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     config_path = tmp_path / "config.toml"
     client_path = tmp_path / "sky-cua-client"
     assert _openclaw_install.upsert_codex_mcp_server_toml(config_path, client_path)

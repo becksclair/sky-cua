@@ -70,9 +70,7 @@ PI_MCP_WRAPPER_GUIDANCE = (
 SKY_CUA_ACTION_TOOL_NAMES = {
     "activate_window",
     "browser_claim_tab",
-    "browser_eval",
     "browser_input",
-    "browser_move_mouse",
     "browser_navigate",
     "browser_open",
     "browser_scroll",

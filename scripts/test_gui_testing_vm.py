@@ -182,7 +182,6 @@ def test_gui_test_profiles_use_host_built_rust_artifacts() -> None:
     run_profile = (profile_root / "run-profile.sh").read_text(encoding="utf-8")
 
     assert "cargo build" not in wayland_pointer
-    assert "sky-cua-chrome-host" in run_gui_testing_vm_smoke.RUNTIME_PACKAGES
     assert "live_wayland_pointer_smoke.py" in wayland_pointer
     assert "cargo build" not in cosmic_helper
     assert "/workspace/target/release/sky-cua-cosmic-helper" in cosmic_helper
@@ -1240,8 +1239,6 @@ def test_testing_vm_runner_builds_runtimes_on_host(
             "build",
             "--release",
             "-p",
-            "sky-cua-chrome-host",
-            "-p",
             "sky-cua-client",
             "-p",
             "sky-cua-service",
@@ -1296,19 +1293,14 @@ def test_testing_vm_runner_syncs_essential_codex_settings(
     assert "plugins/" in command_text
 
 
-def test_codex_cua_profile_and_openai_bundled_compat_wiring() -> None:
+def test_codex_cua_profile_requires_browse() -> None:
     assert "codex-cua" in run_gui_testing_vm_smoke.PROFILES
     descriptor = run_gui_testing_vm_smoke.VM_PROFILE_DESCRIPTORS["codex-cua"]
     assert descriptor.dispatch == run_gui_testing_vm_smoke.CODEX_CUA_JUDGE_DISPATCH
-    # The compat marketplace is staged for codex-cua and the `all` sequence.
-    assert {"codex-cua", "all"} == run_gui_testing_vm_smoke.OPENAI_BUNDLED_PROFILES
-    # The runner stage target and the profile-script env must agree on the path.
-    assert ".cache/sky-cua/openai-bundled" in run_gui_testing_vm_smoke.OPENAI_BUNDLED_REMOTE_REL
     profile = (
         Path(__file__).resolve().parents[1] / "scripts" / "testing-vm" / "profiles" / "codex-cua.sh"
     ).read_text(encoding="utf-8")
-    assert "SKY_CUA_OPENAI_BUNDLED_RESOURCE_ROOT" in profile
-    assert "${HOME}/.cache/sky-cua/openai-bundled" in profile
+    assert "command -v browse" in profile
 
 
 def test_pi_provider_bootstrap_reconciles_centralized_model_into_existing_provider(

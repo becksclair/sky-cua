@@ -16,5 +16,4 @@ def hermetic_machine_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     that variable would have the test suite rewrite the real file (the Python
     twin of the Rust env_lock guard).
     """
-    monkeypatch.delenv("SKY_CUA_BROWSER", raising=False)
     monkeypatch.setenv("SKY_CUA_CONFIG_PATH", str(tmp_path / "sky-cua-test-machine-config.toml"))

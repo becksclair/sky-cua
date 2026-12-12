@@ -35,7 +35,9 @@ def test_resolve_installed_client_uses_codex_plugin_cache(tmp_path: Path) -> Non
 
 def test_require_exact_grouped_tools_report_contract_violations() -> None:
     probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS))
-    probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS) | {probe.BROWSER_EVAL_TOOL})
+    for unavailable in ("browser_eval", "browser_rank", "browser_move_mouse"):
+        with pytest.raises(probe.ProbeFailure, match=unavailable):
+            probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS) | {unavailable})
 
     missing_phone = set(probe.GROUPED_TOOLS)
     missing_phone.remove("phone_connection")
@@ -160,10 +162,6 @@ def test_require_grouped_action_shape_rejects_vague_action_tools() -> None:
                     "session_id": {"type": "string"},
                 },
             },
-        },
-        {
-            "name": "browser_move_mouse",
-            "inputSchema": {"properties": {"wait_for_arrival": {"type": "boolean"}}},
         },
         {
             "name": "browser_input",

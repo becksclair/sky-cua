@@ -6,9 +6,7 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
@@ -21,7 +19,6 @@ from _plugin_bundle import (
     REPO_ROOT,
     UNIX_RUNTIME_ENTRYPOINT_PATHS,
     bundle_entrypoint_paths,
-    chrome_extension_host_arch,
     cua_node_target,
     current_runtime_platform,
     ensure_bundle_structure,
@@ -60,15 +57,11 @@ DARWIN_BUNDLE_SOURCES = [
     *UNIX_RUNTIME_ENTRYPOINT_PATHS,
 ]
 
-OPENAI_BUNDLED_PLUGIN_NAMES = ("browser-use", "chrome")
-OPENAI_BUNDLED_MARKETPLACE_PLUGIN_NAMES = ("browser-use", "chrome", "computer-use")
-NODE_REPL_NAME = "node_repl"
 CANONICAL_BROWSER_CLIENT = Path("packages/browser-use/build/browser-client.mjs")
-CANONICAL_BROWSER_PROJECTION = Path("packages/browser-use/build/projection.mjs")
 WORKTREE_BUNDLE_FILES = (
     Path(".claude-plugin") / "plugin.json",
     Path(".claude-plugin") / "marketplace.json",
-    Path("resources") / "chrome_preflight.py",
+    Path("resources") / "browser_preflight.py",
     Path("resources") / "_native_browser_projection.py",
     Path("resources") / "sky-browser-enhancements" / "SKILL.md",
     Path("resources") / "systemd" / "sky-cua-input-helper.service",
@@ -78,9 +71,7 @@ WORKTREE_BUNDLE_FILES = (
     Path("docs") / "features" / "phone-use.md",
     Path("docs") / "runtime" / "phone-companion-protocol.md",
 )
-CHROME_EXTENSION_BUNDLE_DIR = Path("resources") / "chrome-extension"
 WORKTREE_BUNDLE_DIRS = (
-    CHROME_EXTENSION_BUNDLE_DIR,
     Path("resources") / "cosmic",
     Path("resources") / "kwin",
     Path("resources") / "pi",
@@ -396,7 +387,6 @@ def write_release_core_input_provenance(temp_root: Path, producer_commit: str) -
                 "external_inputs": [],
                 "excluded_inputs": [
                     "optional-android-companion",
-                    "legacy-openai-bundled-resources",
                     "preexisting-plugin-runtime-fallbacks",
                     "ignored-worktree-overrides",
                 ],
@@ -419,39 +409,6 @@ def copy_worktree_bundle_files(temp_root: Path) -> None:
         shutil.copy2(source, destination)
 
 
-def chrome_extension_bundle_ignore(_directory: str, names: list[str]) -> set[str]:
-    """Keep local extraction metadata and source maps out of staged bundles."""
-    return {name for name in names if name == "_metadata" or name.endswith(".map")}
-
-
-def latest_chrome_extension_root(source: Path) -> Path:
-    candidates: list[tuple[tuple[int, ...], Path]] = []
-    for path in source.iterdir():
-        manifest_path = path / "manifest.json"
-        if not path.is_dir() or path.is_symlink() or not manifest_path.is_file():
-            continue
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise RuntimeError(f"invalid Chrome extension manifest at {manifest_path}") from error
-        version_value = manifest.get("version")
-        if (
-            manifest.get("name") not in {"Codex", "ChatGPT"}
-            or not manifest.get("key")
-            or not isinstance(version_value, str)
-            or path.name != f"{version_value}_0"
-        ):
-            continue
-        try:
-            version = tuple(int(part) for part in version_value.split("."))
-        except ValueError as error:
-            raise RuntimeError(f"invalid Chrome extension version at {manifest_path}") from error
-        candidates.append((version, path))
-    if not candidates:
-        raise RuntimeError(f"no Chrome extension manifests found under {source}")
-    return max(candidates)[1]
-
-
 def copy_worktree_bundle_dirs(temp_root: Path) -> None:
     for relative_path in WORKTREE_BUNDLE_DIRS:
         source = REPO_ROOT / relative_path
@@ -461,15 +418,7 @@ def copy_worktree_bundle_dirs(temp_root: Path) -> None:
         if destination.exists():
             shutil.rmtree(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if relative_path == CHROME_EXTENSION_BUNDLE_DIR:
-            latest = latest_chrome_extension_root(source / "codex")
-            shutil.copytree(
-                latest,
-                destination / "codex" / latest.name,
-                ignore=chrome_extension_bundle_ignore,
-            )
-        else:
-            shutil.copytree(source, destination)
+        shutil.copytree(source, destination)
 
 
 def copy_companion_apk_if_present(temp_root: Path) -> None:
@@ -506,217 +455,6 @@ def copy_companion_apk_if_present(temp_root: Path) -> None:
             "staging APK without packaged identity sidecar",
             file=sys.stderr,
         )
-
-
-def remove_macos_sidecar_files(root: Path) -> None:
-    for path in root.rglob("*:com.apple.*"):
-        if path.is_file() or path.is_symlink():
-            path.unlink()
-
-
-def read_c_string(blob: bytes | bytearray, offset: int) -> str:
-    if offset < 0 or offset >= len(blob):
-        return ""
-    end = blob.find(b"\0", offset)
-    if end < 0:
-        end = len(blob)
-    return blob[offset:end].decode("utf-8", errors="replace")
-
-
-def elf_hash(name: str) -> int:
-    value = 0
-    for byte in name.encode("utf-8"):
-        value = (value << 4) + byte
-        high = value & 0xF0000000
-        if high:
-            value ^= high >> 24
-            value &= ~high
-    return value & 0xFFFFFFFF
-
-
-def patch_browser_use_node_repl_glibc_pidfd_symbols(path: Path) -> bool:
-    data = bytearray(path.read_bytes())
-    if len(data) < 64 or data[:4] != b"\x7fELF":
-        return False
-    if data[4] != 2 or data[5] != 1:
-        return False
-    if struct.unpack_from("<H", data, 18)[0] != 62:
-        return False
-
-    e_shoff = struct.unpack_from("<Q", data, 40)[0]
-    e_shentsize = struct.unpack_from("<H", data, 58)[0]
-    e_shnum = struct.unpack_from("<H", data, 60)[0]
-    e_shstrndx = struct.unpack_from("<H", data, 62)[0]
-    if e_shoff == 0 or e_shentsize < 64 or e_shnum == 0 or e_shstrndx >= e_shnum:
-        return False
-    if e_shoff + (e_shnum * e_shentsize) > len(data):
-        raise RuntimeError("ELF section table is outside file bounds")
-
-    sections: list[dict[str, int]] = []
-    for index in range(e_shnum):
-        offset = e_shoff + (index * e_shentsize)
-        fields = struct.unpack_from("<IIQQQQIIQQ", data, offset)
-        sections.append(
-            {
-                "name_offset": fields[0],
-                "type": fields[1],
-                "offset": fields[4],
-                "size": fields[5],
-                "link": fields[6],
-                "entsize": fields[9],
-            }
-        )
-
-    shstr = sections[e_shstrndx]
-    shstr_data = data[shstr["offset"] : shstr["offset"] + shstr["size"]]
-    by_name = {read_c_string(shstr_data, section["name_offset"]): section for section in sections}
-
-    dynsym = by_name.get(".dynsym")
-    dynstr = by_name.get(".dynstr")
-    versym = by_name.get(".gnu.version")
-    verneed = by_name.get(".gnu.version_r")
-    if not dynsym or not dynstr or not versym or not verneed:
-        return False
-    if dynsym["entsize"] < 24:
-        raise RuntimeError("ELF dynamic symbol table has an unsupported entry size")
-
-    dynstr_data = data[dynstr["offset"] : dynstr["offset"] + dynstr["size"]]
-    glibc_234_name_offset = dynstr_data.find(b"GLIBC_2.34\0")
-    if glibc_234_name_offset < 0:
-        return False
-    glibc_234_hash = elf_hash("GLIBC_2.34")
-
-    version_names: dict[int, str] = {}
-    version_aux_offsets: dict[int, int] = {}
-    cursor = verneed["offset"]
-    end = verneed["offset"] + verneed["size"]
-    while cursor and cursor + 16 <= end:
-        vn_version, vn_cnt, _vn_file, vn_aux, vn_next = struct.unpack_from("<HHIII", data, cursor)
-        if vn_version == 0 or vn_cnt == 0:
-            break
-        aux_cursor = cursor + vn_aux
-        for _ in range(vn_cnt):
-            if aux_cursor + 16 > end:
-                raise RuntimeError("ELF version need auxiliary record is outside section bounds")
-            _hash, _flags, other, name_offset, aux_next = struct.unpack_from(
-                "<IHHII", data, aux_cursor
-            )
-            version_names[other] = read_c_string(dynstr_data, name_offset)
-            version_aux_offsets[other] = aux_cursor
-            if aux_next == 0:
-                break
-            aux_cursor += aux_next
-        if vn_next == 0:
-            break
-        cursor += vn_next
-
-    target_names = {"pidfd_spawnp", "pidfd_getpid"}
-    target_version_ids: set[int] = set()
-    non_target_glibc_239_refs: list[str] = []
-    patched_symbols = 0
-    symbol_count = dynsym["size"] // dynsym["entsize"]
-    for index in range(symbol_count):
-        symbol_offset = dynsym["offset"] + (index * dynsym["entsize"])
-        if symbol_offset + 24 > len(data):
-            raise RuntimeError("ELF dynamic symbol entry is outside file bounds")
-        name_offset, info, _other, shndx = struct.unpack_from("<IBBH", data, symbol_offset)
-        name = read_c_string(dynstr_data, name_offset)
-        if not name:
-            continue
-        versym_offset = versym["offset"] + (index * 2)
-        if versym_offset + 2 > versym["offset"] + versym["size"]:
-            raise RuntimeError("ELF version symbol entry is outside section bounds")
-        raw_version = struct.unpack_from("<H", data, versym_offset)[0]
-        version_id = raw_version & 0x7FFF
-        if version_names.get(version_id) != "GLIBC_2.39":
-            continue
-        bind = info >> 4
-        is_weak_undefined = bind == 2 and shndx == 0
-        if name in target_names and is_weak_undefined:
-            struct.pack_into("<H", data, versym_offset, 1)
-            target_version_ids.add(version_id)
-            patched_symbols += 1
-        else:
-            non_target_glibc_239_refs.append(name)
-
-    if non_target_glibc_239_refs:
-        refs = ", ".join(sorted(set(non_target_glibc_239_refs)))
-        raise RuntimeError(f"non-pidfd GLIBC_2.39 references remain: {refs}")
-
-    if patched_symbols == 0:
-        return False
-
-    for version_id in target_version_ids:
-        aux_offset = version_aux_offsets.get(version_id)
-        if aux_offset is None:
-            raise RuntimeError("GLIBC_2.39 version need record was not found")
-        struct.pack_into("<I", data, aux_offset, glibc_234_hash)
-        struct.pack_into("<I", data, aux_offset + 8, glibc_234_name_offset)
-
-    path.write_bytes(data)
-    return True
-
-
-def node_repl_ldd_compatible(path: Path) -> bool:
-    if not shutil.which("ldd"):
-        return True
-    result = subprocess.run(
-        ["ldd", str(path)],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    return result.returncode == 0 and not re.search(
-        r"=> not found|version .* not found", result.stdout
-    )
-
-
-def install_browser_use_node_repl(source: Path, destination: Path) -> bool:
-    if not source.is_file():
-        return False
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
-    ensure_executable(destination)
-    try:
-        patched = patch_browser_use_node_repl_glibc_pidfd_symbols(destination)
-    except RuntimeError as error:
-        print(
-            f"warning: Browser Use node_repl has unsupported runtime references: {error}",
-            file=sys.stderr,
-        )
-        destination.unlink(missing_ok=True)
-        return False
-    if patched:
-        print("Patched Browser Use node_repl for glibc 2.34+ compatibility.")
-    if not node_repl_ldd_compatible(destination):
-        print(
-            "warning: Browser Use node_repl is not compatible with this host runtime; skipping",
-            file=sys.stderr,
-        )
-        destination.unlink(missing_ok=True)
-        return False
-    return True
-
-
-def bundled_resource_root() -> Path:
-    configured = os.environ.get("SKY_CUA_UPSTREAM_CODEX_RESOURCES") or os.environ.get(
-        "SKY_CUA_OPENAI_BUNDLED_RESOURCE_ROOT"
-    )
-    if configured:
-        configured_path = Path(configured).expanduser()
-        bundled_root = configured_path / "plugins" / "openai-bundled"
-        if bundled_root.exists():
-            return bundled_root
-        return configured_path
-    return (
-        REPO_ROOT.parent
-        / "codex-desktop-linux"
-        / "codex-app"
-        / "resources"
-        / "plugins"
-        / "openai-bundled"
-    )
 
 
 def build_canonical_browser_client() -> Path:
@@ -810,18 +548,6 @@ def development_browser_fallback_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def project_canonical_browser_client(client: Path, projection_root: Path) -> None:
-    projection = REPO_ROOT / CANONICAL_BROWSER_PROJECTION
-    if not projection.is_file():
-        raise FileNotFoundError(f"canonical Browser projection build is missing: {projection}")
-    subprocess.run(
-        ["bun", str(projection), str(client), str(projection_root)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-
 def stage_openai_bundled_plugins(
     temp_root: Path, *, browser_runtime_mode: str = "development"
 ) -> None:
@@ -846,130 +572,10 @@ def stage_openai_bundled_plugins(
     enhancement_destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(enhancements, enhancement_destination)
 
-    source_root = bundled_resource_root()
-    source_marketplace = source_root / ".agents" / "plugins" / "marketplace.json"
-    if not source_marketplace.exists():
-        print(
-            f"warning: OpenAI bundled plugin marketplace not found at {source_marketplace}; "
-            "skipping Chrome/browser-use resources",
-            file=sys.stderr,
-        )
-        return
-
-    destination_root = temp_root / "resources" / "plugins" / "openai-bundled"
-    marketplace_destination = destination_root / ".agents" / "plugins" / "marketplace.json"
-    marketplace_destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_marketplace, marketplace_destination)
-    ensure_openai_bundled_marketplace_entries(marketplace_destination)
-
-    plugins_destination = destination_root / "plugins"
-    plugins_destination.mkdir(parents=True, exist_ok=True)
-    staged_plugins: set[str] = set()
-    for plugin_name in OPENAI_BUNDLED_PLUGIN_NAMES:
-        source_plugin = source_root / "plugins" / plugin_name
-        if not source_plugin.exists():
-            print(
-                f"warning: OpenAI bundled plugin {plugin_name!r} not found at {source_plugin}; skipping",
-                file=sys.stderr,
-            )
-            continue
-        destination_plugin = plugins_destination / plugin_name
-        shutil.copytree(source_plugin, destination_plugin, dirs_exist_ok=True)
-        remove_macos_sidecar_files(destination_plugin)
-        staged_plugins.add(plugin_name)
-
-    project_canonical_browser_client(canonical_browser_client, destination_root.parent)
-    for plugin_name in set(OPENAI_BUNDLED_PLUGIN_NAMES) - staged_plugins:
-        remove_path(plugins_destination / plugin_name)
-    for plugin_name in OPENAI_BUNDLED_PLUGIN_NAMES:
-        scripts_root = plugins_destination / plugin_name / "scripts"
-        if not scripts_root.is_dir():
-            continue
-        # The canonical client is self-contained. Do not retain upstream native
-        # dependencies such as classic-level: incomplete prebuild trees fail at
-        # module initialization before the Chrome transport can be selected.
-        remove_path(scripts_root / "node_modules")
-
-    source_node_repl = source_root.parents[1] / NODE_REPL_NAME
-    destination_node_repl = temp_root / "resources" / NODE_REPL_NAME
-    if source_node_repl.exists() and not install_browser_use_node_repl(
-        source_node_repl, destination_node_repl
-    ):
-        print(
-            f"warning: OpenAI bundled Browser Use node_repl at {source_node_repl} "
-            "could not be staged",
-            file=sys.stderr,
-        )
-
-    install_bundled_chrome_host(destination_root)
-
-
-def ensure_openai_bundled_marketplace_entries(marketplace_path: Path) -> None:
-    try:
-        manifest = json.loads(marketplace_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"warning: failed to read marketplace at {marketplace_path}: {e}", file=sys.stderr)
-        return
-
-    plugins = manifest.setdefault("plugins", [])
-    if not isinstance(plugins, list):
-        return
-    existing_names = {plugin.get("name") for plugin in plugins if isinstance(plugin, dict)}
-    changed = False
-    for plugin_name in OPENAI_BUNDLED_MARKETPLACE_PLUGIN_NAMES:
-        if plugin_name in existing_names:
-            continue
-        plugins.append(local_marketplace_plugin_entry(plugin_name))
-        changed = True
-
-    if changed:
-        marketplace_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-
-def local_marketplace_plugin_entry(plugin_name: str) -> dict[str, object]:
-    return {
-        "name": plugin_name,
-        "source": {
-            "source": "local",
-            "path": f"./plugins/{plugin_name}",
-        },
-        "policy": {
-            "installation": "AVAILABLE",
-            "authentication": "ON_INSTALL",
-        },
-        "category": "Productivity",
-    }
-
-
-def install_bundled_chrome_host(destination_root: Path) -> None:
-    platform_id = current_runtime_platform()
-    extension_arch = chrome_extension_host_arch(platform_id)
-    if extension_arch is None:
-        return
-
-    source_host = cargo_target_root() / "release" / "sky-cua-chrome-host"
-    if not source_host.exists():
-        print(
-            f"warning: sky-cua Chrome host binary not found at {source_host}; "
-            "leaving upstream extension host in place",
-            file=sys.stderr,
-        )
-        return
-
-    destination_host = (
-        destination_root
-        / "plugins"
-        / "chrome"
-        / "extension-host"
-        / "linux"
-        / extension_arch
-        / "extension-host"
-    )
-    destination_host.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_host, destination_host)
-    ensure_executable(destination_host)
+    marketplace = Path(".agents/plugins/marketplace.json")
+    destination = temp_root / "resources/plugins/openai-bundled" / marketplace
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / "resources/codex-compat/openai-bundled" / marketplace, destination)
 
 
 def stage_bundle(

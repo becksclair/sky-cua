@@ -1,11 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import os
-import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
@@ -22,167 +17,7 @@ from _plugin_bundle import (
     installed_plugin_root,
     update_codex_config,
 )
-from deploy_plugin import drop_retired_channel_caches, sync_and_verify_codex_browser_client
-
-
-def _write_codex_browser_fixture(root: Path, codex_home: Path) -> tuple[str, str, Path]:
-    version = "26.707.72221"
-    client_bytes = b"new-cua-node-browser-client"
-    client_hash = hashlib.sha256(client_bytes).hexdigest()
-    plugin_root = root / "plugins/openai-bundled/plugins/browser-use"
-    (plugin_root / "scripts").mkdir(parents=True)
-    (plugin_root / ".codex-plugin").mkdir(parents=True)
-    (plugin_root / "scripts/browser-client.mjs").write_bytes(client_bytes)
-    (plugin_root / ".codex-plugin/plugin.json").write_text(
-        json.dumps({"name": "browser-use", "version": version}),
-        encoding="utf-8",
-    )
-    (root / "browser-use-cache-sync.cjs").write_text("sync", encoding="utf-8")
-    (root / "sky-cua-release.cjs").write_text("release resolver", encoding="utf-8")
-    runner = root.parent / "ChatGPT"
-    runner.write_text("electron node runner", encoding="utf-8")
-    runner.chmod(0o755)
-    release_root = root / "sky-cua" / ("a" * 64)
-    release_root.mkdir(parents=True)
-
-    stale = codex_home / "plugins/cache/openai-bundled/browser-use/0.1.0-alpha2"
-    (stale / "scripts").mkdir(parents=True)
-    (stale / "scripts/browser-client.mjs").write_text("stale-alpha2", encoding="utf-8")
-    latest = stale.parent / "latest"
-    latest.symlink_to(stale.name, target_is_directory=True)
-    return version, client_hash, release_root
-
-
-@pytest.fixture
-def linux_codex_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "platform", "linux")
-
-
-def test_browser_cache_sync_skips_non_linux_hosts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
-    assert sync_and_verify_codex_browser_client(tmp_path, resources_root=tmp_path) is None
-    assert not list(tmp_path.iterdir())
-
-
-@pytest.mark.usefixtures("linux_codex_host")
-def test_sync_and_verify_codex_browser_client_repoints_stale_latest(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    resources = tmp_path / "resources"
-    codex_home = tmp_path / "codex-home"
-    version, client_hash, release_root = _write_codex_browser_fixture(resources, codex_home)
-
-    monkeypatch.setenv("SKY_CUA_RELEASE_ROOT", "/stale/selected-release")
-    monkeypatch.setenv("CODEX_NODE_REPL_LEGACY_FALLBACK", "1")
-    monkeypatch.setenv("NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S", client_hash)
-
-    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        env = kwargs.get("env")
-        assert isinstance(env, dict)
-        assert args[0] == str(resources.parent / "ChatGPT")
-        assert env["ELECTRON_RUN_AS_NODE"] == "1"
-        assert "SKY_CUA_RELEASE_ROOT" not in env
-        assert "CODEX_NODE_REPL_LEGACY_FALLBACK" not in env
-        assert "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S" not in env
-        command = args[2]
-        if command == "sync-cache":
-            packaged = resources / "plugins/openai-bundled/plugins/browser-use"
-            cached = codex_home / f"plugins/cache/openai-bundled/browser-use/{version}"
-            cached.mkdir(parents=True)
-            for relative in ["scripts/browser-client.mjs", ".codex-plugin/plugin.json"]:
-                destination = cached / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes((packaged / relative).read_bytes())
-            latest = cached.parent / "latest"
-            latest.unlink()
-            latest.symlink_to(version, target_is_directory=True)
-            stdout = json.dumps({"latestLink": str(latest), "version": version})
-        else:
-            assert command == "resolve-env"
-            stdout = json.dumps(
-                {
-                    "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S": client_hash,
-                    "SKY_CUA_RELEASE_CANONICAL_BROWSER_SHA256": client_hash,
-                    "SKY_CUA_RELEASE_ID": release_root.name,
-                    "SKY_CUA_RELEASE_MANIFEST_SHA256": "b" * 64,
-                    "SKY_CUA_RELEASE_ROOT": str(release_root),
-                }
-            )
-        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
-
-    monkeypatch.setattr(deploy_plugin.subprocess, "run", fake_run)
-
-    cached_client = sync_and_verify_codex_browser_client(
-        codex_home,
-        resources_root=resources,
-    )
-
-    assert cached_client == (
-        codex_home
-        / f"plugins/cache/openai-bundled/browser-use/{version}/scripts/browser-client.mjs"
-    )
-    assert os.readlink(codex_home / "plugins/cache/openai-bundled/browser-use/latest") == version
-
-
-@pytest.mark.usefixtures("linux_codex_host")
-def test_sync_and_verify_codex_browser_client_requires_packaged_resources(
-    tmp_path: Path,
-) -> None:
-    with pytest.raises(RuntimeError, match="sky-cua consumer resources"):
-        sync_and_verify_codex_browser_client(
-            tmp_path / "codex-home",
-            resources_root=tmp_path / "missing-resources",
-        )
-
-
-@pytest.mark.usefixtures("linux_codex_host")
-def test_sync_and_verify_codex_browser_client_rejects_trust_mismatch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    resources = tmp_path / "resources"
-    codex_home = tmp_path / "codex-home"
-    _version, client_hash, release_root = _write_codex_browser_fixture(resources, codex_home)
-    commands: list[str] = []
-
-    def fake_run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        command = args[2]
-        commands.append(command)
-        if command == "resolve-env":
-            stdout = json.dumps(
-                {
-                    "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S": "f" * 64,
-                    "SKY_CUA_RELEASE_CANONICAL_BROWSER_SHA256": client_hash,
-                    "SKY_CUA_RELEASE_ID": release_root.name,
-                    "SKY_CUA_RELEASE_MANIFEST_SHA256": "b" * 64,
-                    "SKY_CUA_RELEASE_ROOT": str(release_root),
-                }
-            )
-            return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
-        raise AssertionError("sync-cache must not run after resolver trust disagreement")
-
-    monkeypatch.setattr(deploy_plugin.subprocess, "run", fake_run)
-
-    with pytest.raises(RuntimeError, match="consistent verified release identity"):
-        sync_and_verify_codex_browser_client(codex_home, resources_root=resources)
-    assert commands == ["resolve-env"]
-
-
-@pytest.mark.usefixtures("linux_codex_host")
-def test_sync_and_verify_codex_browser_client_requires_electron_node_runner(
-    tmp_path: Path,
-) -> None:
-    resources = tmp_path / "resources"
-    codex_home = tmp_path / "codex-home"
-    _write_codex_browser_fixture(resources, codex_home)
-    (tmp_path / "ChatGPT").unlink()
-
-    with pytest.raises(RuntimeError, match="sky-cua consumer resources"):
-        sync_and_verify_codex_browser_client(codex_home, resources_root=resources)
+from deploy_plugin import drop_retired_channel_caches
 
 
 def test_update_codex_config_enables_local_id_when_compat_unavailable(tmp_path: Path) -> None:
@@ -258,7 +93,7 @@ def test_update_codex_config_disables_plugin_skills_for_disabled_surfaces(
     config_path.write_text(
         '[plugins."browser-use@openai-bundled"]\nenabled = true\n\n'
         '[plugins."browser@openai-bundled"]\nenabled = true\n\n'
-        '[plugins."chrome@openai-bundled"]\nenabled = true\n',
+        '[plugins."other@openai-bundled"]\nenabled = true\n',
         encoding="utf-8",
     )
     update_codex_config(
@@ -269,7 +104,7 @@ def test_update_codex_config_disables_plugin_skills_for_disabled_surfaces(
     parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
     assert parsed["plugins"]["browser-use@openai-bundled"]["enabled"] is False
     assert parsed["plugins"]["browser@openai-bundled"]["enabled"] is False
-    assert parsed["plugins"]["chrome@openai-bundled"]["enabled"] is False
+    assert parsed["plugins"]["other@openai-bundled"]["enabled"] is True
     entries = parsed["skills"]["config"]
     disabled_paths = {entry["path"] for entry in entries if entry.get("enabled") is False}
     assert str(installed_plugin_root(tmp_path) / "skills/browser-use/SKILL.md") in disabled_paths
@@ -291,7 +126,7 @@ def test_update_codex_config_disables_plugin_skills_for_disabled_surfaces(
     reparsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
     assert reparsed["plugins"]["browser-use@openai-bundled"]["enabled"] is False
     assert reparsed["plugins"]["browser@openai-bundled"]["enabled"] is True
-    assert reparsed["plugins"]["chrome@openai-bundled"]["enabled"] is True
+    assert reparsed["plugins"]["other@openai-bundled"]["enabled"] is True
     plugin_disabled = [
         entry
         for entry in reparsed["skills"]["config"]
@@ -396,11 +231,6 @@ def test_fast_deploy_offcompat_enables_local_refreshes_runtime_and_skips_disable
     )
     monkeypatch.setattr(deploy_plugin, "install_bundle", lambda *_args: None)
     monkeypatch.setattr(deploy_plugin, "run_browser_preflight", lambda _dest, _home: None)
-    monkeypatch.setattr(
-        deploy_plugin,
-        "sync_and_verify_codex_browser_client",
-        lambda _home, **_kwargs: None,
-    )
     monkeypatch.setattr(deploy_plugin, "stop_unix_runtime_processes", lambda _roots: None)
     monkeypatch.setattr(deploy_plugin, "stop_windows_cache_processes", lambda _root: None)
     monkeypatch.setattr(deploy_plugin, "compat_plugin_targets_payload", lambda _home, _dest: False)
@@ -475,40 +305,6 @@ def test_fast_deploy_offcompat_enables_local_refreshes_runtime_and_skips_disable
     assert calls["reap_all_runtime"] is True
 
 
-def test_fast_deploy_stops_before_mutation_when_codex_consumer_gate_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    mutations: list[str] = []
-
-    def fail_consumer_gate(_home: Path, **_kwargs: object) -> None:
-        raise RuntimeError("pinned Codex consumer rejects active release")
-
-    monkeypatch.setattr(
-        deploy_plugin,
-        "sync_and_verify_codex_browser_client",
-        fail_consumer_gate,
-    )
-    monkeypatch.setattr(deploy_plugin, "build_bundle", lambda: mutations.append("build"))
-    monkeypatch.setattr(
-        deploy_plugin,
-        "install_bundle",
-        lambda *_args: mutations.append("install"),
-    )
-
-    args = argparse.Namespace(
-        codex_home=tmp_path / "codex-home",
-        codex_resources_root=None,
-        no_build=False,
-        no_companion=True,
-        force_companion=False,
-    )
-
-    with pytest.raises(RuntimeError, match="pinned Codex consumer"):
-        deploy_plugin.fast_deploy(args)
-    assert mutations == []
-
-
 def test_fast_deploy_returns_failure_when_kwin_live_reload_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -524,11 +320,6 @@ def test_fast_deploy_returns_failure_when_kwin_live_reload_fails(
     )
     monkeypatch.setattr(deploy_plugin, "install_bundle", lambda *_args: None)
     monkeypatch.setattr(deploy_plugin, "run_browser_preflight", lambda _dest, _home: None)
-    monkeypatch.setattr(
-        deploy_plugin,
-        "sync_and_verify_codex_browser_client",
-        lambda _home, **_kwargs: None,
-    )
     monkeypatch.setattr(deploy_plugin, "stop_unix_runtime_processes", lambda _roots: None)
     monkeypatch.setattr(deploy_plugin, "stop_windows_cache_processes", lambda _root: None)
     monkeypatch.setattr(deploy_plugin, "compat_plugin_targets_payload", lambda _home, _dest: True)

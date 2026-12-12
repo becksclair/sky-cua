@@ -14,7 +14,7 @@ import pytest
 
 import _standalone_codex
 import standalone_release
-from test_plugin_bundle import load_chrome_preflight
+from test_plugin_bundle import load_browser_preflight
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,7 +124,7 @@ def test_disabled_browser_never_discovers_native_package_and_installs_computer(
 def test_disabled_preflight_does_not_probe_native_and_continues_computer_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_state: str
 ) -> None:
-    preflight = load_chrome_preflight(tmp_path)
+    preflight = load_browser_preflight(tmp_path)
     native = tmp_path / "native/plugins/browser"
     native.parent.mkdir(parents=True)
     if native_state == "malformed":
@@ -153,30 +153,11 @@ def test_disabled_preflight_does_not_probe_native_and_continues_computer_sync(
     assert not (home / ".tmp/bundled-marketplaces/openai-bundled/plugins/browser").exists()
 
 
-@pytest.mark.parametrize("chrome_exists", [False, True])
-def test_browser_only_preflight_converges_existing_chrome_off_and_on(
-    tmp_path: Path, chrome_exists: bool
-) -> None:
-    preflight = load_chrome_preflight(tmp_path)
-    home = tmp_path / "codex"
-    config_path = home / "config.toml"
-    if chrome_exists:
-        _write(config_path, '[plugins."chrome@openai-bundled"]\nenabled = true\n')
-    for enabled in (False, True, False, True):
-        preflight.update_codex_config(home, browser_only=True, browser_surface_enabled=enabled)
-        config = tomllib.loads(config_path.read_text()) if config_path.exists() else {}
-        chrome = config.get("plugins", {}).get("chrome@openai-bundled")
-        if chrome_exists:
-            assert chrome["enabled"] is enabled
-        else:
-            assert chrome is None
-
-
 @pytest.mark.parametrize("existing_config", [False, True])
 def test_disabled_sourceless_preflight_only_disables_existing_plugins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing_config: bool
 ) -> None:
-    preflight = load_chrome_preflight(tmp_path)
+    preflight = load_browser_preflight(tmp_path)
     policy = tmp_path / "policy.toml"
     _write(policy, "[surfaces]\nbrowser = false\n")
     monkeypatch.setenv("SKY_CUA_CONFIG_PATH", str(policy))
@@ -191,7 +172,7 @@ def test_disabled_sourceless_preflight_only_disables_existing_plugins(
     )
     plugin_config = "".join(
         f'[plugins."{name}@openai-bundled"]\nenabled = true\n'
-        for name in ("browser", "chrome", "browser-use")
+        for name in ("browser", "browser-use")
     )
     if existing_config:
         _write(config_path, marketplace_config + plugin_config)
@@ -235,10 +216,10 @@ def test_absent_native_package_with_existing_parent_uses_complete_fallback(
 def test_standalone_preflight_binds_fallback_to_own_runtime_on_install_and_reinstall(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    preflight = load_chrome_preflight(tmp_path)
+    preflight = load_browser_preflight(tmp_path)
     payload = _payload(tmp_path / "sky")
     _write(payload / "RELEASE.json", "{}")
-    monkeypatch.setattr(preflight, "__file__", str(payload / "resources/chrome_preflight.py"))
+    monkeypatch.setattr(preflight, "__file__", str(payload / "resources/browser_preflight.py"))
     home = tmp_path / "codex"
     source = payload / "codex/openai-bundled"
     for _revision in range(2):
@@ -461,7 +442,7 @@ def test_native_skill_fails_before_native_projection_when_unavailable(
 def test_preflight_missing_native_removes_stale_owned_skill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    preflight = load_chrome_preflight(tmp_path)
+    preflight = load_browser_preflight(tmp_path)
     home = tmp_path / "codex"
     owned = home / "skills/sky-browser-enhancements"
     _write(owned / ".sky-cua-managed", "sky-cua\n")

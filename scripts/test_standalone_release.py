@@ -223,7 +223,7 @@ def _fixture_repo(root: Path) -> tuple[Path, Path]:
             "setupBrowserRuntime\n"
             'entry.type === "iab"\n'
             'entry.transport === "host_provided_iab"\n'
-            "extension_native_host\n"
+            "opencode_browse\n"
         ),
     )
     _write(
@@ -272,8 +272,6 @@ def _fixture_repo(root: Path) -> tuple[Path, Path]:
         _write(core / f"bin/{name}", executable=True)
     for name in ("sky-cua-cosmic-helper", "sky-cua-input-helper"):
         _write(core / f"bin/runtimes/linux-x64/{name}", executable=True)
-    _write(core / "bin/runtimes/linux-x64/sky-cua-chrome-host", executable=True)
-    _write(core / "resources/chrome-extension/codex/1_0/manifest.json", "{}\n")
     _write(core / "resources/pi/sky-cua-image-capability.ts", "export default () => {};\n")
 
     cua_node = write_cua_node(root / "cua-node", "linux-x64-glibc")
@@ -402,7 +400,7 @@ def test_build_owns_generated_inputs_and_emits_one_fixed_archive(
     assert "setupBrowserRuntime" in skill
     assert 'entry.type === "iab"' in skill
     assert 'entry.transport === "host_provided_iab"' in skill
-    assert "extension_native_host" in skill
+    assert "opencode_browse" in skill
     adapter = (browser_plugin / "scripts/browser-client.mjs").read_text(encoding="utf-8")
     assert "paths?.browser_client" in adapter
     assert "setupBrowserRuntime" in adapter
@@ -493,17 +491,15 @@ def test_install_replaces_one_tree_and_projects_stable_paths(
         link = home / ".agents/skills" / name
         assert link.readlink() == Path(f"../../.local/share/sky-cua/skills/{name}")
         assert link.resolve() == install_root / "skills" / name
-    native_manifest = json.loads(
-        (
-            home / ".config/google-chrome/NativeMessagingHosts/com.openai.codexextension.json"
-        ).read_text(encoding="utf-8")
+    assert not list(home.rglob("NativeMessagingHosts"))
+    assert not list(home.rglob("sky-cua-chrome-host"))
+    entry = json.loads((Path(__file__).resolve().parents[1] / "opencode/.mcp.json").read_text())[
+        "mcpServers"
+    ]["computer-use"]
+    assert "cwd" not in entry
+    assert shutil.which(entry["command"], path=str(home / ".local/bin")) == str(
+        home / ".local/bin/sky-cua-client"
     )
-    assert native_manifest["path"] == str(home / ".local/bin/sky-cua-chrome-host")
-    nightly_manifest = home / (
-        ".config/BraveSoftware/Brave-Browser-Nightly/NativeMessagingHosts/"
-        "com.openai.codexextension.json"
-    )
-    assert json.loads(nightly_manifest.read_text(encoding="utf-8")) == native_manifest
     desktop_entry = tmp_path / "xdg-data/applications/com.heliasar.SkyCua.desktop"
     assert second_report["portal_desktop_entry"] == str(desktop_entry)
     entry_text = desktop_entry.read_text(encoding="utf-8")

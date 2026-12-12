@@ -42,7 +42,6 @@ def test_dev_fallback_stages_complete_runtime_without_other_browser_sources(
         return runtime
 
     monkeypatch.setattr(build_plugin, "build_development_browser_runtime", build)
-    monkeypatch.setattr(build_plugin, "bundled_resource_root", lambda: tmp_path / "no-legacy")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "no-standalone"))
     staged = tmp_path / "staged"
     build_plugin.stage_openai_bundled_plugins(staged)
@@ -106,7 +105,6 @@ def test_standalone_stage_uses_fixed_root_adapter_without_duplicate_runtime(
     runtime = runtime_fixture(tmp_path / "assembled")
     canonical = runtime / "lib/node_modules/@heliasar/browser-use/build/browser-client.mjs"
     monkeypatch.setattr(build_plugin, "build_canonical_browser_client", lambda: canonical)
-    monkeypatch.setattr(build_plugin, "bundled_resource_root", lambda: tmp_path / "no-legacy")
 
     def unexpected_build() -> Path:
         pytest.fail("standalone stage must use its release runtime, not build another")
