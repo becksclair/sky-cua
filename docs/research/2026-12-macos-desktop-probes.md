@@ -142,3 +142,69 @@ settling period begins. Four runs of ten clicks yielded 792, 867, 799 and
 an unchanged pointer. The timer requested a 10 ms interval. The longest
 observed gap within a trace was 54 ms. Changes between samples or later
 are possible. The experiment covers an inactive process on one display.
+
+## Background scroll
+
+`just verify-macos-smokes scroll` checks [background scrolling](https://github.com/becksclair/sky-cua/issues/77)
+in the same guest, with the same Brave and Electron builds. A separate process
+reads each region's position from the window title: the first visible line of
+an AppKit text view, or a scroll offset. A cover window encloses the target or
+leaves a strip of it visible, and a sibling window of the target's process
+overlaps it. Every `desktop_scroll` call named a snapshot element and asked for
+three pages, which is 90 points.
+
+A wheel event posted to the target process had no effect. It carried the same
+window fields and window-local location as a working background click. The
+window never received it, and its title stayed `doc=1`.
+
+The backend now scrolls a window that is not focused through Accessibility and
+reads the result back. AppKit scroll areas expose a settable scroll bar
+`AXValue`. Chromium and Electron expose neither scroll bars nor scroll actions.
+They report content scrolled out of a region as 1 pt slivers clamped to its
+edge, and `AXScrollToVisible` on such a sliver scrolls only that region. A
+visible row measured before and after confirms the move.
+
+| Region | Before → after | Result |
+| --- | --- | --- |
+| Native document, at the top, up | doc 1 → 1 | Boundary, nothing sent |
+| Native inner area, at the top, up | inner 1 → 1, outer 0 → 0 | Boundary, nothing sent |
+| Native document, down | doc 1 → 6 | Background |
+| Native inner area, down | inner 1 → 6, outer 0 → 0 | Background |
+| Native outer area, down | outer 0 → 77 pt, inner 6 → 6 | Background |
+| Web page or inner region, at the top, up | page 0, inner 0 | Boundary, nothing sent |
+| Web inner region, down | inner 0 → 111, page 0 → 0 | Background |
+| Web inner region, target fully covered | inner 111 → 231 | Background |
+| Web page, down | page 0 → 220 (Brave), 227 (Electron) | Background |
+| Web inner region cut off by the page | inner 231 → 591, page unchanged | Reported foreground fallback |
+
+Each background and boundary call left the frontmost application, the window
+order, the physical pointer and the cover unchanged. The sibling was also
+unchanged and neither window received a wheel event. The cover sampled order,
+activity and pointer throughout each call, as for clicks. The daemon's own
+readback matched the titles: 111 and 118 points for the web region, and at
+least 42 points for the page, whose reference row scrolled out of view. The
+native outer area reported about 90 points and moved 77. Its distance is
+estimated from the extent of its content.
+
+A fully covered Electron page updated its title only after a strip was
+uncovered. The Accessibility readback had already measured the move, and the
+runner never repeats a scroll.
+
+An earlier build revealed content of a region that the page had scrolled
+partly out of view. Chromium clamps such a region's frame to the page, so the
+region looked visible. The page scrolled as well, and the backend reported an
+unknown outcome rather than success. A region touching the page's edge now
+counts as cut off and is refused before anything is sent.
+
+A refused route falls back to the foreground path, which activates the window.
+`BackgroundScrollUnavailable` comes first among the diagnostics and gives the
+reason. A write that moved nothing, or that moved the enclosing region, returns
+`CuaActionOutcomeUnknown` and is never retried on another route. A focused
+window keeps the physical wheel.
+
+Geometry alone leaves two cases open. A region whose top the page has cut off
+and that is already at its bottom looks like an ordinary section of the page,
+so scrolling down moves the page, as a physical wheel would through scroll
+chaining, and the result names the page. A row that is only partly visible at
+the edge looks like a row flush against it, so a region less than one row from
+its end reports the boundary.

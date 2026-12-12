@@ -11,6 +11,7 @@ xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$
 xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/OverlayFixture.swift -o "$stage/OverlayFixture"
 xcrun clang -target arm64-apple-macosx14.0 -dynamiclib -fobjc-arc -framework AppKit \
     scripts/macos_qa/OrderTrace.m -o "$stage/OrderTrace.dylib"
+xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ScrollFixture.swift -o "$stage/ScrollFixture"
 
 # The guest's Command Line Tools Python is too old for the shared MCP harness.
 python=$(uv python find --managed-python 3.12)

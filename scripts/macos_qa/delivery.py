@@ -298,7 +298,7 @@ def run_delivery(report: Results, suite: str, target: int, missing: set[str]) ->
 
 
 @contextmanager
-def engine_app(engine: str) -> Iterator[int]:
+def engine_app(engine: str, page_name: str = "page.html") -> Iterator[int]:
     directory = CONTROL / engine
     directory.mkdir()
     flags = [
@@ -309,7 +309,7 @@ def engine_app(engine: str) -> Iterator[int]:
         "--disable-component-update",
         "--disable-sync",
     ]
-    page = Path(__file__).with_name("page.html").as_uri()
+    page = Path(__file__).with_name(page_name).as_uri()
     if engine == "chromium":
         subprocess.run(["tar", "-xf", BUILD / "Chromium.tar", "-C", directory], check=True)
         (app,) = directory.glob("*.app")
@@ -335,7 +335,11 @@ def engine_app(engine: str) -> Iterator[int]:
         engine + "-version",
         {k: metadata[k] for k in ("CFBundleIdentifier", "CFBundleShortVersionString")},
     )
-    with process(engine, launch) as pid:
+    env = {**os.environ, "SKY_QA_PAGE": page_name}
+    ready = {"SkyTarget clicks=0 backs=0", "SkySibling clicks=0 backs=0"}
+    if page_name != "page.html":
+        ready = {"SkyTarget page=0 inner=0", "SkySibling page=0 inner=0"}
+    with process(engine, launch, env=env) as pid:
 
         def visible() -> bool:
             # A Chromium window can have its final title while still transparent.
@@ -344,7 +348,7 @@ def engine_app(engine: str) -> Iterator[int]:
                 for w in sample()["windows"]
                 if w["pid"] == pid and w["layer"] == 0 and w["alpha"] == 1
             }
-            return {"SkyTarget clicks=0 backs=0", "SkySibling clicks=0 backs=0"} <= titles
+            return ready <= titles
 
         wait_for(visible, "both fixture windows must finish appearing", 25)
         save(engine + "-ready", sample())

@@ -72,6 +72,9 @@ final class TestWindow: NSWindow {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             emit(["down": label, "button": event.buttonNumber, "window": windowNumber])
         }
+        if event.type == .scrollWheel {
+            emit(["wheel": label, "window": windowNumber])
+        }
         super.sendEvent(event)
     }
 }
@@ -150,6 +153,8 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     try? FileManager.default.removeItem(at: request)
     if command == "full" {
         main.setFrame(main.frameRect(forContentRect: screen), display: true)
+    } else if command == "partial" {
+        main.setFrame(partial, display: true)
     }
     main.level = command == "float" ? .floating : .normal
     main.makeKeyAndOrderFront(nil)
