@@ -72,20 +72,20 @@ fn bounded_semantic_json(projection: &Value) -> serde_json::Result<(String, bool
 
 fn shorten_readbacks(value: &mut Value) {
     const PREVIEW_BYTES: usize = 1024;
+    const ELLIPSIS: char = '…';
     match value {
         Value::String(text) if text.len() > PREVIEW_BYTES => {
-            text.truncate(text.floor_char_boundary(PREVIEW_BYTES));
-            text.push('…');
+            text.truncate(text.floor_char_boundary(PREVIEW_BYTES - ELLIPSIS.len_utf8()));
+            text.push(ELLIPSIS);
         }
         Value::Array(values) => values.iter_mut().for_each(shorten_readbacks),
         Value::Object(fields) => {
-            if fields
-                .get("content")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.len() > PREVIEW_BYTES)
-                && let Some(Value::Bool(truncated)) = fields.get_mut("truncated")
-            {
-                *truncated = true;
+            for (field, flag) in [("content", "truncated"), ("text", "textTruncated")] {
+                if matches!(fields.get(field), Some(Value::String(s)) if s.len() > PREVIEW_BYTES)
+                    && let Some(truncated @ (Value::Bool(_) | Value::Null)) = fields.get_mut(flag)
+                {
+                    *truncated = Value::Bool(true);
+                }
             }
             fields.values_mut().for_each(shorten_readbacks);
         }
@@ -320,6 +320,42 @@ mod tests {
                     .ends_with('…')
             );
             assert_eq!(projection.pointer(text_path).unwrap(), &huge);
+        }
+    }
+
+    #[test]
+    fn browser_preview_marks_only_clipped_page_text_as_truncated() {
+        let huge = "🦀".repeat(9000);
+        for flag in [Value::Bool(false), Value::Null] {
+            let projection = serde_json::json!({
+                "text": huge, "textCharCount": 9000, "textTruncated": flag,
+                "section": {"title": huge, "text": "Short", "textTruncated": false}
+            });
+            let (encoded, _) = bounded_semantic_json(&projection).unwrap();
+            let clipped: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(clipped["textTruncated"], true);
+            assert_eq!(clipped["textCharCount"], 9000);
+            assert_eq!(clipped["section"]["textTruncated"], false);
+            assert_eq!(projection["textTruncated"], flag);
+        }
+    }
+
+    #[test]
+    fn preview_includes_ellipsis_in_byte_budget_before_dropping_state() {
+        for len in [1025, 1026] {
+            let mut projection = serde_json::json!({
+                "title": "x".repeat(len), "state_flags": vec!["s".repeat(1024); 30], "name": ""
+            });
+            // A one-byte saving is enough to preserve every state entry.
+            let size = serde_json::to_string(&projection).unwrap().len();
+            projection["name"] =
+                Value::String("n".repeat(MODEL_SEMANTIC_TEXT_MAX_BYTES + 1 - size));
+            let (encoded, _) = bounded_semantic_json(&projection).unwrap();
+            let clipped: Value = serde_json::from_str(&encoded).unwrap();
+            let preview = clipped["title"].as_str().unwrap();
+            assert!(preview.ends_with('…') && preview.len() <= 1024);
+            assert_eq!(clipped["state_flags"].as_array().unwrap().len(), 30);
+            assert!(encoded.len() <= MODEL_SEMANTIC_TEXT_MAX_BYTES);
         }
     }
 
