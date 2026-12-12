@@ -71,6 +71,19 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Missing Browse field {key}"))
 }
 
+// Browse can reuse a numeric tab id across origins. An agent's chosen
+// name is never evidence that a user loan with that number still exists.
+fn tab_handle(row: &Value) -> Result<Option<String>> {
+    if row["lent"].as_bool().context("Missing tab origin")? {
+        let number = row["tab"].as_i64().context("Invalid tab number")?;
+        return Ok(Some(format!("lent-{number}")));
+    }
+    Ok(row["id"]
+        .as_str()
+        .filter(|id| id.starts_with("sky-"))
+        .map(str::to_owned))
+}
+
 fn available(client: &Client, spec: &Value) -> bool {
     spec["support"] != "unavailable"
         && spec["tools"].as_array().is_some_and(|tools| {
@@ -158,19 +171,19 @@ impl Session {
         let rows = list["tabs"].as_array().context("Missing Browse tab list")?;
         // Never infer revocation from one side of a racing status/list pair.
         for row in self.targets.iter().chain(rows) {
-            if row["browser"] == self.browser {
-                if let Some(id) = row["id"].as_str() {
-                    self.seen.insert(id.to_owned());
-                }
-                if let Some(number) = row["tab"].as_i64() {
-                    self.seen.insert(format!("lent-{number}"));
-                }
+            if row["browser"] == self.browser
+                && let Some(handle) = tab_handle(row)?
+            {
+                self.seen.insert(handle);
             }
         }
         for row in rows {
             if row["browser"] != self.browser {
                 continue;
             }
+            let Some(handle) = tab_handle(row)? else {
+                continue;
+            };
             let Some(status) = self.targets.iter().find(|t| {
                 t["browser"] == self.browser
                     && t["tab"] == row["tab"]
@@ -188,14 +201,6 @@ impl Session {
                 "{:x}",
                 Sha256::digest(format!("{}\0{}\0{}", self.browser, self.name, target))
             );
-            let handle = if lent {
-                format!("lent-{number}")
-            } else {
-                let Some(id) = row["id"].as_str().filter(|id| id.starts_with("sky-")) else {
-                    continue;
-                };
-                id.to_owned()
-            };
             let id = format!("{handle}-{}", &fingerprint[..32]);
             ensure!(
                 !tabs.iter().any(|t: &Tab| t.id == id || t.number == number),
@@ -211,6 +216,7 @@ impl Session {
                 blocked: !row["handoff"].is_null()
                     || !status["handoff"].is_null()
                     || status["crashed"] == true
+                    || status["busy"] == true
                     || row["busy"] == true,
                 url: row["url"].as_str().unwrap_or_default().into(),
                 title: row["title"].as_str().unwrap_or_default().into(),

@@ -41,8 +41,13 @@ for line in sys.stdin:
         tool, args = params["name"], params["arguments"]
         with (root / "calls").open("a") as log:
             print(tool, file=log)
+            if tool == "tabs":
+                print("tabs." + args["action"], file=log)
         tabs = state["tabs"]
         if tool == "status":
+            if state.pop("lose_status", False):
+                (root / "state").write_text(json.dumps(state))
+                sys.exit(0)
             profile["name"] = state.get("profile", "Fixture")
             value = {
                 "extension": {"connected": True, "protocolCompatible": True, "browsers": [profile]},
@@ -50,24 +55,36 @@ for line in sys.stdin:
                 "tabs": tabs,
             }
         elif tool == "tabs" and args["action"] == "list":
-            value = {"tabs": tabs}
+            if state.pop("lose_list", False):
+                if state.pop("restart", False):
+                    state["relay"] = "restarted"
+                tabs[-1].update(state.get("replacement", {}))
+                (root / "state").write_text(json.dumps(state))
+                sys.exit(0)
+            value = {"tabs": [{k: v for k, v in tab.items() if k != "targetId"} for tab in tabs]}
         elif tool == "tabs" and args["action"] == "new":
             assert args["browser"] == profile["id"]
             value = {
                 "browser": "test",
                 "id": args["id"],
                 "tab": len(tabs) + 1,
-                "targetId": chr(ord("A") + len(tabs)),
                 "lent": False,
                 "url": args["url"],
             }
-            tabs.append(value)
+            # The relay reports targetId on status, not in the creation reply.
+            tabs.append({**value, "targetId": chr(ord("A") + len(tabs))})
+            if state.pop("lose_status_after_new", False):
+                state["lose_status"] = True
             (root / "state").write_text(json.dumps(state))
+            if state.get("lose_new"):
+                sys.exit(0)
         elif tool == "tabs" and args["action"] == "close":
             tab = next(t for t in tabs if args["tab"] == t.get("id", t["tab"]))
             tabs.remove(tab)
             value = {"released" if tab["lent"] else "closed": [tab["tab"]]}
             (root / "state").write_text(json.dumps(state))
+            if state.get("lose_close"):
+                sys.exit(0)
         elif tool == "snapshot":
             value = '- button "Increment" [ref=e1]\n' + state.get("body", "")
         elif tool == "click":

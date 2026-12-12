@@ -39,6 +39,25 @@ impl Fixture {
         fixture
     }
 
+    fn restart(&mut self) {
+        self.runtime.control.flush_persistence();
+        let restarted =
+            BrowserControlRuntime::new_with_recovery_path(self.root.join("recovery.json"));
+        let old = self.runtime.shared.browse.get().unwrap();
+        assert!(
+            restarted
+                .shared
+                .browse
+                .set(Adapter {
+                    runtime: Arc::downgrade(&restarted),
+                    config: old.config.clone(),
+                    bindings: Mutex::default()
+                })
+                .is_ok()
+        );
+        self.runtime = restarted;
+    }
+
     fn state(&self) -> Value {
         serde_json::from_slice(&fs::read(self.root.join("state")).unwrap()).unwrap()
     }
@@ -369,22 +388,7 @@ async fn browse_restart_resumes_exact_membership_and_discards_old_refs() {
     let mut state = fixture.state();
     state["tabs"].as_array_mut().unwrap().pop();
     fixture.save(state);
-    fixture.runtime.control.flush_persistence();
-    let restarted =
-        BrowserControlRuntime::new_with_recovery_path(fixture.root.join("recovery.json"));
-    let old = fixture.runtime.shared.browse.get().unwrap();
-    assert!(
-        restarted
-            .shared
-            .browse
-            .set(Adapter {
-                runtime: Arc::downgrade(&restarted),
-                config: old.config.clone(),
-                bindings: Mutex::default()
-            })
-            .is_ok()
-    );
-    fixture.runtime = restarted;
+    fixture.restart();
     let mut a = fixture.connect("original");
     let original = fixture.state();
     let mut changed = original.clone();
@@ -642,4 +646,112 @@ async fn browse_revocation_retires_ownership_without_settling_a_lost_click() {
         "{still_pending}"
     );
     assert_eq!(f.calls("click"), 1);
+}
+
+#[tokio::test]
+async fn browse_restart_drops_a_returned_loan_when_an_agent_tab_reuses_its_number() {
+    let mut f = Fixture::new();
+    let mut a = f.connect("a");
+    let loan = f.lend(&mut a).await;
+    let kept = a.open().await;
+    let mut state = f.state();
+    state["tabs"][0] =
+        json!({"browser":"test","tab":3,"lent":false,"id":"lent-3","targetId":"OTHER"});
+    f.save(state);
+    drop(a);
+    f.restart();
+
+    let mut a = f.connect("a");
+    let listed = a.call("getTabs", json!({"type":"list_tabs"})).await;
+    assert_eq!(listed["result"][0]["id"], kept, "{listed}");
+    assert_eq!(listed["result"].as_array().unwrap().len(), 1);
+    let stale = a
+        .call("browseCommand", json!({"type":"close_tab","tab_id":loan}))
+        .await;
+    assert!(stale["error"].is_object(), "{stale}");
+    assert_eq!(f.calls("tabs.close"), 0);
+    a.observe(&kept).await;
+}
+
+#[tokio::test]
+async fn browse_failed_open_verification_closes_only_the_confirmed_new_tab() {
+    for mode in ["lose_status_after_new", "lose_list"] {
+        let f = Fixture::new();
+        let mut a = f.connect("a");
+        let kept = a.open().await;
+        let mut state = f.state();
+        let before = state["tabs"].clone();
+        state[mode] = json!(true);
+        f.save(state);
+        let result = a.call("createTab", json!({"type":"create_tab"})).await;
+        assert!(
+            result["error"]
+                .to_string()
+                .contains("confirmed the new tab was closed"),
+            "{result}"
+        );
+        assert_eq!(f.state()["tabs"], before);
+        assert_eq!(f.calls("tabs.new"), 2);
+        assert_eq!(f.calls("tabs.close"), 1);
+        a.observe(&kept).await;
+    }
+}
+
+#[tokio::test]
+async fn browse_failed_bind_closes_the_unowned_new_tab() {
+    let f = Fixture::new();
+    let adapter = f.runtime.shared.browse.get().unwrap();
+    let mut session = adapter.connect().await.unwrap();
+    let error = adapter
+        .run(
+            &mut session,
+            &GroupId("expired".into()),
+            &json!({"type":"create_tab"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("owner expired"), "{error}");
+    assert_eq!(f.state()["tabs"], json!([]));
+    assert_eq!(f.calls("tabs.new"), 1);
+    assert_eq!(f.calls("tabs.close"), 1);
+}
+
+#[tokio::test]
+async fn browse_open_cleanup_never_closes_a_replacement_or_a_handoff() {
+    for replacement in [
+        json!({"lent": true}),
+        json!({"busy": true}),
+        json!({"readOnly": true}),
+        json!({"handoff":{"message":"Wait"}}),
+        json!({"targetId":"OTHER"}),
+        json!({"tab":10}),
+        json!({"browser":"other"}),
+    ] {
+        let f = Fixture::new();
+        let mut a = f.connect("a");
+        let mut state = f.state();
+        state["lose_list"] = json!(true);
+        state["replacement"] = replacement;
+        f.save(state);
+        let result = a.call("createTab", json!({"type":"create_tab"})).await;
+        assert!(result.to_string().contains("unknown"), "{result}");
+        assert_eq!(f.calls("tabs.new"), 1);
+        assert_eq!(f.calls("tabs.close"), 0);
+    }
+}
+
+#[tokio::test]
+async fn browse_unknown_create_or_cleanup_is_not_replayed() {
+    for (mode, closes) in [("lose_new", 0), ("restart", 0), ("lose_close", 1)] {
+        let f = Fixture::new();
+        let mut a = f.connect("a");
+        let mut state = f.state();
+        state["lose_list"] = json!(true);
+        state[mode] = json!(true);
+        f.save(state);
+        let result = a.call("createTab", json!({"type":"create_tab"})).await;
+        assert!(result.to_string().contains("unknown"), "{result}");
+        assert_eq!(f.calls("tabs.new"), 1);
+        assert_eq!(f.calls("tabs.close"), closes);
+    }
 }

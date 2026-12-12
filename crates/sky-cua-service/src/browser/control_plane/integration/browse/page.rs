@@ -153,32 +153,87 @@ impl Session {
 }
 
 impl Adapter {
-    async fn open(&self, session: &mut Session, group: &GroupId, params: &Value) -> Result<Value> {
-        let id = format!("sky-{}", Uuid::new_v4().simple());
-        let url = normalize_browser_open_url(params["url"].as_str().unwrap_or("about:blank"))
-            .context("Unsupported Browse URL")?;
-        let args = json!({"action":"new","id":id,"browser":session.browser,"url":url});
-        let created = session.client.call("tabs", args, true).await?;
-        ensure!(
-            created["browser"] == session.browser
-                && created["id"] == id
-                && created["lent"] == false
-                && created["existed"] != true,
-            "Unexpected Browse tab identity"
-        );
+    // The creation receipt gives the chosen id and number. Pin the target
+    // from status before the list read, which may lose its reply.
+    async fn created_tab(
+        &self,
+        relay: &str,
+        receipt: &Value,
+        target: &mut Option<String>,
+    ) -> Result<(Session, Tab)> {
         let mut fresh = self.connect().await?;
+        ensure!(fresh.relay == relay, "Browse restarted during tab creation");
+        let mut matching = fresh.targets.iter().filter(|t| t["id"] == receipt["id"]);
+        let row = matching.next().context("Created Browse tab missing")?;
         ensure!(
-            fresh.relay == session.relay,
-            "Browse restarted during tab creation"
+            matching.next().is_none()
+                && row["browser"] == receipt["browser"]
+                && row["tab"] == receipt["tab"]
+                && row["lent"] == false,
+            "Created Browse tab changed"
+        );
+        let current = field(row, "targetId")?;
+        ensure!(
+            target.get_or_insert_with(|| current.to_owned()) == current,
+            "Created Browse target changed"
         );
         let tab = fresh
             .tabs()
             .await?
             .into_iter()
-            .find(|t| t.handle == id && created["tab"] == t.number && !t.lent)
+            .find(|t| receipt["id"] == t.handle && receipt["tab"] == t.number && !t.lent)
             .context("Cannot verify created Browse tab")?;
-        self.bind(group, &tab).await?;
-        Ok(tab.public())
+        Ok((fresh, tab))
+    }
+
+    async fn open(&self, session: &mut Session, group: &GroupId, params: &Value) -> Result<Value> {
+        let id = format!("sky-{}", Uuid::new_v4().simple());
+        let url = normalize_browser_open_url(params["url"].as_str().unwrap_or("about:blank"))
+            .context("Unsupported Browse URL")?;
+        let args = json!({"action":"new","id":id,"browser":session.browser,"url":url});
+        let previous_mutation = session.client.sent_mutation;
+        let created = session.client.call("tabs", args, true).await?;
+        ensure!(
+            created["browser"] == session.browser
+                && created["id"] == id
+                && created["tab"].as_i64().is_some()
+                && created["lent"] == false
+                && created["existed"] != true,
+            "Unexpected Browse tab identity"
+        );
+        let mut target = None;
+        let failure = match self
+            .created_tab(&session.relay, &created, &mut target)
+            .await
+        {
+            Ok((_, tab)) => match self.bind(group, &tab).await {
+                Ok(()) => return Ok(tab.public()),
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+
+        // Never repeat new or close. Only compensate an acknowledged
+        // creation after independently confirming the same unowned tab.
+        let cleanup = async {
+            let (mut fresh, tab) = self
+                .created_tab(&session.relay, &created, &mut target)
+                .await?;
+            ensure!(
+                !tab.read_only && !self.bindings.lock().await.contains_key(&tab.id),
+                "Browse tab is read-only or owned"
+            );
+            fresh.close(&tab).await
+        };
+        match tokio::time::timeout(Duration::from_secs(5), cleanup).await {
+            Ok(Ok(())) => {
+                session.client.sent_mutation = previous_mutation;
+                bail!("{failure}. Browse confirmed the new tab was closed")
+            }
+            _ => bail!(
+                "{failure}. Cannot confirm cleanup of Browse tab {id}. Check the paired profile"
+            ),
+        }
     }
 
     pub(super) async fn run(
