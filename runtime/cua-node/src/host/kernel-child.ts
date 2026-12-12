@@ -201,6 +201,7 @@ export class KernelChild {
   }
 
   public async endTurn(event: Record<string, unknown>): Promise<void> {
+    if (this.child === null || this.closed || this.child.stdin.destroyed) return;
     await this.control({ type: "turn_ended", event });
   }
 

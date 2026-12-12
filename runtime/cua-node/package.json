@@ -4,7 +4,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"build": "bun build src/cli.ts --target=node --outdir=dist",
+		"build": "bun build src/cli.ts --target=node --outdir=dist --metafile=out/host-inputs.json",
 		"test": "bun test contracts test production compliance",
 		"typecheck": "tsc --noEmit",
 		"verify": "bun run build && bun run typecheck && bun run test",

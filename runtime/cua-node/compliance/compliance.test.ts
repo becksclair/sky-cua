@@ -22,6 +22,11 @@ const expectedComponents = new Map<
 >([
   ["acorn", { version: pin("acorn"), disposition: "routine-notice-clearance" }],
   ["acorn-walk", { version: pin("acorn-walk"), disposition: "routine-notice-clearance" }],
+  ["ajv", { version: "8.20.0", disposition: "routine-notice-clearance" }],
+  ["fast-deep-equal", { version: "3.1.3", disposition: "routine-notice-clearance" }],
+  ["fast-uri", { version: "3.1.9", disposition: "routine-notice-clearance" }],
+  ["json-schema-traverse", { version: "1.0.0", disposition: "routine-notice-clearance" }],
+  ["smol-toml", { version: "1.9.1", disposition: "routine-notice-clearance" }],
   ["node-runtime", { version: "26.15.0", disposition: "routine-notice-clearance" }],
   ["npm", { version: "12.2.3", disposition: "routine-notice-clearance" }],
   ["corepack", { version: "0.37.0", disposition: "routine-notice-clearance" }],
@@ -642,3 +647,27 @@ test("policy schema and templates expose the compliance contract", async () => {
 
 const _policyTypeCheck: CompliancePolicy | undefined = inputs.policy;
 void _policyTypeCheck;
+
+test("every npm input embedded in the host has a frozen pin and notice", async () => {
+  const root = join(complianceRoot, "..");
+  const metadata = await Bun.file(join(root, "out/host-inputs.json")).json();
+  const packages = Bun.JSONC.parse(await Bun.file(join(root, "bun.lock")).text()).packages;
+  const embedded = new Set(Object.keys(metadata.outputs["./cli.js"].inputs)
+    .filter(path => path.startsWith("node_modules/"))
+    .map(path => path.split("/")[1]));
+  const notices = inputs.notices.entries.flatMap(entry =>
+    Object.keys(entry.installed_sha256 ?? {}).filter(path => path.startsWith("licenses/host/")));
+  // Acorn is also shipped as an installed runtime package with its own license.
+  assert.deepEqual(embedded, new Set(["acorn", ...notices.map(path => path.split("/")[2])]));
+  for (const path of notices) {
+    const name = path.split("/")[2]!;
+    const record = inputs.provenance.records.find(item => item.component_id === name);
+    const component = inputs.policy.components.find(item => item.id === name);
+    assert.ok(record?.artifact_sha512 && component);
+    assert.equal(packages[name][0], `${name}@${component.version}`);
+    assert.equal(packages[name].at(-1), "sha512-" + Buffer.from(record.artifact_sha512, "hex").toString("base64"));
+    const license = await readFile(join(root, "node_modules", name, "LICENSE"));
+    const entry = inputs.notices.entries.find(item => item.component_ids.includes(name));
+    assert.equal(new Bun.CryptoHasher("sha256").update(license).digest("hex"), entry?.installed_sha256?.[path]);
+  }
+});

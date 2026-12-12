@@ -84,6 +84,36 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-ajv",
+      "name": "ajv",
+      "versionInfo": "8.20.0",
+      "downloadLocation": "https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "packageComment": "routine-notice-clearance; Embedded in lib/node_repl/cli.js by the frozen Bun build.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/ajv@8.20.0"
+        }
+      ],
+      "attributionTexts": [
+        "ajv-license"
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b2f0b3a893bbb8cc5efb6814f08b1499e19e31d5dd73683f5893382f48f6e7b3"
+        },
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "4e16e58be3a53a3fa230f60505505f2773a60809da4b2367e0cd6fcfd4fa1a46b926df5b6bf1c8479ea3a32eb9b58ea4c7f142179557341f35f58eff194ac118"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-canvas",
       "name": "@napi-rs/canvas",
       "versionInfo": "1.2.1",
@@ -166,6 +196,96 @@
         {
           "algorithm": "SHA256",
           "checksumValue": "6d6d915f2ff791d251248003ba839842735be525adec278f7058755c51f5ef60"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-fast-deep-equal",
+      "name": "fast-deep-equal",
+      "versionInfo": "3.1.3",
+      "downloadLocation": "https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "packageComment": "routine-notice-clearance; Embedded in lib/node_repl/cli.js by the frozen Bun build.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/fast-deep-equal@3.1.3"
+        }
+      ],
+      "attributionTexts": [
+        "fast-deep-equal-license"
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b019a0980f27638dc3f85836b0e478f188e00d7a6e5852c0819fa86f56e47b8f"
+        },
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "7f7a90f68432f63d808417bf1fd542f75c0b98a042094fe00ce9ca340606e61b303bb04b2a3d3d1dce4760dcfd70623efb19690c22200da8ad56cd3701347ce1"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-fast-uri",
+      "name": "fast-uri",
+      "versionInfo": "3.1.9",
+      "downloadLocation": "https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.9.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "packageComment": "routine-notice-clearance; Embedded in lib/node_repl/cli.js by the frozen Bun build.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/fast-uri@3.1.9"
+        }
+      ],
+      "attributionTexts": [
+        "fast-uri-license"
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "4f5a67f7b61110aae7b3ad38e806627f5712f4c150bd38eb804a562e69a9ee5e"
+        },
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "852ff45addd86b4e37a0a5ecd2c231acca4a4084d784c2c8ad500a2978b8828cc60bdbfb6115959d7219ce334f4ced3633d05dc4b096a8ad7245780dce257225"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-json-schema-traverse",
+      "name": "json-schema-traverse",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-1.0.0.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "packageComment": "routine-notice-clearance; Embedded in lib/node_repl/cli.js by the frozen Bun build.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/json-schema-traverse@1.0.0"
+        }
+      ],
+      "attributionTexts": [
+        "json-schema-traverse-license"
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "023222622df29fc274bde5d3590e47aa1d4a8e3c1d6e2aba029948ed79799b21"
+        },
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "34cf3f3fd9f75e35e12199f594b86415a0024ce5114178d6855e0103f4673aff31be0aadaa9017f483b89914314b1d51968e2dab37aa6f4b0e96bb9a3b2dddba"
         }
       ]
     },
@@ -500,6 +620,36 @@
       "licenseComments": "Project designation: LicenseRef-Heliasar-Proprietary/UNLICENSED"
     },
     {
+      "SPDXID": "SPDXRef-smol-toml",
+      "name": "smol-toml",
+      "versionInfo": "1.9.1",
+      "downloadLocation": "https://registry.npmjs.org/smol-toml/-/smol-toml-1.9.1.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "packageComment": "routine-notice-clearance; Embedded in lib/node_repl/cli.js by the frozen Bun build.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/smol-toml@1.9.1"
+        }
+      ],
+      "attributionTexts": [
+        "smol-toml-license"
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "4ac8392f1918c22a4366be19047cf53aa42646077d4c711b2ef73263beefb172"
+        },
+        {
+          "algorithm": "SHA512",
+          "checksumValue": "8fb5b23dd7f4089a2eb4cccca0f2c5fdb5571ed299213f516f87867846d6c3c5f6b79a22ae33e0a4bf8ea5a10d66b20b61a5ea6309d51feaa053055b97ea5425"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-tessdata-eng",
       "name": "Tesseract English traineddata",
       "versionInfo": "eng",
@@ -633,6 +783,11 @@
     {
       "spdxElementId": "SPDXRef-cua-node",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-ajv"
+    },
+    {
+      "spdxElementId": "SPDXRef-cua-node",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-canvas"
     },
     {
@@ -644,6 +799,21 @@
       "spdxElementId": "SPDXRef-cua-node",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-corepack"
+    },
+    {
+      "spdxElementId": "SPDXRef-cua-node",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-fast-deep-equal"
+    },
+    {
+      "spdxElementId": "SPDXRef-cua-node",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-fast-uri"
+    },
+    {
+      "spdxElementId": "SPDXRef-cua-node",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-json-schema-traverse"
     },
     {
       "spdxElementId": "SPDXRef-cua-node",
@@ -704,6 +874,11 @@
       "spdxElementId": "SPDXRef-cua-node",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-sky-cua"
+    },
+    {
+      "spdxElementId": "SPDXRef-cua-node",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-smol-toml"
     },
     {
       "spdxElementId": "SPDXRef-cua-node",

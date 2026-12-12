@@ -1490,9 +1490,11 @@ test("later cells replace the global view, retaining captures and initialized ex
     const run = async (id: number, code: string) =>
       result(await server.dispatch(js(id, code)) as Response);
     await run(1, "let x=1; const captured=()=>x");
-    await run(2, "x++");
+    await run(2, "x++; const laterReader=()=>x");
     const replacement = await run(3, "const x=7; nodeRepl.write([x, captured()])");
     assert.equal(replacement?.content?.[0]?.text, "[ 7, 1 ]");
+    const dynamic = await run(31, "nodeRepl.write(laterReader())");
+    assert.equal(dynamic?.content?.[0]?.text, "7");
     const failed = await run(4, "const ok=8; throw Error('stop'); let x=9");
     assert.equal(failed?.isError, true);
     const retained = await run(5, "nodeRepl.write([x, ok, captured()])");

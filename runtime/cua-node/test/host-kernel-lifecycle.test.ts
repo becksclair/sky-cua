@@ -619,3 +619,34 @@ setInterval(() => {}, 1000);
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("turn cleanup after idle kernel exit is a no-op until the next cell", async () => {
+  const manager = new RuntimeManager({
+    nodePath: TEST_NODE_PATH,
+    allowHostNode: true,
+    runtimeMetadata: null,
+  });
+  const server = new McpServer({ manager, hostHooks: true });
+  const meta = { session_id: "s", turn_id: "t" };
+  try {
+    await manager.execute("const beforeExit = 1", { requestId: 1, requestMeta: meta });
+    const pid = manager.kernelPid;
+    assert.ok(pid);
+    process.kill(pid, "SIGTERM");
+    await waitFor(() => manager.kernelPid === undefined);
+    for (const id of [2, 3]) {
+      const reply = await server.dispatch({
+        jsonrpc: "2.0", id, method: "tools/call",
+        params: { name: "turn_ended", arguments: { ...meta, hook_event_name: "Stop" } },
+      });
+      assert.deepEqual(reply?.result, { content: [{ type: "text", text: "{}" }], isError: false });
+      assert.equal(manager.kernelPid, undefined);
+    }
+    const next = await manager.execute("nodeRepl.write(typeof beforeExit)", {
+      requestId: 4, requestMeta: meta,
+    });
+    assert.equal(next.output, "undefined");
+  } finally {
+    await server.close();
+  }
+});

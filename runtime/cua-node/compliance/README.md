@@ -84,3 +84,11 @@ bunx tsc -p runtime/cua-node/compliance/tsconfig.json --noEmit
 ```
 
 The generated SBOMs reflect the current policy and immutable evidence records.
+
+The host build writes Bun's module graph to `out/host-inputs.json`.
+Acorn is already present in the installed package inventory. For the other
+embedded modules (Ajv, fast-deep-equal, fast-uri, json-schema-traverse and
+smol-toml), the source gate checks the Bun lock and license bytes. Assembly
+checks that the graph matches the reviewed list, ships the license files under
+`licenses/host`, and includes those components in the installed CycloneDX
+document and the `host_bundle` section of `licenses/LICENSES.json`.

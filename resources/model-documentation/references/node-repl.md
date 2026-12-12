@@ -1,6 +1,6 @@
 # node_repl contract
 
-`js` evaluates JavaScript in one persistent Node 26 VM. Top-level bindings persist across calls. A later cell can redeclare a name. Earlier closures retain their original bindings. `js_reset` creates a fresh VM and discards those bindings. `js_add_node_module_dir` adds an absolute installed module directory without resetting state.
+`js` evaluates JavaScript in one persistent Node 26 VM. Top-level bindings persist across calls. A later cell can redeclare a name. Closures capture declarations from their own cell. References to names from earlier cells see later replacements. `js_reset` creates a fresh VM and discards those bindings. `js_add_node_module_dir` adds an absolute installed module directory without resetting state.
 
 Use `await import(...)` for Node built-ins and packages. The host supplies `nodeRepl.write(value)` for text or structured output, `nodeRepl.emitImage(value)` for supported image bytes/data URLs, and `nodeRepl.requestMeta` for the current session, turn, caller provenance, and supplied host metadata. Preserve that metadata; do not manufacture Codex metadata.
 

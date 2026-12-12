@@ -694,7 +694,9 @@ def test_recovery_fsyncs_publication_directory_after_journal_removal(
 
 def test_compliance_binds_publisher_declared_license_when_text_is_absent(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("_cua_node_compliance._host_bundle_inventory", lambda _root: [])
     root = tmp_path / "component"
     package = root / "lib" / "node_modules" / "example"
     package.mkdir(parents=True)
@@ -1146,3 +1148,47 @@ def test_assembled_package_graph_and_notice_drift(
     (tmp_path / "NOTICE").write_text("changed")
     with pytest.raises(AssemblyError, match="installed notice drift"):
         _verify_production_inputs(tmp_path)
+
+
+def test_embedded_dependencies_match_build_inputs_and_license_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from _cua_node_compliance import _host_bundle_inventory
+
+    monkeypatch.setattr("_cua_node_compliance.REPO_ROOT", tmp_path)
+    runtime = tmp_path / "runtime/cua-node"
+    module = runtime / "node_modules/example"
+    for directory in (module, runtime / "out", runtime / "compliance", tmp_path / "licenses"):
+        directory.mkdir(parents=True)
+    (module / "LICENSE").write_bytes(b"publisher notice")
+    (module / "package.json").write_text('{"name":"example","version":"1","license":"MIT"}')
+    pin = {
+        "id": "example",
+        "version": "1",
+        "purl": "pkg:npm/example@1",
+        "license": {"spdx_expression": "MIT"},
+    }
+    (runtime / "compliance/policy.json").write_text(json.dumps({"components": [pin]}))
+    notices = {"licenses/host/example/LICENSE": hashlib.sha256(b"publisher notice").hexdigest()}
+    (tmp_path / "licenses/notice-inventory.json").write_text(
+        json.dumps({"entries": [{"installed_sha256": notices}]})
+    )
+    inputs = {"node_modules/acorn/index.js": {}, "node_modules/example/main.js": {}}
+
+    def write_build() -> None:
+        (runtime / "out/host-inputs.json").write_text(
+            json.dumps({"outputs": {"./cli.js": {"inputs": inputs}}})
+        )
+
+    write_build()
+    inventory = _host_bundle_inventory(tmp_path)
+    assert [item["name"] for item in inventory] == ["example"]
+    assert (tmp_path / inventory[0]["license_file"]).read_bytes() == b"publisher notice"
+    (module / "LICENSE").write_bytes(b"different")
+    with pytest.raises(AssemblyError, match="host dependency or license drift"):
+        _host_bundle_inventory(tmp_path)
+    inputs["node_modules/unreviewed/index.js"] = {}
+    write_build()
+    with pytest.raises(AssemblyError, match="host bundle does not match"):
+        _host_bundle_inventory(tmp_path)

@@ -14,9 +14,9 @@
       "provenance": "host/kernel bundle built from sky-cua source",
       "resolved": true
     },
-    "sha256": "75dd39708e54a27fc842b305c0d3edcdc61082e4f9deb632997438e31825e993",
+    "sha256": "a81be24a731d3de3955bd154cb4e0bf35c54ff9aaa90b712a23ffa96a7f5d4c8",
     "sha256_scope": "artifact",
-    "size_bytes": 638911,
+    "size_bytes": 639064,
     "license": {
       "expression": "Apache-2.0",
       "notice_files": [
@@ -1809,9 +1809,9 @@
         "provenance": "reproducible first-party sky-cua output",
         "resolved": true
       },
-      "sha256": "75dd39708e54a27fc842b305c0d3edcdc61082e4f9deb632997438e31825e993",
+      "sha256": "a81be24a731d3de3955bd154cb4e0bf35c54ff9aaa90b712a23ffa96a7f5d4c8",
       "sha256_scope": "artifact",
-      "size_bytes": 638911,
+      "size_bytes": 639064,
       "license": {
         "expression": "Apache-2.0",
         "notice_files": [

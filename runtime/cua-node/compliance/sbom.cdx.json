@@ -135,6 +135,53 @@
     },
     {
       "type": "library",
+      "bomRef": "pkg:generic/cua-node-component/ajv",
+      "name": "ajv",
+      "version": "8.20.0",
+      "scope": "required",
+      "purl": "pkg:npm/ajv@8.20.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b2f0b3a893bbb8cc5efb6814f08b1499e19e31d5dd73683f5893382f48f6e7b3"
+        },
+        {
+          "alg": "SHA-512",
+          "content": "4e16e58be3a53a3fa230f60505505f2773a60809da4b2367e0cd6fcfd4fa1a46b926df5b6bf1c8479ea3a32eb9b58ea4c7f142179557341f35f58eff194ac118"
+        }
+      ],
+      "properties": [
+        {
+          "name": "compliance:disposition",
+          "value": "routine-notice-clearance"
+        },
+        {
+          "name": "compliance:release-effect",
+          "value": "notice-clearance-required"
+        },
+        {
+          "name": "compliance:provenance-status",
+          "value": "artifact-resolved"
+        },
+        {
+          "name": "compliance:notice-ids",
+          "value": "ajv-license"
+        },
+        {
+          "name": "compliance:blocking-gate-ids",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bomRef": "pkg:generic/cua-node-component/canvas",
       "name": "@napi-rs/canvas",
       "version": "1.2.1",
@@ -279,6 +326,147 @@
         {
           "name": "compliance:notice-ids",
           "value": "corepack-license"
+        },
+        {
+          "name": "compliance:blocking-gate-ids",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bomRef": "pkg:generic/cua-node-component/fast-deep-equal",
+      "name": "fast-deep-equal",
+      "version": "3.1.3",
+      "scope": "required",
+      "purl": "pkg:npm/fast-deep-equal@3.1.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b019a0980f27638dc3f85836b0e478f188e00d7a6e5852c0819fa86f56e47b8f"
+        },
+        {
+          "alg": "SHA-512",
+          "content": "7f7a90f68432f63d808417bf1fd542f75c0b98a042094fe00ce9ca340606e61b303bb04b2a3d3d1dce4760dcfd70623efb19690c22200da8ad56cd3701347ce1"
+        }
+      ],
+      "properties": [
+        {
+          "name": "compliance:disposition",
+          "value": "routine-notice-clearance"
+        },
+        {
+          "name": "compliance:release-effect",
+          "value": "notice-clearance-required"
+        },
+        {
+          "name": "compliance:provenance-status",
+          "value": "artifact-resolved"
+        },
+        {
+          "name": "compliance:notice-ids",
+          "value": "fast-deep-equal-license"
+        },
+        {
+          "name": "compliance:blocking-gate-ids",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bomRef": "pkg:generic/cua-node-component/fast-uri",
+      "name": "fast-uri",
+      "version": "3.1.9",
+      "scope": "required",
+      "purl": "pkg:npm/fast-uri@3.1.9",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4f5a67f7b61110aae7b3ad38e806627f5712f4c150bd38eb804a562e69a9ee5e"
+        },
+        {
+          "alg": "SHA-512",
+          "content": "852ff45addd86b4e37a0a5ecd2c231acca4a4084d784c2c8ad500a2978b8828cc60bdbfb6115959d7219ce334f4ced3633d05dc4b096a8ad7245780dce257225"
+        }
+      ],
+      "properties": [
+        {
+          "name": "compliance:disposition",
+          "value": "routine-notice-clearance"
+        },
+        {
+          "name": "compliance:release-effect",
+          "value": "notice-clearance-required"
+        },
+        {
+          "name": "compliance:provenance-status",
+          "value": "artifact-resolved"
+        },
+        {
+          "name": "compliance:notice-ids",
+          "value": "fast-uri-license"
+        },
+        {
+          "name": "compliance:blocking-gate-ids",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bomRef": "pkg:generic/cua-node-component/json-schema-traverse",
+      "name": "json-schema-traverse",
+      "version": "1.0.0",
+      "scope": "required",
+      "purl": "pkg:npm/json-schema-traverse@1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "023222622df29fc274bde5d3590e47aa1d4a8e3c1d6e2aba029948ed79799b21"
+        },
+        {
+          "alg": "SHA-512",
+          "content": "34cf3f3fd9f75e35e12199f594b86415a0024ce5114178d6855e0103f4673aff31be0aadaa9017f483b89914314b1d51968e2dab37aa6f4b0e96bb9a3b2dddba"
+        }
+      ],
+      "properties": [
+        {
+          "name": "compliance:disposition",
+          "value": "routine-notice-clearance"
+        },
+        {
+          "name": "compliance:release-effect",
+          "value": "notice-clearance-required"
+        },
+        {
+          "name": "compliance:provenance-status",
+          "value": "artifact-resolved"
+        },
+        {
+          "name": "compliance:notice-ids",
+          "value": "json-schema-traverse-license"
         },
         {
           "name": "compliance:blocking-gate-ids",
@@ -813,6 +1001,53 @@
         {
           "name": "compliance:notice-ids",
           "value": "sky-cua-license"
+        },
+        {
+          "name": "compliance:blocking-gate-ids",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bomRef": "pkg:generic/cua-node-component/smol-toml",
+      "name": "smol-toml",
+      "version": "1.9.1",
+      "scope": "required",
+      "purl": "pkg:npm/smol-toml@1.9.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4ac8392f1918c22a4366be19047cf53aa42646077d4c711b2ef73263beefb172"
+        },
+        {
+          "alg": "SHA-512",
+          "content": "8fb5b23dd7f4089a2eb4cccca0f2c5fdb5571ed299213f516f87867846d6c3c5f6b79a22ae33e0a4bf8ea5a10d66b20b61a5ea6309d51feaa053055b97ea5425"
+        }
+      ],
+      "properties": [
+        {
+          "name": "compliance:disposition",
+          "value": "routine-notice-clearance"
+        },
+        {
+          "name": "compliance:release-effect",
+          "value": "notice-clearance-required"
+        },
+        {
+          "name": "compliance:provenance-status",
+          "value": "artifact-resolved"
+        },
+        {
+          "name": "compliance:notice-ids",
+          "value": "smol-toml-license"
         },
         {
           "name": "compliance:blocking-gate-ids",

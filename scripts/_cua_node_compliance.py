@@ -83,6 +83,58 @@ def _verify_production_inputs(root: Path) -> None:
             raise AssemblyError(f"Canvas compliance record drift: {relative}")
 
 
+def _host_bundle_inventory(root: Path) -> list[dict[str, str]]:
+    """Record packages embedded in cli.js that have no separate runtime package."""
+    runtime = REPO_ROOT / "runtime/cua-node"
+    build = json.loads((runtime / "out/host-inputs.json").read_bytes())
+    inputs = build["outputs"]["./cli.js"]["inputs"]
+    names = set()
+    for path in inputs:
+        if path.startswith("node_modules/"):
+            if path.count("node_modules/") != 1:
+                raise AssemblyError(f"unaccounted nested host dependency: {path}")
+            names.add(path.split("/")[1])
+
+    notices = json.loads((root / "licenses/notice-inventory.json").read_bytes())
+    expected = {
+        path.split("/")[2]: digest
+        for entry in notices["entries"]
+        for path, digest in entry.get("installed_sha256", {}).items()
+        if path.startswith("licenses/host/")
+    }
+    # Acorn also ships as an installed runtime package with its own license.
+    if names != {"acorn", *expected}:
+        raise AssemblyError(f"host bundle does not match the reviewed notices: {sorted(names)}")
+    policy = json.loads((runtime / "compliance/policy.json").read_bytes())
+    components = {item["id"]: item for item in policy["components"]}
+    inventory = []
+    for name, digest in sorted(expected.items()):
+        source = runtime / "node_modules" / name
+        package = json.loads((source / "package.json").read_bytes())
+        pin = components[name]
+        if (
+            package["name"] != name
+            or package["version"] != pin["version"]
+            or package["license"] != pin["license"]["spdx_expression"]
+            or sha256_file(source / "LICENSE") != digest
+        ):
+            raise AssemblyError(f"host dependency or license drift: {name}")
+        relative = f"licenses/host/{name}/LICENSE"
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / "LICENSE", root / relative)
+        inventory.append(
+            {
+                "name": name,
+                "version": pin["version"],
+                "license": package["license"],
+                "purl": pin["purl"],
+                "license_file": relative,
+                "license_sha256": digest,
+            }
+        )
+    return inventory
+
+
 def _generate_compliance(
     root: Path,
     *,
@@ -193,8 +245,9 @@ def _generate_compliance(
     inventory.sort(key=lambda item: (cast(str, item["name"]), cast(str, item["package_path"])))
     if accounted_package_paths != {path.relative_to(root).as_posix() for path in package_roots}:
         raise AssemblyError("compliance inventory does not cover every shipped package root")
+    host_packages = _host_bundle_inventory(root)
     (root / "licenses" / "LICENSES.json").write_bytes(
-        _canonical_json({"schema_version": 1, "packages": inventory})
+        _canonical_json({"schema_version": 1, "packages": inventory, "host_bundle": host_packages})
     )
     notices = [
         "# cua_node third-party notices",
@@ -205,6 +258,11 @@ def _generate_compliance(
     notices.extend(
         f"- {item['name']} {item['version']}: {item['license']} ({', '.join(cast(list[str], item['license_files']))})"
         for item in inventory
+    )
+    notices.extend(["", "## Embedded in lib/node_repl/cli.js", "", "Acorn is also listed above."])
+    notices.extend(
+        f"- {item['name']} {item['version']}: {item['license']} ({item['license_file']})"
+        for item in host_packages
     )
     notices.extend(
         [
@@ -225,6 +283,21 @@ def _generate_compliance(
         }
         for item in inventory
     ]
+    components.extend(
+        {
+            "type": "library",
+            "name": item["name"],
+            "version": item["version"],
+            "purl": item["purl"],
+            "licenses": [{"expression": item["license"]}],
+            "properties": [
+                {"name": "sky-cua:embedded-in", "value": "lib/node_repl/cli.js"},
+                {"name": "sky-cua:license-path", "value": item["license_file"]},
+                {"name": "sky-cua:license-sha256", "value": item["license_sha256"]},
+            ],
+        }
+        for item in host_packages
+    )
     for name, version, path, license_path in (
         ("Node.js", NODE_VERSION, "bin/node", "licenses/Node.js-LICENSE.txt"),
         ("cua_node host/kernel", HOST_VERSION, "lib/node_repl/cli.js", None),
@@ -324,6 +397,7 @@ def _generate_compliance(
         "migration_evidence": {"codex_desktop_commit": MIGRATION_COMMIT},
         "canonical_browser_sha256": browser_hash,
         "migration_input": migration_input,
+        "host_inventory_sha256": _sha256_bytes(_canonical_json(host_packages)),
         "package_inventory_sha256": _sha256_bytes(_canonical_json(inventory)),
         "absolute_checkout_paths": {
             "embedded_native_build_debug_metadata": True,
