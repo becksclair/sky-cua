@@ -16,6 +16,23 @@ profile = {
     "driver": "cdp-extension",
     "transport": "extension",
 }
+if sys.argv[1:] == ["pair", "--list"]:
+    invalid = state.get("invalid")
+    for slug, key in [
+        ("team", "f9c7cd53-04f8-4ebb-ae2d-de02f50532b2"),
+        ("test", state.get("pair", "943e354e-5a28-4aeb-98e9-049605ab9302")),
+    ]:
+        if invalid == "missing" and slug == "test":
+            break
+        for _ in range(2 if invalid == "duplicate" else 1):
+            name = "Test" if invalid == "alias" and slug == "team" else "Fixture"
+            print(slug + "  " + name)
+            print("  profile    " + key)
+            print("  paired     yesterday")
+            if invalid != "truncated":
+                print("  last seen  today")
+    sys.exit(0)
+
 tools = [
     "status",
     "tabs",
@@ -50,7 +67,11 @@ for line in sys.stdin:
                 sys.exit(0)
             profile["name"] = state.get("profile", "Fixture")
             value = {
-                "extension": {"connected": True, "protocolCompatible": True, "browsers": [profile]},
+                "extension": {
+                    "connected": True,
+                    "protocolCompatible": state.get("compatible", True),
+                    "browsers": [{**profile, **link} for link in state.get("links", [{}])],
+                },
                 "relay": {"instanceId": state["relay"], "version": "0.4.0"},
                 "tabs": tabs,
             }
@@ -63,9 +84,9 @@ for line in sys.stdin:
                 sys.exit(0)
             value = {"tabs": [{k: v for k, v in tab.items() if k != "targetId"} for tab in tabs]}
         elif tool == "tabs" and args["action"] == "new":
-            assert args["browser"] == profile["id"]
+            assert args["browser"] in ("test", "team")
             value = {
-                "browser": "test",
+                "browser": args["browser"],
                 "id": args["id"],
                 "tab": len(tabs) + 1,
                 "lent": False,

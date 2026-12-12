@@ -96,7 +96,12 @@ def test_wrapper(
         service = runtime.parent / bundle.DARWIN_SERVICE
         service.parent.mkdir(parents=True)
         assert subprocess.run([link, "doctor"], env=env).returncode == 127
-        service.touch(mode=0o755)
+        service.write_text('#!/bin/sh\necho "$0" "$1"\n')
+        service.chmod(0o755)
+        assert (
+            subprocess.check_output([link, "setup-browse"], env=env, text=True).strip()
+            == f"{service} setup-browse"
+        )
         runtime.write_text('#!/bin/sh\necho "$0" "$1"\n')
         runtime.chmod(0o755)
         assert (

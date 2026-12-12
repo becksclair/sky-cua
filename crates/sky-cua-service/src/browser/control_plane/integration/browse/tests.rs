@@ -23,16 +23,11 @@ impl Fixture {
         fs::write(&binary, include_str!("fixture.py")).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = BrowserControlRuntime::new_with_recovery_path(root.join("recovery.json"));
-        let adapter = Adapter {
-            runtime: Arc::downgrade(&runtime),
-            config: Ok(BrowserControlConfig {
-                browse_binary: Some(binary.to_str().unwrap().into()),
-                browse_id: Some("test".into()),
-                browse_name: Some("Fixture".into()),
-                ..Default::default()
-            }),
-            bindings: Mutex::default(),
-        };
+        let config = root.join("sky.toml");
+        fs::write(&config, format!("[browser_control]\nbrowse_binary = {binary:?}\nbrowse_id = 'test'\nbrowse_name = 'Fixture'\n")).unwrap();
+        // nextest gives each fixture its own process.
+        unsafe { std::env::set_var("SKY_CUA_CONFIG_PATH", config) };
+        let adapter = Adapter::configured(&runtime);
         assert!(runtime.shared.browse.set(adapter).is_ok());
         let fixture = Self { root, runtime };
         fixture.save(json!({"tabs":[], "relay":"initial"}));
@@ -43,16 +38,11 @@ impl Fixture {
         self.runtime.control.flush_persistence();
         let restarted =
             BrowserControlRuntime::new_with_recovery_path(self.root.join("recovery.json"));
-        let old = self.runtime.shared.browse.get().unwrap();
         assert!(
             restarted
                 .shared
                 .browse
-                .set(Adapter {
-                    runtime: Arc::downgrade(&restarted),
-                    config: old.config.clone(),
-                    bindings: Mutex::default()
-                })
+                .set(Adapter::configured(&restarted))
                 .is_ok()
         );
         self.runtime = restarted;
@@ -755,3 +745,5 @@ async fn browse_unknown_create_or_cleanup_is_not_replayed() {
         assert_eq!(f.calls("tabs.close"), closes);
     }
 }
+
+mod profiles;

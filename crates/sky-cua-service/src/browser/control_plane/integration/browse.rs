@@ -17,6 +17,8 @@ use uuid::Uuid;
 mod high_level;
 mod mcp;
 mod page;
+mod profile;
+mod setup;
 
 use mcp::Client;
 use page::Observation;
@@ -33,7 +35,7 @@ static MATRIX: LazyLock<Value> = LazyLock::new(|| {
 
 pub(super) struct Adapter {
     runtime: Weak<BrowserControlRuntime>,
-    config: Result<BrowserControlConfig, String>,
+    config: Result<profile::Selection, String>,
     bindings: Mutex<HashMap<String, Binding>>,
 }
 
@@ -59,6 +61,7 @@ struct Session {
     started: Instant,
     seen: HashSet<String>,
     client: Client,
+    profile_fingerprint: String,
     browser: String,
     name: String,
     version: String,
@@ -106,27 +109,11 @@ fn supported(client: &Client, surface: &str) -> Vec<String> {
 }
 
 impl Session {
-    async fn connect(config: &BrowserControlConfig) -> Result<Self> {
-        ensure!(
-            config
-                .browse_id
-                .as_deref()
-                .is_some_and(|id| !id.trim().is_empty())
-                && config
-                    .browse_name
-                    .as_deref()
-                    .is_some_and(|name| !name.trim().is_empty()),
-            "Set [browser_control].browse_id and browse_name to the exact paired profile id and name from Browse status"
-        );
-        let binary = config.browse_binary.as_deref().unwrap_or("browse");
-        ensure!(
-            binary == "browse" || std::path::Path::new(binary).is_absolute(),
-            "browse_binary must be an absolute path"
-        );
+    async fn connect(config: &profile::Selection, persist: bool) -> Result<Self> {
         let started = Instant::now();
-        let mut client = Client::connect(binary).await?;
+        let mut client = Client::connect(&config.binary).await?;
         let status = client.call("status", json!({}), false).await?;
-        let profile = select_profile(config, &status)?;
+        let (profile, pin) = config.verify(&status, persist).await?;
         let browser = field(profile, "id")?.to_owned();
         let name = field(profile, "name")?.to_owned();
         let version = field(profile, "version")?.to_owned();
@@ -139,6 +126,7 @@ impl Session {
             started,
             seen: HashSet::new(),
             client,
+            profile_fingerprint: pin.fingerprint,
             browser,
             name,
             version,
@@ -201,7 +189,7 @@ impl Session {
             // profile and target so a reused Browse number or slug cannot inherit a lease.
             let fingerprint = format!(
                 "{:x}",
-                Sha256::digest(format!("{}\0{}\0{}", self.browser, self.name, target))
+                Sha256::digest(format!("{}\0{}", self.profile_fingerprint, target))
             );
             let id = format!("{handle}-{}", &fingerprint[..32]);
             ensure!(
@@ -226,42 +214,6 @@ impl Session {
         }
         Ok(tabs)
     }
-}
-
-fn select_profile<'a>(config: &BrowserControlConfig, status: &'a Value) -> Result<&'a Value> {
-    let ext = &status["extension"];
-    ensure!(
-        ext["connected"] == true && ext["protocolCompatible"] == true,
-        "Browse extension disconnected or incompatible ({}). Open the paired Chromium profile and check Browse status",
-        ext["pairingState"]
-    );
-    let browsers = ext["browsers"]
-        .as_array()
-        .context("Browse does not report profile identities")?;
-    let (Some(id), Some(name)) = (&config.browse_id, &config.browse_name) else {
-        bail!(
-            "Set [browser_control].browse_id and browse_name to the exact paired profile id and name from Browse status. Never use the default implicitly"
-        );
-    };
-    let mut selected = browsers.iter().filter(|b| b["id"] == *id);
-    let profile = selected
-        .next()
-        .context("Selected Browse profile is disconnected")?;
-    ensure!(selected.next().is_none(), "Ambiguous Browse profile id");
-    ensure!(
-        profile["name"] == *name
-            && profile["connected"] == true
-            && profile["driver"] == "cdp-extension"
-            && profile["transport"] == "extension"
-            && profile["unresponsive"] != true,
-        "Wrong or unavailable Browse Chromium profile. Check the id and name"
-    );
-    ensure!(
-        field(profile, "version")?.starts_with("0.4.")
-            && field(&status["relay"], "version")?.starts_with("0.4."),
-        "Incompatible Browse relay or extension. Use Browse 0.4.x"
-    );
-    Ok(profile)
 }
 
 struct Tab {
@@ -293,24 +245,19 @@ impl Adapter {
     pub(super) fn configured(runtime: &Arc<BrowserControlRuntime>) -> Self {
         Self {
             runtime: Arc::downgrade(runtime),
-            config: load_machine_config().map(|config| config.browser_control),
+            config: profile::Selection::load().map_err(|error| error.to_string()),
             bindings: Mutex::default(),
         }
     }
 
-    fn config(&self) -> Result<&BrowserControlConfig> {
+    fn config(&self) -> Result<&profile::Selection> {
         self.config
             .as_ref()
-            .map_err(|_| anyhow::anyhow!("Invalid Browse machine configuration"))
+            .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
     pub(super) fn browser_id(&self) -> Result<BrowserInstanceId> {
-        let id = self
-            .config()?
-            .browse_id
-            .as_deref()
-            .context("Configure Browse profile id and name before browser use")?;
-        Ok(BrowserInstanceId(format!("browse:{id}")))
+        Ok(BrowserInstanceId(format!("browse:{}", self.config()?.id)))
     }
 
     pub(super) fn validate_raw(
@@ -351,15 +298,22 @@ impl Adapter {
     }
 
     async fn connect(&self) -> Result<Session> {
-        tokio::time::timeout(CONNECT_TIMEOUT, Session::connect(self.config()?))
-            .await
-            .context("Browse status timed out")?
+        self.connect_for(OperationClass::ReadOnly).await
+    }
+
+    async fn connect_for(&self, class: OperationClass) -> Result<Session> {
+        tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            Session::connect(self.config()?, class != OperationClass::ReadOnly),
+        )
+        .await
+        .context("Browse status timed out")?
     }
 
     // The runtime bounds this probe and its control-plane snapshot together.
     pub(super) async fn probe_status(&self) -> BrowserStatusReport {
         let result = match self.config() {
-            Ok(config) => Session::connect(config).await,
+            Ok(config) => Session::connect(config, false).await,
             Err(error) => Err(error),
         };
         let mut diagnostics = Vec::new();
@@ -543,7 +497,7 @@ impl Adapter {
         let Some(group) = operation.group_id.as_ref() else {
             return ExecutorOutcome::DefinitiveFailure("Browse needs a caller group".into());
         };
-        let mut session = match self.connect().await {
+        let mut session = match self.connect_for(operation.class).await {
             Ok(s) => s,
             Err(error) => return ExecutorOutcome::DefinitiveFailure(error.to_string()),
         };
