@@ -20,8 +20,8 @@ use sky_cua_platform::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScope, CaptureScreenMode, DiagnosticEntry, DisplayInfo,
     DisplayTarget, DoctorReport, EnvironmentInfo, InputBackendKind, PortalCapabilities,
-    ScrollDirection, SemanticBackendKind, SessionKind, ToolAvailability, ToolCapabilities,
-    WindowInfo, WindowTarget,
+    ScrollDirection, SemanticBackendKind, SessionKind, SessionPresenceIntent,
+    SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
 };
 use sky_cua_platform::new_snapshot_id;
 
@@ -30,6 +30,7 @@ use crate::ax::{self, AxRuntime};
 use crate::capture::{self, CaptureSource};
 use crate::displays;
 use crate::permissions::{self, Permission, PermissionStatus};
+use crate::power_assertions::PowerAssertionManager;
 use crate::windows;
 
 /// Reported in `EnvironmentInfo.compositor`.
@@ -41,6 +42,7 @@ const WINDOW_CAPTURED_IN_PLACE: &str = "WindowCapturedInPlace";
 #[derive(Debug, Default)]
 pub struct MacosDesktopBackend {
     ax: AxRuntime,
+    power: PowerAssertionManager,
 }
 
 impl MacosDesktopBackend {
@@ -48,6 +50,7 @@ impl MacosDesktopBackend {
     pub fn new() -> Self {
         Self {
             ax: AxRuntime::new(),
+            power: PowerAssertionManager::default(),
         }
     }
 
@@ -200,7 +203,9 @@ impl DesktopBackend for MacosDesktopBackend {
 
     async fn doctor(&self) -> Result<DoctorReport, BackendError> {
         let (environment, status) = Self::probe();
-        Ok(permissions::doctor_report(environment, status))
+        let mut report = permissions::doctor_report(environment, status);
+        self.power.apply_to_doctor(&mut report);
+        Ok(report)
     }
 
     /// Explicit, user-initiated setup: requests every missing grant (which
@@ -462,6 +467,24 @@ impl DesktopBackend for MacosDesktopBackend {
 
     async fn reset_desktop_session_state(&self) {
         self.ax.reset().await;
+    }
+
+    async fn ensure_session_presence(
+        &self,
+        intent: SessionPresenceIntent,
+    ) -> Result<SessionPresenceStatus, BackendError> {
+        Ok(self.power.ensure(intent))
+    }
+
+    async fn release_session_presence(
+        &self,
+        relock: bool,
+    ) -> Result<SessionPresenceStatus, BackendError> {
+        Ok(self.power.release(relock))
+    }
+
+    async fn session_presence_status(&self) -> SessionPresenceStatus {
+        self.power.status()
     }
 }
 

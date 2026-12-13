@@ -34,6 +34,7 @@ def main() -> None:
         choices=(
             "browse",
             "packaging",
+            "presence",
             "preflight",
             "dialogs",
             "probes",
@@ -60,6 +61,11 @@ def main() -> None:
         from macos_qa.packaging import verify_package
 
         verify_package()
+        return
+    if suite == "presence":
+        from macos_qa.presence import verify_presence
+
+        verify_presence()
         return
     report = Results()
     output = probe("status_reads_without_prompting")

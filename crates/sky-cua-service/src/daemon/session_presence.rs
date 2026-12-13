@@ -1,27 +1,55 @@
+use std::time::Instant;
+
+use sky_cua_platform::model::SessionPresenceStatus;
+
 use super::phone::phone_request_is_write;
 use super::*;
 
 impl ServiceDaemon {
+    /// Marks presence-relevant activity for the lifetime of `request`. The
+    /// returned guard keeps the idle watchdog off while the request runs and
+    /// restarts the idle window when it ends, including when it is dropped.
+    pub(super) fn track_session_presence_activity(
+        &self,
+        request: &ServiceRequest,
+    ) -> Option<PresenceActivityGuard<'_>> {
+        let explicit_ensure = matches!(
+            request,
+            ServiceRequest::SessionPresence {
+                action: SessionPresenceAction::Ensure(_)
+            }
+        );
+        (self.session_presence_config.enabled
+            && (explicit_ensure || request_should_hold_presence(request)))
+        .then(|| self.session_presence_activity.begin())
+    }
+
     pub(super) async fn ensure_session_presence_for_request(&self, request: &ServiceRequest) {
         if !self.session_presence_config.enabled || !request_should_hold_presence(request) {
             return;
         }
 
-        let mut held = self.session_presence_held.lock().await;
-        if *held {
+        let mut hold = self.session_presence_held.lock().await;
+        if hold.owned && hold.satisfied {
             return;
         }
 
-        let intent = self.session_presence_config.intent();
+        let mut intent = self.session_presence_config.intent();
+        // A retry after partial acquisition must not unlock again: the user
+        // may have locked the session since the first attempt.
+        intent.unlock &= !hold.owned;
         match self.backend.ensure_session_presence(intent).await {
             Ok(status) => {
                 debug!(
                     backend = status.backend,
                     supported = status.supported,
+                    lock_inhibited = status.lock_inhibited,
+                    suspend_inhibited = status.suspend_inhibited,
                     detail = status.detail,
                     "session presence ensured"
                 );
-                *held = true;
+                hold.owned = true;
+                hold.satisfied = status_covers_intent(&status, intent);
             }
             Err(error) => {
                 debug!(
@@ -33,20 +61,62 @@ impl ServiceDaemon {
         }
     }
 
+    /// An explicit ensure defines the hold until it is released, so automatic
+    /// acquisition does not widen or retry it.
+    pub(super) async fn ensure_explicit_session_presence(
+        &self,
+        intent: SessionPresenceIntent,
+    ) -> ServiceResponse {
+        if !self.session_presence_config.enabled {
+            return session_presence_disabled_response();
+        }
+        let mut hold = self.session_presence_held.lock().await;
+        match self.backend.ensure_session_presence(intent).await {
+            Ok(status) => {
+                *hold = PresenceHold {
+                    owned: true,
+                    satisfied: true,
+                };
+                ServiceResponse::SessionPresence { status }
+            }
+            Err(error) => error_response(error.code, error.message),
+        }
+    }
+
+    pub(super) async fn release_explicit_session_presence(&self, relock: bool) -> ServiceResponse {
+        if !self.session_presence_config.enabled {
+            return session_presence_disabled_response();
+        }
+        let mut hold = self.session_presence_held.lock().await;
+        match self.backend.release_session_presence(relock).await {
+            Ok(status) => {
+                *hold = PresenceHold::after_release(&status);
+                ServiceResponse::SessionPresence { status }
+            }
+            Err(error) => error_response(error.code, error.message),
+        }
+    }
+
     pub(super) async fn release_idle_session_presence_if_needed(&self) {
         if !self.session_presence_config.enabled {
             return;
         }
-        if self.sessions.idle_for().await < self.session_presence_config.idle_release {
+
+        // Check idleness under the hold lock so a request that starts while
+        // the watchdog waits is either seen as in flight or re-acquires after.
+        let mut hold = self.session_presence_held.lock().await;
+        if !hold.owned {
+            return;
+        }
+        let idle_long_enough = self
+            .session_presence_activity
+            .idle_for()
+            .is_some_and(|idle| idle >= self.session_presence_config.idle_release);
+        if !idle_long_enough {
             return;
         }
 
-        let mut held = self.session_presence_held.lock().await;
-        if !*held {
-            return;
-        }
-
-        match self
+        *hold = match self
             .backend
             .release_session_presence(self.session_presence_config.relock)
             .await
@@ -55,9 +125,12 @@ impl ServiceDaemon {
                 debug!(
                     backend = status.backend,
                     supported = status.supported,
+                    lock_inhibited = status.lock_inhibited,
+                    suspend_inhibited = status.suspend_inhibited,
                     detail = status.detail,
                     "session presence released after idle timeout"
                 );
+                PresenceHold::after_release(&status)
             }
             Err(error) => {
                 debug!(
@@ -65,9 +138,91 @@ impl ServiceDaemon {
                     message = error.message,
                     "session presence idle release failed"
                 );
+                PresenceHold::default()
             }
+        };
+    }
+}
+
+/// What the daemon owns of the backend's session presence.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PresenceHold {
+    /// An ensure succeeded since the last release, so the watchdog must
+    /// release (and relock, when configured) after idle.
+    pub(super) owned: bool,
+    /// Every requested resource is held, or the hold was explicit.
+    pub(super) satisfied: bool,
+}
+
+impl PresenceHold {
+    /// A resource the backend still reports held after release stays owned,
+    /// so the watchdog retries the release instead of leaking it.
+    fn after_release(status: &SessionPresenceStatus) -> Self {
+        Self {
+            owned: status.lock_inhibited || status.suspend_inhibited,
+            satisfied: false,
         }
-        *held = false;
+    }
+}
+
+fn status_covers_intent(status: &SessionPresenceStatus, intent: SessionPresenceIntent) -> bool {
+    !status.supported
+        || ((!intent.inhibit_lock || status.lock_inhibited)
+            && (!intent.inhibit_suspend || status.suspend_inhibited))
+}
+
+/// Presence-relevant requests in flight and when the last one ended. Read-only
+/// probes are not tracked, so they cannot keep a hold alive.
+#[derive(Debug)]
+pub(super) struct PresenceActivity {
+    state: std::sync::Mutex<PresenceActivityState>,
+}
+
+#[derive(Debug)]
+struct PresenceActivityState {
+    in_flight: usize,
+    last_ended: Instant,
+}
+
+impl Default for PresenceActivity {
+    fn default() -> Self {
+        Self {
+            state: std::sync::Mutex::new(PresenceActivityState {
+                in_flight: 0,
+                last_ended: Instant::now(),
+            }),
+        }
+    }
+}
+
+impl PresenceActivity {
+    fn begin(&self) -> PresenceActivityGuard<'_> {
+        self.lock().in_flight += 1;
+        PresenceActivityGuard { activity: self }
+    }
+
+    /// `None` while a tracked request is in flight.
+    fn idle_for(&self) -> Option<Duration> {
+        let state = self.lock();
+        (state.in_flight == 0).then(|| state.last_ended.elapsed())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PresenceActivityState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+pub(super) struct PresenceActivityGuard<'a> {
+    activity: &'a PresenceActivity,
+}
+
+impl Drop for PresenceActivityGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.activity.lock();
+        state.in_flight -= 1;
+        state.last_ended = Instant::now();
     }
 }
 
@@ -142,7 +297,9 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         | ServiceRequest::AgentCursorStatus
         | ServiceRequest::PhoneDirectCreateEnrollment
         | ServiceRequest::SessionPresence { .. }
-        | ServiceRequest::CancelTurn { .. } => false,
+        | ServiceRequest::CancelTurn { .. }
+        | ServiceRequest::CancelBrowserOperation { .. }
+        | ServiceRequest::BrowserClientDisconnected { .. } => false,
         ServiceRequest::Browser { request, .. } => !matches!(
             request,
             BrowserRequest::Status | BrowserRequest::ListTabs { .. }

@@ -31,6 +31,7 @@ use tokio::sync::Notify;
 mod appshot_fence;
 #[cfg(target_os = "macos")]
 mod macos_observe;
+mod presence_lifecycle;
 
 use super::capture_reuse::reuse_unchanged_capture;
 use super::desktop::action_requires_snapshot_context;
@@ -2415,7 +2416,7 @@ async fn explicit_session_presence_requests_are_rejected_when_disabled() {
     }
     assert_eq!(presence.ensure_calls(), 0);
     assert_eq!(presence.release_calls(), 0);
-    assert!(!*daemon.session_presence_held.lock().await);
+    assert!(!daemon.session_presence_held.lock().await.owned);
 
     // Status stays available and reports honestly while disabled.
     match daemon
@@ -2667,7 +2668,8 @@ fn daemon_with_phone_and_overlay(
         phone_direct: tokio::sync::Mutex::new(None),
         last_phone_request_context: std::sync::Mutex::new(None),
         session_presence_config,
-        session_presence_held: tokio::sync::Mutex::new(false),
+        session_presence_held: Default::default(),
+        session_presence_activity: Default::default(),
         desktop_lane: tokio::sync::Mutex::new(()),
         socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
         cua_cancellations: std::sync::Mutex::new(std::collections::HashMap::new()),

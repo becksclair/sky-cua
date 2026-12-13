@@ -1,0 +1,440 @@
+//! Daemon-held session presence under concurrency, partial acquisition,
+//! read-only polling, in-flight work and idle expiry. The backend reports
+//! what a power provider would hold; time is driven by short idle windows and
+//! explicit watchdog ticks.
+
+use super::*;
+
+const IDLE: Duration = Duration::from_millis(40);
+const PAST_IDLE: Duration = Duration::from_millis(120);
+
+/// A backend that records presence calls, can fail the suspend resource a set
+/// number of times, and can park `list_apps` until the test releases it.
+#[derive(Debug, Clone, Default)]
+struct PresenceLifecycleBackend {
+    ensures: Arc<std::sync::Mutex<Vec<SessionPresenceIntent>>>,
+    releases: Arc<AtomicUsize>,
+    suspend_failures_left: Arc<AtomicUsize>,
+    release_failures_left: Arc<AtomicUsize>,
+    suspend_held: Arc<AtomicBool>,
+    lock_held: Arc<AtomicBool>,
+    park_list_apps: Arc<AtomicBool>,
+    list_apps_started: Arc<Notify>,
+    list_apps_release: Arc<Notify>,
+}
+
+impl PresenceLifecycleBackend {
+    fn ensures(&self) -> Vec<SessionPresenceIntent> {
+        self.ensures.lock().expect("ensures lock").clone()
+    }
+
+    fn release_calls(&self) -> usize {
+        self.releases.load(Ordering::SeqCst)
+    }
+
+    fn status(&self, detail: &str) -> SessionPresenceStatus {
+        SessionPresenceStatus {
+            backend: "presence-lifecycle-fake".to_string(),
+            supported: true,
+            unlock_supported: false,
+            locked: None,
+            lock_inhibited: self.lock_held.load(Ordering::SeqCst),
+            suspend_inhibited: self.suspend_held.load(Ordering::SeqCst),
+            detail: detail.to_string(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl DesktopBackend for PresenceLifecycleBackend {
+    async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
+        Ok(snapshot(None, Vec::new()).environment)
+    }
+
+    async fn list_apps(&self) -> Result<Vec<AppInfo>, BackendError> {
+        if self.park_list_apps.load(Ordering::SeqCst) {
+            let release = self.list_apps_release.notified();
+            self.list_apps_started.notify_one();
+            release.await;
+        }
+        Ok(Vec::new())
+    }
+
+    async fn get_app_state(
+        &self,
+        _selector: Option<AppSelector>,
+        _capture_screen: CaptureScreenMode,
+    ) -> Result<AppStateSnapshot, BackendError> {
+        Ok(snapshot(None, Vec::new()))
+    }
+
+    async fn execute_action(&self, _request: ActionRequest) -> Result<ActionOutcome, BackendError> {
+        Ok(success_outcome())
+    }
+
+    async fn ensure_session_presence(
+        &self,
+        intent: SessionPresenceIntent,
+    ) -> Result<SessionPresenceStatus, BackendError> {
+        self.ensures.lock().expect("ensures lock").push(intent);
+        if intent.inhibit_lock {
+            self.lock_held.store(true, Ordering::SeqCst);
+        }
+        if intent.inhibit_suspend {
+            let failures = self.suspend_failures_left.load(Ordering::SeqCst);
+            if failures > 0 {
+                self.suspend_failures_left
+                    .store(failures - 1, Ordering::SeqCst);
+            } else {
+                self.suspend_held.store(true, Ordering::SeqCst);
+            }
+        }
+        Ok(self.status("ensured"))
+    }
+
+    async fn release_session_presence(
+        &self,
+        _relock: bool,
+    ) -> Result<SessionPresenceStatus, BackendError> {
+        self.releases.fetch_add(1, Ordering::SeqCst);
+        let failures = self.release_failures_left.load(Ordering::SeqCst);
+        if failures > 0 {
+            self.release_failures_left
+                .store(failures - 1, Ordering::SeqCst);
+            self.lock_held.store(false, Ordering::SeqCst);
+            return Ok(self.status("suspend release failed"));
+        }
+        self.lock_held.store(false, Ordering::SeqCst);
+        self.suspend_held.store(false, Ordering::SeqCst);
+        Ok(self.status("released"))
+    }
+
+    async fn session_presence_status(&self) -> SessionPresenceStatus {
+        self.status("status")
+    }
+}
+
+fn enabled_config(unlock: bool) -> SessionPresenceConfig {
+    SessionPresenceConfig {
+        enabled: true,
+        idle_release: IDLE,
+        unlock,
+        relock: false,
+        inhibit_lock: true,
+        inhibit_suspend: true,
+    }
+}
+
+fn presence_daemon(backend: &PresenceLifecycleBackend, unlock: bool) -> Arc<ServiceDaemon> {
+    Arc::new(daemon_with_backend_and_presence_config(
+        Box::new(backend.clone()),
+        enabled_config(unlock),
+    ))
+}
+
+async fn desktop_work(daemon: &ServiceDaemon) {
+    match daemon.handle(ServiceRequest::ListApps).await {
+        ServiceResponse::ListApps { .. } => {}
+        other => panic!("unexpected list apps response: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn read_only_polls_do_not_pin_an_idle_hold() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+
+    desktop_work(&daemon).await;
+    assert_eq!(backend.ensures().len(), 1);
+
+    let deadline = std::time::Instant::now() + PAST_IDLE * 2;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let _ = daemon
+            .handle(ServiceRequest::SessionPresence {
+                action: SessionPresenceAction::Status,
+            })
+            .await;
+        let _ = daemon.handle(ServiceRequest::Health).await;
+        daemon.release_idle_session_presence_if_needed().await;
+    }
+
+    assert_eq!(
+        backend.release_calls(),
+        1,
+        "status and health polls pinned the hold"
+    );
+    assert_eq!(
+        backend.ensures().len(),
+        1,
+        "a read-only poll acquired presence"
+    );
+}
+
+#[tokio::test]
+async fn in_flight_task_keeps_its_hold_past_the_idle_window() {
+    let backend = PresenceLifecycleBackend::default();
+    backend.park_list_apps.store(true, Ordering::SeqCst);
+    let daemon = presence_daemon(&backend, false);
+
+    let started = backend.list_apps_started.notified();
+    let task = tokio::spawn({
+        let daemon = Arc::clone(&daemon);
+        async move { desktop_work(&daemon).await }
+    });
+    started.await;
+
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(
+        backend.release_calls(),
+        0,
+        "a stale idle timer released an active task's hold"
+    );
+
+    backend.list_apps_release.notify_one();
+    task.await.expect("desktop task");
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(
+        backend.release_calls(),
+        0,
+        "idle must be measured from the end of the task"
+    );
+
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(backend.release_calls(), 1);
+}
+
+#[tokio::test]
+async fn dropped_in_flight_request_stops_pinning_the_hold() {
+    let backend = PresenceLifecycleBackend::default();
+    backend.park_list_apps.store(true, Ordering::SeqCst);
+    let daemon = presence_daemon(&backend, false);
+
+    let started = backend.list_apps_started.notified();
+    let task = tokio::spawn({
+        let daemon = Arc::clone(&daemon);
+        async move { desktop_work(&daemon).await }
+    });
+    started.await;
+    task.abort();
+    let _ = task.await;
+
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(
+        backend.release_calls(),
+        1,
+        "an aborted request kept its activity guard"
+    );
+}
+
+#[tokio::test]
+async fn partial_acquisition_retries_only_without_replaying_unlock() {
+    let backend = PresenceLifecycleBackend::default();
+    backend.suspend_failures_left.store(1, Ordering::SeqCst);
+    let daemon = presence_daemon(&backend, true);
+
+    desktop_work(&daemon).await;
+    desktop_work(&daemon).await;
+    desktop_work(&daemon).await;
+
+    let ensures = backend.ensures();
+    assert_eq!(
+        ensures.len(),
+        2,
+        "partial hold must retry once, then stop: {ensures:?}"
+    );
+    assert!(
+        ensures[0].unlock,
+        "the first ensure in a hold carries unlock"
+    );
+    assert!(
+        !ensures[1].unlock,
+        "a partial-acquisition retry must not replay unlock"
+    );
+    assert!(ensures[1].inhibit_lock && ensures[1].inhibit_suspend);
+
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(backend.release_calls(), 1);
+}
+
+#[tokio::test]
+async fn unlock_only_hold_is_still_released_after_idle() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = Arc::new(daemon_with_backend_and_presence_config(
+        Box::new(backend.clone()),
+        SessionPresenceConfig {
+            inhibit_lock: false,
+            inhibit_suspend: false,
+            ..enabled_config(true)
+        },
+    ));
+
+    desktop_work(&daemon).await;
+    desktop_work(&daemon).await;
+    assert_eq!(backend.ensures().len(), 1);
+
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(backend.release_calls(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_desktop_requests_acquire_once() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+
+    let tasks = (0..8)
+        .map(|_| {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move { desktop_work(&daemon).await })
+        })
+        .collect::<Vec<_>>();
+    for task in tasks {
+        task.await.expect("desktop task");
+    }
+
+    assert_eq!(backend.ensures().len(), 1);
+}
+
+#[tokio::test]
+async fn explicit_ensure_after_long_idle_gets_a_fresh_deadline_and_is_not_widened() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+    tokio::time::sleep(PAST_IDLE).await;
+
+    let narrow = SessionPresenceIntent {
+        unlock: false,
+        inhibit_lock: true,
+        inhibit_suspend: false,
+    };
+    match daemon
+        .handle(ServiceRequest::SessionPresence {
+            action: SessionPresenceAction::Ensure(narrow),
+        })
+        .await
+    {
+        ServiceResponse::SessionPresence { status } => {
+            assert!(status.lock_inhibited && !status.suspend_inhibited);
+        }
+        other => panic!("unexpected ensure response: {other:?}"),
+    }
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(
+        backend.release_calls(),
+        0,
+        "explicit ensure needs a fresh idle deadline"
+    );
+
+    let _ = daemon
+        .handle(ServiceRequest::SessionPresence {
+            action: SessionPresenceAction::Status,
+        })
+        .await;
+    desktop_work(&daemon).await;
+    assert_eq!(
+        backend.ensures(),
+        vec![narrow],
+        "an explicit narrower hold was widened"
+    );
+
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(backend.release_calls(), 1);
+}
+
+#[tokio::test]
+async fn explicit_release_ends_the_hold_and_the_next_task_reacquires() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+
+    desktop_work(&daemon).await;
+    match daemon
+        .handle(ServiceRequest::SessionPresence {
+            action: SessionPresenceAction::Release { relock: false },
+        })
+        .await
+    {
+        ServiceResponse::SessionPresence { status } => {
+            assert!(!status.lock_inhibited && !status.suspend_inhibited);
+        }
+        other => panic!("unexpected release response: {other:?}"),
+    }
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    assert_eq!(
+        backend.release_calls(),
+        1,
+        "the watchdog released an already released hold"
+    );
+
+    desktop_work(&daemon).await;
+    assert_eq!(backend.ensures().len(), 2);
+}
+
+#[tokio::test]
+async fn restarted_daemon_owns_nothing_until_new_work() {
+    let backend = PresenceLifecycleBackend::default();
+    let first = presence_daemon(&backend, false);
+    desktop_work(&first).await;
+    drop(first);
+
+    let restarted = presence_daemon(&backend, false);
+    tokio::time::sleep(PAST_IDLE).await;
+    restarted.release_idle_session_presence_if_needed().await;
+    assert_eq!(backend.release_calls(), 0);
+}
+
+#[tokio::test]
+async fn failed_idle_release_is_retried_on_the_next_tick() {
+    let backend = PresenceLifecycleBackend::default();
+    backend.release_failures_left.store(1, Ordering::SeqCst);
+    let daemon = presence_daemon(&backend, false);
+
+    desktop_work(&daemon).await;
+    tokio::time::sleep(PAST_IDLE).await;
+    daemon.release_idle_session_presence_if_needed().await;
+    daemon.release_idle_session_presence_if_needed().await;
+    daemon.release_idle_session_presence_if_needed().await;
+
+    assert_eq!(
+        backend.release_calls(),
+        2,
+        "one failed release, one retry, then done"
+    );
+    assert!(!backend.status("check").suspend_inhibited);
+}
+
+#[tokio::test]
+async fn client_lifecycle_requests_do_not_reacquire_after_release() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+
+    desktop_work(&daemon).await;
+    let _ = daemon
+        .handle(ServiceRequest::SessionPresence {
+            action: SessionPresenceAction::Release { relock: false },
+        })
+        .await;
+    for request in [
+        ServiceRequest::BrowserClientDisconnected {
+            connection_id: "mcp-eof".to_string(),
+        },
+        ServiceRequest::CancelBrowserOperation {
+            connection_id: "mcp-eof".to_string(),
+            operation_id: "op".to_string(),
+            reason: None,
+        },
+    ] {
+        let _ = daemon.handle(request).await;
+    }
+
+    assert_eq!(
+        backend.ensures().len(),
+        1,
+        "a client lifecycle request acquired presence"
+    );
+}
