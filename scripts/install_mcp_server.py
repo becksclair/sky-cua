@@ -464,6 +464,7 @@ def generate_mcp_config(
                     "SKY_CUA_INPUT_HELPER_SOCKET",
                     "SKY_CUA_LAYER_SHELL_LAYER",
                     "SKY_CUA_LAYER_SHELL_RENDERER",
+                    "SKY_CUA_MACOS_APP_LAUNCH",
                     MCP_MODEL_SUPPORTS_IMAGES_ENV,
                     "SKY_CUA_MODEL_SCREENSHOT_FORMAT",
                     "SKY_CUA_MODEL_SCREENSHOT_JPEG_QUALITY",

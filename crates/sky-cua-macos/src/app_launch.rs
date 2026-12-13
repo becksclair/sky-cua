@@ -302,8 +302,6 @@ mod tests {
 
     use super::*;
 
-    const IDLE_CHILD_ENV: &str = "SKY_CUA_TEST_IDLE_CHILD";
-
     /// A disposable bundle whose main executable and sibling helper are both
     /// copies of this ad hoc signed test binary (a copied platform binary such
     /// as `/bin/sleep` is killed by code signing).
@@ -359,7 +357,6 @@ mod tests {
             let running = Self(
                 Command::new(executable)
                     .args(["--exact", "app_launch::tests::idle_child", "--ignored"])
-                    .env(IDLE_CHILD_ENV, "1")
                     .stdout(std::process::Stdio::null())
                     .spawn()
                     .unwrap(),
@@ -392,7 +389,8 @@ mod tests {
     #[test]
     #[ignore = "process body for a_sibling_helper_is_never_an_instance"]
     fn idle_child() {
-        if std::env::var_os(IDLE_CHILD_ENV).is_some() {
+        let exe = std::env::current_exe().unwrap();
+        if exe.ends_with("Main") || exe.ends_with("Helper") {
             std::thread::sleep(Duration::from_secs(30));
         }
     }
