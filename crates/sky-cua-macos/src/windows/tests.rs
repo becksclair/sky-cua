@@ -279,6 +279,27 @@ fn resolves_exact_window_id_before_broad_metadata() {
 }
 
 #[test]
+fn rejects_reused_window_id_without_falling_back_to_another_window_of_the_owner() {
+    let target = WindowTarget {
+        window_id: Some("32".into()),
+        pid: Some(10),
+        ..WindowTarget::default()
+    };
+    let mut windows = [
+        window(32, 10, "Owner", None, "Document"),
+        window(16, 10, "Owner", None, "Sibling"),
+    ];
+    assert_eq!(
+        resolve_window_target(&windows, &target).unwrap().window_id,
+        32
+    );
+
+    windows[0] = window(32, 20, "Other", None, "Document");
+    let error = resolve_window_target(&windows, &target).unwrap_err();
+    assert_eq!(error.code, BackendErrorCode::InvalidRequest.as_str());
+}
+
+#[test]
 fn reports_ambiguous_macos_title_targets() {
     let windows = vec![
         window(0x10, 10, "A", None, "Shared Title"),

@@ -123,7 +123,7 @@ impl ServiceDaemon {
     ) -> Result<(AppStateSnapshot, WindowInfo, bool, CaptureArtifactGuard), BackendError> {
         let window = if let Some(target) = target {
             let exact = self.backend.resolve_window_target(&target).await?;
-            // The broad resolver gives a window ID precedence over a PID.
+            // A backend may resolve by window ID alone. Check the owner too.
             if cfg!(target_os = "macos") && target.pid.is_some() && target.pid != exact.pid {
                 return Err(BackendError::new(
                     BackendErrorCode::InvalidRequest,
@@ -152,6 +152,9 @@ impl ServiceDaemon {
                 .screenshot(
                     Some(WindowTarget {
                         window_id: Some(window.window_id.clone()),
+                        // The pixel-only path resolves its own inventory before capture.
+                        #[cfg(target_os = "macos")]
+                        pid: window.pid,
                         ..Default::default()
                     }),
                     None,

@@ -152,6 +152,8 @@ A capture never activates its window or changes the window order.
 accepts `appshot_capture` with a fresh `request_id` and either a `target`
 (prefer `pid` and `window_id` together) or `frontmost: true`. Both selectors,
 neither, missing or ambiguous windows, and a mismatched PID are invalid.
+The service checks the resolved PID again before capture, even for
+pixel-only requests, so a reused window ID cannot select another process.
 MCP `observe` uses the same handler. A successful response names the owner
 and window, reports window scope and image dimensions, and includes the
 private image's content reference. Pass `appshot.appshot_id` and

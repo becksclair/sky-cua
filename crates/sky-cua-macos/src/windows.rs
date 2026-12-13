@@ -256,8 +256,8 @@ pub fn select_window(windows: &[MacWindow], selector: &AppSelector) -> Option<Ma
         .cloned()
 }
 
-/// Resolves an explicit window target. An exact `window_id` wins over broad
-/// metadata; an ambiguous title or app match is an error, never a guess.
+/// An exact window ID wins over broad metadata. A supplied PID must still
+/// match its owner because macOS can reuse the ID between observations.
 pub fn resolve_window_target(
     windows: &[MacWindow],
     target: &WindowTarget,
@@ -265,7 +265,12 @@ pub fn resolve_window_target(
     if let Some(window_id) = normalized_target(target.window_id.as_deref()) {
         let matches = windows
             .iter()
-            .filter(|window| window_id_matches(window, &window_id))
+            .filter(|window| {
+                window_id_matches(window, &window_id)
+                    && target
+                        .pid
+                        .is_none_or(|pid| u32::try_from(window.pid) == Ok(pid))
+            })
             .collect::<Vec<_>>();
         return unique_windows_match(matches, &format!("window_id {window_id}"));
     }

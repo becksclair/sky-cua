@@ -79,6 +79,7 @@ def check_window(endpoint: Path, pid: int, owner: int, sibling: int, cover: int)
         {"target": {"pid": pid}},
         {"target": {"window_id": "4294967294"}},
         {"target": {**target, "pid": cover}},
+        {"target": {**target, "pid": cover}, "flags": {"include_ax_text": False}},
     ]:
         error = rpc(endpoint, "appshot_capture", request_id="invalid", **fields)
         assert error["type"] == "error" and error["code"] == "InvalidRequest", fields
