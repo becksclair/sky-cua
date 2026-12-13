@@ -19,6 +19,7 @@ use crate::output_shapes::{
 use crate::service_launcher::ServiceClient;
 
 mod annotations;
+mod app_launch;
 mod app_state;
 mod browser;
 mod browser_ranking;
@@ -31,8 +32,8 @@ use app_state::parse_app_state_detail;
 #[cfg(test)]
 pub(crate) use definitions::tools_list_result;
 pub(crate) use definitions::{
-    InactiveToolReason, McpProcessConfig, McpToolRegistry, build_tool_registry,
-    mcp_process_config_from_env,
+    DesktopLaunchSurface, InactiveToolReason, McpProcessConfig, McpToolRegistry,
+    build_tool_registry, mcp_process_config_from_env,
 };
 #[cfg(test)]
 pub(crate) use definitions::{
@@ -96,6 +97,11 @@ pub(crate) fn handle_session_tool_call_with_browser_identity(
                 "FeatureDisabled",
                 "browser_rank is unavailable on this browser backend",
             ),
+            Some(InactiveToolReason::MacosAppLaunchOptInMissing) => tool_error(
+                "MacosAppLaunchDisabled",
+                "desktop_launch_app is off by default on macOS because this desktop is shared; \
+                 set macos_app_launch = true in sky-cua.toml and start a new session to enable it",
+            ),
             None => tool_error("UnknownTool", format!("unknown tool: {tool_name}")),
         };
     }
@@ -131,15 +137,23 @@ fn handle_grouped_tool_call(
             return Ok(grouped_invalid_request_result(tool_name, error.to_string()));
         }
     };
-    let handler_result = handle_tool_call_with_browser_eval_policy(
-        service,
-        heuristics,
-        model,
-        call.handler_name,
-        call.arguments.clone(),
-        Some(registry.browser_eval_enabled),
-        browser_identity,
-    )?;
+    let handler_result = if call.handler_name == "desktop_launch_app"
+        && matches!(
+            registry.desktop_launch,
+            DesktopLaunchSurface::MacosBundle { .. }
+        ) {
+        app_launch::handle_macos_launch(service, &call.arguments)?
+    } else {
+        handle_tool_call_with_browser_eval_policy(
+            service,
+            heuristics,
+            model,
+            call.handler_name,
+            call.arguments.clone(),
+            Some(registry.browser_eval_enabled),
+            browser_identity,
+        )?
+    };
     Ok(grouped_tool_result(tool_name, &call, handler_result))
 }
 
@@ -609,6 +623,7 @@ fn handle_tool_call_with_browser_eval_policy(
                     pid,
                     destination_appshot,
                     diagnostics,
+                    ..
                 } => Ok(json!({
                     "content": [{
                         "type": "text",
@@ -1456,6 +1471,8 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
+    use super::{DesktopLaunchSurface, McpToolRegistry};
+
     use chrono::Utc;
     use serde_json::{Value, json};
     use sky_cua_platform::model::{
@@ -1701,6 +1718,7 @@ mod tests {
             browser_ranking_enabled: false,
             surfaces: sky_cua_platform::config::AgentSurfacePolicy::default(),
             model_supports_images_override: None,
+            desktop_launch: Default::default(),
             diagnostics: Vec::new(),
         }
     }
@@ -1851,6 +1869,8 @@ mod tests {
                 message: "capture unavailable".into(),
                 details: None,
             }],
+            reused_running_instance: false,
+            frontmost: None,
         })
         .isolated();
         let heuristics = HeuristicsRegistry::load_from_repo().expect("heuristics should load");
@@ -1888,6 +1908,216 @@ mod tests {
             }
             other => panic!("expected a LaunchApplication request, got {other:?}"),
         }
+    }
+
+    /// Points this test process at a machine config with the given opt-in.
+    /// Nextest runs each test in its own process, so the variable is private.
+    fn write_macos_opt_in(enabled: bool) {
+        let path = std::env::temp_dir().join(format!(
+            "sky-cua-macos-launch-{}-{enabled}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, format!("macos_app_launch = {enabled}\n")).expect("config");
+        // SAFETY: each nextest test runs in its own process.
+        unsafe {
+            std::env::set_var(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV, &path);
+            std::env::remove_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV);
+        }
+    }
+
+    fn macos_launch_registry(enabled: bool) -> McpToolRegistry {
+        let mut process = process_config(false);
+        process.desktop_launch = DesktopLaunchSurface::MacosBundle { enabled };
+        build_tool_registry(&process, &ModelSessionInfo::default())
+    }
+
+    fn call_desktop_launch(
+        service: &FakeService,
+        registry: &McpToolRegistry,
+        arguments: Value,
+    ) -> Value {
+        let heuristics = HeuristicsRegistry::load_from_repo().expect("heuristics should load");
+        handle_session_tool_call(
+            service,
+            &heuristics,
+            &ModelSessionInfo::default(),
+            registry,
+            "desktop_launch_app",
+            arguments,
+        )
+        .expect("desktop_launch_app returns a tool result")
+    }
+
+    fn advertised_tool(registry: &McpToolRegistry, name: &str) -> Option<Value> {
+        registry.tools_list_result()["tools"]
+            .as_array()
+            .expect("tool array")
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .cloned()
+    }
+
+    #[test]
+    fn macos_desktop_launch_app_is_withdrawn_until_opted_in() {
+        let registry = macos_launch_registry(false);
+        assert!(advertised_tool(&registry, "desktop_launch_app").is_none());
+
+        let service = FakeService::default();
+        let result = call_desktop_launch(
+            &service,
+            &registry,
+            json!({"bundle_id": "com.apple.TextEdit"}),
+        );
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["structuredContent"]["code"],
+            "MacosAppLaunchDisabled"
+        );
+        assert!(service.take_requests().is_empty());
+    }
+
+    #[test]
+    fn macos_desktop_launch_app_advertises_only_a_bundle_selector() {
+        let tool = advertised_tool(&macos_launch_registry(true), "desktop_launch_app")
+            .expect("opted-in macOS advertises desktop_launch_app");
+        let schema = &tool["inputSchema"];
+        let properties = schema["properties"].as_object().expect("properties");
+        assert_eq!(properties.keys().collect::<Vec<_>>(), vec!["bundle_id"]);
+        assert_eq!(schema["required"], json!(["bundle_id"]));
+        assert_eq!(schema["additionalProperties"], false);
+
+        let linux = advertised_tool(
+            &build_tool_registry(&process_config(false), &ModelSessionInfo::default()),
+            "desktop_launch_app",
+        )
+        .expect("Linux keeps desktop_launch_app");
+        assert_eq!(linux["inputSchema"]["required"], json!(["command"]));
+        assert!(
+            linux["inputSchema"]["properties"]
+                .get("bundle_id")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn macos_desktop_launch_app_refuses_commands_and_bad_selectors_before_dispatch() {
+        let registry = macos_launch_registry(true);
+        for arguments in [
+            json!({}),
+            json!({"command": "open", "args": ["-a", "TextEdit"]}),
+            json!({"bundle_id": "com.apple.TextEdit", "args": ["--new"]}),
+            json!({"bundle_id": "com.apple.TextEdit", "command": "TextEdit"}),
+            json!({"bundle_id": "/Applications/TextEdit.app"}),
+            json!({"bundle_id": "open -b com.apple.TextEdit"}),
+            json!({"bundle_id": "com.apple.*"}),
+            json!({"bundle_id": "TextEdit"}),
+        ] {
+            let service = FakeService::default();
+            let result = call_desktop_launch(&service, &registry, arguments.clone());
+            assert_eq!(result["isError"], true, "{arguments}");
+            assert!(
+                service.take_requests().is_empty(),
+                "{arguments} reached the service"
+            );
+        }
+    }
+
+    #[test]
+    fn macos_desktop_launch_app_sends_one_bundle_request_and_reports_identity() {
+        write_macos_opt_in(true);
+        let service = FakeService::with_response(ServiceResponse::LaunchApplication {
+            pid: 5150,
+            destination_appshot: None,
+            diagnostics: vec![DiagnosticEntry {
+                code: "DestinationAppShotUnavailable".into(),
+                message: "application launched, but it showed no window".into(),
+                details: Some(r#"{"reason":"no_window"}"#.into()),
+            }],
+            reused_running_instance: true,
+            frontmost: Some(false),
+        });
+        let result = call_desktop_launch(
+            &service,
+            &macos_launch_registry(true),
+            json!({"bundle_id": "org.example.Fixture"}),
+        );
+        assert_eq!(result["isError"], false);
+        let content = &result["structuredContent"]["result"];
+        assert_eq!(content["pid"], 5150);
+        assert_eq!(content["bundle_id"], "org.example.Fixture");
+        assert_eq!(content["reused_running_instance"], true);
+        assert_eq!(content["frontmost"], false);
+        assert_eq!(content["destination_appshot"], Value::Null);
+        assert_eq!(
+            content["diagnostics"][0]["code"],
+            "DestinationAppShotUnavailable"
+        );
+        assert_eq!(
+            service.take_requests(),
+            vec![ServiceRequest::LaunchInstalledApplication {
+                bundle_id: "org.example.Fixture".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn macos_desktop_launch_app_rechecks_this_process_policy_on_each_call() {
+        // The session advertised the tool, then this machine opted out.
+        let registry = macos_launch_registry(true);
+        write_macos_opt_in(false);
+        let service = FakeService::default();
+        let result = call_desktop_launch(
+            &service,
+            &registry,
+            json!({"bundle_id": "org.example.Fixture"}),
+        );
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["structuredContent"]["result"]["code"],
+            "MacosAppLaunchDisabled"
+        );
+        assert!(service.take_requests().is_empty());
+
+        // SAFETY: each nextest test runs in its own process.
+        unsafe { std::env::set_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV, "0") };
+        write_macos_opt_in(true);
+        unsafe { std::env::set_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV, "0") };
+        let result = call_desktop_launch(
+            &service,
+            &registry,
+            json!({"bundle_id": "org.example.Fixture"}),
+        );
+        assert_eq!(
+            result["structuredContent"]["result"]["code"],
+            "MacosAppLaunchDisabled"
+        );
+        assert!(service.take_requests().is_empty());
+    }
+
+    #[test]
+    fn macos_desktop_launch_app_surfaces_a_service_side_opt_out() {
+        write_macos_opt_in(true);
+        // A session that advertised the tool before an opt-out still reaches
+        // the service, which refuses; the client reports that refusal as-is.
+        let service = FakeService::with_response(ServiceResponse::Error {
+            ok: false,
+            code: "MacosAppLaunchDisabled".into(),
+            message: "macOS application launch is off by default".into(),
+            session_id: None,
+            turn_id: None,
+            retry: None,
+        });
+        let result = call_desktop_launch(
+            &service,
+            &macos_launch_registry(true),
+            json!({"bundle_id": "org.example.Fixture"}),
+        );
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["structuredContent"]["result"]["code"],
+            "MacosAppLaunchDisabled"
+        );
+        assert_eq!(service.take_requests().len(), 1);
     }
 
     #[test]

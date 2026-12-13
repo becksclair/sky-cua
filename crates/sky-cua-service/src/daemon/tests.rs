@@ -28,6 +28,7 @@ use sky_cua_platform::model::{
 use sky_cua_platform::model::{BrowserResponse, DiagnosticEntry};
 use tokio::sync::Notify;
 
+mod app_launch;
 mod appshot_fence;
 #[cfg(target_os = "macos")]
 mod macos_observe;
@@ -477,13 +478,8 @@ fn request(action: ActionName, arguments: serde_json::Value) -> ActionRequest {
     }
 }
 
-async fn authorize_desktop_appshot(daemon: &ServiceDaemon, session_id: Option<&str>) -> String {
-    let appshot_id = format!(
-        "test-appshot-{}",
-        sky_cua_platform::snapshot::new_snapshot_id()
-    );
-    let mut snapshot = snapshot(Some(capture_with_rect()), Vec::new());
-    snapshot.focused_app = Some(FocusedApp {
+fn fake_focused_app() -> FocusedApp {
+    FocusedApp {
         app_id: "fake.app".to_string(),
         name: "Fake app".to_string(),
         pid: Some(42),
@@ -493,7 +489,16 @@ async fn authorize_desktop_appshot(daemon: &ServiceDaemon, session_id: Option<&s
         toolkit_guess: Some("XWayland".to_string()),
         window_title: Some("Fake window".to_string()),
         display: None,
-    });
+    }
+}
+
+async fn authorize_desktop_appshot(daemon: &ServiceDaemon, session_id: Option<&str>) -> String {
+    let appshot_id = format!(
+        "test-appshot-{}",
+        sky_cua_platform::snapshot::new_snapshot_id()
+    );
+    let mut snapshot = snapshot(Some(capture_with_rect()), Vec::new());
+    snapshot.focused_app = Some(fake_focused_app());
     let appshot = AppShotEnvelope {
         appshot_id: appshot_id.clone(),
         trigger: AppShotTrigger::Observe,

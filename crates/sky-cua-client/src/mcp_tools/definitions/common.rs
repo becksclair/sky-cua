@@ -526,8 +526,13 @@ pub(crate) fn schema_accepts(schema: &Value, instance: &Value) -> bool {
     true
 }
 
+/// Advertised shape of a macOS bundle identifier selector; dispatch checks it
+/// with [`sky_cua_platform::model::validate_bundle_identifier`].
+pub(super) const BUNDLE_ID_PATTERN: &str = "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$";
+
 pub(super) fn schema_pattern_accepts(pattern: &str, value: &str) -> bool {
     match pattern {
+        BUNDLE_ID_PATTERN => sky_cua_platform::model::validate_bundle_identifier(value).is_ok(),
         "^(https?://[^\\s]+|about:blank)$" => {
             value == "about:blank"
                 || url_with_scheme_and_non_empty_rest(value, "http://")

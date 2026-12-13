@@ -1774,6 +1774,7 @@ mod tests {
             browser_ranking_enabled: false,
             surfaces: AgentSurfacePolicy::default(),
             model_supports_images_override: None,
+            desktop_launch: Default::default(),
             diagnostics: Vec::new(),
         };
         let model = ModelSessionInfo::default();

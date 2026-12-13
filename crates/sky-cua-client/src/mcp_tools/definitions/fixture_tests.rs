@@ -204,6 +204,7 @@ pub(super) fn process_config(browser_eval_enabled: bool) -> McpProcessConfig {
         browser_ranking_enabled: false,
         surfaces: sky_cua_platform::config::AgentSurfacePolicy::default(),
         model_supports_images_override: None,
+        desktop_launch: Default::default(),
         diagnostics: Vec::new(),
     }
 }
@@ -258,6 +259,7 @@ pub(super) fn process_config_with_surfaces(
             phone,
         },
         model_supports_images_override: None,
+        desktop_launch: Default::default(),
         diagnostics: Vec::new(),
     }
 }

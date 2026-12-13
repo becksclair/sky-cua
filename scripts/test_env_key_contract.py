@@ -294,6 +294,24 @@ def test_browser_control_env_contract_is_forwarded_without_removed_transport() -
     assert "SKY_CUA_BROWSER_BRIDGE_TRANSPORT" not in forwarded
 
 
+def test_macos_launch_veto_is_forwarded_by_name() -> None:
+    from install_mcp_server import generate_mcp_config
+
+    generated = generate_mcp_config(Path("/tmp/sky-cua-client"), Path("/tmp/sky-cua"))
+    key = "SKY_CUA_MACOS_APP_LAUNCH"
+    for config in (
+        generated,
+        json.loads((REPO_ROOT / MCP_JSON_PATH).read_text()),
+        json.loads((REPO_ROOT / "opencode" / MCP_JSON_PATH).read_text()),
+    ):
+        servers = config["mcpServers"]
+        assert isinstance(servers, dict)
+        server = servers["computer-use"]
+        assert isinstance(server, dict)
+        assert key in server["env_vars"]
+        assert key not in server.get("env", {})
+
+
 def test_browser_ranking_configuration_and_model_auth_are_forwarded_by_name() -> None:
     assert "SKY_CUA_BROWSER_RANKING" in installer_forwarded_keys()
     config = json.loads((REPO_ROOT / MCP_JSON_PATH).read_text())

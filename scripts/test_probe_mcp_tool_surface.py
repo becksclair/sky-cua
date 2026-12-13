@@ -47,6 +47,72 @@ def test_require_exact_grouped_tools_report_contract_violations() -> None:
         probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS) | {"unexpected_tool"})
 
 
+def test_macos_launch_surface_expected_tools() -> None:
+    without_launch = set(probe.GROUPED_TOOLS) - {"desktop_launch_app"}
+    probe.require_exact_grouped_tools(without_launch, probe.SURFACE_NAMES, "macos-off")
+    with pytest.raises(probe.ProbeFailure, match=r"extra=.*desktop_launch_app"):
+        probe.require_exact_grouped_tools(
+            set(probe.GROUPED_TOOLS), probe.SURFACE_NAMES, "macos-off"
+        )
+    for surface in ("macos-on", "linux-isolated"):
+        probe.require_exact_grouped_tools(set(probe.GROUPED_TOOLS), probe.SURFACE_NAMES, surface)
+        with pytest.raises(probe.ProbeFailure, match=r"missing=.*desktop_launch_app"):
+            probe.require_exact_grouped_tools(without_launch, probe.SURFACE_NAMES, surface)
+
+
+def test_default_launch_surface_follows_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe.sys, "platform", "darwin")
+    assert probe.default_launch_surface() == "macos-off"
+    monkeypatch.setattr(probe.sys, "platform", "linux")
+    assert probe.default_launch_surface() == "linux-isolated"
+
+
+def test_make_client_pins_the_macos_launch_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[dict[str, str]] = []
+
+    class FakeClient:
+        def __init__(self, _command: list[str], *, base_env: dict[str, str], client_name: str):
+            captured.append(base_env)
+
+    monkeypatch.setattr(probe, "McpClient", FakeClient)
+    monkeypatch.setattr(probe, "resolve_client", lambda _installed, _home: tmp_path / "client")
+    monkeypatch.setenv("SKY_CUA_MACOS_APP_LAUNCH", "1")
+    common = {
+        "installed": False,
+        "phone_enabled": False,
+        "codex_home": tmp_path,
+        "surfaces": probe.SURFACE_NAMES,
+    }
+
+    probe.make_client(**common, launch_surface="macos-off")
+    assert captured[-1]["SKY_CUA_MACOS_APP_LAUNCH"] == "0"
+
+    probe.make_client(**common, launch_surface="macos-on", config_dir=tmp_path)
+    assert "SKY_CUA_MACOS_APP_LAUNCH" not in captured[-1]
+    config = Path(captured[-1]["SKY_CUA_CONFIG_PATH"])
+    assert config.read_text(encoding="utf-8") == "macos_app_launch = true\n"
+    assert captured[-1]["SKY_CUA_SERVICE_SOCKET_PATH"] == str(tmp_path / "run/service.sock")
+    assert captured[-1]["XDG_RUNTIME_DIR"] == str(tmp_path / "run")
+    with pytest.raises(ValueError, match="config directory"):
+        probe.make_client(**common, launch_surface="macos-on")
+
+
+def test_disabled_tool_payload_requires_the_opt_in_code() -> None:
+    result = {
+        "isError": True,
+        "structuredContent": {"code": "MacosAppLaunchDisabled", "message": "off"},
+    }
+    probe.disabled_tool_payload(result, tool="desktop_launch_app", code="MacosAppLaunchDisabled")
+    with pytest.raises(probe.ProbeFailure, match="wrong error"):
+        probe.disabled_tool_payload(result, tool="desktop_launch_app", code="InvalidRequest")
+    with pytest.raises(probe.ProbeFailure, match="isError"):
+        probe.disabled_tool_payload(
+            {**result, "isError": False}, tool="desktop_launch_app", code="MacosAppLaunchDisabled"
+        )
+
+
 def test_surface_subset_expected_tools_and_parser() -> None:
     browser_only = set(probe.SHARED_TOOLS) | set(probe.BROWSER_TOOLS) | {"capture_screen"}
     probe.require_exact_grouped_tools(browser_only, frozenset({"browser"}))
@@ -363,6 +429,32 @@ def test_require_grouped_action_shape_rejects_vague_action_tools() -> None:
     }
     with pytest.raises(probe.ProbeFailure, match="desktop_launch_app args items"):
         probe.require_grouped_action_shape(weak_launch_args)
+
+    # macOS opted in: only a bundle_id selector, never the Linux command line.
+    with pytest.raises(probe.ProbeFailure, match="only bundle_id"):
+        probe.require_grouped_action_shape(base_tools, "macos-on")
+    macos_tools = copy.deepcopy(base_tools)
+    macos_tools[launch_index] = {
+        "name": "desktop_launch_app",
+        "description": "Open one installed macOS app by bundle_id.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["bundle_id"],
+            "additionalProperties": False,
+            "properties": {"bundle_id": {"type": "string", "pattern": "^x$"}},
+        },
+    }
+    probe.require_grouped_action_shape(macos_tools, "macos-on")
+    with pytest.raises(probe.ProbeFailure, match="isolated-desktop scope"):
+        probe.require_grouped_action_shape(macos_tools)
+    loose_macos = copy.deepcopy(macos_tools)
+    del loose_macos[launch_index]["inputSchema"]["additionalProperties"]
+    with pytest.raises(probe.ProbeFailure, match="unknown fields"):
+        probe.require_grouped_action_shape(loose_macos, "macos-on")
+    # Withdrawn on macOS: the launch shape is not inspected at all.
+    probe.require_grouped_action_shape(
+        [tool for tool in base_tools if tool["name"] != "desktop_launch_app"], "macos-off"
+    )
 
     vague_pointer = [dict(tool) for tool in base_tools]
     pointer_index = next(

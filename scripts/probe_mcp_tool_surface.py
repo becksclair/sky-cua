@@ -10,8 +10,14 @@ device.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEV_CLIENT = REPO_ROOT / "bin" / "sky-cua-client"
 
 SHARED_TOOLS = frozenset({"doctor", "status", "list_resources", "observe"})
+# desktop_launch_app contracts: the Linux isolated desktop takes command/args;
+# macOS withdraws the tool unless `macos_app_launch = true` and then accepts
+# only bundle_id.
+LAUNCH_SURFACES = ("linux-isolated", "macos-off", "macos-on")
 DESKTOP_TOOLS = frozenset(
     {
         "capture_desktop",
@@ -113,12 +123,22 @@ def tool_names(tools: Iterable[dict[str, Any]]) -> set[str]:
     return names
 
 
-def require_exact_grouped_tools(names: set[str], surfaces: frozenset[str] = SURFACE_NAMES) -> None:
+def default_launch_surface() -> str:
+    return "macos-off" if sys.platform == "darwin" else "linux-isolated"
+
+
+def require_exact_grouped_tools(
+    names: set[str],
+    surfaces: frozenset[str] = SURFACE_NAMES,
+    launch_surface: str = "linux-isolated",
+) -> None:
     expected = {"doctor"}
     if surfaces:
         expected.update(SHARED_TOOLS - {"doctor"})
     if "desktop" in surfaces:
         expected.update(DESKTOP_TOOLS)
+        if launch_surface == "macos-off":
+            expected.discard("desktop_launch_app")
     if "browser" in surfaces:
         expected.update(BROWSER_TOOLS)
     if "phone" in surfaces:
@@ -204,7 +224,9 @@ def require_no_top_level_composition(tools: Iterable[dict[str, Any]]) -> None:
                 raise ProbeFailure(f"{name} inputSchema must not advertise top-level {keyword}")
 
 
-def require_grouped_action_shape(tools: Iterable[dict[str, Any]]) -> None:
+def require_grouped_action_shape(
+    tools: Iterable[dict[str, Any]], launch_surface: str = "linux-isolated"
+) -> None:
     by_name: dict[str, dict[str, Any]] = {}
     for tool in tools:
         name = tool.get("name")
@@ -246,10 +268,12 @@ def require_grouped_action_shape(tools: Iterable[dict[str, Any]]) -> None:
         if field not in keyboard_props:
             raise ProbeFailure(f"desktop_keyboard must advertise {field}")
 
-    require_hardened_schema_shape(by_name)
+    require_hardened_schema_shape(by_name, launch_surface)
 
 
-def require_hardened_schema_shape(by_name: dict[str, dict[str, Any]]) -> None:
+def require_hardened_schema_shape(
+    by_name: dict[str, dict[str, Any]], launch_surface: str = "linux-isolated"
+) -> None:
     status_props = _properties(_tool_schema(by_name, "status"))
     if "refresh_devices" not in status_props:
         raise ProbeFailure("status must expose refresh_devices")
@@ -314,21 +338,10 @@ def require_hardened_schema_shape(by_name: dict[str, dict[str, Any]]) -> None:
     if "steps" in desktop_scroll_props or "delta_y" in desktop_scroll_props:
         raise ProbeFailure("desktop_scroll must not expose legacy magnitude fields")
 
-    launch_app = _tool_schema(by_name, "desktop_launch_app")
-    launch_app_description = str(by_name["desktop_launch_app"].get("description", ""))
-    if "private isolated desktop" not in launch_app_description:
-        raise ProbeFailure("desktop_launch_app description must state isolated-desktop scope")
-    launch_app_props = _properties(launch_app)
-    if not _required_string_schema_rejects_empty(launch_app_props.get("command")):
-        raise ProbeFailure("desktop_launch_app command must reject empty strings")
-    args_schema = launch_app_props.get("args")
-    if not isinstance(args_schema, dict) or args_schema.get("type") != "array":
-        raise ProbeFailure("desktop_launch_app args must be an array")
-    args_items = args_schema.get("items")
-    if not _required_string_schema_rejects_empty(args_items):
-        raise ProbeFailure("desktop_launch_app args items must reject empty strings")
-    if launch_app.get("required") != ["command"]:
-        raise ProbeFailure("desktop_launch_app must require command")
+    if launch_surface == "macos-on":
+        require_macos_launch_shape(by_name)
+    elif launch_surface == "linux-isolated":
+        require_isolated_launch_shape(by_name)
 
     install_props = _properties(_tool_schema(by_name, "phone_app_install"))
     if "apk_path" in install_props:
@@ -350,6 +363,48 @@ def require_hardened_schema_shape(by_name: dict[str, dict[str, Any]]) -> None:
             or annotations.get("idempotentHint") is not True
         ):
             raise ProbeFailure(f"{name} must be destructive and idempotent")
+
+
+def require_isolated_launch_shape(by_name: dict[str, dict[str, Any]]) -> None:
+    launch_app = _tool_schema(by_name, "desktop_launch_app")
+    launch_app_description = str(by_name["desktop_launch_app"].get("description", ""))
+    if "private isolated desktop" not in launch_app_description:
+        raise ProbeFailure("desktop_launch_app description must state isolated-desktop scope")
+    launch_app_props = _properties(launch_app)
+    if not _required_string_schema_rejects_empty(launch_app_props.get("command")):
+        raise ProbeFailure("desktop_launch_app command must reject empty strings")
+    args_schema = launch_app_props.get("args")
+    if not isinstance(args_schema, dict) or args_schema.get("type") != "array":
+        raise ProbeFailure("desktop_launch_app args must be an array")
+    args_items = args_schema.get("items")
+    if not _required_string_schema_rejects_empty(args_items):
+        raise ProbeFailure("desktop_launch_app args items must reject empty strings")
+    if launch_app.get("required") != ["command"]:
+        raise ProbeFailure("desktop_launch_app must require command")
+
+
+def require_macos_launch_shape(by_name: dict[str, dict[str, Any]]) -> None:
+    launch_app = _tool_schema(by_name, "desktop_launch_app")
+    props = _properties(launch_app)
+    if set(props) != {"bundle_id"}:
+        raise ProbeFailure(
+            f"macOS desktop_launch_app must advertise only bundle_id, got {sorted(props)!r}"
+        )
+    if launch_app.get("required") != ["bundle_id"]:
+        raise ProbeFailure("macOS desktop_launch_app must require bundle_id")
+    if launch_app.get("additionalProperties") is not False:
+        raise ProbeFailure("macOS desktop_launch_app must reject unknown fields")
+    if not isinstance(props["bundle_id"].get("pattern"), str):
+        raise ProbeFailure("macOS desktop_launch_app bundle_id must carry a pattern")
+
+
+def disabled_tool_payload(result: dict[str, Any], *, tool: str, code: str) -> dict[str, Any]:
+    if result.get("isError") is not True:
+        raise ProbeFailure(f"{tool} withdrawn call did not set isError: {result!r}")
+    payload = result.get("structuredContent")
+    if not isinstance(payload, dict) or payload.get("code") != code:
+        raise ProbeFailure(f"{tool} withdrawn call returned wrong error: {result!r}")
+    return payload
 
 
 def _tool_schema(by_name: dict[str, dict[str, Any]], name: str) -> dict[str, Any]:
@@ -493,8 +548,28 @@ def make_client(
     phone_enabled: bool,
     codex_home: Path,
     surfaces: frozenset[str],
+    launch_surface: str = "linux-isolated",
+    config_dir: Path | None = None,
 ) -> McpClient:
     env = dict(os.environ)
+    if launch_surface == "macos-off":
+        # The process veto forces the default-off surface even when this
+        # machine has opted in.
+        env["SKY_CUA_MACOS_APP_LAUNCH"] = "0"
+    elif launch_surface == "macos-on":
+        if config_dir is None:
+            raise ValueError("macos-on needs a private config directory")
+        config = config_dir / "sky-cua.toml"
+        config.write_text("macos_app_launch = true\n", encoding="utf-8")
+        env["SKY_CUA_CONFIG_PATH"] = str(config)
+        env.pop("SKY_CUA_MACOS_APP_LAUNCH", None)
+        # A shared service started with another config is refused at startup,
+        # so this probe runs its own service on private sockets.
+        runtime = private_runtime(config_dir)
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        env["XDG_RUNTIME_DIR"] = str(runtime)
+        env["SKY_CUA_SERVICE_SOCKET_PATH"] = str(runtime / "service.sock")
+        env.pop("SKY_CUA_CODEX_BROWSER_SOCKET_PATH", None)
     env.pop("SKY_CUA_MCP_TOOL_PROFILE", None)
     env.setdefault("SKY_CUA_MODEL_SUPPORTS_IMAGES", "false")
     env["SKY_CUA_ISOLATED_DESKTOP"] = "0"
@@ -512,29 +587,51 @@ def make_client(
     )
 
 
+def private_runtime(config_dir: Path) -> Path:
+    return config_dir / "run"
+
+
+def stop_private_service(config_dir: Path) -> None:
+    """Stops the service this probe started on its private socket, if any."""
+    socket_path = private_runtime(config_dir) / "service.sock"
+    if not socket_path.exists() or shutil.which("lsof") is None:
+        return
+    listing = subprocess.run(
+        ["lsof", "-t", str(socket_path)], capture_output=True, text=True, timeout=10, check=False
+    )
+    for line in listing.stdout.split():
+        if line.isdigit() and int(line) != os.getpid():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(line), signal.SIGTERM)
+
+
 def probe_grouped(
     *,
     installed: bool,
     phone_enabled: bool,
     codex_home: Path,
     surfaces: frozenset[str],
+    launch_surface: str = "linux-isolated",
 ) -> list[ProbeStep]:
     steps: list[ProbeStep] = []
+    config_dir = tempfile.TemporaryDirectory(prefix="sky-cua-probe-")
     client = make_client(
         installed=installed,
         phone_enabled=phone_enabled,
         codex_home=codex_home,
         surfaces=surfaces,
+        launch_surface=launch_surface,
+        config_dir=Path(config_dir.name),
     )
     try:
         client.initialize()
         tools = client.tools_list()
         names = tool_names(tools)
-        require_exact_grouped_tools(names, surfaces)
+        require_exact_grouped_tools(names, surfaces, launch_surface)
         require_no_top_level_composition(tools)
         require_projected_shared_shapes(tools, surfaces)
         if surfaces == SURFACE_NAMES:
-            require_grouped_action_shape(tools)
+            require_grouped_action_shape(tools, launch_surface)
         steps.append(step_pass("grouped.tools_list", f"tools={len(names)}"))
 
         invalid_cases = [
@@ -553,14 +650,22 @@ def probe_grouped(
             (14, "desktop_launch_app", {"command": "true"}),
         ]
         invalid_cases = [case for case in invalid_cases if case[1] in names]
+        isolated_launch = launch_surface == "linux-isolated"
         for request_id, tool, arguments in invalid_cases:
             invalid = client.tools_call(request_id, tool, arguments)
-            expected_code = (
-                "IsolatedDesktopRequired" if tool == "desktop_launch_app" else "InvalidRequest"
-            )
-            expected_branch = "default" if tool == "desktop_launch_app" else None
+            launch = tool == "desktop_launch_app" and isolated_launch
+            expected_code = "IsolatedDesktopRequired" if launch else "InvalidRequest"
+            expected_branch = "default" if launch else None
             grouped_error_payload(invalid, tool=tool, code=expected_code, branch=expected_branch)
         steps.append(step_pass("grouped.invalid_branch", f"cases={len(invalid_cases)}"))
+        if launch_surface == "macos-off" and "desktop" in surfaces:
+            withdrawn = client.tools_call(
+                15, "desktop_launch_app", {"bundle_id": "com.apple.TextEdit"}
+            )
+            disabled_tool_payload(
+                withdrawn, tool="desktop_launch_app", code="MacosAppLaunchDisabled"
+            )
+            steps.append(step_pass("grouped.desktop_launch_app.withdrawn", "macos_app_launch=off"))
 
         live_cases = [
             (20, "status", {"component": "browser"}, "browser", "browser"),
@@ -596,6 +701,9 @@ def probe_grouped(
 
     finally:
         client.close()
+        if launch_surface == "macos-on":
+            stop_private_service(Path(config_dir.name))
+        config_dir.cleanup()
     return steps
 
 
@@ -623,6 +731,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated MCP surface allowlist: desktop,browser,phone.",
     )
     parser.add_argument(
+        "--launch-surface",
+        choices=LAUNCH_SURFACES,
+        default=default_launch_surface(),
+        help="desktop_launch_app contract to expect (default: macos-off on macOS, "
+        "linux-isolated elsewhere). macos-on uses a private config with the opt-in.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit the result as JSON instead of PASS lines.",
@@ -646,12 +761,14 @@ def run(
     phone_enabled: bool,
     codex_home: Path = DEFAULT_CODEX_HOME,
     surfaces: frozenset[str] = SURFACE_NAMES,
+    launch_surface: str | None = None,
 ) -> list[ProbeStep]:
     return probe_grouped(
         installed=installed,
         phone_enabled=phone_enabled,
         codex_home=codex_home,
         surfaces=surfaces,
+        launch_surface=launch_surface or default_launch_surface(),
     )
 
 
@@ -662,6 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         phone_enabled=not args.no_phone,
         codex_home=args.codex_home,
         surfaces=parse_surfaces(args.surfaces),
+        launch_surface=args.launch_surface,
     )
     if args.json:
         print(json.dumps({"ok": True, "steps": [step.__dict__ for step in steps]}, indent=2))

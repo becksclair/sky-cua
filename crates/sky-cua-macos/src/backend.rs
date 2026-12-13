@@ -256,6 +256,13 @@ impl DesktopBackend for MacosDesktopBackend {
             .collect())
     }
 
+    async fn launch_installed_application(
+        &self,
+        bundle_id: &str,
+    ) -> Result<sky_cua_platform::model::LaunchedApplication, BackendError> {
+        crate::app_launch::launch_installed_application(bundle_id).await
+    }
+
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, BackendError> {
         let displays = displays::enumerate_displays();
         Ok(self

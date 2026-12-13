@@ -41,6 +41,13 @@ use crate::launch_environment::LaunchEnvironment;
 /// in responses, so this stays generous rather than truncating real replies.
 const MAX_IPC_LINE_BYTES: u64 = 64 * 1024 * 1024;
 const SERVICE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// An installed application launch chains bounded stages in the service: the
+/// desktop lane wait (10 s), Launch Services (15 s), the window wait with its
+/// listing grace (15 s), the exact-window capture (50 s), the closing
+/// ownership and focus reads (5 s), and up to three 5 s session resets after
+/// a timed-out read. Reading for less would drop a launch that already
+/// happened, and the request is never retried after it was written.
+const LAUNCH_SERVICE_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const SERVICE_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const STARTUP_HEALTH_READ_TIMEOUT: Duration = Duration::from_millis(250);
 const STARTUP_HEALTH_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -361,7 +368,8 @@ impl ServiceClient {
     pub fn shutdown_isolated_if_ephemeral(&self) {}
 
     pub fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
-        match self.call_with_timeouts(request, SERVICE_READ_TIMEOUT, SERVICE_WRITE_TIMEOUT) {
+        let read_timeout = read_timeout_for(request);
+        match self.call_with_timeouts(request, read_timeout, SERVICE_WRITE_TIMEOUT) {
             Ok(response) => Ok(response),
             Err(first_error) => {
                 // A respawn-then-retry re-sends the identical request. That's
@@ -376,7 +384,7 @@ impl ServiceClient {
                 let first_detail = format!("{first_error:#}");
                 self.ensure_service_healthy(&launch_environment, Instant::now() + STARTUP_DEADLINE)
                     .with_context(|| format!("after service call failed: {first_detail}"))?;
-                self.call_with_timeouts(request, SERVICE_READ_TIMEOUT, SERVICE_WRITE_TIMEOUT)
+                self.call_with_timeouts(request, read_timeout, SERVICE_WRITE_TIMEOUT)
                     .with_context(|| format!("after service call failed: {first_detail}"))
             }
         }
@@ -1562,6 +1570,14 @@ fn should_retry(request: &ServiceRequest, failure: &CallFailure) -> bool {
     request.is_idempotent() || matches!(failure, CallFailure::BeforeWrite(_))
 }
 
+/// How long to wait for the service's reply to `request`.
+fn read_timeout_for(request: &ServiceRequest) -> Duration {
+    match request {
+        ServiceRequest::LaunchInstalledApplication { .. } => LAUNCH_SERVICE_READ_TIMEOUT,
+        _ => SERVICE_READ_TIMEOUT,
+    }
+}
+
 /// Same gate as [`should_retry`], applied to an already-converted
 /// `anyhow::Error` (the public `call_with_timeouts` boundary type). Recovers
 /// the original [`CallFailure`] from the error chain; when none is found (the
@@ -2160,6 +2176,22 @@ mod tests {
         assert!(!cached_stream_is_dead(&CallFailure::AfterWrite(anyhow!(
             "invalid type: map, expected a string"
         ))));
+    }
+
+    #[test]
+    fn an_installed_application_launch_outwaits_the_service_stages() {
+        let launch = ServiceRequest::LaunchInstalledApplication {
+            bundle_id: "com.example.app".into(),
+        };
+        assert_eq!(read_timeout_for(&launch), LAUNCH_SERVICE_READ_TIMEOUT);
+        // Lane, Launch Services, window wait and grace, capture, closing reads,
+        // and the session resets after the window, capture and closing reads.
+        let stages = Duration::from_secs(10 + 15 + 15 + 50 + 5 + 3 * 5);
+        assert!(read_timeout_for(&launch) > stages);
+        assert_eq!(
+            read_timeout_for(&ServiceRequest::Health),
+            SERVICE_READ_TIMEOUT
+        );
     }
 
     #[test]

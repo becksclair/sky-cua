@@ -21,6 +21,14 @@ const MAX_AX_TEXT_BYTES: usize = 1_000_000;
 const MAX_CLEANUP_ENTRIES: usize = 128;
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// A completed AppShot capture that is not yet published: its snapshot is not
+/// the current action snapshot, and dropping it removes its artifact.
+pub(super) struct PreparedAppShot {
+    pub(super) result: AppShotCaptureResult,
+    snapshot: AppStateSnapshot,
+    artifact: PersistedArtifactGuard,
+}
+
 impl ServiceDaemon {
     pub(super) async fn handle_appshot_capture(
         &self,
@@ -29,14 +37,33 @@ impl ServiceDaemon {
         frontmost: bool,
         flags: AppShotCaptureFlags,
     ) -> ServiceResponse {
+        match self
+            .prepare_appshot_capture(request_id, target, frontmost, flags)
+            .await
+        {
+            Ok(prepared) => ServiceResponse::AppShotCapture {
+                result: Box::new(self.publish_appshot(prepared).await),
+            },
+            Err(error) => error_response(error.code, error.message),
+        }
+    }
+
+    /// Captures an AppShot and restores the overlay, without publishing it.
+    pub(super) async fn prepare_appshot_capture(
+        &self,
+        request_id: String,
+        target: Option<WindowTarget>,
+        frontmost: bool,
+        flags: AppShotCaptureFlags,
+    ) -> Result<PreparedAppShot, BackendError> {
         if let Err(message) = validate_request_id(&request_id) {
-            return error_response(BackendErrorCode::InvalidRequest.as_str(), message);
+            return Err(BackendError::new(BackendErrorCode::InvalidRequest, message));
         }
         if target.is_some() == frontmost {
-            return error_response(
-                BackendErrorCode::InvalidRequest.as_str(),
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidRequest,
                 "appshot_capture requires exactly one target selector: target or frontmost=true",
-            );
+            ));
         }
 
         debug!(
@@ -62,7 +89,7 @@ impl ServiceDaemon {
             Ok(capture) => capture,
             Err(error) => {
                 overlay.restore_after_capture(guard);
-                return error_response(error.code, error.message);
+                return Err(error);
             }
         };
         snapshot
@@ -102,18 +129,25 @@ impl ServiceDaemon {
                 })?
             })
             .await;
-        match result {
-            // A detached worker can outlive the deadline. Only the waiting
-            // request may publish the file and replace the action snapshot.
-            Ok((result, snapshot, mut artifact)) => {
-                self.snapshots.lock().await.store(snapshot);
-                artifact.disarm();
-                ServiceResponse::AppShotCapture {
-                    result: Box::new(result),
-                }
-            }
-            Err(error) => error_response(error.code, error.message),
-        }
+        // A detached worker can outlive the deadline. Only the waiting
+        // request may publish the file and replace the action snapshot.
+        result.map(|(result, snapshot, artifact)| PreparedAppShot {
+            result,
+            snapshot,
+            artifact,
+        })
+    }
+
+    /// Makes a prepared capture's snapshot current and keeps its artifact.
+    pub(super) async fn publish_appshot(&self, prepared: PreparedAppShot) -> AppShotCaptureResult {
+        let PreparedAppShot {
+            result,
+            snapshot,
+            mut artifact,
+        } = prepared;
+        self.snapshots.lock().await.store(snapshot);
+        artifact.disarm();
+        result
     }
 
     async fn capture_window(

@@ -46,19 +46,47 @@ pub(crate) struct McpProcessConfig {
     pub(crate) browser_ranking_enabled: bool,
     pub(crate) surfaces: AgentSurfacePolicy,
     pub(crate) model_supports_images_override: Option<bool>,
+    pub(crate) desktop_launch: DesktopLaunchSurface,
     #[allow(dead_code)]
     pub(crate) diagnostics: Vec<McpConfigDiagnostic>,
+}
+
+/// Which `desktop_launch_app` contract this process offers.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) enum DesktopLaunchSurface {
+    /// Linux isolated desktop: `command` plus `args`, refused outside the
+    /// isolated session.
+    #[default]
+    IsolatedCommand,
+    /// Shared macOS session: one installed app by `bundle_id`, advertised
+    /// only when the machine-level opt-in is on.
+    MacosBundle { enabled: bool },
+}
+
+impl DesktopLaunchSurface {
+    /// The surface for this host, with the macOS opt-in read now.
+    pub(crate) fn for_host() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacosBundle {
+                enabled: sky_cua_platform::config::resolved_macos_app_launch().is_ok(),
+            }
+        } else {
+            Self::IsolatedCommand
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum InactiveToolReason {
     BrowserEvalDisabled,
     BrowserRankingDisabled,
+    MacosAppLaunchOptInMissing,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct McpToolRegistry {
     pub(crate) browser_eval_enabled: bool,
+    pub(crate) desktop_launch: DesktopLaunchSurface,
     /// Advertised tool definitions sent to the host (`tools/list`). Their input
     /// schemas are flattened: no top-level `allOf`/`oneOf`/`anyOf`/`not`, which
     /// the Anthropic Messages API rejects (and Claude Code then drops the tool).
@@ -89,6 +117,7 @@ impl McpToolRegistry {
         match name {
             "browser_eval" => Some(InactiveToolReason::BrowserEvalDisabled),
             "browser_rank" => Some(InactiveToolReason::BrowserRankingDisabled),
+            "desktop_launch_app" => Some(InactiveToolReason::MacosAppLaunchOptInMissing),
             _ => None,
         }
     }
@@ -360,6 +389,7 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
         browser_ranking_enabled,
         surfaces,
         model_supports_images_override,
+        desktop_launch: DesktopLaunchSurface::for_host(),
         diagnostics,
     })
 }
@@ -402,8 +432,14 @@ pub(crate) fn build_tool_registry(
             .retain(|t| t["name"] != "browser_move_mouse");
         validation_schemas.remove("browser_move_mouse");
     }
-    let active_names = tool_names(&tools);
     let mut inactive_names = BTreeSet::new();
+    apply_desktop_launch_surface(
+        process.desktop_launch,
+        &mut tools,
+        &mut validation_schemas,
+        &mut inactive_names,
+    );
+    let active_names = tool_names(&tools);
     if process.surfaces.browser && !browser_eval_enabled && !active_names.contains("browser_eval") {
         inactive_names.insert("browser_eval".to_string());
     }
@@ -414,11 +450,64 @@ pub(crate) fn build_tool_registry(
 
     McpToolRegistry {
         browser_eval_enabled,
+        desktop_launch: process.desktop_launch,
         tools,
         validation_schemas,
         active_names,
         inactive_names,
     }
+}
+
+/// Swap `desktop_launch_app` to the macOS bundle contract, or withdraw it
+/// while the macOS opt-in is off. The Linux contract is left untouched.
+fn apply_desktop_launch_surface(
+    surface: DesktopLaunchSurface,
+    tools: &mut Value,
+    validation_schemas: &mut BTreeMap<String, Value>,
+    inactive_names: &mut BTreeSet<String>,
+) {
+    let DesktopLaunchSurface::MacosBundle { enabled } = surface else {
+        return;
+    };
+    let tools = tools.as_array_mut().expect("tool array");
+    let Some(index) = tools
+        .iter()
+        .position(|tool| tool["name"] == "desktop_launch_app")
+    else {
+        return;
+    };
+    if enabled {
+        let tool = macos_desktop_launch_app_tool();
+        validation_schemas.insert(
+            "desktop_launch_app".to_string(),
+            tool["inputSchema"].clone(),
+        );
+        tools[index] = tool;
+    } else {
+        tools.remove(index);
+        validation_schemas.remove("desktop_launch_app");
+        inactive_names.insert("desktop_launch_app".to_string());
+    }
+}
+
+/// The macOS `desktop_launch_app` contract: one installed app by bundle
+/// identifier, never a command line.
+fn macos_desktop_launch_app_tool() -> Value {
+    grouped_tool(
+        "desktop_launch_app",
+        "Open an installed macOS app by bundle_id (e.g. com.apple.TextEdit) or reuse its single running instance. Sky requests a background launch, but the app can activate itself in this shared session. Returns the PID and an AppShot for a single verified window, or a DestinationAppShotUnavailable diagnostic. Commands, paths and arguments are refused.",
+        LOCAL_DESTRUCTIVE_ACTION,
+        json!({
+            "bundle_id": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 255,
+                "pattern": BUNDLE_ID_PATTERN,
+                "description": "Bundle identifier of exactly one installed application."
+            }
+        }),
+        json!(["bundle_id"]),
+    )
 }
 
 fn tool_names(tools: &Value) -> BTreeSet<String> {

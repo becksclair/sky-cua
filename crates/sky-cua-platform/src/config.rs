@@ -64,6 +64,12 @@ pub const ISOLATED_DESKTOP_VIEWER_ENV: &str = "SKY_CUA_ISOLATED_DESKTOP_VIEWER";
 pub const ISOLATED_DESKTOP_LIFECYCLE_ENV: &str = "SKY_CUA_ISOLATED_DESKTOP_LIFECYCLE";
 pub const ISOLATED_DESKTOP_WINDOW_MANAGER_ENV: &str = "SKY_CUA_ISOLATED_DESKTOP_WINDOW_MANAGER";
 
+/// Per-process veto for macOS shared-session application launch. It can only
+/// disable the feature: the opt-in itself is the machine-level
+/// `macos_app_launch = true` key, which the daemon rereads on every request so
+/// an opt-out applies to already running services and clients.
+pub const MACOS_APP_LAUNCH_ENV: &str = "SKY_CUA_MACOS_APP_LAUNCH";
+
 // Cross-cutting env keys declared once here and re-exported (via
 // `pub(crate) use ... as ...;`) by every crate that previously declared its
 // own independent copy of the same string. Keep additions here even when the
@@ -93,6 +99,9 @@ pub struct MachineConfig {
     pub obsolete_browser_selector: Option<serde_json::Value>,
     /// Opt in to advisory browser target ranking. Absent means disabled.
     pub browser_ranking: Option<bool>,
+    /// Opt in to launching installed applications into the shared macOS
+    /// session through `desktop_launch_app`. Absent means disabled.
+    pub macos_app_launch: Option<bool>,
     /// Agent-facing MCP surfaces. Absent means all three are enabled.
     #[serde(default)]
     pub surfaces: AgentSurfaceConfig,
@@ -399,6 +408,7 @@ pub fn all_env_keys() -> &'static [&'static str] {
         ISOLATED_DESKTOP_VIEWER_ENV,
         ISOLATED_DESKTOP_LIFECYCLE_ENV,
         ISOLATED_DESKTOP_WINDOW_MANAGER_ENV,
+        MACOS_APP_LAUNCH_ENV,
         OVERLAY_BACKEND_ENV,
         INPUT_HELPER_SOCKET_ENV,
         MODEL_SCREENSHOT_FORMAT_ENV,
@@ -461,6 +471,56 @@ pub fn load_machine_config() -> Result<MachineConfig, String> {
 
 fn parse_machine_config(text: &str) -> Result<MachineConfig, toml::de::Error> {
     toml::from_str(text)
+}
+
+/// Resolve the macOS application-launch opt-in from the current machine config
+/// and this process's veto. Reads the config file on every call; an unreadable
+/// config fails closed.
+pub fn resolved_macos_app_launch() -> Result<(), String> {
+    // The parse error can quote the file; keep its text out of tool replies.
+    let configured = load_machine_config()
+        .map_err(|_| {
+            "the sky-cua machine config could not be read or parsed, so macOS application \
+             launch stays disabled; fix sky-cua.toml and retry"
+                .to_string()
+        })?
+        .macos_app_launch;
+    resolve_macos_app_launch(configured, std::env::var_os(MACOS_APP_LAUNCH_ENV))
+}
+
+/// Pure form of [`resolved_macos_app_launch`]. Only `macos_app_launch = true`
+/// enables the feature; `SKY_CUA_MACOS_APP_LAUNCH` may veto it but never
+/// enable it, and an unrecognised veto value fails closed.
+pub fn resolve_macos_app_launch(
+    configured: Option<bool>,
+    env: Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    if let Some(raw) = env {
+        let value = raw.to_string_lossy().trim().to_ascii_lowercase();
+        match value.as_str() {
+            "1" | "true" | "on" | "yes" => {}
+            "0" | "false" | "off" | "no" => {
+                return Err(format!(
+                    "macOS application launch is disabled for this process by {MACOS_APP_LAUNCH_ENV}"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{MACOS_APP_LAUNCH_ENV} has an invalid value, so macOS application launch stays disabled"
+                ));
+            }
+        }
+    }
+    if configured == Some(true) {
+        Ok(())
+    } else {
+        Err(
+            "macOS application launch is off by default; set macos_app_launch = true in \
+             sky-cua.toml to allow desktop_launch_app to open installed apps in this shared \
+             session"
+                .to_string(),
+        )
+    }
 }
 
 /// Resolve the effective agent-facing surface policy. `SKY_CUA_SURFACES`, when
@@ -841,6 +901,35 @@ mod tests {
 
     /// Serializes env-mutating config tests so they cannot race on shared keys.
     static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn macos_app_launch_requires_the_config_opt_in() {
+        assert!(resolve_macos_app_launch(None, None).is_err());
+        assert!(resolve_macos_app_launch(Some(false), None).is_err());
+        assert!(resolve_macos_app_launch(Some(true), None).is_ok());
+        assert!(
+            parse_machine_config("macos_app_launch = true\n")
+                .unwrap()
+                .macos_app_launch
+                == Some(true)
+        );
+    }
+
+    #[test]
+    fn macos_app_launch_env_can_veto_but_never_enable() {
+        let env = |value: &str| Some(std::ffi::OsString::from(value));
+        assert!(resolve_macos_app_launch(None, env("1")).is_err());
+        assert!(resolve_macos_app_launch(Some(false), env("on")).is_err());
+        assert!(resolve_macos_app_launch(Some(true), env("1")).is_ok());
+        for veto in ["0", "off", "false", "no"] {
+            assert!(resolve_macos_app_launch(Some(true), env(veto)).is_err());
+        }
+        let invalid = resolve_macos_app_launch(Some(true), env("maybe")).unwrap_err();
+        assert!(
+            invalid.contains("invalid") && !invalid.contains("maybe"),
+            "{invalid}"
+        );
+    }
 
     #[test]
     fn all_env_keys_are_unique_and_prefixed() {

@@ -166,6 +166,7 @@ fn desktop_capture_focus_window_ids(capture: &AppShotCapture) -> Vec<String> {
 }
 
 mod agent_cursor;
+mod app_launch;
 mod appshot;
 mod browser;
 mod capture_reuse;

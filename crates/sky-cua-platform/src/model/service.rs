@@ -504,6 +504,11 @@ pub enum ServiceRequest {
         #[serde(default)]
         args: Vec<String>,
     },
+    /// Launch or reuse one installed macOS application identified by its
+    /// bundle identifier. Accepts no command line or arguments.
+    LaunchInstalledApplication {
+        bundle_id: String,
+    },
     ListApps,
     ListWindows,
     FocusedWindow,
@@ -615,6 +620,7 @@ impl ServiceRequest {
             | Self::ActivateWindow { .. } => true,
             Self::Move { .. } => true,
             Self::LaunchApplication { .. }
+            | Self::LaunchInstalledApplication { .. }
             | Self::PhoneDirectCreateEnrollment
             | Self::ResetPortalTokens
             | Self::SessionPresence { .. }
@@ -705,6 +711,14 @@ pub enum ServiceResponse {
         destination_appshot: Option<Box<AppShotEnvelope>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         diagnostics: Vec<DiagnosticEntry>,
+        /// The request matched an instance that was already running, so
+        /// nothing new was launched.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reused_running_instance: bool,
+        /// Whether the application was observed frontmost after the launch;
+        /// absent when it could not be measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frontmost: Option<bool>,
     },
     ListApps {
         environment: EnvironmentInfo,
@@ -890,6 +904,9 @@ mod tests {
                 command: "kcalc".to_string(),
                 args: Vec::new(),
             },
+            ServiceRequest::LaunchInstalledApplication {
+                bundle_id: "com.example.Fixture".to_string(),
+            },
             ServiceRequest::ResetPortalTokens,
             ServiceRequest::SessionPresence {
                 action: SessionPresenceAction::Status,
@@ -954,6 +971,12 @@ mod tests {
                     args: vec!["--help".to_string()],
                 },
                 "launch_application",
+            ),
+            (
+                ServiceRequest::LaunchInstalledApplication {
+                    bundle_id: "com.example.Fixture".to_string(),
+                },
+                "launch_installed_application",
             ),
             (ServiceRequest::ListApps, "list_apps"),
             (ServiceRequest::ListWindows, "list_windows"),
@@ -1555,6 +1578,8 @@ mod tests {
                     pid: 4321,
                     destination_appshot: None,
                     diagnostics: vec![],
+                    reused_running_instance: false,
+                    frontmost: None,
                 },
                 "launch_application",
             ),
