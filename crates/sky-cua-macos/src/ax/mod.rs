@@ -15,6 +15,7 @@ mod lane;
 mod ownership;
 mod refs;
 mod scroll;
+mod shortcut;
 mod target;
 mod tree;
 mod vocab;

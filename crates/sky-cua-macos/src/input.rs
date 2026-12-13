@@ -224,21 +224,32 @@ pub fn type_text(route: Route, text: &str) -> Result<(), BackendError> {
 pub fn press_keys(route: Route, keys: &[String]) -> Result<(), BackendError> {
     let chord = keymap::parse_chord(keys)?;
     let poster = Poster::new(route)?;
-    let strokes = plan::chord_plan(&chord);
-    for (index, stroke) in strokes.iter().enumerate() {
+    // Allocate every release before posting the first press. Once posting
+    // starts even cancellation cannot leave a modifier held.
+    let events = plan::chord_plan(&chord)
+        .iter()
+        .map(|stroke| poster.stroke_event(stroke))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, event) in events.iter().enumerate() {
         if index > 0 {
             sleep(KEY_EVENT_GAP);
         }
-        if let Err(error) = poster.stroke(stroke) {
-            // Release whatever this chord still holds before reporting, so no
-            // modifier stays latched on the user's desktop.
-            for release in strokes[index + 1..].iter().filter(|stroke| !stroke.down) {
-                let _ = poster.stroke(release);
-            }
-            return Err(error);
-        }
+        poster.post(event);
     }
     Ok(())
+}
+
+/// An inactive text responder needs the flags on the key pair only. No
+/// separate modifier transitions, no HID events and no gap during dispatch.
+pub(crate) fn control_a(pid: i32) -> Result<impl FnOnce(), BackendError> {
+    let poster = Poster::new(Route::Process(pid))?;
+    let key = |down| poster.key_event(keymap::vk::ANSI_A, down, plan::flag::CONTROL, None);
+    let down = key(true)?;
+    let up = key(false)?;
+    Ok(move || {
+        poster.post(&down);
+        poster.post(&up);
+    })
 }
 
 fn button_events(button: MouseButton) -> (CGEventType, CGEventType, CGMouseButton) {
@@ -378,12 +389,6 @@ impl Poster {
             CGEvent::set_type(Some(&event), CGEventType::FlagsChanged);
         }
         Ok(event)
-    }
-
-    fn stroke(&self, stroke: &KeyStroke) -> Result<(), BackendError> {
-        let event = self.stroke_event(stroke)?;
-        self.post(&event);
-        Ok(())
     }
 }
 

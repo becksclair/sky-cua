@@ -344,7 +344,8 @@ impl DesktopBackend for MacosDesktopBackend {
             let window = windows::resolve_window_target(&inventory.rows, &target)?;
             let child = self
                 .ax
-                .remember(&snapshot_id, &window, &inventory, &mut diagnostics);
+                .remember(&snapshot_id, &window, &inventory, &mut diagnostics)
+                .await;
             record_window_focus(&window, &mut diagnostics);
             focused_app = Some(windows::window_to_focused_app(
                 &window,
@@ -424,8 +425,16 @@ impl DesktopBackend for MacosDesktopBackend {
             *at = Some(crate::input::pointer_position()?);
         }
         self.ax
-            .validate_action(&request, input.snapshot_point())
+            .validate_action(&request, input.snapshot_point(), None)
             .await?;
+        let fallback_keys = if let actions::PhysicalInput::PressKeys(keys) = &input {
+            if let Some(outcome) = self.ax.try_shortcut(&request, keys).await? {
+                return Ok(outcome);
+            }
+            Some(keys.as_slice())
+        } else {
+            None
+        };
         let scroll_fallback = match scroll::background(&self.ax, &request, &input).await? {
             scroll::Route::Done(outcome) => return Ok(outcome),
             scroll::Route::Physical(reason) => reason,
@@ -434,7 +443,7 @@ impl DesktopBackend for MacosDesktopBackend {
         let route = delivery.route;
         let key_pid = self
             .ax
-            .validate_action(&request, input.snapshot_point())
+            .validate_action(&request, input.snapshot_point(), fallback_keys)
             .await?;
         if focus::request_window_id(&request).is_some()
             && !route.accepts_focus(key_pid, windows::front_process_pid())

@@ -1,0 +1,584 @@
+//! Two background text operations. AppKit does not consult the inactive
+//! menu bar for a posted Command-A. A menu press can also silently do nothing.
+//! Never activate or replay after attempting either operation.
+
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use objc2_application_services::{AXValue, AXValueType};
+use objc2_core_foundation::{CFArray, CFNumber, CFRange, CFRetained, CFType};
+use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
+use sky_cua_platform::model::{ActionOutcome, ActionRequest, DiagnosticEntry};
+use sky_cua_platform::process::darwin::{ProcessGeneration, process_generation};
+
+use super::element::{
+    AxElement, AxErr, as_bool, as_elements_capped, as_range, as_string, cf_string, cf_strings,
+};
+use super::lane::{JobGuard, LaneContext};
+use super::ownership::{Scope, optional_element};
+use super::target::stale;
+use super::tree::ax_error;
+use super::{AxRuntime, hosts_chromium_engine, vocab};
+use crate::keymap::{self, KeyTarget, Modifiers, vk};
+use crate::types::MacWindow;
+use crate::{input, permissions, windows};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shortcut {
+    SelectAll,
+    ControlA,
+}
+
+fn shortcut(keys: &[String]) -> Result<Option<Shortcut>, BackendError> {
+    let chord = keymap::parse_chord(keys)?;
+    if chord.key != Some(KeyTarget::VirtualKey(vk::ANSI_A)) {
+        return Ok(None);
+    }
+    let Modifiers {
+        command,
+        control,
+        shift,
+        option,
+        function,
+    } = chord.modifiers;
+    Ok(match (command, control, shift || option || function) {
+        (true, false, false) => Some(Shortcut::SelectAll),
+        (false, true, false) => Some(Shortcut::ControlA),
+        _ => None,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Snapshot {
+    Foreground,
+    Incomplete,
+    Editor {
+        process: ProcessGeneration,
+        focus: AxElement,
+        bindings: Bindings,
+        selection: Selection,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Bindings {
+    select_all: Option<(AxElement, String)>,
+    blocked: bool,
+    control: bool,
+    capped: bool,
+}
+
+impl Bindings {
+    fn allows(&self, key: Shortcut, stayed_foreground: bool) -> Result<bool, BackendError> {
+        match key {
+            Shortcut::SelectAll if self.blocked => Err(unsupported()),
+            Shortcut::ControlA if self.control => Err(unsupported()),
+            // A bounded scan cannot authorize background input. Preserve
+            // normal HID handling only in the already active editor.
+            _ if self.capped && !stayed_foreground => Err(unsupported()),
+            _ if self.capped => Ok(false),
+            Shortcut::SelectAll => Ok(self.select_all.is_some()),
+            Shortcut::ControlA => Ok(true),
+        }
+    }
+
+    fn record_command(
+        &mut self,
+        element: AxElement,
+        enabled: bool,
+        identifier: Option<String>,
+        title: Option<String>,
+    ) {
+        if enabled
+            && identifier.as_deref() == Some("selectAll:")
+            && self.select_all.is_none()
+            && let Some(title) = title.filter(|s| !s.is_empty())
+        {
+            self.select_all = Some((element, title));
+        } else {
+            self.blocked = true;
+        }
+    }
+}
+
+fn unsupported() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::ActionUnsupportedForEnvironment,
+        "Cannot establish a unique enabled macOS text shortcut. No input sent.",
+    )
+}
+
+fn unknown() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::CuaActionOutcomeUnknown,
+        "macOS shortcut dispatch began but its selection could not be verified. Observe before further input. Do not repeat.",
+    )
+}
+
+fn integer(value: &CFType) -> Option<isize> {
+    value.downcast_ref::<CFNumber>()?.as_i64()?.try_into().ok()
+}
+
+type Slot = Result<CFRetained<CFType>, AxErr>;
+
+fn slot(values: &[Slot], index: usize) -> Result<Option<&CFType>, BackendError> {
+    match values.get(index) {
+        Some(Ok(value)) => Ok(Some(value)),
+        Some(Err(error)) if error.is_unsupported() => Ok(None),
+        Some(Err(error)) => Err(ax_error(*error, "shortcut attribute")),
+        None => Err(unsupported()),
+    }
+}
+
+// Read the whole menu, including disabled items and submenus. A partial
+// search cannot establish uniqueness for background delivery.
+fn bindings(app: &AxElement, guard: &JobGuard<'_>) -> Result<Bindings, BackendError> {
+    let start = Instant::now();
+    let bar = optional_element(app, "AXMenuBar")?.ok_or_else(unsupported)?;
+    let names = cf_strings(&[
+        "AXRole",
+        "AXChildren",
+        "AXEnabled",
+        "AXMenuItemCmdChar",
+        "AXMenuItemCmdModifiers",
+        "AXMenuItemCmdVirtualKey",
+        "AXIdentifier",
+        "AXTitle",
+    ]);
+    let mut pending = vec![(bar, true)];
+    let mut left = 512;
+    let mut found = Bindings::default();
+    while let Some((element, parent_enabled)) = pending.pop() {
+        guard.ensure_wanted()?;
+        if start.elapsed() >= Duration::from_millis(220) {
+            found.capped = true;
+            break;
+        }
+        let values = element
+            .copy_multiple(&names)
+            .map_err(|e| ax_error(e, "shortcut menu"))?;
+        let get = |i| slot(&values, i);
+        let role = get(0)?.and_then(as_string).ok_or_else(unsupported)?;
+        let enabled = parent_enabled && get(2)?.and_then(as_bool) == Some(true);
+        if let Some(children) = get(1)? {
+            let count = children
+                .downcast_ref::<CFArray>()
+                .ok_or_else(unsupported)?
+                .len();
+            let (items, capped) = as_elements_capped(children, left);
+            if capped {
+                found.capped = true;
+                break;
+            }
+            if items.len() != count {
+                return Err(unsupported());
+            }
+            left -= count;
+            pending.extend(items.into_iter().map(|child| (child, enabled)));
+        } else if role == "AXMenuBar" || role == "AXMenuBarItem" {
+            return Err(unsupported());
+        }
+        if role != "AXMenuItem" {
+            continue;
+        }
+        let letter = get(3)?
+            .map(|v| as_string(v).ok_or_else(unsupported))
+            .transpose()?;
+        let key = get(5)?
+            .map(|v| integer(v).ok_or_else(unsupported))
+            .transpose()?;
+        let a = letter
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("a"));
+        if !a && key != Some(0) {
+            continue;
+        }
+        match get(4)?.and_then(integer).ok_or_else(unsupported)? {
+            // AXMenuItem modifiers imply Command unless NoCommand (8) is set.
+            0 => found.record_command(
+                element,
+                enabled && a && key.is_none_or(|k| k == 0),
+                get(6)?.and_then(as_string),
+                get(7)?.and_then(as_string),
+            ),
+            12 => found.control = true,
+            _ => (),
+        }
+    }
+    Ok(found)
+}
+
+fn snapshot(
+    context: &LaneContext,
+    guard: &JobGuard<'_>,
+    root: &AxElement,
+) -> Result<Snapshot, BackendError> {
+    if optional_element(&context.app, "AXFocusedWindow")?.as_ref() != Some(root) {
+        return Ok(Snapshot::Foreground);
+    }
+    let Some(focus) = optional_element(&context.app, "AXFocusedUIElement")? else {
+        return Ok(Snapshot::Foreground);
+    };
+    if !eligible(&focus)? {
+        return Ok(Snapshot::Foreground);
+    }
+    Ok(Snapshot::Editor {
+        process: u32::try_from(context.pid)
+            .ok()
+            .and_then(process_generation)
+            .ok_or_else(unsupported)?,
+        selection: selection(&focus)?,
+        focus,
+        bindings: bindings(&context.app, guard)?,
+    })
+}
+
+fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
+    let attrs = focus
+        .copy_multiple(&cf_strings(&[
+            "AXRole",
+            "AXSubrole",
+            "AXEnabled",
+            "AXFocused",
+        ]))
+        .map_err(|e| ax_error(e, "shortcut editor"))?;
+    if slot(&attrs, 0)?.and_then(as_string).as_deref() != Some("AXTextArea") {
+        return Ok(false);
+    }
+    if vocab::is_secure(slot(&attrs, 1)?.and_then(as_string).as_deref())
+        || slot(&attrs, 2)?.is_some_and(|v| as_bool(v) != Some(true))
+        || slot(&attrs, 3)?.and_then(as_bool) != Some(true)
+    {
+        return Err(unsupported());
+    }
+    Ok(true)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Selection {
+    range: (isize, isize),
+    length: isize,
+    first_line: bool,
+}
+
+impl Selection {
+    fn destination(&self, key: Shortcut) -> Option<(isize, &'static str)> {
+        match key {
+            Shortcut::SelectAll => Some((self.length, "Accessibility selected all text")),
+            Shortcut::ControlA if self.first_line && self.range.1 == 0 => {
+                Some((0, "Process Control+A moved the caret to the start"))
+            }
+            Shortcut::ControlA => None,
+        }
+    }
+
+    fn verify(&self, after: &Self, length: isize) -> Result<(), BackendError> {
+        if after.range == (0, length) && after.length == self.length {
+            Ok(())
+        } else {
+            Err(unknown())
+        }
+    }
+}
+
+fn check_permissions(status: permissions::PermissionStatus) -> Result<(), BackendError> {
+    for permission in [
+        permissions::Permission::Accessibility,
+        permissions::Permission::PostEvent,
+    ] {
+        if !status.granted(permission) {
+            return Err(permissions::missing_permission_error(permission));
+        }
+    }
+    Ok(())
+}
+
+fn selection(focus: &AxElement) -> Result<Selection, BackendError> {
+    let values = focus
+        .copy_multiple(&cf_strings(&[
+            "AXSelectedTextRange",
+            "AXNumberOfCharacters",
+            "AXInsertionPointLineNumber",
+            "AXSelectedTextRanges",
+        ]))
+        .map_err(|e| ax_error(e, "shortcut selection"))?;
+    let range = slot(&values, 0)?
+        .and_then(as_range)
+        .ok_or_else(unsupported)?;
+    let length = slot(&values, 1)?
+        .and_then(integer)
+        .ok_or_else(unsupported)?;
+    if let Some(ranges) = slot(&values, 3)?
+        && ranges
+            .downcast_ref::<CFArray>()
+            .is_none_or(|items| items.len() != 1)
+    {
+        return Err(unsupported());
+    }
+    if range.0 < 0 || range.1 < 0 || range.0.checked_add(range.1).is_none_or(|end| end > length) {
+        return Err(unsupported());
+    }
+    Ok(Selection {
+        range,
+        length,
+        first_line: slot(&values, 2)?.and_then(integer) == Some(0),
+    })
+}
+
+impl Snapshot {
+    pub(super) fn recheck(
+        &self,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        root: &AxElement,
+    ) -> Result<(), BackendError> {
+        if matches!(self, Self::Editor { .. }) && snapshot(context, guard, root)? != *self {
+            return Err(stale("shortcut focus, selection or binding changed"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn is_candidate(keys: &[String]) -> Result<bool, BackendError> {
+    Ok(shortcut(keys)?.is_some())
+}
+
+impl AxRuntime {
+    pub(super) async fn shortcut_snapshot(&self, window: &MacWindow, scope: &Scope) -> Snapshot {
+        if hosts_chromium_engine(window) || scope.modal || scope.attached.is_some() || scope.blocked
+        {
+            return Snapshot::Foreground;
+        }
+        let root = scope.root.clone();
+        self.inner
+            .lanes
+            .run(
+                window.pid,
+                Duration::from_millis(300),
+                move |context, guard| snapshot(context, guard, &root),
+            )
+            .await
+            .unwrap_or(Snapshot::Incomplete)
+    }
+
+    /// Only None permits the ordinary foreground path. No write can return None.
+    pub(crate) async fn try_shortcut(
+        &self,
+        request: &ActionRequest,
+        keys: &[String],
+    ) -> Result<Option<ActionOutcome>, BackendError> {
+        let Some(key) = shortcut(keys)? else {
+            return Ok(None);
+        };
+        let Some(observed) = self.observation(request)? else {
+            return Ok(None);
+        };
+        let pid = observed.window.pid;
+        if request.resolved_focused_app.as_ref().and_then(|a| a.pid) != u32::try_from(pid).ok() {
+            return Err(stale("shortcut PID changed"));
+        }
+        match observed.shortcut {
+            Snapshot::Foreground => return Ok(None),
+            Snapshot::Incomplete => return Err(unsupported()),
+            Snapshot::Editor { .. } => (),
+        }
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let sent = Arc::clone(&dispatched);
+        let ax = self.clone();
+        let request = request.clone();
+        let result = self
+            .inner
+            .lanes
+            .run(pid, Duration::from_secs(2), move |context, guard| {
+                let Snapshot::Editor {
+                    ref focus,
+                    ref bindings,
+                    selection: ref before,
+                    process,
+                } = observed.shortcut
+                else {
+                    unreachable!()
+                };
+                let front = windows::front_process_pid().ok_or_else(unsupported)?;
+                let target = cf_string("AXSelectedTextRange");
+                observed
+                    .shortcut
+                    .recheck(context, guard, &observed.scope.root)?;
+                if !bindings.allows(key, observed.window.focused && front == pid)?
+                    || front == pid
+                    || !focus
+                        .is_settable(&target)
+                        .map_err(|e| ax_error(e, "selection settability"))?
+                {
+                    return Ok(None);
+                }
+                let Some((length, message)) = before.destination(key) else {
+                    return Ok(None);
+                };
+                let mut range = CFRange::new(0, length);
+                // SAFETY: AXValueCreate copies the matching CFRange during this call.
+                let value =
+                    unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast()) }
+                        .ok_or_else(unsupported)?;
+                let post = (key == Shortcut::ControlA)
+                    .then(|| input::control_a(pid))
+                    .transpose()?;
+                check_permissions(permissions::status())?;
+                if observed.validate(context, guard, Some(focus), None)? != Some(pid)
+                    || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
+                    || !eligible(focus)?
+                    || selection(focus)? != *before
+                    || windows::front_process_pid() != Some(front)
+                    || process_generation(process.pid) != Some(process)
+                {
+                    return Err(stale("shortcut recipient or selection changed"));
+                }
+                ax.observation(&request)?
+                    .ok_or_else(|| stale("shortcut observation expired"))?;
+                if before.range == (0, length) {
+                    return Ok(Some(verified(
+                        "Selection already at shortcut destination. No input sent.",
+                    )));
+                }
+                // Publish before the final cancellation check. The lane closes
+                // its receiver before our caller examines this flag on timeout.
+                guard.ensure_wanted()?;
+                sent.store(true, Ordering::SeqCst);
+                guard.ensure_wanted()?;
+                if let Some(post) = post {
+                    post();
+                    std::thread::sleep(Duration::from_millis(80));
+                } else {
+                    focus
+                        .set_attribute(&target, &value)
+                        .map_err(|_| unknown())?;
+                }
+                if optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus) {
+                    return Err(unknown());
+                }
+                let after = selection(focus)?;
+                before.verify(&after, length)?;
+                Ok(Some(verified(message)))
+            })
+            .await;
+        match result {
+            Err(_) if dispatched.load(Ordering::SeqCst) => Err(unknown()),
+            other => other,
+        }
+    }
+}
+
+fn verified(message: &str) -> ActionOutcome {
+    let mut outcome = super::actions::success(message.to_owned());
+    outcome.diagnostics.push(DiagnosticEntry {
+        code: "ShortcutEffectVerified".into(),
+        message: message.into(),
+        details: None,
+    });
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Shortcut::{ControlA, SelectAll};
+
+    #[test]
+    fn only_exact_editing_chords_are_candidates() {
+        let parse = |s: &str| shortcut(&[s.into()]).unwrap();
+        assert_eq!(parse("Meta+a"), Some(SelectAll));
+        assert_eq!(parse("Ctrl+A"), Some(ControlA));
+        for other in [
+            "a",
+            "shift+a",
+            "cmd+alt+a",
+            "ctrl+cmd+a",
+            "cmd+j",
+            "ctrl+tab",
+            "fn+ctrl+a",
+        ] {
+            assert_eq!(parse(other), None);
+        }
+    }
+
+    #[test]
+    fn menu_identity_must_be_unique_enabled_and_standard() {
+        let mut menu = Bindings::default();
+        assert!(!menu.allows(SelectAll, false).unwrap());
+        assert!(menu.allows(ControlA, false).unwrap());
+        let add = |menu: &mut Bindings, enabled, action: &str| {
+            menu.record_command(
+                AxElement::application(123),
+                enabled,
+                Some(action.into()),
+                Some("Select All".into()),
+            );
+        };
+        add(&mut menu, true, "selectAll:");
+        assert!(menu.allows(SelectAll, false).unwrap());
+        add(&mut menu, true, "selectAll:");
+        assert!(menu.allows(SelectAll, false).is_err());
+        for (enabled, action) in [(false, "selectAll:"), (true, "unrelated:")] {
+            let mut menu = Bindings::default();
+            add(&mut menu, enabled, action);
+            assert!(menu.allows(SelectAll, false).is_err());
+        }
+        let mut capped = Bindings {
+            capped: true,
+            ..Default::default()
+        };
+        for key in [SelectAll, ControlA] {
+            assert!(capped.allows(key, false).is_err());
+            assert!(!capped.allows(key, true).unwrap());
+        }
+        add(&mut capped, false, "selectAll:");
+        assert!(capped.allows(SelectAll, true).is_err());
+        menu.control = true;
+        assert!(menu.allows(ControlA, false).is_err());
+    }
+
+    #[test]
+    fn selection_is_verified_in_utf16_and_never_replayed_on_mismatch() {
+        let mut before = Selection {
+            range: (5, 0),
+            length: "sky🌙text".encode_utf16().count() as isize,
+            first_line: true,
+        };
+        assert_eq!(before.destination(SelectAll).unwrap().0, 9);
+        assert_eq!(before.destination(ControlA).unwrap().0, 0);
+        let mut after = Selection {
+            range: (0, 9),
+            ..before
+        };
+        before.verify(&after, 9).unwrap();
+        for range in [(0, 8), (5, 0), (0, 0)] {
+            after.range = range;
+            assert_eq!(
+                before.verify(&after, 9).unwrap_err().code,
+                "CuaActionOutcomeUnknown"
+            );
+        }
+        before.first_line = false;
+        assert!(before.destination(ControlA).is_none());
+        before.first_line = true;
+        before.range = (0, 2);
+        assert!(before.destination(ControlA).is_none());
+    }
+
+    #[test]
+    fn grant_loss_blocks_dispatch() {
+        for (accessibility, post_event) in [(false, true), (true, false)] {
+            let status = permissions::PermissionStatus {
+                accessibility,
+                screen_capture: true,
+                post_event,
+            };
+            assert_eq!(
+                check_permissions(status).unwrap_err().code,
+                "PermissionRequired"
+            );
+        }
+    }
+}

@@ -51,3 +51,12 @@
   render();
 </script>
 <script src="gestures.js"></script>
+<script>
+  let shortcuts = 0;
+  addEventListener("keydown", event => {
+    if (event.key === "Meta" || event.key === "Control") return;
+    event.preventDefault();
+    const key = event.metaKey ? "cmd" : event.ctrlKey ? "ctrl" : "plain";
+    document.title = label + " " + key + "+" + event.key + " " + ++shortcuts;
+  });
+</script>

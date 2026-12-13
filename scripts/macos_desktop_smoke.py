@@ -46,6 +46,7 @@ def main() -> None:
             "electron",
             "overlay",
             "scroll",
+            "shortcuts",
             "all",
         ),
         default="all",
@@ -85,6 +86,10 @@ def main() -> None:
             from macos_qa.appshot import appshot
 
             report.check("appshot", appshot, ", ".join(sorted(missing)))
+        elif suite == "shortcuts":
+            from macos_qa.shortcuts import run_shortcuts
+
+            report.check("shortcuts", run_shortcuts, ", ".join(sorted(missing)))
         elif suite == "overlay":
             report.check("overlay_stacking", stacking)
         elif suite != "observation":

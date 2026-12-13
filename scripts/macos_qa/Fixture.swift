@@ -35,6 +35,7 @@ if args[1] == "sample" || args[1] == "front" {
     }
     var sample: [String: Any] = [
         "buttons": NSEvent.pressedMouseButtons,
+        "modifiers": NSEvent.modifierFlags.intersection([.command, .control, .shift, .option]).rawValue,
         "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
         "windows": visibleWindows().map { row -> [String: Any] in
             return ["id": row["kCGWindowNumber"]!, "pid": row["kCGWindowOwnerPID"]!,
@@ -70,6 +71,9 @@ final class TestWindow: NSWindow {
     var count = 0
 
     override func sendEvent(_ event: NSEvent) {
+        if label == "Cover" && [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
+            emit(["key": event.keyCode, "flags": event.modifierFlags.rawValue])
+        }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             emit(["down": label, "button": event.buttonNumber, "window": windowNumber])
         }
@@ -149,6 +153,10 @@ windows.append(main)
 // Limit the trace to the two fixture processes and normal-layer windows.
 if role == "Cover", args.count == 5, let target = Int32(args[4]) {
     let owner = ProcessInfo.processInfo.processIdentifier
+    _ = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                                object: app, queue: nil) { _ in
+        emit(["resigned": true, "time": Date().timeIntervalSince1970])
+    }
     Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in
         let order = visibleWindows().compactMap { row -> Int? in
             guard let pid = row["kCGWindowOwnerPID"] as? Int32, pid == owner || pid == target,

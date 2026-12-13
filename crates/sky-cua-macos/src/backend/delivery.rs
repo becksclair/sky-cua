@@ -165,7 +165,14 @@ pub(super) async fn prepare(
             let priming_point = ax.window_priming_point(window, &app_windows()).await;
             click_route(window, priming_point)
         }
-        Background::None => Err(unavailable(window, "Input", NO_PROCESS_ROUTE.to_string())),
+        Background::None => {
+            let kind = if matches!(input, PhysicalInput::PressKeys(_)) {
+                "Keyboard"
+            } else {
+                "Physical"
+            };
+            Err(unavailable(window, kind, NO_PROCESS_ROUTE.to_string()))
+        }
     };
     let unavailable = match background {
         Ok(delivery) => return Ok(delivery),
@@ -217,7 +224,7 @@ async fn foreground(
 }
 
 /// Fallback for inputs without a process-targeted implementation.
-const NO_PROCESS_ROUTE: &str = "no background route for this input (including Command or Control shortcuts and repeated secondary clicks)";
+const NO_PROCESS_ROUTE: &str = "no background route for this input (including unsupported Command or Control shortcuts and repeated secondary clicks)";
 
 /// Whether `pid` is the active application, whose front window the window
 /// list marks as focused.

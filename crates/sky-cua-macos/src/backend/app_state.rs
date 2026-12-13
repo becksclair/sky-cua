@@ -116,7 +116,8 @@ impl MacosDesktopBackend {
                 }
                 let child = self
                     .ax
-                    .remember(&snapshot_id, window, inventory, &mut diagnostics);
+                    .remember(&snapshot_id, window, inventory, &mut diagnostics)
+                    .await;
                 Some((
                     CaptureSource::Window {
                         owner: window.clone(),
