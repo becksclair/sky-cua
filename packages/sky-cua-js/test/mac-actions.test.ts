@@ -1,0 +1,261 @@
+import { afterEach, expect, test } from "bun:test";
+import { SkyCuaError } from "../src/errors";
+import { SERVICE_PROTOCOL, type MacAppShot, type ServiceResponse } from "../src/protocol/generated";
+import { createMacClient } from "../src/targets/mac";
+import { FakeDaemon, type FakeDaemonOptions } from "./fake-daemon/fake-daemon";
+
+const path = `/tmp/sky-mac-${process.pid}.sock`;
+const target = { window_id: "34", pid: 77 };
+const observation = { ...target, appshot_id: "opaque", snapshot_id: "state" };
+const bounds = { x: 90, y: 120, width: 200, height: 100, space: "desktop_logical" };
+const context = { session_id: "s", turn_id: "t" };
+const previous = process.env.SKY_CUA_SERVICE_SOCKET_PATH;
+let daemon: FakeDaemon;
+
+async function start(onRequest?: FakeDaemonOptions["onRequest"]) {
+  process.env.SKY_CUA_SERVICE_SOCKET_PATH = path;
+  globalThis.nodeRepl = { requestMeta: context };
+  daemon = new FakeDaemon(path, { defaultHealth: { capabilities: [...SERVICE_PROTOCOL.mac.capabilities] }, onRequest });
+  await daemon.start();
+  return createMacClient({ target: "mac", post_action_sleep_ms: 0, mouse_size_px: 12 });
+}
+
+afterEach(async () => {
+  globalThis.nodeRepl = undefined;
+  if (previous === undefined) delete process.env.SKY_CUA_SERVICE_SOCKET_PATH;
+  else process.env.SKY_CUA_SERVICE_SOCKET_PATH = previous;
+  await daemon.close();
+});
+
+function shot(overrides: Partial<MacAppShot> = {}): ServiceResponse {
+  return { type: "appshot_capture", result: {
+    request_id: "shot", application: { name: "Fixture", ...target },
+    image: { path: "/fixture.webp", mime_type: "image/webp", size_bytes: 369, dimensions: { width: 150, height: 75 } },
+    capture_scope: "window", capture_backend: "screen_capture_kit", diagnostics: [], ax_status: "empty",
+    appshot: {
+      surface: "desktop", appshot_id: "opaque", window_id: "34", app_id: "org.test", bounds,
+      action_snapshot: { snapshot_id: "state", session_id: "s" },
+      semantic_projection: { elements: [], accessibility: "empty" }, coverage: { semantics_complete: true },
+      ...overrides
+    }
+  } };
+}
+
+async function rejects(call: Promise<unknown>, code: string): Promise<void> {
+  const err = await call.catch((e: unknown) => e);
+  if (!(err instanceof SkyCuaError)) throw new Error("expected SkyCuaError, got " + String(err));
+  expect(err.code).toBe(code);
+  expect(err.retry).toBe("never");
+}
+
+test("all negotiated Mac methods send the frozen Rust frames and preserve exact siblings", async () => {
+  const client = await start(({ request }) => {
+    if (request.type === "list_windows") {
+      const window = { ...target, title: "Same", focused: false, hidden: false, backend: "macos", app_id: "org.test" };
+      return { type: "list_windows", windows: [window, { ...window, window_id: "35" }], diagnostics: [] };
+    }
+    if (request.type === "mac_appshot") return shot();
+    return undefined;
+  });
+  const apps = await client.list_apps();
+  expect(apps.map(app => app.windows.map(w => w.window_id))).toEqual([["34", "35"]]);
+  const result = await client.get_app_state({
+    request_id: "shot", target: apps[0]!.windows[0]!, frontmost: false, flags: { include_ax_text: true }
+  });
+  expect(result.observation).toEqual(observation);
+  const observed = { observation: result.observation };
+  await client.activate_window(observed);
+  await client.click({ ...observed, x: 12, y: 12.5, mouse_button: "right", click_count: 1 });
+  await client.drag({ ...observed, from_x: 1, from_y: 2, to_x: 4, to_y: 6 });
+  await client.move({ ...observed, x: 2.5, y: 3 });
+  await client.press_key({ ...observed, key: "Cmd+A" });
+  await client.scroll({ ...observed, x: 4, y: 5, direction: "down" });
+  await client.set_value({ ...observed, element_index: 1, value: "test" });
+  await client.type_text({ ...observed, text: "example" });
+  expect(daemon.requests).toEqual([{ type: "health" }, ...Object.values(SERVICE_PROTOCOL.mac.requests)]);
+  await client.perform_secondary_action({ ...observed, x: 5, y: 6 });
+  const last = daemon.requests.at(-1);
+  expect(last?.type === "mac_action" && last.operation).toEqual({ kind: "click", x: 5, y: 6, mouse_button: "right" });
+});
+
+test("stale service negotiates per method before dispatch, including on reconnect", async () => {
+  let supported = true;
+  const client = await start(({ request }) => {
+    if (request.type === "health" && !supported) return {
+      type: "health", ok: true, service_socket: path, service_version: "0.1.0", protocol_version: 1,
+      capabilities: ["linux.click", "turn.cancel", "appshot_capture.v1"]
+    };
+    return undefined;
+  });
+  await client.list_apps();
+  supported = false;
+  const closed = new Promise<void>(resolve => daemon.connectionIds[0]!.once("close", () => resolve()));
+  daemon.connectionIds[0]!.destroy();
+  await closed;
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await rejects(client.click({ observation, x: 1, y: 2 }), "SKY_CUA_CAPABILITY_MISSING");
+  await rejects(client.appshot_capture({ request_id: "shot", frontmost: true }), "SKY_CUA_CAPABILITY_MISSING");
+  expect(daemon.requests.map(r => r.type)).toEqual(["health", "list_windows", "health"]);
+});
+
+test("unsupported options, invalid targets, missing context and pre-abort send nothing", async () => {
+  const client = await start();
+  const bad = { observation, x: 1, y: 2, key: "Shift" };
+  await rejects(client.click(bad), "SKY_CUA_INVALID_ARGUMENT");
+  const options = { signal: new AbortController().signal, repeat: 2 };
+  await rejects(client.press_key({ observation, key: "k" }, options), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.appshot_capture({ request_id: "shot", target }, options), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.scroll({ ...bad, direction: "up", ...{ pixels: 25 } }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.click({ observation, x: -1, y: 2 }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.drag({ observation, from_x: 1, from_y: 0, to_x: NaN, to_y: 1 }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.set_value({ observation, element_index: -1, value: "x" }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.get_app_state({ request_id: "a", target, frontmost: true }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.get_app_state({ request_id: "a", target: { pid: 1, window_id: "1e2" } }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.select_text(), "ActionUnsupportedForEnvironment");
+  await rejects(client.press_key({ observation, key: "A" }, { signal: AbortSignal.abort() }), "SKY_CUA_TURN_CANCELLED");
+  globalThis.nodeRepl = undefined;
+  await rejects(client.type_text({ observation, text: "a" }), "SKY_CUA_INVALID_CONTEXT");
+  expect(daemon.requests).toEqual([]);
+});
+
+test("an expired or aborted queued call cannot interrupt the active turn or send later", async () => {
+  let markStarted!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const client = await start(async ({ request }) => {
+    if (request.type === "list_windows") {
+      markStarted();
+      await released;
+      return { type: "list_windows", windows: [], diagnostics: [] };
+    }
+    if (request.type === "mac_appshot") return shot();
+  });
+  const listing = client.list_apps();
+  await started;
+  const controller = new AbortController();
+  const aborted = client.press_key({ observation, key: "A" }, { signal: controller.signal });
+  controller.abort();
+  await rejects(aborted, "SKY_CUA_TURN_CANCELLED");
+  globalThis.nodeRepl = { requestMeta: { ...context, deadline_ms: 20 } };
+  await rejects(client.type_text({ observation, text: "late" }), "SKY_CUA_DEADLINE_EXCEEDED");
+  globalThis.nodeRepl = { requestMeta: context };
+  const capture = client.get_app_state({ request_id: "shot", target });
+  release();
+  expect(await listing).toEqual([]);
+  expect((await capture).observation).toEqual(observation);
+  expect(daemon.requests.map(r => r.type)).toEqual(["health", "list_windows", "mac_appshot"]);
+});
+
+test("capture rejects swapped window and session, action preserves foreground diagnostics", async () => {
+  let shots = 0;
+  const client = await start(({ request }) => {
+    if (request.type === "mac_appshot") return shot(++shots === 1 ?
+      { window_id: "35" } : { action_snapshot: { snapshot_id: "ok", session_id: "other" } });
+    if (request.type === "mac_action") return {
+      type: "mac_action", ...context, snapshot_id: "state",
+      outcome: { code: "Completed", success: true, message: "sent", diagnostics: [
+        { code: "ProcessTargetedInputUnavailable", message: "foreground" }
+      ] }
+    };
+    return undefined;
+  });
+  for (let i = 0; i < 2; i++) {
+    await rejects(client.appshot_capture({ request_id: "shot", target }), "SKY_CUA_INVALID_REQUEST");
+  }
+  expect((await client.move({ observation, x: 1, y: 3 })).diagnostics[0]?.code).toBe("ProcessTargetedInputUnavailable");
+});
+
+test("native v1 errors omit both IDs, and a conflicting ID never counts as a refusal", async () => {
+  let native = true;
+  const client = await start(({ request }) => request.type === "mac_action" ? {
+    type: "error", code: "PermissionRequired", message: "Accessibility",
+    ...(native ? {} : { ...context, turn_id: "different" })
+  } : undefined);
+  const err = await client.press_key({ observation, key: "k" }).catch((e: unknown) => e);
+  if (!(err instanceof SkyCuaError)) throw new Error("expected permission error");
+  expect(err.code).toBe("PermissionRequired");
+  expect(err.session_id).toBe(context.session_id);
+  expect(err.turn_id).toBe(context.turn_id);
+  expect(err.retry).toBe("never");
+  native = false;
+  await rejects(client.press_key({ observation, key: "k" }), "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+  expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action", "mac_action"]);
+});
+
+for (const code of ["PermissionRequired", "SnapshotStale", "SKY_CUA_DEADLINE_EXCEEDED"] as const) {
+  test("Mac action treats " + code + " as terminal even if the daemon suggests retry", async () => {
+    const client = await start(({ request }) => request.type === "mac_action" ? {
+      type: "error", ...context, code, message: "fixture", retry: "safe_after_reconnect"
+    } : undefined);
+    await rejects(client.press_key({ observation, key: "A" }), code);
+    expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action"]);
+  });
+}
+
+for (const failure of ["lost reply", "wrong reply", "malformed", "cancel", "deadline"]) {
+  test("Mac action is never replayed after write with " + failure, async () => {
+    const controller = new AbortController();
+    const client = await start(({ request, socket }) => {
+      if (request.type !== "mac_action") return undefined;
+      if (failure === "wrong reply") return { type: "mac_action", ...context, snapshot_id: "other",
+        outcome: { success: true, code: "Completed", message: "test", diagnostics: [] } };
+      if (failure === "malformed") socket.write("invalid\n");
+      if (failure === "lost reply") socket.destroy();
+      if (failure === "cancel") controller.abort();
+      return new Promise<undefined>(() => {});
+    });
+    if (failure === "deadline") globalThis.nodeRepl = { requestMeta: { ...context, deadline_ms: 75 } };
+    await rejects(client.type_text({ observation, text: "x" }, { signal: controller.signal }), "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+    expect(daemon.requests.map(r => r.type)).toEqual(
+      failure === "deadline" || failure === "cancel" ? ["health", "mac_action", "cancel_turn"] : ["health", "mac_action"]
+    );
+  });
+}
+
+for (const kind of ["mac_appshot", "mac_action"] as const) {
+  test("cancel drains " + kind + " before same-cell reobservation", async () => {
+    const controller = new AbortController();
+    let pending = false;
+    let first = true;
+    const client = await start(async ({ request }) => {
+      if (first && request.type === kind) {
+        first = false;
+        pending = true;
+        controller.abort();
+        await new Promise<void>(resolve => setTimeout(resolve, 125));
+        pending = false;
+        return { type: "error", code: "SKY_CUA_TURN_CANCELLED", message: "released" };
+      }
+      if (request.type === "mac_appshot") {
+        if (pending) return { type: "error", code: "SKY_CUA_DUPLICATE_ACTIVE_TURN", message: "still cleaning up" };
+        return shot();
+      }
+    });
+    const options = { signal: controller.signal };
+    const call = kind === "mac_action" ? client.press_key({ observation, key: "k" }, options)
+      : client.get_app_state({ request_id: "shot", target }, options);
+    await rejects(call, kind === "mac_action" ? "SKY_CUA_ACTION_OUTCOME_UNKNOWN" : "SKY_CUA_TURN_CANCELLED");
+    const fresh = await client.get_app_state({ request_id: "shot", target });
+    expect(fresh.observation).toEqual(observation);
+    expect(daemon.requests.map(r => r.type)).toEqual(["health", kind, "cancel_turn", "mac_appshot"]);
+  });
+}
+
+test("a control request that beats registration closes the Mac dispatch socket", async () => {
+  const controller = new AbortController();
+  let disconnected = false;
+  const client = await start(({ request, socket }) => {
+    if (request.type === "mac_action") {
+      socket.on("close", () => { disconnected = true; });
+      controller.abort();
+      return new Promise<undefined>(() => {});
+    }
+    if (request.type === "cancel_turn") return {
+      type: "cancel_turn", ok: true, ...context, status: "not_found"
+    };
+  });
+  await rejects(client.press_key({ observation, key: "k" }, { signal: controller.signal }), "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+  await new Promise<void>(resolve => setTimeout(resolve, 75));
+  expect(disconnected).toBe(true);
+});

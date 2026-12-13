@@ -140,11 +140,14 @@ def set_opt_in(enabled: bool | None) -> None:
 class Session:
     """One installed MCP client process; tools/list is fixed at its start."""
 
-    def __init__(self, label: str):
+    def __init__(self, label: str, *, model_width: int | None = None):
         self.label = label
         self.number = 100
+        env = environment()
+        if model_width is not None:
+            env["SKY_CUA_MODEL_SCREENSHOT_MAX_WIDTH"] = str(model_width)
         self.client = McpClient(
-            [str(LAUNCHER), "mcp"], cwd=RUNTIME, base_env=environment(), gate_deploy=False
+            [str(LAUNCHER), "mcp"], cwd=RUNTIME, base_env=env, gate_deploy=False
         )
         self.client.initialize()
         self.tools = {tool["name"]: tool for tool in self.client.tools_list()}

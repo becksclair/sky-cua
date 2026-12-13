@@ -1,0 +1,340 @@
+use super::*;
+use sky_cua_platform::model::{MacOperation, MacWindowTarget};
+
+/// The captured window is covered. Looking up the frontmost window to
+/// authorize input here would target the wrong client.
+#[derive(Clone, Debug)]
+struct WindowBackend {
+    dir: PathBuf,
+    writes: Arc<AtomicUsize>,
+    releases: Arc<AtomicUsize>,
+    down: Arc<Notify>,
+}
+
+impl WindowBackend {
+    fn new() -> Self {
+        let dir = unique_temp_dir("mac-cua");
+        // SAFETY: nextest runs each test in its own process. Isolate artifacts.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+        Self {
+            dir,
+            writes: Arc::default(),
+            releases: Arc::default(),
+            down: Arc::default(),
+        }
+    }
+
+    fn image(&self) -> AppStateSnapshot {
+        let id = sky_cua_platform::snapshot::new_snapshot_id();
+        let path = self.dir.join(format!("{id}.jpg"));
+        std::fs::write(&path, b"fixture").unwrap();
+        let mut capture = capture_with_path(&path);
+        capture.capture_scope = CaptureScope::Window;
+        let mut state = snapshot(Some(capture), vec![]);
+        state.snapshot_id = id;
+        state.focused_app = Some(FocusedApp {
+            window_handle: Some("34".into()),
+            ..fake_focused_app()
+        });
+        state
+    }
+}
+
+#[async_trait::async_trait]
+impl DesktopBackend for WindowBackend {
+    fn supports_mac_cua(&self) -> bool {
+        true
+    }
+
+    async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
+        Ok(environment())
+    }
+
+    async fn list_apps(&self) -> Result<Vec<AppInfo>, BackendError> {
+        Ok(vec![])
+    }
+
+    async fn focused_window(&self) -> Result<Option<WindowInfo>, BackendError> {
+        panic!("an exact target must not fall through to the active application");
+    }
+
+    async fn resolve_window_target(
+        &self,
+        target: &WindowTarget,
+    ) -> Result<WindowInfo, BackendError> {
+        assert_eq!(target.window_id.as_deref(), Some("34"));
+        assert_eq!(target.pid, Some(42));
+        Ok(WindowInfo {
+            window_id: "34".into(),
+            focused: false,
+            ..fake_window()
+        })
+    }
+
+    async fn get_app_state(
+        &self,
+        _: Option<AppSelector>,
+        _: CaptureScreenMode,
+    ) -> Result<AppStateSnapshot, BackendError> {
+        unreachable!()
+    }
+
+    async fn screenshot(
+        &self,
+        _: Option<WindowTarget>,
+        _: Option<DisplayTarget>,
+    ) -> Result<AppStateSnapshot, BackendError> {
+        Ok(self.image())
+    }
+
+    async fn get_app_state_for_window(
+        &self,
+        _: &WindowInfo,
+        _: CaptureScreenMode,
+    ) -> Result<AppStateSnapshot, BackendError> {
+        Ok(self.image())
+    }
+
+    async fn execute_action(&self, _: ActionRequest) -> Result<ActionOutcome, BackendError> {
+        unreachable!()
+    }
+
+    async fn execute_cua_action(
+        &self,
+        action: CuaBackendRequest,
+        cancel: CuaCancellation,
+    ) -> Result<CuaBackendResponse, BackendError> {
+        let CuaBackendRequest::Window {
+            operation,
+            snapshot,
+        } = action
+        else {
+            panic!()
+        };
+        assert_eq!(snapshot.focused_app.as_ref().unwrap().pid, Some(42));
+        match operation {
+            MacOperation::PressKey { .. } => Err(BackendError::new(
+                BackendErrorCode::PermissionRequired,
+                "Post Event denied",
+            )),
+            MacOperation::Drag { .. } => {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                self.down.notify_one();
+                cancel.cancelled().await;
+                self.releases.fetch_add(1, Ordering::SeqCst);
+                Err(BackendError::new(
+                    BackendErrorCode::CuaActionOutcomeUnknown,
+                    "released",
+                ))
+            }
+            _ => {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                Ok(CuaBackendResponse::Window(Box::new(success_outcome())))
+            }
+        }
+    }
+}
+
+fn capture() -> ServiceRequest {
+    ServiceRequest::MacAppShot {
+        request_id: "same-label".into(),
+        context: CuaRequestContext {
+            session_id: "ours".into(),
+            turn_id: "read".into(),
+            deadline_ms: None,
+            appshot_id: None,
+        },
+        frontmost: false,
+        target: Some(MacWindowTarget {
+            window_id: "34".into(),
+            pid: 42,
+        }),
+        flags: AppShotCaptureFlags {
+            include_ax_text: false,
+        },
+    }
+}
+
+async fn observe(daemon: &ServiceDaemon) -> serde_json::Value {
+    let reply = daemon.handle(capture()).await;
+    let ServiceResponse::AppShotCapture { result } = reply else {
+        panic!("{reply:?}")
+    };
+    let shot = result.appshot.unwrap();
+    assert_eq!(shot.action_snapshot.session_id.as_deref(), Some("ours"));
+    json!({
+        "type":"mac_action", "window":{"window_id":"34","pid":42},
+        "context":{"session_id":"ours","turn_id":"act","appshot_id":shot.appshot_id},
+        "snapshot_id":shot.action_snapshot.snapshot_id,
+        "operation":{"kind":"click","x":5,"y":1},
+    })
+}
+
+fn request(frame: &serde_json::Value) -> ServiceRequest {
+    serde_json::from_value(frame.clone()).unwrap()
+}
+
+fn refusal(reply: ServiceResponse, expected: &str) {
+    let ServiceResponse::Error { code, retry, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(code, expected);
+    assert_eq!(retry.as_deref(), Some("never"));
+}
+
+#[tokio::test]
+async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
+    let backend = WindowBackend::new();
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let ServiceResponse::Health { capabilities, .. } = daemon.handle(ServiceRequest::Health).await
+    else {
+        panic!()
+    };
+    assert!(capabilities.iter().any(|c| c == "mac.click"));
+    assert!(
+        !capabilities
+            .iter()
+            .any(|c| c.starts_with("linux.") || c == "action.held_key")
+    );
+    let first = observe(&daemon).await;
+    let current = observe(&daemon).await;
+    assert_ne!(
+        first["context"]["appshot_id"],
+        current["context"]["appshot_id"]
+    );
+    refusal(daemon.handle(request(&first)).await, "SnapshotStale");
+    for (field, invalid) in [
+        ("/window/pid", json!(43)),
+        ("/window/window_id", json!("35")),
+        ("/context/session_id", json!("theirs")),
+        (
+            "/context/appshot_id",
+            first["context"]["appshot_id"].clone(),
+        ),
+        ("/snapshot_id", first["snapshot_id"].clone()),
+    ] {
+        let mut other = current.clone();
+        *other.pointer_mut(field).unwrap() = invalid;
+        refusal(daemon.handle(request(&other)).await, "SnapshotStale");
+    }
+    let mut denied = current.clone();
+    denied["operation"] = json!({"kind":"press_key","key":"A"});
+    refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
+    let restarted = daemon_with_backend(Box::new(backend.clone()));
+    refusal(restarted.handle(request(&current)).await, "SnapshotStale");
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+    assert!(
+        matches!(daemon.handle(request(&current)).await,ServiceResponse::MacAction {snapshot_id, ..} if snapshot_id == current["snapshot_id"])
+    );
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+    std::fs::remove_dir_all(backend.dir).unwrap();
+}
+
+#[tokio::test]
+async fn mac_cua_cancellation_and_deadline_cover_queue_and_release() {
+    let backend = WindowBackend::new();
+    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let mut frame = observe(&daemon).await;
+    frame["operation"] = json!({"kind":"drag","from_x":1,"from_y":3,"to_x":4,"to_y":6});
+    let cancel = || ServiceRequest::CancelTurn {
+        session_id: "ours".into(),
+        turn_id: "act".into(),
+        reason: "stop".into(),
+    };
+    let lane = daemon.desktop_lane.lock().await;
+    frame["context"]["deadline_ms"] = json!(10);
+    refusal(
+        daemon.handle(request(&frame)).await,
+        "SKY_CUA_DEADLINE_EXCEEDED",
+    );
+    frame["context"]["deadline_ms"] = json!(2000);
+    let queued = daemon.handle(request(&frame));
+    tokio::pin!(queued);
+    tokio::select! {
+        biased;
+        _ = &mut queued => panic!("lane held"),
+        () = tokio::task::yield_now() => {}
+    }
+    daemon.handle(cancel()).await;
+    refusal(queued.await, "SKY_CUA_TURN_CANCELLED");
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+    drop(lane);
+    for (i, deadline) in [2000, 25].into_iter().enumerate() {
+        frame["context"]["deadline_ms"] = json!(deadline);
+        let task = tokio::spawn({
+            let daemon = daemon.clone();
+            let request = request(&frame);
+            async move { daemon.handle(request).await }
+        });
+        tokio::time::timeout(Duration::from_secs(2), backend.down.notified())
+            .await
+            .unwrap();
+        if i == 0 {
+            refusal(
+                daemon.handle(request(&frame)).await,
+                "SKY_CUA_DUPLICATE_ACTIVE_TURN",
+            );
+            daemon.handle(cancel()).await;
+        }
+        refusal(task.await.unwrap(), "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+        assert_eq!(backend.writes.load(Ordering::SeqCst), i + 1);
+        assert_eq!(backend.releases.load(Ordering::SeqCst), i + 1);
+        assert!(daemon.cua_cancellations.lock().unwrap().is_empty());
+    }
+    std::fs::remove_dir_all(backend.dir).unwrap();
+}
+
+async fn disconnect_kernel(queued: bool) {
+    use tokio::io::AsyncWriteExt;
+    let backend = WindowBackend::new();
+    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let mut frame = observe(&daemon).await;
+    frame["context"]["deadline_ms"] = json!(5000);
+    let lock = if queued {
+        Some(daemon.desktop_lane.lock().await)
+    } else {
+        frame["operation"] = json!({"kind":"drag","from_x":1,"from_y":3,"to_x":4,"to_y":6});
+        None
+    };
+    let (mut client, server) = tokio::io::duplex(8192);
+    let dispatch = tokio::spawn(crate::ipc_server::handle_stream(server, daemon.clone()));
+    client
+        .write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+    let limit = Duration::from_secs(2);
+    tokio::time::timeout(limit, async {
+        if queued {
+            while daemon.cua_cancellations.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        } else {
+            backend.down.notified().await;
+        }
+    })
+    .await
+    .expect("turn started");
+    // A terminated REPL kernel cannot send CancelTurn or read the reply.
+    drop(client);
+    tokio::time::timeout(limit, dispatch)
+        .await
+        .expect("disconnect must cancel before the normal deadline")
+        .unwrap()
+        .ok();
+    drop(lock);
+    let expected = usize::from(!queued);
+    assert_eq!(backend.writes.load(Ordering::SeqCst), expected);
+    assert_eq!(backend.releases.load(Ordering::SeqCst), expected);
+    assert!(daemon.cua_cancellations.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(backend.dir).unwrap();
+}
+
+#[tokio::test]
+async fn mac_cua_kernel_exit_cancels_queued_input() {
+    disconnect_kernel(true).await;
+}
+
+#[tokio::test]
+async fn mac_cua_kernel_exit_releases_held_drag() {
+    disconnect_kernel(false).await;
+}

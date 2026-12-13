@@ -9,6 +9,7 @@
 
 mod actions;
 mod app_state;
+pub(crate) mod cua;
 mod delivery;
 pub(crate) mod focus;
 mod scroll;
@@ -431,8 +432,14 @@ impl DesktopBackend for MacosDesktopBackend {
         {
             *at = Some(crate::input::pointer_position()?);
         }
+        // A Mac JS drag is scoped to the captured surface at both ends.
+        // Ordinary desktop drags may intentionally leave the source window.
+        let drag_end = match &input {
+            actions::PhysicalInput::Drag { to, .. } if cua::Turn::current().is_some() => Some(*to),
+            _ => None,
+        };
         self.ax
-            .validate_action(&request, input.snapshot_point(), None)
+            .validate_action(&request, input.snapshot_point(), drag_end, None)
             .await?;
         let fallback_keys = if let actions::PhysicalInput::PressKeys(keys) = &input {
             if let Some(outcome) = self.ax.try_shortcut(&request, keys).await? {
@@ -450,7 +457,7 @@ impl DesktopBackend for MacosDesktopBackend {
         let route = delivery.route;
         let key_pid = self
             .ax
-            .validate_action(&request, input.snapshot_point(), fallback_keys)
+            .validate_action(&request, input.snapshot_point(), drag_end, fallback_keys)
             .await?;
         if focus::request_window_id(&request).is_some()
             && !route.accepts_focus(key_pid, windows::front_process_pid())
@@ -463,8 +470,21 @@ impl DesktopBackend for MacosDesktopBackend {
         // Dropping the request cannot abort a running blocking task. Signal
         // the owner of a held gesture so it stops moving and releases once.
         let (cancel, _request) = tokio::sync::oneshot::channel::<()>();
+        let turn = cua::Turn::current();
+        let ax = self.ax.clone();
         let mut outcome = tokio::task::spawn_blocking(move || {
-            actions::perform(input, route, || cancel.is_closed())
+            if let Some(turn) = &turn {
+                turn.begin_write()?;
+            }
+            actions::perform(
+                input,
+                route,
+                || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
+                || {
+                    turn.as_ref()
+                        .map_or(Ok(()), |turn| turn.recheck_text(&ax, &request, route))
+                },
+            )
         })
         .await
         .map_err(join_error)??;
@@ -482,6 +502,18 @@ impl DesktopBackend for MacosDesktopBackend {
         }
         outcome.diagnostics = diagnostics;
         Ok(outcome)
+    }
+
+    fn supports_mac_cua(&self) -> bool {
+        true
+    }
+
+    async fn execute_cua_action(
+        &self,
+        request: sky_cua_platform::model::CuaBackendRequest,
+        cancellation: sky_cua_platform::model::CuaCancellation,
+    ) -> Result<sky_cua_platform::model::CuaBackendResponse, BackendError> {
+        cua::execute(self, request, cancellation).await
     }
 
     async fn reset_desktop_session_state(&self) {

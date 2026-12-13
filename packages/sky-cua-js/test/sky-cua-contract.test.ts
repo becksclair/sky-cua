@@ -11,11 +11,12 @@ import { SkyCuaError } from "../src/errors";
 import {
   HEALTH_CAPABILITIES,
   MAX_FRAME_BYTES,
+  SERVICE_PROTOCOL,
   type ActionResponse,
   type ServiceRequest
 } from "../src/protocol/generated";
 import { createLinuxClient } from "../src/targets/linux";
-import { createMacPlaceholder, macOwnKeys } from "../src/targets/mac-placeholder";
+import { createMacClient } from "../src/targets/mac";
 import { NdjsonConnection, SkyCuaTransport } from "../src/transport/ndjson-client";
 import { FakeDaemon } from "./fake-daemon/fake-daemon";
 
@@ -61,7 +62,7 @@ async function expectReject(operation: Promise<unknown>, code: string): Promise<
 function actionResponse(
   request: Exclude<
     ServiceRequest,
-    { type: "health" | "get_screenshot" | "activate_window" | "appshot_capture" | "cancel_turn" }
+    { type: "health" | "get_screenshot" | "activate_window" | "appshot_capture" | "cancel_turn" | "mac_appshot" | "mac_action" | "list_windows" }
   >
 ): ActionResponse {
   return {
@@ -122,7 +123,8 @@ describe("@heliasar/sky-cua public contract", () => {
       writeFileSync(TEST_CONFIG, JSON.stringify({ target: "mac" }));
       process.env.SKY_CUA_SERVICE_SOCKET_PATH = `${ROOT_SOCKET}.changed`;
       expect(Object.keys(sky).includes("click")).toBe(true);
-      await sky.click({ x: 1, y: 2 });
+      const clicked: Promise<void> = sky.click({ x: 1, y: 2 });
+      await clicked;
       expect(daemon.requests.map((request) => request.type)).toEqual(["health", "click"]);
     } finally {
       globalThis.nodeRepl = undefined;
@@ -191,10 +193,10 @@ describe("@heliasar/sky-cua public contract", () => {
     }
   });
 
-  test("Darwin placeholder owns the frozen keys and never needs a socket", async () => {
-    const client = createMacPlaceholder();
-    expect(Object.keys(client)).toEqual([...macOwnKeys()]);
-    await expectReject(client.click({}), "SKY_CUA_TARGET_UNAVAILABLE");
+  test("Darwin owns the frozen keys without connecting during discovery", async () => {
+    const client = createMacClient({ target: "mac", post_action_sleep_ms: 0, mouse_size_px: 12 });
+    expect(Object.keys(client)).toEqual([...SERVICE_PROTOCOL.compatibility.mac_methods]);
+    await expectReject(client.select_text(), "ActionUnsupportedForEnvironment");
   });
 });
 
@@ -987,7 +989,7 @@ describe("Node 24 release surface", () => {
     expect(result.exitCode).toBe(1);
     expect(rerun.exitCode).toBe(0);
     expect(new TextDecoder().decode(rerun.stdout)).toEqual(
-      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"get_app_state\",\"list_apps\",\"perform_secondary_action\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
+      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"get_app_state\",\"list_apps\",\"move\",\"perform_secondary_action\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
     );
   });
 });

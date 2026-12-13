@@ -18,6 +18,8 @@ session identity, a fresh turn identity for each `tools/call`, and records
 
 The package does not start or restart the sky-cua daemon. The bundled
 `@heliasar/sky-cua` facade connects directly to the already-running service.
+On Apple Silicon, import `{ sky }` and use the [macOS window API](../../packages/sky-cua-js/README.md#macos)
+with the current REPL session and turn metadata.
 The canonical sibling `@heliasar/browser-use` package is an integration input,
 not copied source; package-local Browser trust tests consume its exact built
 bytes through `CUA_NODE_BROWSER_CLIENT_PATH` or the repository default.

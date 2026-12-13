@@ -295,6 +295,25 @@ and is not affected. A reply lost after a write was sent is
 `CuaActionOutcomeUnknown`, because an AX press that opens a modal sheet does
 not reply until the sheet closes.
 
+**JavaScript window actions.** The installed Apple Silicon REPL exposes
+[`@heliasar/sky-cua`](../../packages/sky-cua-js/README.md#macos). Discovery uses
+`list_windows` and per-operation `mac.*` capabilities. `mac_appshot` takes an
+exact window ID and PID, or the frontmost window, and associates a new
+observation with the caller's session. `mac_action` resolves that observation
+inside the desktop queue. The service supplies the original pixel transform
+and Accessibility references. All JS operations, including keys and AX edits,
+require the observed window frame to stay current.
+
+An abort before dispatch prevents input. After dispatch, cancellation can
+interrupt a sequence between complete key pairs or release a drag early.
+Cancelling an installed REPL cell terminates its kernel. The daemon watches
+the kernel's socket for EOF and keeps the desktop lane through input cleanup.
+An explicit abort leaves the client waiting for the original reply before
+reusing the turn. During multi-part typing, the service checks the observed
+window, dialog and key recipient before each subsequent part and stops if
+any check fails. An uncertain result requires a new observation before deciding whether
+anything remains to do. The client never replays input after a socket write.
+
 **Action fence.** The service accepts a state-changing action only for a
 present, fresh AppShot whose snapshot is the latest. On macOS it then
 requires the AppShot's window to still resolve by its exact `CGWindowID`,
@@ -429,6 +448,27 @@ it would mark every replacement daemon stale as well. The daemon exits after
 - `just verify-rust` on macOS: `cargo fmt --check`, clippy with
   `-D warnings`, and `cargo nextest run` over every workspace member except
   `sky-cua-linux` and `sky-cua-cosmic-helper`.
+- Exercise the installed REPL in one disposable Sky Box guest. Run
+  `just verify-macos-smokes cua-denied` on a fresh install. With explicit
+  approval, add only the exact installed Sky CUA Service app using the
+  Screen Recording picker and run `just verify-macos-smokes cua-screen-only`.
+  This checks image-only capture and denied keyboard input. A first-use
+  recording prompt may interrupt the foreground assertion. Address it only
+  for the approved app, then rerun the same check. Add the same
+  bundle in the Accessibility picker with approval, then run
+  `just verify-macos-smokes cua`. Each run restarts the service, checks the
+  executable and grants, and uses the installed Node process. To reuse an
+  identical archive for all three runs set `MACOS_QA_CUA_ARCHIVE` to its
+  absolute path. A changed ad hoc binary needs a fresh grant check.
+  The positive run checks a covered window and its sibling, physical
+  fallback, AX readback, movement and service restart. It also checks
+  explicit abort and actual MCP cancellation during a drag, cancellation of
+  a queued key and a Return that redirects input to the other window.
+  It samples the stack independently. A targeted click that raises its
+  window must report `WindowOrderChanged` even if the foreground app and
+  pointer stayed put. The fixture also verifies exact activation,
+  frontmost capture, wheel delivery and text entry.
+  Release the guest after the batch. Keep captures outside the checkout.
 - `just verify-macos-smokes appshot` checks the dedicated protocol in a
   guest with an authorized QA daemon. The same fixture ran separately
   against the installed service launched by the client on macOS 26.6.2.
@@ -548,11 +588,10 @@ service binary into place with a rename, not an in-place overwrite.
   window open in an application that has been told it is inactive again.
 - The MCP `desktop_pointer` tool exposes no click count, so a multiple
   click is reachable only through the service's action request.
-- The key window is confirmed once, before the first key is posted. If the
-  application's key window changes while a long text is being typed, the
-  rest of the text goes to the new key window of the same application. The
-  foreground path has the same property for a focus change, across
-  applications.
+- Ordinary desktop MCP typing confirms the key window once. Focus changes
+  can redirect later parts of the text. JavaScript window actions recheck
+  the key window between parts. A focus change after a check and before
+  the application handles the posted key can still redirect that key.
 - `expand` and `collapse` are advertised from an element's reported state,
   without probing whether its expansion attribute is settable (one more
   round trip per element on every read). An element that reports a state

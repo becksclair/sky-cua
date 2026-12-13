@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use sky_cua_platform::model::{ServiceRequest, ServiceResponse};
+use sky_cua_platform::model::{CuaCancellation, ServiceRequest, ServiceResponse};
 #[cfg(windows)]
 use sky_cua_platform::service_tcp_addr;
 #[cfg(unix)]
@@ -481,7 +481,7 @@ async fn handle_connection(stream: TcpStream, daemon: Arc<ServiceDaemon>) -> Res
     handle_stream(stream, daemon).await
 }
 
-async fn handle_stream<S>(stream: S, daemon: Arc<ServiceDaemon>) -> Result<()>
+pub(crate) async fn handle_stream<S>(stream: S, daemon: Arc<ServiceDaemon>) -> Result<()>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -505,6 +505,32 @@ where
             return Ok(());
         }
         let response = match serde_json::from_str::<ServiceRequest>(line.trim_end()) {
+            Ok(
+                request @ (ServiceRequest::MacAction { .. } | ServiceRequest::MacAppShot { .. }),
+            ) => {
+                // A cancelled REPL cell terminates its kernel. Watch the socket
+                // even while the turn is waiting for the desktop. Scope the
+                // token to this dispatch, never to a possibly reused turn ID.
+                let peer = CuaCancellation::new();
+                let work = daemon.handle_with_peer(request, Some(peer.clone()));
+                tokio::pin!(work);
+                tokio::select! {
+                    biased;
+                    next = reader.fill_buf() => {
+                        // The JS transport sends one request at a time. Leave
+                        // any pipelined frame buffered for the next iteration.
+                        if !matches!(next, Ok(bytes) if !bytes.is_empty()) {
+                            peer.cancel();
+                            // Retain the lane until native release/overlay cleanup.
+                            work.await;
+                            next?;
+                            return Ok(());
+                        }
+                        work.await
+                    }
+                    response = &mut work => response,
+                }
+            }
             Ok(request) => daemon.handle(request).await,
             Err(error) => malformed_request_response(&error),
         };

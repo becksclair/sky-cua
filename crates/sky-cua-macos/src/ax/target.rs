@@ -77,6 +77,15 @@ impl AxRuntime {
         let Some(id) = crate::backend::focus::request_window_id(request) else {
             return Ok(None);
         };
+        self.observed_window(request.snapshot_id.as_deref(), id)
+            .map(Some)
+    }
+
+    fn observed_window(
+        &self,
+        snapshot: Option<&str>,
+        id: u32,
+    ) -> Result<Observation, BackendError> {
         let observed = self
             .inner
             .observations
@@ -85,14 +94,27 @@ impl AxRuntime {
             .and_then(|recent| {
                 recent
                     .iter()
-                    .find(|o| {
-                        Some(&o.snapshot) == request.snapshot_id.as_ref()
-                            && o.window.window_id == id
-                    })
+                    .find(|o| Some(o.snapshot.as_str()) == snapshot && o.window.window_id == id)
                     .cloned()
             })
             .ok_or_else(|| missing_observation(permissions::status().accessibility))?;
-        Ok(Some(observed))
+        Ok(observed)
+    }
+
+    pub(crate) async fn validate_activation(
+        &self,
+        snapshot: &str,
+        id: u32,
+    ) -> Result<(), BackendError> {
+        let observed = self.observed_window(Some(snapshot), id)?;
+        self.inner
+            .lanes
+            .run(
+                observed.window.pid,
+                Duration::from_millis(500),
+                move |context, guard| observed.validate(context, guard, None, None).map(|_| ()),
+            )
+            .await
     }
 
     /// Recheck the observed surface and return its PID only when it is
@@ -101,6 +123,7 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
         point: Option<(f64, f64)>,
+        drag_end: Option<(f64, f64)>,
         fallback_keys: Option<&[String]>,
     ) -> Result<Option<i32>, BackendError> {
         let Some(observed) = self.observation(request)? else {
@@ -131,6 +154,9 @@ impl AxRuntime {
                 Duration::from_millis(500),
                 move |context, guard| {
                     let recipient = observed.validate(context, guard, target.as_ref(), point)?;
+                    if let Some(end) = drag_end {
+                        observed.check_attached_point(context, guard, end)?;
+                    }
                     // Activation can change first responder within the same window.
                     if recheck_editor {
                         observed
@@ -162,9 +188,12 @@ impl Observation {
             .into_iter()
             .filter(|w| w.pid == pid)
             .collect();
-        // Keyboard input follows the verified key window when a document
-        // moves. Coordinates and dialog observations still pin their frames.
-        let pin_frame = point.is_some() || self.scope.modal || self.scope.attached.is_some();
+        // The JS observation pins the whole window even for non-point actions.
+        // Ordinary MCP keyboard input can follow a moved document.
+        let pin_frame = guard.requires_snapshot_frame()
+            || point.is_some()
+            || self.scope.modal
+            || self.scope.attached.is_some();
         if !rows
             .iter()
             .any(|w| w.window_id == id && (!pin_frame || w.bounds == self.window.bounds))
@@ -200,7 +229,7 @@ impl Observation {
         {
             return Err(blocked());
         }
-        if let Some(child) = &scope.attached {
+        if scope.attached.is_some() {
             if app.focus != Some(id) {
                 return Err(blocked());
             }
@@ -211,20 +240,33 @@ impl Observation {
                     return Err(blocked());
                 }
             }
-            if let Some((x, y)) = point {
-                if !window::contains(&child.surface.bounds, (x, y)) {
-                    return Err(blocked());
-                }
-                let hit = context
-                    .app
-                    .element_at_position(x, y)
-                    .map_err(|error| super::tree::ax_error(error, "AX dialog hit test"))?;
-                if !descends_from(&hit, active, guard)? {
-                    return Err(blocked());
-                }
+            if let Some(point) = point {
+                self.check_attached_point(context, guard, point)?;
             }
         }
         Ok((app.focus == Some(id)).then_some(pid))
+    }
+
+    fn check_attached_point(
+        &self,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        (x, y): (f64, f64),
+    ) -> Result<(), BackendError> {
+        let Some(child) = &self.scope.attached else {
+            return Ok(());
+        };
+        if !window::contains(&child.surface.bounds, (x, y)) {
+            return Err(blocked());
+        }
+        let hit = context
+            .app
+            .element_at_position(x, y)
+            .map_err(|error| super::tree::ax_error(error, "AX dialog hit test"))?;
+        if !descends_from(&hit, &child.element, guard)? {
+            return Err(blocked());
+        }
+        Ok(())
     }
 }
 

@@ -316,7 +316,7 @@ impl Scroll<'_, '_> {
     }
 
     fn begin_write(&self) -> Result<(), BackendError> {
-        self.guard.ensure_wanted()?;
+        self.guard.begin_write()?;
         self.mutating.store(true, Ordering::SeqCst);
         self.guard.ensure_wanted()
     }

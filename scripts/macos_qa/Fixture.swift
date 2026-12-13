@@ -69,6 +69,7 @@ app.setActivationPolicy(.regular)
 final class TestWindow: NSWindow {
     var label = ""
     var count = 0
+    var editor: NSTextField?
 
     override func sendEvent(_ event: NSEvent) {
         if label == "Cover" && [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
@@ -77,9 +78,22 @@ final class TestWindow: NSWindow {
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             emit(["down": label, "button": event.buttonNumber, "window": windowNumber])
         }
+        if role == "Repl" && event.type == .leftMouseDown {
+            try! Data().write(to: control.appendingPathComponent("drag-started"))
+        }
+        if role == "Repl" && event.type == .leftMouseUp {
+            emit(["release_x": event.locationInWindow.x, "window": windowNumber])
+        }
+        if role == "Repl", label == "Repl", event.type == .keyDown, event.keyCode == 36,
+           FileManager.default.fileExists(atPath: control.appendingPathComponent("redirect").path) {
+            windows[0].makeKeyAndOrderFront(nil)
+            emit(["redirect": windows[0].windowNumber, "keyWindow": app.keyWindow?.windowNumber ?? -1])
+            return
+        }
         if event.type == .keyDown && event.charactersIgnoringModifiers == "k" {
             count += 1
             title = "\(label) key \(count)"
+            if role == "Repl" { emit(["key": label, "value": count]) }
             return
         }
         if event.type == .scrollWheel {
@@ -126,6 +140,13 @@ func makeWindow(_ name: String, frame: NSRect) -> TestWindow {
     button.frame = name == "Cover" ? content.bounds : NSRect(x: 60, y: 120, width: 200, height: 72)
     if name == "Cover" { button.autoresizingMask = [.width, .height] }
     content.addSubview(button)
+    if role == "Repl" {
+        let editor = NSTextField(string: "\(name) original")
+        editor.setAccessibilityLabel("Edit \(name)")
+        editor.frame = NSRect(x: 55, y: 48, width: 280, height: 28)
+        content.addSubview(editor)
+        window.editor = editor
+    }
     if name == "Observation" {
         button.frame = NSRect(x: 312, y: 223, width: 168, height: 54)
         let delayed = Counter(title: "Delayed", target: nil, action: nil)
@@ -142,11 +163,11 @@ func makeWindow(_ name: String, frame: NSRect) -> TestWindow {
 let screen = NSScreen.screens[0].visibleFrame.insetBy(dx: 10, dy: 20)
 let partial = NSRect(x: 25, y: 380, width: 385, height: 430)
 var windows = [TestWindow]()
-if role == "Target" {
+if role == "Target" || role == "Repl" {
     windows.append(makeWindow("Sibling", frame: NSRect(x: 220, y: 120, width: 420, height: 310)))
 }
 let frame = NSRect(x: 120, y: 120, width: 510, height: 330)
-let cover = args.count > 3 ? partial : screen
+let cover = args.count > 3 && args[3] != "full" ? partial : screen
 let main = makeWindow(role, frame: role == "Cover" ? cover : frame)
 windows.append(main)
 // The cover's run loop keeps sampling while the MCP call blocks the driver.
@@ -173,6 +194,18 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     let request = control.appendingPathComponent(role)
     guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
     try? FileManager.default.removeItem(at: request)
+    if role == "Repl" {
+        if command == "read" {
+            let state = windows.map { [$0.label, String($0.count), $0.editor!.stringValue] }
+            try! JSONSerialization.data(withJSONObject: state).write(
+                to: control.appendingPathComponent("readback"), options: .atomic)
+            return
+        }
+        if command == "shift" {
+            main.setFrameOrigin(NSPoint(x: main.frame.minX + 35, y: main.frame.minY))
+            return
+        }
+    }
     if command == "full" {
         main.setFrame(main.frameRect(forContentRect: screen), display: true)
     } else if command == "partial" {

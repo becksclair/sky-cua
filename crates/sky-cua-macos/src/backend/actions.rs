@@ -214,7 +214,14 @@ pub(super) fn perform(
     input: PhysicalInput,
     route: DeliveryRoute,
     cancelled: impl Fn() -> bool,
+    recheck_text: impl Fn() -> Result<(), BackendError>,
 ) -> Result<ActionOutcome, BackendError> {
+    if cancelled() {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidRequest,
+            "input cancelled before dispatch",
+        ));
+    }
     let keys = match route {
         DeliveryRoute::WindowGesture(target) => {
             let before = windows::application_window_order();
@@ -247,7 +254,7 @@ pub(super) fn perform(
         } = route =>
         {
             let before = windows::application_window_order();
-            window_events::click(&address, activation, at, count)?;
+            window_events::click(&address, activation, at, count, &cancelled)?;
             let after = windows::application_window_order();
             let mut outcome = success("CGEvent click completed");
             outcome.diagnostics.extend(delivery::raised_after_click(
@@ -262,7 +269,7 @@ pub(super) fn perform(
             button,
             count,
         } => {
-            input::click(x, y, button, count)?;
+            input::click(x, y, button, count, &cancelled)?;
             Ok(success(match button {
                 MouseButton::Left => "CGEvent click completed",
                 MouseButton::Right => "CGEvent secondary click completed",
@@ -273,15 +280,15 @@ pub(super) fn perform(
             delta_x,
             delta_y,
         } => {
-            input::scroll(at, delta_x, delta_y)?;
+            input::scroll(at, delta_x, delta_y, &cancelled)?;
             Ok(success("CGEvent scroll completed"))
         }
         PhysicalInput::Drag { from, to } => {
-            input::drag(from, to)?;
+            input::drag(from, to, &cancelled)?;
             Ok(success("CGEvent drag completed"))
         }
         PhysicalInput::TypeText(text) => {
-            input::type_text(keys, &text)?;
+            input::type_text(keys, &text, &cancelled, recheck_text)?;
             Ok(success("CGEvent text completed"))
         }
         PhysicalInput::PressKeys(chord) => {
@@ -292,7 +299,7 @@ pub(super) fn perform(
         }
         PhysicalInput::SetValue { at, value } => {
             if let Some((x, y)) = at {
-                input::click(x, y, MouseButton::Left, 1)?;
+                input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
             input::press_keys(Route::HidTap, &["Cmd".to_string(), "A".to_string()])?;
@@ -300,7 +307,7 @@ pub(super) fn perform(
                 // Typing nothing would leave the old content selected.
                 input::press_keys(Route::HidTap, &["Backspace".to_string()])?;
             } else {
-                input::type_text(Route::HidTap, &value)?;
+                input::type_text(Route::HidTap, &value, &cancelled, recheck_text)?;
             }
             let mut outcome =
                 success("macOS used CGEvent focus/select-all/type fallback for set_value");

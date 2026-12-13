@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::diagnostics::{BackendError, BackendErrorCode};
 use crate::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
-    CaptureBackendKind, CaptureScreenMode, CuaActionRequest, CuaBackendResponse, CuaCancellation,
+    CaptureBackendKind, CaptureScreenMode, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
     DiagnosticEntry, DisplayInfo, DisplayTarget, DoctorCheck, DoctorReadiness, DoctorReport,
     EnvironmentInfo, HeuristicMatch, InputBackendKind, LaunchedApplication,
     PortalTokenResetOutcome, SemanticBackendKind, SessionPresenceIntent, SessionPresenceStatus,
@@ -217,9 +217,12 @@ pub trait DesktopBackend: Send + Sync {
         self.get_app_state(None, CaptureScreenMode::Always).await
     }
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError>;
+    fn supports_mac_cua(&self) -> bool {
+        false
+    }
     async fn execute_cua_action(
         &self,
-        _request: CuaActionRequest,
+        _request: CuaBackendRequest,
         _cancellation: CuaCancellation,
     ) -> Result<CuaBackendResponse, BackendError> {
         Err(BackendError::new(

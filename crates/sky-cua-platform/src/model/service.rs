@@ -24,6 +24,25 @@ pub const CUA_SERVICE_MAX_DEADLINE_MS: u32 = 30_000;
 pub const CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX: u32 = 12;
 pub const BROWSER_CONTROL_CAPABILITY_V1: &str = "browser_control.v1";
 pub const APPSHOT_CAPTURE_CAPABILITY_V1: &str = "appshot_capture.v1";
+/// A separate set so an old or permission-denied service can never be
+/// mistaken for a Linux input backend. Grants are checked at dispatch.
+pub const MAC_CUA_CAPABILITIES: &[&str] = &[
+    "action.post_action_sleep_ms",
+    APPSHOT_CAPTURE_CAPABILITY_V1,
+    "mac.list_windows",
+    "mac.appshot",
+    "mac.activate_window",
+    "mac.click",
+    "mac.drag",
+    "mac.move",
+    "mac.press_key",
+    "mac.scroll",
+    "mac.set_value",
+    "mac.type_text",
+    "transport.max_frame_64_mib",
+    "transport.ndjson",
+    "turn.cancel",
+];
 const BROWSER_CONTROL_MODE_CAPABILITY_PREFIX: &str = "browser_control.mode=";
 
 pub const CUA_SERVICE_CAPABILITIES: &[&str] = &[
@@ -391,19 +410,77 @@ pub struct CuaScreenshot {
     pub height: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MacWindowTarget {
+    pub window_id: String,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MacOperation {
+    ActivateWindow {},
+    Click {
+        x: f64,
+        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mouse_button: Option<CuaMouseButton>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        click_count: Option<u32>,
+    },
+    Drag {
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+    },
+    Move {
+        x: f64,
+        y: f64,
+    },
+    PressKey {
+        key: String,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+        direction: CuaScrollDirection,
+    },
+    SetValue {
+        element_index: usize,
+        value: String,
+    },
+    TypeText {
+        text: String,
+    },
+}
+
+/// Only the daemon can attach a snapshot. Never deserialize resolved
+/// Accessibility references, window ownership or coordinate transforms.
+#[derive(Debug)]
+pub enum CuaBackendRequest {
+    Desktop(CuaActionRequest),
+    Window {
+        operation: MacOperation,
+        snapshot: Box<AppStateSnapshot>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum CuaBackendResponse {
     Action,
+    Window(Box<ActionOutcome>),
     Screenshots(Vec<CuaScreenshot>),
 }
 
 #[derive(Debug, Clone)]
-pub struct CuaCancellation(Arc<AtomicBool>);
+pub struct CuaCancellation(Arc<AtomicBool>, Arc<tokio::sync::Notify>);
 
 impl CuaCancellation {
     #[must_use]
     pub fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+        Self(Arc::new(AtomicBool::new(false)), Arc::default())
     }
 
     #[must_use]
@@ -413,6 +490,14 @@ impl CuaCancellation {
 
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
+        self.1.notify_waiters();
+    }
+
+    pub async fn cancelled(&self) {
+        let notified = self.1.notified();
+        if !self.is_cancelled() {
+            notified.await;
+        }
     }
 }
 
@@ -426,6 +511,25 @@ impl Default for CuaCancellation {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServiceRequest {
     Health,
+    #[serde(rename = "mac_appshot")]
+    MacAppShot {
+        context: CuaRequestContext,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<MacWindowTarget>,
+        #[serde(default)]
+        frontmost: bool,
+        #[serde(default)]
+        flags: AppShotCaptureFlags,
+    },
+    MacAction {
+        context: CuaRequestContext,
+        window: MacWindowTarget,
+        snapshot_id: String,
+        operation: MacOperation,
+        #[serde(default)]
+        post_action_sleep_ms: u32,
+    },
     Click {
         context: CuaRequestContext,
         x: f64,
@@ -607,6 +711,7 @@ impl ServiceRequest {
             | Self::GetAppState { .. }
             | Self::Screenshot { .. }
             | Self::AppShotCapture { .. }
+            | Self::MacAppShot { .. }
             | Self::AgentCursorStatus
             | Self::SetAgentCursor { .. }
             | Self::HideAgentCursor { .. }
@@ -625,6 +730,7 @@ impl ServiceRequest {
             | Self::ResetPortalTokens
             | Self::SessionPresence { .. }
             | Self::ExecuteAction { .. }
+            | Self::MacAction { .. }
             | Self::Click { .. }
             | Self::Drag { .. }
             | Self::PressKey { .. }
@@ -642,6 +748,12 @@ impl ServiceRequest {
 // boxing would churn the wire/model contract; revisit if size matters
 #[allow(clippy::large_enum_variant)]
 pub enum ServiceResponse {
+    MacAction {
+        session_id: String,
+        turn_id: String,
+        snapshot_id: String,
+        outcome: Box<ActionOutcome>,
+    },
     Health {
         ok: bool,
         service_socket: String,
@@ -1901,6 +2013,26 @@ mod tests {
     }
 
     #[test]
+    fn mac_window_protocol_is_strict_and_never_replays_input() {
+        let frame = json!({
+            "type": "mac_action",
+            "context": {"session_id":"s","turn_id":"t","appshot_id":"shot"},
+            "window": {"window_id":"34","pid":77},
+            "snapshot_id":"state",
+            "operation":{"kind":"click","x":33.5,"y":44.0},
+            "post_action_sleep_ms":0
+        });
+        let request: ServiceRequest = serde_json::from_value(frame.clone()).unwrap();
+        assert!(!request.is_idempotent());
+        assert_eq!(serde_json::to_value(request).unwrap(), frame);
+        for key in ["key", "element_identifier", "resolved_capture"] {
+            let mut invalid = frame.clone();
+            invalid["operation"][key] = json!("foreign");
+            assert!(serde_json::from_value::<ServiceRequest>(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn cua_service_fixture_and_backward_health_shape_round_trip() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1908,6 +2040,12 @@ mod tests {
         )))
         .expect("frozen CUA service fixture must remain valid JSON");
         assert_eq!(fixture["schema_version"], 1);
+        assert_eq!(fixture["mac"]["capabilities"], json!(MAC_CUA_CAPABILITIES));
+        for (name, value) in fixture["mac"]["requests"].as_object().unwrap() {
+            let request: ServiceRequest = serde_json::from_value(value.clone()).expect(name);
+            assert_eq!(request.is_idempotent(), name == "capture" || name == "list");
+            assert_eq!(serde_json::to_value(request).unwrap(), *value);
+        }
         assert_eq!(fixture["protocol"]["version"], CUA_SERVICE_PROTOCOL_VERSION);
         assert_eq!(fixture["wire"]["max_frame_bytes"], 64 * 1024 * 1024);
         assert_eq!(

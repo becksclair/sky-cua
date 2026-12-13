@@ -112,6 +112,7 @@ pub fn click(
     activation: Activation,
     at: (f64, f64),
     count: u32,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<(), BackendError> {
     if count == 0 {
         return Err(BackendError::new(
@@ -133,6 +134,7 @@ pub fn click(
                 mouse(NSEventType::LeftMouseUp, point, click_state)?,
             ))
         };
+        super::check_input(cancelled)?;
         let primed = match activation {
             Activation::Chromium => {
                 prepare_chromium_click(address, windows::front_process_pid, post)?;
@@ -154,14 +156,17 @@ pub fn click(
         let deactivate = primed.map(|(activate, priming, deactivate)| {
             post(activate, pid);
             sleep(ACTIVATION_SETTLE);
-            press(priming);
-            sleep(PRIMING_SETTLE);
+            if !cancelled() {
+                press(priming);
+                sleep(PRIMING_SETTLE);
+            }
             deactivate
         });
         let clicked = (1..=i64::from(count)).try_for_each(|click_state| {
             if click_state > 1 {
                 sleep(MULTI_CLICK_GAP);
             }
+            super::check_input(cancelled)?;
             press(click_pair(at, click_state)?);
             Ok(())
         });
@@ -378,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_zero_click_count_is_rejected_before_anything_is_posted() {
-        let error = click(&ADDRESS, Activation::Chromium, (0.0, 0.0), 0).unwrap_err();
+        let error = click(&ADDRESS, Activation::Chromium, (0.0, 0.0), 0, &|| false).unwrap_err();
         assert_eq!(error.code, "InvalidRequest");
     }
 }

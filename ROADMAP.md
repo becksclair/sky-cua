@@ -84,8 +84,7 @@ pass and are the first work to pick up once it is proven.
       and install scripts hardcode `linux-x64-glibc` and classify a Mac as
       `linux-arm64`; the `bin/` wrappers only work from a checkout through
       their `target/release` fallback)
-- [ ] CUA action surface (`execute_cua_action`) and the `@heliasar/sky-cua`
-      Darwin facade, which currently throws `SKY_CUA_TARGET_UNAVAILABLE`
+- [x] [Window-scoped CUA actions through the Darwin JavaScript facade](packages/sky-cua-js/README.md#macos)
 - [ ] Appshots on macOS (`get_app_state_for_window`; the capability is
       Linux-gated today)
 - [ ] A sky-cua-owned permission identity (signed application bundle with a

@@ -117,6 +117,14 @@ def test_api_inventory_binds_complete_canonical_contracts(tmp_path: Path) -> Non
     }
     assert len(inventory["phone"]["protocol_sha256"]) == 64
     assert len(inventory["computer"]["protocol_sha256"]) == 64
+    computer = inventory["computer"]
+    assert set(computer["darwin_operations"]) - set(computer["operations"]) == {
+        "get_app_state",
+        "list_apps",
+        "perform_secondary_action",
+        "set_value",
+    }
+    assert set(computer["operations"]) - set(computer["darwin_operations"]) == {"get_screenshot"}
     assert [tool["name"] for tool in inventory["node_repl"]["tools"]] == [
         "js",
         "js_reset",

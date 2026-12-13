@@ -170,7 +170,10 @@ mod app_launch;
 mod appshot;
 mod browser;
 mod capture_reuse;
+mod cua_turn;
 mod desktop;
+mod mac_cua;
+use mac_cua::PendingAction;
 mod phone;
 mod session_presence;
 
@@ -487,16 +490,33 @@ impl ServiceDaemon {
         })
     }
 
-    pub async fn handle(&self, request: ServiceRequest) -> ServiceResponse {
+    pub fn handle(
+        &self,
+        request: ServiceRequest,
+    ) -> impl std::future::Future<Output = ServiceResponse> + '_ {
+        self.handle_with_peer(request, None)
+    }
+
+    pub(crate) async fn handle_with_peer(
+        &self,
+        request: ServiceRequest,
+        peer: Option<CuaCancellation>,
+    ) -> ServiceResponse {
         self.sessions.touch().await;
         let _presence_activity = self.track_session_presence_activity(&request);
         self.ensure_session_presence_for_request(&request).await;
         match request {
             ServiceRequest::Health => {
-                let mut capabilities =
+                let mut capabilities = if self.backend.supports_mac_cua() {
+                    sky_cua_platform::model::MAC_CUA_CAPABILITIES
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect()
+                } else {
                     sky_cua_platform::model::cua_service_capabilities_for_input_backend(
                         &self.health_input_backend(),
-                    );
+                    )
+                };
                 if let Ok(mode) = self.browser_control_mode.as_ref().copied() {
                     capabilities.push(BROWSER_CONTROL_CAPABILITY_V1.to_owned());
                     capabilities.push(browser_control_mode_capability(mode));
@@ -521,6 +541,61 @@ impl ServiceDaemon {
                     desktop_env: desktop_env_values_present(),
                     browser_env,
                 }
+            }
+            ServiceRequest::MacAppShot {
+                context,
+                request_id,
+                target,
+                frontmost,
+                flags,
+            } => {
+                self.capture_mac_appshot(
+                    context,
+                    request_id,
+                    target,
+                    frontmost,
+                    flags,
+                    peer.unwrap_or_default(),
+                )
+                .await
+            }
+            ServiceRequest::MacAction {
+                context,
+                window,
+                snapshot_id,
+                operation,
+                post_action_sleep_ms,
+            } => {
+                if !self.backend.supports_mac_cua() {
+                    return mac_cua::unsupported(&context);
+                }
+                if let Err(message) = context.validate() {
+                    return cua_error_response(
+                        "SKY_CUA_INVALID_CONTEXT",
+                        message,
+                        Some(&context),
+                        Some("never"),
+                    );
+                }
+                if post_action_sleep_ms > 30_000 {
+                    return cua_error_response(
+                        "SKY_CUA_INVALID_ARGUMENT",
+                        "post_action_sleep_ms exceeds 30000",
+                        Some(&context),
+                        Some("never"),
+                    );
+                }
+                self.run_cua_action(
+                    context,
+                    PendingAction::Window {
+                        window,
+                        snapshot_id,
+                        operation,
+                        post_action_sleep_ms,
+                    },
+                    peer.unwrap_or_default(),
+                )
+                .await
             }
             ServiceRequest::Click {
                 context,
@@ -707,6 +782,14 @@ impl ServiceDaemon {
     }
 
     async fn handle_cua_action(&self, action: CuaActionRequest) -> ServiceResponse {
+        if self.backend.supports_mac_cua() {
+            return cua_error_response(
+                "SKY_CUA_INVALID_ARGUMENT",
+                "macOS input requires a window-scoped mac_action",
+                Some(action.context()),
+                Some("never"),
+            );
+        }
         let action = self.action_in_desktop_plane(action);
         let context = action.context().clone();
         if let Err(message) = context.validate() {
@@ -728,55 +811,28 @@ impl ServiceDaemon {
         if let Some(response) = self.validate_cua_context_appshot(&context).await {
             return response;
         }
-        let deadline_at =
-            tokio::time::Instant::now() + Duration::from_millis(u64::from(context.deadline_ms()));
+        self.run_cua_action(
+            context,
+            PendingAction::Desktop(action),
+            CuaCancellation::new(),
+        )
+        .await
+    }
 
-        let turn_key = context.turn_key();
-        let cancellation = {
-            let mut cancellations = self
-                .cua_cancellations
-                .lock()
-                .expect("CUA cancellation registry should not be poisoned");
-            if cancellations.contains_key(&turn_key) {
-                return cua_error_response(
-                    "SKY_CUA_DUPLICATE_ACTIVE_TURN",
-                    "an action with this session_id and turn_id is already active",
-                    Some(&context),
-                    Some("never"),
-                );
-            }
-            let cancellation = CuaCancellation::new();
-            cancellations.insert(turn_key.clone(), cancellation.clone());
-            cancellation
+    async fn run_cua_action(
+        &self,
+        context: CuaRequestContext,
+        action: PendingAction,
+        cancellation: CuaCancellation,
+    ) -> ServiceResponse {
+        let (turn, desktop_lane) = match self.enter_turn(&context, cancellation).await {
+            Ok(active) => active,
+            Err(error) => return *error,
         };
-        debug!(
-            session_id = %context.session_id,
-            turn_id = %context.turn_id,
-            deadline_ms = context.deadline_ms(),
-            "cua action started"
-        );
-
-        let desktop_lane = tokio::select! {
-            lane = self.desktop_lane.lock() => lane,
-            () = tokio::time::sleep_until(deadline_at) => {
-                cancellation.cancel();
-                self.cua_cancellations
-                    .lock()
-                    .expect("CUA cancellation registry should not be poisoned")
-                    .remove(&turn_key);
-                return cua_error_response(
-                    "SKY_CUA_DEADLINE_EXCEEDED",
-                    "the CUA action deadline elapsed while waiting for the desktop lane",
-                    Some(&context),
-                    Some("never"),
-                );
-            }
-        };
-        let backend_future = self
-            .backend
-            .execute_cua_action(action.clone(), cancellation.clone());
+        let cancellation = &turn.cancellation;
+        let backend_future = self.dispatch_cua(&context, &action, cancellation.clone());
         tokio::pin!(backend_future);
-        let deadline = tokio::time::sleep_until(deadline_at);
+        let deadline = tokio::time::sleep_until(turn.deadline);
         tokio::pin!(deadline);
         let (result, deadline_elapsed) = tokio::select! {
             result = &mut backend_future => (result, false),
@@ -816,7 +872,11 @@ impl ServiceDaemon {
                     )
                 } else {
                     cua_error_response(
-                        cua_error_code(&error),
+                        if matches!(action, PendingAction::Window { .. }) {
+                            error.code
+                        } else {
+                            cua_error_code(&error)
+                        },
                         error.message,
                         Some(&context),
                         Some("never"),
@@ -827,9 +887,12 @@ impl ServiceDaemon {
                 ok: true,
                 screenshots,
             },
-            Ok(CuaBackendResponse::Action)
+            Ok(CuaBackendResponse::Action | CuaBackendResponse::Window(_))
                 if (deadline_elapsed || cancellation.is_cancelled())
-                    && !cua_action_is_idempotent(&action) =>
+                    && !matches!(
+                        &action,
+                        PendingAction::Desktop(CuaActionRequest::Move { .. })
+                    ) =>
             {
                 debug!(
                     session_id = %context.session_id,
@@ -849,12 +912,8 @@ impl ServiceDaemon {
                 Some(&context),
                 Some("never"),
             ),
-            Ok(CuaBackendResponse::Action) => cua_action_response(&action),
+            Ok(result) => action.response(&context, result),
         };
-        self.cua_cancellations
-            .lock()
-            .expect("CUA cancellation registry should not be poisoned")
-            .remove(&turn_key);
         debug!(
             session_id = %context.session_id,
             turn_id = %context.turn_id,
@@ -1355,10 +1414,6 @@ fn validate_cua_action(action: &CuaActionRequest) -> Result<(), &'static str> {
         CuaActionRequest::TypeText { .. } => {}
     }
     Ok(())
-}
-
-fn cua_action_is_idempotent(action: &CuaActionRequest) -> bool {
-    matches!(action, CuaActionRequest::Move { .. })
 }
 
 fn cua_action_response(action: &CuaActionRequest) -> ServiceResponse {

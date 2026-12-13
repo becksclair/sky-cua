@@ -15,7 +15,7 @@ use sky_cua_platform::model::{
     BrowserCallerProvenance, BrowserLogicalIdentity, BrowserOperationIdentity,
     BrowserProvenanceSource, BrowserRequest, BrowserRequestContext, BrowserTargetKind,
     CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, ContentPersistence,
-    ContentRef, ContentSource, CoordinateSpace, CuaActionRequest, CuaBackendResponse,
+    ContentRef, ContentSource, CoordinateSpace, CuaBackendRequest, CuaBackendResponse,
     CuaCancellation, CuaRequestContext, DisplayTarget, ElementNode, EnvironmentInfo, FocusedApp,
     InputBackendKind, ModelImageFormat, PhoneAppListRequest, PhoneAppResponseKind,
     PhoneCallerProvenance, PhoneConnectRequest, PhoneListDevicesRequest, PhoneMcpClientInfo,
@@ -30,6 +30,7 @@ use tokio::sync::Notify;
 
 mod app_launch;
 mod appshot_fence;
+mod mac_cua;
 #[cfg(target_os = "macos")]
 mod macos_observe;
 mod presence_lifecycle;
@@ -214,7 +215,7 @@ impl DesktopBackend for CuaBlockingBackend {
 
     async fn execute_cua_action(
         &self,
-        _request: CuaActionRequest,
+        _request: CuaBackendRequest,
         cancellation: CuaCancellation,
     ) -> Result<CuaBackendResponse, BackendError> {
         self.started.notify_one();
@@ -258,7 +259,7 @@ impl DesktopBackend for CuaCleanupBackend {
 
     async fn execute_cua_action(
         &self,
-        _request: CuaActionRequest,
+        _request: CuaBackendRequest,
         cancellation: CuaCancellation,
     ) -> Result<CuaBackendResponse, BackendError> {
         self.input_down.notify_one();

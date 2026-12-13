@@ -112,6 +112,18 @@ export class FakeDaemon {
 
 function defaultResponse(request: TransportRequest): TransportResponse {
   switch (request.type) {
+    case "mac_action":
+      return {
+        type: "mac_action",
+        session_id: request.context.session_id,
+        turn_id: request.context.turn_id,
+        snapshot_id: request.snapshot_id,
+        outcome: { success: true, message: "sent", code: "Completed", diagnostics: [] }
+      };
+    case "list_windows":
+      return { type: "list_windows", windows: [], diagnostics: [] };
+    case "mac_appshot":
+      return { type: "error", code: "InvalidRequest", message: "Mac fixture missing" };
     case "get_screenshot":
       return {
         type: "get_screenshot",
