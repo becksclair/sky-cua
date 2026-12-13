@@ -6,6 +6,7 @@
 
 pub mod coords;
 pub mod keymap;
+pub mod power_assertions;
 pub mod types;
 pub mod window_match;
 

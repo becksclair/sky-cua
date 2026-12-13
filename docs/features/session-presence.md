@@ -6,8 +6,9 @@ Shipped. Linux unlock and lock/suspend inhibition, the shared contract, daemon
 lifecycle, MCP tools, CLI surfaces, and Windows power-request inhibition are
 all implemented. Last verified: 2026-06-12 (live KDE Plasma 6 Wayland
 lock/unlock/inhibit/decay cycle; Windows power requests observed in
-`powercfg /requests` on a Windows 11 host). macOS and other targets
-intentionally report unsupported status until a backend lands.
+`powercfg /requests` on a Windows 11 host). macOS idle display and system
+sleep assertions verified 2026-12-13 against `pmset -g assertions` by daemon
+PID in a disposable Sky Box guest. Other targets report unsupported status.
 
 ## Summary
 
@@ -92,7 +93,7 @@ Per-platform capability matrix:
 | --- | --- | --- | --- | --- | --- |
 | Linux with systemd-logind and `org.freedesktop.ScreenSaver` | `systemd-logind+screensaver` | Supported through logind `UnlockSession` when `LockedHint` is readable | Supported through the session-bus ScreenSaver inhibitor | Supported through a system-bus logind `sleep` fd inhibitor | Shipped on this branch |
 | Windows | `windows-power-request` | Unsupported; Windows has `LockWorkstation` but no equivalent user-session unlock API | Supported through `PowerRequestDisplayRequired` (fails honestly in sessions with no interactive display) | Supported through `PowerRequestSystemRequired` and `PowerRequestExecutionRequired` | Shipped |
-| macOS | `none` until a backend is added | Unsupported | Placeholder primitive would be `IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep)` | Placeholder primitive would be `IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep)` | Intentionally unsupported placeholder |
+| macOS | `macos-power-assertion` | Unsupported; macOS has no supported unlock API, and relock and lock-state reads are not implemented | `PreventUserIdleDisplaySleep` assertion: prevents idle display sleep only, not a manual or policy lock | `PreventUserIdleSystemSleep` assertion: prevents idle system sleep only | Shipped |
 | Other targets | `none` | Unsupported | Unsupported | Unsupported | Default unsupported backend |
 
 ## Behavior
@@ -116,11 +117,28 @@ The automatic daemon lifecycle is gated on `SKY_CUA_PRESENCE_ENABLED` (compiled
 default off, but the installer sets it on for deployed hosts as noted above).
 When it is true, `ServiceDaemon::handle` tries to acquire
 presence before desktop-affecting requests. Health, doctor,
-`agent_cursor_status`, explicit session-presence requests, browser status, and
-browser tab listing do not trigger the automatic hold. A daemon-held boolean
-keeps acquisition to once per held window, and
+`agent_cursor_status`, explicit session-presence requests, browser status,
+browser tab listing, browser operation cancellation and client disconnect
+notices (sent on a graceful MCP EOF) do not trigger the automatic hold.
+
+The daemon serializes every ensure and release behind one hold lock and
+records whether it owns a hold and whether that hold covers the configured
+intent. Concurrent requests acquire once. When the backend reports a
+requested resource as not held (a partial failure), the next desktop request
+retries with `unlock` cleared, so a retry never replays an unlock over a lock
+the user applied meanwhile. An explicit `Ensure` defines the hold until
+release: automatic requests neither widen nor retry it, and a status read
+never changes it. A release that leaves a resource held keeps the hold owned,
+so the watchdog retries it.
+
 `spawn_session_presence_watchdog` releases after
-`SKY_CUA_PRESENCE_IDLE_RELEASE_SECS` of inactivity.
+`SKY_CUA_PRESENCE_IDLE_RELEASE_SECS` without presence activity. Activity means
+a request that triggers the automatic hold or an explicit `Ensure`; a guard
+keeps the watchdog off while such a request runs, including a long desktop
+task, and restarts the idle window when it ends or is dropped. Health,
+doctor and status polls do not extend a hold. The watchdog checks idleness
+under the hold lock, so a request that starts during release either blocks the
+release or re-acquires after it.
 
 On Linux, `SessionPresenceManager` owns the live OS resources. Unlock and
 re-lock use the caller's resolved logind session id and the system-bus
@@ -136,6 +154,30 @@ The KDE distinction is load-bearing: Plasma's screen locker is blocked by the
 session-bus `org.freedesktop.ScreenSaver` inhibitor, while suspend is blocked
 by the system-bus logind `sleep` fd inhibitor. A logind idle inhibitor alone
 does not block KDE auto-lock.
+
+On macOS, `PowerAssertionManager` in
+`crates/sky-cua-macos/src/power_assertions.rs` owns one slot per assertion.
+`inhibit_lock` maps to `PreventUserIdleDisplaySleep` and `inhibit_suspend` to
+`PreventUserIdleSystemSleep`, each created with
+`IOPMAssertionCreateWithName` and the name `sky-cua desktop task active`.
+Ensure is additive and creates only missing assertions; a failure in one slot
+keeps the other. Release drops every assertion, and a failed
+`IOPMAssertionRelease` keeps its id and reports it as still held. Status reads
+in-memory state without calling IOKit. Doctor is read-only too: it reports both
+inhibitors as available (assertions need no privacy grant) unless the last
+attempt on that slot failed, and reports unlock and lock-state reads as
+unsupported. A requested unlock or relock is skipped and named in `detail`.
+powerd drops a process's assertions when it exits, so a crashed or restarted
+daemon leaves none behind; a restarted daemon starts with nothing held.
+
+The display assertion keeps the display awake while idle. It is not a lock
+inhibitor: it does not prevent a manual lock (menu, shortcut or hot corner), a
+configuration profile lock policy, lid close or a user switch, and sky-cua does
+not verify whether the screen saver honors it. sky-cua does not change any
+power or lock setting. The
+system assertion does not override lid close, low battery or an explicit
+sleep. A shared `lock_inhibited = true` on macOS therefore means only that the
+idle display sleep assertion is held.
 
 Linux `doctor` derives readiness from the structured report:
 `can_inhibit_presence` is true when either `inhibit_lock` or
@@ -153,9 +195,12 @@ and `lock_state_readable` are ok.
 - `crates/sky-cua-linux/src/backend.rs` and
   `crates/sky-cua-linux/src/doctor.rs` - Linux backend delegation and doctor
   readiness
-- `crates/sky-cua-service/src/daemon.rs` and
-  `crates/sky-cua-service/src/ipc_server.rs` - env-gated lifecycle and idle
-  watchdog
+- `crates/sky-cua-macos/src/power_assertions.rs` - macOS IOKit power
+  assertion manager; `crates/sky-cua-macos/src/backend.rs` wires it into the
+  backend and doctor
+- `crates/sky-cua-service/src/daemon/session_presence.rs` and
+  `crates/sky-cua-service/src/ipc_server.rs` - env-gated lifecycle, activity
+  tracking and idle watchdog
 - `crates/sky-cua-service/src/main.rs` - direct service CLI
 - `.mcp.json`, `resources/browser_preflight.py`, and
   `scripts/install_mcp_server.py` - installed host env allowlists
@@ -179,6 +224,26 @@ inhibitors released. Live lock, unlock, re-lock, and aggressive idle-timeout
 flows were reserved for the orchestrator because the implementation worker was
 not allowed to lock or unlock the active desktop session.
 
+macOS guest check
+
+```bash
+~/.agents/skills/sky-box/scripts/sky-box test -- presence
+```
+
+`scripts/macos_qa/presence.py` starts the real daemon with presence enabled
+and the remaining defaults, then compares every response with an independent
+`pmset -g assertions` listing for the daemon PID: none before any request or
+after status and doctor; both assertions once (not duplicated) for repeated
+CLI holds; one for a display-only hold, which a later full hold widens; none
+after release, including `--relock`, which is skipped; MCP hold, status and
+release; automatic acquisition on a desktop request and release after the idle
+window while status and health polls continue; none after SIGKILL or SIGTERM;
+and none for a restarted daemon until it holds again. It also checks that a
+disabled daemon refuses and never asserts, the direct service CLI status, and
+that `open -n -g` forwards the caller's environment to the launched app, which
+the installed Launch Services daemon path depends on. Hardware display and
+system sleep are not observable in the guest VM and are not claimed.
+
 ## Known limitations
 
 - The automatic lifecycle is opt-in through `SKY_CUA_PRESENCE_ENABLED`; default
@@ -190,9 +255,15 @@ not allowed to lock or unlock the active desktop session.
   `ERROR_NOT_SUPPORTED` in sessions without an interactive display (for
   example SSH service sessions); the failure is reported in `detail` and does
   not abort the other holds.
-- macOS and other platforms intentionally report unsupported status. A future
-  macOS backend would use IOPM assertions for idle display/system sleep
-  inhibition and would still have no unlock primitive.
+- macOS holds idle display and system sleep assertions only. It cannot unlock,
+  relock or read the lock state, and a held display assertion does not prevent
+  a manual or policy lock. Real hardware sleep behavior has not been observed;
+  the guest proof covers the assertions powerd records.
+- The installed macOS client starts the daemon through `open -n -g`, which
+  forwards the client's environment, so the `SKY_CUA_PRESENCE_*` values apply
+  when that client starts the daemon. A daemon that is already running keeps
+  the values it started with; restart it to change them.
+- Other targets report unsupported status.
 - Explicit `sky-cua-service session-presence ensure` is useful for status and
   manual diagnostics, but a direct process cannot persist inhibitors after it
   exits; use the client/operator path for daemon-held resources.

@@ -103,7 +103,8 @@ pub struct ServiceDaemon {
     phone_direct: tokio::sync::Mutex<Option<crate::phone::DirectRuntime>>,
     last_phone_request_context: std::sync::Mutex<Option<PhoneRequestContext>>,
     session_presence_config: SessionPresenceConfig,
-    session_presence_held: tokio::sync::Mutex<bool>,
+    session_presence_held: tokio::sync::Mutex<session_presence::PresenceHold>,
+    session_presence_activity: session_presence::PresenceActivity,
     desktop_lane: tokio::sync::Mutex<()>,
     socket_path: PathBuf,
     cua_cancellations: std::sync::Mutex<HashMap<(String, String), CuaCancellation>>,
@@ -215,7 +216,8 @@ impl ServiceDaemon {
             phone_direct: tokio::sync::Mutex::new(phone_direct),
             last_phone_request_context: std::sync::Mutex::new(None),
             session_presence_config: SessionPresenceConfig::from_env(),
-            session_presence_held: tokio::sync::Mutex::new(false),
+            session_presence_held: Default::default(),
+            session_presence_activity: Default::default(),
             desktop_lane: tokio::sync::Mutex::new(()),
             socket_path,
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
@@ -470,7 +472,8 @@ impl ServiceDaemon {
             phone_direct: tokio::sync::Mutex::new(None),
             last_phone_request_context: std::sync::Mutex::new(None),
             session_presence_config: SessionPresenceConfig::disabled(),
-            session_presence_held: tokio::sync::Mutex::new(false),
+            session_presence_held: Default::default(),
+            session_presence_activity: Default::default(),
             desktop_lane: tokio::sync::Mutex::new(()),
             socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
@@ -485,6 +488,7 @@ impl ServiceDaemon {
 
     pub async fn handle(&self, request: ServiceRequest) -> ServiceResponse {
         self.sessions.touch().await;
+        let _presence_activity = self.track_session_presence_activity(&request);
         self.ensure_session_presence_for_request(&request).await;
         match request {
             ServiceRequest::Health => {

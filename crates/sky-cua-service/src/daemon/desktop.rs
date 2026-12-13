@@ -6,7 +6,6 @@ use sky_cua_platform::model::{
 
 use super::agent_cursor::{AgentCursorResponseKind, agent_cursor_status_response};
 use super::capture_reuse::reuse_unchanged_capture;
-use super::session_presence::session_presence_disabled_response;
 use super::*;
 
 #[cfg(not(test))]
@@ -45,30 +44,10 @@ impl ServiceDaemon {
             }
             ServiceRequest::SessionPresence { action } => match action {
                 SessionPresenceAction::Ensure(intent) => {
-                    if !self.session_presence_config.enabled {
-                        return session_presence_disabled_response();
-                    }
-                    match self.backend.ensure_session_presence(intent).await {
-                        Ok(status) => {
-                            let mut held = self.session_presence_held.lock().await;
-                            *held = true;
-                            ServiceResponse::SessionPresence { status }
-                        }
-                        Err(error) => error_response(error.code, error.message),
-                    }
+                    self.ensure_explicit_session_presence(intent).await
                 }
                 SessionPresenceAction::Release { relock } => {
-                    if !self.session_presence_config.enabled {
-                        return session_presence_disabled_response();
-                    }
-                    match self.backend.release_session_presence(relock).await {
-                        Ok(status) => {
-                            let mut held = self.session_presence_held.lock().await;
-                            *held = false;
-                            ServiceResponse::SessionPresence { status }
-                        }
-                        Err(error) => error_response(error.code, error.message),
-                    }
+                    self.release_explicit_session_presence(relock).await
                 }
                 SessionPresenceAction::Status => ServiceResponse::SessionPresence {
                     status: self.backend.session_presence_status().await,
