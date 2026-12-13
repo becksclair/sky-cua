@@ -444,7 +444,7 @@ impl AxRuntime {
                 }
                 // Publish before the final cancellation check. The lane closes
                 // its receiver before our caller examines this flag on timeout.
-                guard.ensure_wanted()?;
+                guard.begin_write()?;
                 sent.store(true, Ordering::SeqCst);
                 guard.ensure_wanted()?;
                 if let Some(post) = post {

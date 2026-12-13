@@ -56,6 +56,19 @@ impl ServiceDaemon {
         frontmost: bool,
         flags: AppShotCaptureFlags,
     ) -> Result<PreparedAppShot, BackendError> {
+        let deadline = tokio::time::Instant::now() + desktop_request_deadline();
+        self.prepare_appshot_until(request_id, target, frontmost, flags, deadline)
+            .await
+    }
+
+    pub(super) async fn prepare_appshot_until(
+        &self,
+        request_id: String,
+        target: Option<WindowTarget>,
+        frontmost: bool,
+        flags: AppShotCaptureFlags,
+        deadline: tokio::time::Instant,
+    ) -> Result<PreparedAppShot, BackendError> {
         if let Err(message) = validate_request_id(&request_id) {
             return Err(BackendError::new(BackendErrorCode::InvalidRequest, message));
         }
@@ -73,7 +86,6 @@ impl ServiceDaemon {
             include_ax_text = flags.include_ax_text,
             "handling appshot_capture request"
         );
-        let deadline = tokio::time::Instant::now() + desktop_request_deadline();
         let guard = self.overlay.lock().await.prepare_for_capture();
         let capture = self
             .with_desktop_deadline_until(

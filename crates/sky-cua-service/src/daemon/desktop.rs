@@ -26,7 +26,9 @@ impl ServiceDaemon {
         let desktop_lane = self.desktop_lane.lock().await;
         match request {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
-            ServiceRequest::Click { .. }
+            ServiceRequest::MacAppShot { .. }
+            | ServiceRequest::MacAction { .. }
+            | ServiceRequest::Click { .. }
             | ServiceRequest::Drag { .. }
             | ServiceRequest::GetScreenshot { .. }
             | ServiceRequest::Move { .. }

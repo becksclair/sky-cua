@@ -49,9 +49,11 @@ if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
     cp "$browse" "$stage/bin/browse"
     COPYFILE_DISABLE=1 tar -cf "$stage/Browse.tar" -C "$MACOS_QA_BROWSE_EXTENSION" .
 fi
-if [[ ${MACOS_QA_SUITE:-} == packaging || ${MACOS_QA_SUITE:-} == browse || ${MACOS_QA_SUITE:-} == launch ]]; then
+if [[ ${MACOS_QA_SUITE:-} =~ ^(packaging|browse|launch|cua|cua-denied|cua-screen-only)$ ]]; then
     if [[ ${MACOS_QA_SUITE:-} == browse && -n ${MACOS_QA_BROWSE_ARCHIVE:-} ]]; then
         cp "$MACOS_QA_BROWSE_ARCHIVE" "$stage/sky-cua-darwin-arm64.tar.gz"
+    elif [[ ${MACOS_QA_SUITE:-} == cua* && -n ${MACOS_QA_CUA_ARCHIVE:-} ]]; then
+        cp "$MACOS_QA_CUA_ARCHIVE" "$stage/sky-cua-darwin-arm64.tar.gz"
     else
         SKY_CUA_MACOS_SIGNING_IDENTITY=- "$python" install.py build
         cp dist/sky-cua-darwin-arm64.tar.gz "$stage/"

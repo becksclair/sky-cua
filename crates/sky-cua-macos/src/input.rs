@@ -80,8 +80,26 @@ pub fn move_pointer(x: f64, y: f64) -> Result<(), BackendError> {
     poster.mouse(CGEventType::MouseMoved, (x, y), CGMouseButton::Left, 0)
 }
 
+/// Check between complete press/release pairs. A cancelled operation may
+/// already have delivered a prefix of the requested input.
+fn check_input(cancelled: &impl Fn() -> bool) -> Result<(), BackendError> {
+    if cancelled() {
+        return Err(BackendError::new(
+            BackendErrorCode::CuaActionOutcomeUnknown,
+            "input interrupted during macOS dispatch",
+        ));
+    }
+    Ok(())
+}
+
 /// Clicks `count` times (1 = single, 2 = double) at a point.
-pub fn click(x: f64, y: f64, button: MouseButton, count: u32) -> Result<(), BackendError> {
+pub fn click(
+    x: f64,
+    y: f64,
+    button: MouseButton,
+    count: u32,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), BackendError> {
     if count == 0 {
         return Err(BackendError::new(
             BackendErrorCode::InvalidRequest,
@@ -98,23 +116,35 @@ pub fn click(x: f64, y: f64, button: MouseButton, count: u32) -> Result<(), Back
         }
         // The click-state field is what AppKit reports as `clickCount`; the
         // window server does not derive it for synthetic events.
+        let release = poster.mouse_event(up, (x, y), cg_button, click_state)?;
+        check_input(cancelled)?;
         poster.mouse(down, (x, y), cg_button, click_state)?;
         sleep(CLICK_HOLD);
-        poster.mouse(up, (x, y), cg_button, click_state)?;
+        poster.post(&release);
     }
     Ok(())
 }
 
 /// Presses at `from`, moves through interpolated points, and releases at `to`.
-pub fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), BackendError> {
+pub fn drag(
+    from: (f64, f64),
+    to: (f64, f64),
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
     poster.mouse(CGEventType::MouseMoved, from, CGMouseButton::Left, 0)?;
     sleep(HOVER_DWELL);
+    let up = |at| poster.mouse_event(CGEventType::LeftMouseUp, at, CGMouseButton::Left, 1);
+    let mut release = up(from)?;
+    check_input(cancelled)?;
     poster.mouse(CGEventType::LeftMouseDown, from, CGMouseButton::Left, 1)?;
     let dragged = (|| {
         sleep(DRAG_EDGE_DWELL);
         for point in plan::drag_path(from, to) {
+            check_input(cancelled)?;
+            let next_release = up(point)?;
             poster.mouse(CGEventType::LeftMouseDragged, point, CGMouseButton::Left, 1)?;
+            release = next_release;
             sleep(DRAG_STEP_GAP);
         }
         sleep(DRAG_EDGE_DWELL);
@@ -122,8 +152,8 @@ pub fn drag(from: (f64, f64), to: (f64, f64)) -> Result<(), BackendError> {
     })();
     // Release even when a dragged event failed, so the button is never left
     // held on the user's desktop.
-    let released = poster.mouse(CGEventType::LeftMouseUp, to, CGMouseButton::Left, 1);
-    dragged.and(released)
+    poster.post(&release);
+    dragged
 }
 
 /// Current pointer in the same desktop points as a CGEvent location.
@@ -137,7 +167,12 @@ pub(crate) fn pointer_position() -> Result<(f64, f64), BackendError> {
 /// convention: positive `delta_y` moves the content down (the view scrolls
 /// toward the top) and positive `delta_x` moves the content right (the view
 /// scrolls toward the left).
-pub fn scroll(at: Option<(f64, f64)>, delta_x: i32, delta_y: i32) -> Result<(), BackendError> {
+pub fn scroll(
+    at: Option<(f64, f64)>,
+    delta_x: i32,
+    delta_y: i32,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
     if let Some(point) = at {
         poster.mouse(CGEventType::MouseMoved, point, CGMouseButton::Left, 0)?;
@@ -147,6 +182,7 @@ pub fn scroll(at: Option<(f64, f64)>, delta_x: i32, delta_y: i32) -> Result<(), 
         if index > 0 {
             sleep(SCROLL_STEP_GAP);
         }
+        check_input(cancelled)?;
         let event = poster.scroll_event(at, wheel1, wheel2)?;
         poster.post(&event);
     }
@@ -197,25 +233,51 @@ pub fn chord_reaches_inactive_application(keys: &[String]) -> Result<bool, Backe
 }
 
 /// Types text as Unicode key events, independent of the keyboard layout.
-pub fn type_text(route: Route, text: &str) -> Result<(), BackendError> {
+pub fn type_text(
+    route: Route,
+    text: &str,
+    cancelled: &impl Fn() -> bool,
+    recheck: impl Fn() -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
     if text.is_empty() {
         return Ok(());
     }
     let segments = plan::text_segments(text);
     text_fits(segments.len())?;
     let poster = Poster::new(route)?;
-    for (index, segment) in segments.into_iter().enumerate() {
-        if index > 0 {
-            sleep(KEY_EVENT_GAP);
-        }
+    post_text_segments(segments, recheck, |segment| {
         let (key_code, units, implied) = match &segment {
             TextSegment::Unicode(units) => (0, Some(units.as_slice()), 0),
             TextSegment::Key(code) => (*code, None, plan::implied_key_flags(*code)),
         };
         let down = poster.key_event(key_code, true, implied, units)?;
         let up = poster.key_event(key_code, false, implied, units)?;
+        check_input(cancelled)?;
         poster.post(&down);
         poster.post(&up);
+        Ok(())
+    })
+}
+
+fn post_text_segments(
+    segments: Vec<TextSegment>,
+    recheck: impl Fn() -> Result<(), BackendError>,
+    mut post: impl FnMut(TextSegment) -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    for (index, segment) in segments.into_iter().enumerate() {
+        if index > 0 {
+            sleep(KEY_EVENT_GAP);
+            // Return can dismiss a dialog, and even plain text can move
+            // key focus. Never reroute or retry the rest after a partial write.
+            if recheck().and_then(|()| post(segment)).is_err() {
+                return Err(BackendError::new(
+                    BackendErrorCode::CuaActionOutcomeUnknown,
+                    "macOS typing was interrupted after a partial write; observe again",
+                ));
+            }
+        } else {
+            post(segment)?;
+        }
     }
     Ok(())
 }
@@ -407,6 +469,27 @@ mod tests {
     use crate::keymap::vk;
 
     #[test]
+    fn text_stops_if_return_changes_the_recipient() {
+        let mut posted = Vec::new();
+        let err = post_text_segments(
+            plan::text_segments("\nprivate suffix"),
+            || {
+                Err(BackendError::new(
+                    BackendErrorCode::SnapshotStale,
+                    "sibling took focus",
+                ))
+            },
+            |segment| {
+                posted.push(segment);
+                Ok(())
+            },
+        )
+        .expect_err("must not type in the new key window");
+        assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+        assert!(matches!(posted.as_slice(), [TextSegment::Key(_)]));
+    }
+
+    #[test]
     fn plan_flag_bits_match_coregraphics() {
         assert_eq!(plan::flag::SHIFT, CGEventFlags::MaskShift.bits());
         assert_eq!(plan::flag::CONTROL, CGEventFlags::MaskControl.bits());
@@ -520,7 +603,7 @@ mod tests {
 
     #[test]
     fn zero_click_count_is_rejected_before_posting() {
-        let error = click(0.0, 0.0, MouseButton::Left, 0).unwrap_err();
+        let error = click(0.0, 0.0, MouseButton::Left, 0, &|| false).unwrap_err();
         assert_eq!(error.code, "InvalidRequest");
     }
 

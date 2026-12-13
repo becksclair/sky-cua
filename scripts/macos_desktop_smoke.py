@@ -48,6 +48,9 @@ def main() -> None:
             "scroll",
             "shortcuts",
             "launch",
+            "cua",
+            "cua-denied",
+            "cua-screen-only",
             "all",
         ),
         default="all",
@@ -59,6 +62,15 @@ def main() -> None:
         from macos_qa.browse import verify_browse
 
         verify_browse()
+        return
+    if suite in ("cua", "cua-denied", "cua-screen-only"):
+        from macos_qa.cua import run_cua
+
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_cua(suite)
+        finally:
+            shutil.rmtree(CONTROL)
         return
     if suite == "launch":
         from macos_qa.app_launch import run_app_launch

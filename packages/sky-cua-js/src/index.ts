@@ -1,7 +1,9 @@
 import { resolveSkyConfig } from "./config";
 import { createLinuxClient, linuxOwnKeys, type LinuxClient } from "./targets/linux";
-import { createMacPlaceholder, macOwnKeys, type MacPlaceholderClient } from "./targets/mac-placeholder";
+import { createMacClient, type MacClient } from "./targets/mac";
 
+export type { MacClient, MacApp, MacCaptureInput, MacObservation, MacCaptureResult, MacOptions } from "./targets/mac";
+export type { MacAppShot, MacElement, MacWindow, MacWindowTarget } from "./protocol/generated";
 export type { SkyConfig, SkyTarget } from "./config";
 export type {
   ActivateWindowInput,
@@ -21,7 +23,7 @@ export type {
   AppShotCaptureResult
 } from "./protocol/generated";
 
-type SkyClient = LinuxClient | MacPlaceholderClient;
+type SkyClient = LinuxClient | MacClient;
 
 type ResolvedSky = {
   readonly client: SkyClient;
@@ -43,9 +45,8 @@ function lazySky(): SkyClient {
       return resolved;
     }
     const config = resolveSkyConfig();
-    resolved = config.target === "linux"
-      ? { client: createLinuxClient(config), keys: linuxOwnKeys() }
-      : { client: createMacPlaceholder(), keys: macOwnKeys() };
+    const client = config.target === "linux" ? createLinuxClient(config) : createMacClient(config);
+    resolved = { client, keys: config.target === "linux" ? linuxOwnKeys() : Object.keys(client) };
     return resolved;
   };
   return new Proxy(target, {
@@ -88,4 +89,8 @@ function lazySky(): SkyClient {
   }) as SkyClient;
 }
 
-export const sky = lazySky();
+// Shared methods were callable with Linux inputs before Darwin was added.
+// Preserve those overloads on the unselected root. Both concrete clients
+// still validate their own inputs, and platform-only names require narrowing.
+type SharedLinuxMethods = Pick<LinuxClient, keyof LinuxClient & keyof MacClient>;
+export const sky = lazySky() as SkyClient & SharedLinuxMethods;

@@ -58,12 +58,29 @@ pub(crate) struct LaneContext {
 /// window, press a control, or set a value after its caller has moved on.
 pub(crate) struct JobGuard<'a> {
     abandoned: &'a (dyn Fn() -> bool + 'a),
+    turn: Option<crate::backend::cua::Turn>,
 }
 
 impl JobGuard<'_> {
+    pub(super) fn requires_snapshot_frame(&self) -> bool {
+        self.turn.is_some()
+    }
+
     #[must_use]
     pub(crate) fn is_abandoned(&self) -> bool {
         (self.abandoned)()
+            || self
+                .turn
+                .as_ref()
+                .is_some_and(crate::backend::cua::Turn::cancelled)
+    }
+
+    pub(crate) fn begin_write(&self) -> Result<(), BackendError> {
+        self.ensure_wanted()?;
+        if let Some(turn) = &self.turn {
+            turn.begin_write()?;
+        }
+        Ok(())
     }
 
     /// Fails when the caller has stopped waiting. Call before each AX write.
@@ -122,11 +139,16 @@ impl Lanes {
         F: FnOnce(&LaneContext, &JobGuard<'_>) -> Result<T, BackendError> + Send + 'static,
     {
         let (sender, mut receiver) = oneshot::channel();
+        let turn = crate::backend::cua::Turn::current();
         let lane_id = self.submit(
             pid,
             Box::new(move |context| {
                 // The caller gave up (deadline or cancellation): skip the IPC.
-                if sender.is_closed() {
+                if sender.is_closed()
+                    || turn
+                        .as_ref()
+                        .is_some_and(crate::backend::cua::Turn::cancelled)
+                {
                     return;
                 }
                 let result = {
@@ -135,6 +157,7 @@ impl Lanes {
                         context,
                         &JobGuard {
                             abandoned: &abandoned,
+                            turn,
                         },
                     )
                 };
@@ -346,6 +369,7 @@ mod tests {
         // job that starts after its caller gave up is skipped, not run.
         let error = lanes
             .run::<(), _>(-106, Duration::from_millis(500), move |_, guard| {
+                assert!(!guard.requires_snapshot_frame());
                 let before = guard.is_abandoned();
                 // Outlive the caller's wait, as a slow window lookup would.
                 wait_until_abandoned(guard);
@@ -442,6 +466,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, 5);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mac_cua_turn_reaches_the_ax_worker_and_stops_before_a_second_write() {
+        use crate::backend::cua::Turn;
+        use sky_cua_platform::model::CuaCancellation;
+
+        for started in [false, true] {
+            let token = CuaCancellation::new();
+            let cancellation = token.clone();
+            let lanes = Lanes::default();
+            let (send, received) = std::sync::mpsc::channel();
+            let work = lanes.run(-106, Duration::from_secs(2), move |_, guard| {
+                assert!(guard.requires_snapshot_frame());
+                if started {
+                    guard.begin_write()?;
+                    send.send(1).unwrap();
+                }
+                token.cancel();
+                guard.begin_write()?;
+                send.send(2).unwrap();
+                Ok(())
+            });
+            let result = Turn::run(cancellation, work).await.unwrap_err();
+            assert_eq!(
+                received.try_iter().collect::<Vec<_>>(),
+                if started { vec![1] } else { vec![] }
+            );
+            assert_eq!(
+                result.code,
+                if started {
+                    "CuaActionOutcomeUnknown"
+                } else {
+                    "InvalidRequest"
+                }
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

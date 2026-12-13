@@ -90,10 +90,11 @@ export class NdjsonConnection {
     });
   }
 
-  async request(request: TransportRequest): Promise<TransportResponse>;
+  async request(request: TransportRequest, onWrite?: () => void): Promise<TransportResponse>;
   async request<TResponse extends { type: string }>(request: { type: string }): Promise<TResponse>;
   async request<TResponse extends { type: string } = TransportResponse>(
-    request: { type: string }
+    request: { type: string },
+    onWrite?: () => void
   ): Promise<TResponse> {
     if (this.closed || this.broken) {
       throw new NdjsonDisconnectError("Sky-cua service socket is already closed.", {
@@ -235,6 +236,7 @@ export class NdjsonConnection {
       this.socket.once("close", onClose);
       try {
         wrote = true;
+        onWrite?.();
         this.socket.write(line);
       } catch (cause) {
         wrote = false;
@@ -251,7 +253,10 @@ export class NdjsonConnection {
 }
 
 type RequestState = {
+  drain?: Promise<void>;
+  active: boolean;
   cancelled: boolean;
+  wrote: boolean;
 };
 
 type RequestOptions = {
@@ -282,32 +287,34 @@ export class SkyCuaTransport {
   }
 
   async request(request: TransportRequest, options: RequestOptions = {}): Promise<TransportResponse> {
-    const state: RequestState = { cancelled: false };
-    const run = (): Promise<TransportResponse> => {
-      if (options.context === undefined) {
-        return this.performAction(request, options, state);
-      }
-      return this.withDeadline(
-        () => this.performAction(request, options, state),
-        options.context,
-        state,
-        options.signal
-      );
+    const state: RequestState = { active: false, cancelled: false, wrote: false };
+    const prior = this.actionTail;
+    const run = () => {
+      state.active = true;
+      return this.performAction(request, options, state);
     };
-    const queued = this.actionTail.then(
-      run,
-      run
-    );
-    this.actionTail = queued.then(
+    const timed = (work: typeof run) =>
+      this.withDeadline(work, request.type, options.context, state, options.signal);
+    // Darwin observations can expire while waiting. Legacy desktop calls
+    // retain their negotiated budget starting when they own the connection.
+    const mac = request.type === "mac_action" || request.type === "mac_appshot" || request.type === "list_windows";
+    const queued = mac
+      ? timed(() => prior.then(run))
+      : prior.then(() => options.context === undefined ? run() : timed(run));
+    // A queued caller can expire first. Keep the active request's slot
+    // reserved and let the next live caller proceed only after both settle.
+    const done = queued.then(
       () => undefined,
       () => undefined
     );
+    this.actionTail = prior.then(() => done).then(() => state.drain);
     return queued;
   }
 
   async cancelTurn(
     context: RequestContext,
-    reason: string
+    reason: string,
+    signal?: AbortSignal
   ): Promise<Extract<TransportResponse, { type: "cancel_turn" }>> {
     if (
       context.session_id.length === 0 ||
@@ -333,8 +340,12 @@ export class SkyCuaTransport {
     let lastFailure: NdjsonDisconnectError | undefined;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let connection: NdjsonConnection | undefined;
+      const stop = () => connection?.close();
       try {
         connection = await NdjsonConnection.connect(this.endpoint);
+        // A late control connection must never cancel a later use of this turn.
+        signal?.throwIfAborted();
+        signal?.addEventListener("abort", stop, { once: true });
         const response = await connection.request(request);
         if (isServiceError(response)) {
           if (response.retry === "safe_after_reconnect" && attempt === 0) {
@@ -364,6 +375,7 @@ export class SkyCuaTransport {
           break;
         }
       } finally {
+        signal?.removeEventListener("abort", stop);
         connection?.close();
       }
     }
@@ -395,13 +407,34 @@ export class SkyCuaTransport {
     let lastFailure: NdjsonDisconnectError | undefined;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const health = await this.ensureHealth();
+        const health = await this.ensureHealth(state);
+        if (state.cancelled) throw new SkyCuaError("SKY_CUA_TURN_CANCELLED", "Cancelled before dispatch.");
         if (options.requiredCapabilities !== undefined) {
           requireCapabilities(health, options.requiredCapabilities);
         }
-        const connection = await this.getActionConnection();
-        const response = await connection.request(request);
+        // Use the very connection whose capabilities we negotiated. An
+        // expired health probe must never resume on a later turn's socket.
+        const connection = this.actionConnection!;
+        const response = await connection.request(request, () => { state.wrote = true; }).catch((error: unknown) => {
+          if (!state.cancelled && request.type === "mac_action" && state.wrote) {
+            this.dropActionConnection();
+            throw this.unknownOutcome(request.context, error);
+          }
+          throw error;
+        });
         if (isServiceError(response)) {
+          if (request.type === "mac_action") {
+            // Protocol v1 serializes errors as {type, code, message}. There
+            // is one outstanding request on this connection. If a peer
+            // supplies correlation fields, require both to agree.
+            const { session_id, turn_id } = request.context;
+            const correlated = response.session_id !== undefined || response.turn_id !== undefined;
+            if ((correlated && (response.session_id !== session_id || response.turn_id !== turn_id)) ||
+                typeof response.code !== "string" || typeof response.message !== "string") {
+              throw this.unknownOutcome(request.context);
+            }
+            throw errorFromService({ ...response, session_id, turn_id, retry: "never" });
+          }
           if (
             response.retry === "safe_after_reconnect" &&
             attempt === 0 &&
@@ -415,12 +448,12 @@ export class SkyCuaTransport {
         this.validateActionResponse(request, response);
         return response;
       } catch (error) {
-        if (!(error instanceof NdjsonDisconnectError)) {
+        if (state.cancelled || !(error instanceof NdjsonDisconnectError)) {
           throw error;
         }
         lastFailure = error;
         this.dropActionConnection();
-        if (state.cancelled || error.wrote || attempt === 1) {
+        if (error.wrote || attempt === 1) {
           break;
         }
       }
@@ -435,18 +468,20 @@ export class SkyCuaTransport {
     );
   }
 
-  private async ensureHealth(): Promise<ReturnType<typeof validateHealth>> {
+  private async ensureHealth(state: RequestState): Promise<ReturnType<typeof validateHealth>> {
     if (this.actionConnection !== undefined && this.health !== undefined) {
       return this.health;
     }
     let lastFailure: NdjsonDisconnectError | undefined;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const connection = await this.getActionConnection();
+        const connection = await this.getActionConnection(state);
         const response = await connection.request({ type: "health" });
+        if (state.cancelled) throw new SkyCuaError("SKY_CUA_TURN_CANCELLED", "Expired health probe.");
         this.health = validateHealth(response);
         return this.health;
       } catch (error) {
+        if (state.cancelled) throw error;
         if (!(error instanceof NdjsonDisconnectError)) {
           this.dropActionConnection();
           throw error;
@@ -468,11 +503,16 @@ export class SkyCuaTransport {
     );
   }
 
-  private async getActionConnection(): Promise<NdjsonConnection> {
+  private async getActionConnection(state: RequestState): Promise<NdjsonConnection> {
     if (this.actionConnection !== undefined) {
       return this.actionConnection;
     }
-    this.actionConnection = await NdjsonConnection.connect(this.endpoint);
+    const connection = await NdjsonConnection.connect(this.endpoint);
+    if (state.cancelled) {
+      connection.close();
+      throw new SkyCuaError("SKY_CUA_TURN_CANCELLED", "Expired connection attempt.");
+    }
+    this.actionConnection = connection;
     return this.actionConnection;
   }
 
@@ -526,11 +566,12 @@ export class SkyCuaTransport {
 
   private async withDeadline(
     operation: () => Promise<TransportResponse>,
-    context: RequestContext,
+    type: TransportRequest["type"],
+    context: RequestContext | undefined,
     state: RequestState,
     signal?: AbortSignal
   ): Promise<TransportResponse> {
-    const deadlineMs = context.deadline_ms ?? 30_000;
+    const deadlineMs = context?.deadline_ms ?? 30_000;
     return await new Promise<TransportResponse>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -554,14 +595,38 @@ export class SkyCuaTransport {
           reason === "deadline"
             ? `The sky-cua action exceeded its ${deadlineMs}ms deadline.`
             : "The sky-cua turn was cancelled.",
-          { session_id: context.session_id, turn_id: context.turn_id }
+          { session_id: context?.session_id, turn_id: context?.turn_id }
         );
+      let original: Promise<TransportResponse>;
       const cancelAndReject = (reason: "deadline" | "cancelled"): void => {
-        if (settled) {
+        if (settled || state.cancelled) {
           return;
         }
         state.cancelled = true;
-        this.dropActionConnection();
+        const draining = state.wrote && (type === "mac_action" || type === "mac_appshot");
+        if (draining) {
+          // CancelTurn acknowledges the signal, not release of the turn ID.
+          // Let the caller return promptly but keep the queue reserved until
+          // this response arrives, including any overlay or button cleanup.
+          state.drain = this.drainMacReply(original, deadlineMs);
+        } else if (state.active) {
+          this.dropActionConnection();
+        }
+        if (!context || !state.wrote) {
+          finish(() => reject(cancellationError(reason)));
+          return;
+        }
+        if (draining) {
+          const error = cancellationError(reason);
+          const failure = type === "mac_action" ? this.unknownOutcome(context, error) : error;
+          void this.waitForCancel(context, reason).catch(() => false).then((registered) => {
+            // CancelTurn can reach the daemon before dispatch registration.
+            // In that case EOF still cancels this specific request.
+            if (!registered) this.dropActionConnection();
+            finish(() => reject(failure));
+          });
+          return;
+        }
         void this.waitForCancel(context, reason).then(
           () => finish(() => reject(cancellationError(reason))),
           (error: unknown) => finish(() => reject(error))
@@ -574,7 +639,8 @@ export class SkyCuaTransport {
       }
       signal?.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(() => cancelAndReject("deadline"), deadlineMs);
-      operation().then(
+      original = operation();
+      original.then(
         (response) => {
           if (state.cancelled) {
             return;
@@ -591,15 +657,49 @@ export class SkyCuaTransport {
     });
   }
 
-  private async waitForCancel(context: RequestContext, reason: "deadline" | "cancelled"): Promise<void> {
-    const cancellation = this.cancelTurn(context, reason === "deadline" ? "deadline" : "user_cancelled");
-    await Promise.race([
-      cancellation.then(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, DEFAULT_CANCEL_WAIT_MS))
-    ]);
+  private async drainMacReply(original: Promise<TransportResponse>, deadlineMs: number): Promise<void> {
+    // A hung peer must not permanently block later calls. Closing the
+    // dispatch socket signals the same turn in the daemon.
+    const timer = setTimeout(() => this.dropActionConnection(), deadlineMs + DEFAULT_CANCEL_WAIT_MS);
+    try {
+      await original;
+    } catch (error) {
+      if (error instanceof NdjsonDisconnectError) this.dropActionConnection();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async waitForCancel(context: RequestContext, reason: "deadline" | "cancelled"): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_CANCEL_WAIT_MS);
+    try {
+      const cancellation = this.cancelTurn(context, reason === "deadline" ? "deadline" : "user_cancelled", controller.signal);
+      return await Promise.race([
+        cancellation.then(reply => reply.status !== "not_found"),
+        new Promise<false>(resolve => controller.signal.addEventListener("abort", () => resolve(false)))
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private unknownOutcome(context: RequestContext, cause?: unknown): SkyCuaError {
+    return new SkyCuaError(
+      "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+      "The Mac action may have been delivered. Observe the window again before taking further action.",
+      { session_id: context.session_id, turn_id: context.turn_id, cause }
+    );
   }
 
   private validateActionResponse(request: TransportRequest, response: TransportResponse): void {
+    if (request.type === "mac_action") {
+      if (response.type !== "mac_action" || response.session_id !== request.context.session_id ||
+          response.turn_id !== request.context.turn_id || response.snapshot_id !== request.snapshot_id) {
+        throw this.unknownOutcome(request.context);
+      }
+      return;
+    }
     if (!ACTION_TYPES.has(request.type as ActionType)) {
       return;
     }

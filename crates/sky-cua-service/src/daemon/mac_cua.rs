@@ -1,0 +1,218 @@
+//! macOS JavaScript input is window-scoped. The daemon, never the caller,
+//! supplies the native backend with its capture transform and AX objects.
+use sky_cua_platform::model::{
+    AppShotCaptureFlags, CuaBackendRequest, MacOperation, MacWindowTarget,
+};
+
+use super::*;
+
+pub(super) enum PendingAction {
+    Desktop(CuaActionRequest),
+    Window {
+        window: MacWindowTarget,
+        snapshot_id: String,
+        operation: MacOperation,
+        post_action_sleep_ms: u32,
+    },
+}
+
+impl PendingAction {
+    pub(super) fn response(
+        &self,
+        context: &CuaRequestContext,
+        result: CuaBackendResponse,
+    ) -> ServiceResponse {
+        match (self, result) {
+            (Self::Desktop(request), CuaBackendResponse::Action) => cua_action_response(request),
+            (Self::Window { snapshot_id, .. }, CuaBackendResponse::Window(outcome)) => {
+                ServiceResponse::MacAction {
+                    session_id: context.session_id.clone(),
+                    turn_id: context.turn_id.clone(),
+                    snapshot_id: snapshot_id.clone(),
+                    outcome,
+                }
+            }
+            _ => cua_error_response(
+                "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+                "unexpected response after CUA dispatch",
+                Some(context),
+                Some("never"),
+            ),
+        }
+    }
+}
+
+pub(super) fn unsupported(context: &CuaRequestContext) -> ServiceResponse {
+    cua_error_response(
+        "SKY_CUA_TARGET_UNAVAILABLE",
+        "macOS window input is unavailable on this service",
+        Some(context),
+        Some("never"),
+    )
+}
+
+fn valid_target(target: &MacWindowTarget) -> bool {
+    (1..=i32::MAX as u32).contains(&target.pid)
+        && target
+            .window_id
+            .parse::<u32>()
+            .is_ok_and(|id| id > 0 && id.to_string() == target.window_id)
+}
+
+impl ServiceDaemon {
+    pub(super) async fn capture_mac_appshot(
+        &self,
+        context: CuaRequestContext,
+        request_id: String,
+        target: Option<MacWindowTarget>,
+        frontmost: bool,
+        flags: AppShotCaptureFlags,
+        cancellation: CuaCancellation,
+    ) -> ServiceResponse {
+        if !self.backend.supports_mac_cua() {
+            return unsupported(&context);
+        }
+        if let Err(message) = context.validate() {
+            return cua_error_response(
+                "SKY_CUA_INVALID_CONTEXT",
+                message,
+                Some(&context),
+                Some("never"),
+            );
+        }
+        if target.as_ref().is_some_and(|t| !valid_target(t)) || context.appshot_id.is_some() {
+            return cua_error_response(
+                "SKY_CUA_INVALID_ARGUMENT",
+                "a Mac capture requires a valid target or frontmost, without an AppShot ID",
+                Some(&context),
+                Some("never"),
+            );
+        }
+        let target = target.map(|t| WindowTarget {
+            window_id: Some(t.window_id),
+            pid: Some(t.pid),
+            ..Default::default()
+        });
+        let (turn, _lane) = match self.enter_turn(&context, cancellation).await {
+            Ok(active) => active,
+            Err(error) => return *error,
+        };
+        // Finish restoring the overlay even if the caller cancelled mid-read.
+        let deadline = turn
+            .deadline
+            .min(tokio::time::Instant::now() + desktop_request_deadline());
+        let capture = self
+            .prepare_appshot_until(request_id, target, frontmost, flags, deadline)
+            .await;
+        if turn.cancellation.is_cancelled() {
+            return cua_error_response(
+                "SKY_CUA_TURN_CANCELLED",
+                "capture cancelled",
+                Some(&context),
+                Some("never"),
+            );
+        }
+        if tokio::time::Instant::now() >= turn.deadline {
+            return cua_error_response(
+                "SKY_CUA_DEADLINE_EXCEEDED",
+                "capture deadline expired",
+                Some(&context),
+                Some("never"),
+            );
+        }
+        let mut prepared = match capture {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return cua_error_response(
+                    error.code,
+                    error.message,
+                    Some(&context),
+                    Some("never"),
+                );
+            }
+        };
+        let Some(shot) = prepared.result.appshot.as_mut() else {
+            return error_response("Internal", "missing desktop AppShot");
+        };
+        // request_id is a caller-chosen correlation label and may be reused.
+        shot.appshot_id = sky_cua_platform::snapshot::new_snapshot_id();
+        shot.action_snapshot.session_id = Some(context.session_id);
+        let envelope = (**shot).clone();
+        let result = self.publish_appshot(prepared).await;
+        self.snapshots.lock().await.store_appshot(envelope);
+        ServiceResponse::AppShotCapture {
+            result: Box::new(result),
+        }
+    }
+
+    /// Called only with the desktop lane held. A newer capture while queued
+    /// invalidates this action even when both windows belong to the same PID.
+    pub(super) async fn dispatch_cua(
+        &self,
+        context: &CuaRequestContext,
+        action: &PendingAction,
+        cancellation: CuaCancellation,
+    ) -> Result<CuaBackendResponse, BackendError> {
+        let (request, pacing) = match action {
+            PendingAction::Desktop(request) => (CuaBackendRequest::Desktop(request.clone()), 0),
+            PendingAction::Window {
+                window,
+                snapshot_id,
+                operation,
+                post_action_sleep_ms,
+            } => {
+                let snapshots = self.snapshots.lock().await;
+                let snapshot = window_snapshot(&snapshots, context, window, snapshot_id)?;
+                (
+                    CuaBackendRequest::Window {
+                        operation: operation.clone(),
+                        snapshot: Box::new(snapshot.clone()),
+                    },
+                    *post_action_sleep_ms,
+                )
+            }
+        };
+        let result = self
+            .backend
+            .execute_cua_action(request, cancellation.clone())
+            .await?;
+        if pacing != 0 {
+            tokio::select! {
+                () = cancellation.cancelled() => {},
+                () = tokio::time::sleep(Duration::from_millis(u64::from(pacing))) => {},
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn window_snapshot<'a>(
+    snapshots: &'a SnapshotManager,
+    context: &CuaRequestContext,
+    window: &MacWindowTarget,
+    snapshot_id: &str,
+) -> Result<&'a AppStateSnapshot, BackendError> {
+    let stale = || {
+        BackendError::new(
+            BackendErrorCode::SnapshotStale,
+            "obtain a current macOS AppShot for this session and exact window",
+        )
+    };
+    let shot = context
+        .appshot_id
+        .as_deref()
+        .and_then(|id| snapshots.appshot(id))
+        .ok_or_else(stale)?;
+    let snapshot = snapshots.get_if_latest(snapshot_id).ok_or_else(stale)?;
+    if !valid_target(window)
+        || shot.action_snapshot.session_id.as_deref() != Some(&context.session_id)
+        || shot.action_snapshot.snapshot_id != snapshot_id
+        || !matches!(&shot.capture, AppShotCapture::Desktop { window_id, .. } if window_id == &window.window_id)
+        || !snapshot.focused_app.as_ref().is_some_and(|app| {
+            app.pid == Some(window.pid) && app.window_handle.as_deref() == Some(&window.window_id)
+        })
+    {
+        return Err(stale());
+    }
+    Ok(snapshot)
+}

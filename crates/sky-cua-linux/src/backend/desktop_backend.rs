@@ -877,9 +877,15 @@ impl DesktopBackend for LinuxDesktopBackend {
 
     async fn execute_cua_action(
         &self,
-        mut request: sky_cua_platform::model::CuaActionRequest,
+        request: sky_cua_platform::model::CuaBackendRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::CuaBackendResponse, BackendError> {
+        let sky_cua_platform::model::CuaBackendRequest::Desktop(mut request) = request else {
+            return Err(BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "macOS window input is unavailable on Linux",
+            ));
+        };
         let _ = self.portal.take_lifecycle_events().await;
         let environment = self.probe_environment().await?;
         require_supported_environment(&environment)?;

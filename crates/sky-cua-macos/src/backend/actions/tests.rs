@@ -743,6 +743,72 @@ fn capture_with_rect(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Cap
 }
 
 #[test]
+fn mac_cua_coordinates_use_the_returned_image_and_element_indices_are_snapshot_local() {
+    use crate::backend::{PermissionStatus, capabilities, cua::window_action, environment_from};
+    use sky_cua_platform::model::{AppStateSnapshot, MacOperation};
+
+    let environment = environment_from(
+        PermissionStatus {
+            accessibility: true,
+            screen_capture: true,
+            post_event: true,
+        },
+        vec![],
+    );
+    let state = AppStateSnapshot {
+        snapshot_id: "state".into(),
+        created_at: chrono::Utc::now(),
+        capabilities: capabilities(&environment),
+        environment,
+        focused_app: Some(
+            serde_json::from_value(serde_json::json!({
+                "name":"Test","app_id":"org.test","pid":77,"window_handle":"34"
+            }))
+            .unwrap(),
+        ),
+        capture: Some(capture_with_rect(100., 30., 480., 260., 0.75)),
+        elements: vec![text_field(0., 0., 40., 18.)],
+        diagnostics: vec![],
+        app_guidance: None,
+        doctor_report: None,
+        agent_cursor: None,
+    };
+    let action = |op| window_action(op, state.clone());
+    let drag = |x| {
+        action(MacOperation::Drag {
+            from_x: 12.,
+            from_y: 21.,
+            to_x: x,
+            to_y: 99.,
+        })
+    };
+    let request = drag(90.).unwrap();
+    assert_eq!(request.snapshot_id.as_deref(), Some("state"));
+    assert_eq!(crate::backend::focus::request_window_id(&request), Some(34));
+    assert_eq!(
+        plan_action(&request).unwrap(),
+        ActionPlan::Physical(PhysicalInput::Drag {
+            from: (116., 58.),
+            to: (220., 162.)
+        })
+    );
+    for outside in [-1., 360., f64::NAN] {
+        assert_eq!(drag(outside).unwrap_err().code, "InvalidRequest");
+    }
+    let set = |element_index| {
+        action(MacOperation::SetValue {
+            element_index,
+            value: "after".into(),
+        })
+    };
+    assert_eq!(
+        set(0).unwrap().resolved_element,
+        Some(state.elements[0].clone())
+    );
+    assert_eq!(set(1).unwrap_err().code, "InvalidRequest");
+}
+
+#[test]
 fn background_candidates_exclude_shortcuts_and_repeated_secondary_clicks() {
     let keys =
         |keys: &[&str]| PhysicalInput::PressKeys(keys.iter().map(ToString::to_string).collect());

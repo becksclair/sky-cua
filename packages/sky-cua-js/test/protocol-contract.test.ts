@@ -128,6 +128,7 @@ describe("cua-js service protocol fixture", () => {
       "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
       "SKY_CUA_DEADLINE_EXCEEDED",
       "SKY_CUA_TURN_CANCELLED",
+  "SKY_CUA_DUPLICATE_ACTIVE_TURN",
       "SKY_CUA_CANCEL_TURN_INVALID_CONTEXT",
       "SKY_CUA_CANCEL_TURN_INVALID_REASON",
       "SKY_CUA_TARGET_UNAVAILABLE",
@@ -147,6 +148,9 @@ describe("cua-js service protocol fixture", () => {
     expect(typedFixture.idempotency.exhaustive).toBe(true);
     expect(typedFixture.idempotency.classification).toEqual({
       health: "idempotent_read",
+      list_windows: "idempotent_read",
+      mac_appshot: "idempotent_read",
+      mac_action: "non_idempotent_mutation",
       click: "non_idempotent_mutation",
       drag: "non_idempotent_mutation",
       get_screenshot: "idempotent_read",
@@ -231,6 +235,7 @@ const errorCodes: ServiceErrorCode[] = [
   "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
   "SKY_CUA_DEADLINE_EXCEEDED",
   "SKY_CUA_TURN_CANCELLED",
+  "SKY_CUA_DUPLICATE_ACTIVE_TURN",
   "SKY_CUA_CANCEL_TURN_INVALID_CONTEXT",
   "SKY_CUA_CANCEL_TURN_INVALID_REASON",
   "SKY_CUA_TARGET_UNAVAILABLE",
@@ -247,3 +252,13 @@ void [
   errorCodes,
   responses
 ];
+
+// Linux desktop envelopes omit the Mac-only ownership field.
+type Shared = NonNullable<import("../src/index").AppShotCaptureResult["appshot"]>;
+const linuxSnapshot: Shared["action_snapshot"] = { snapshot_id: "snapshot" };
+const macSnapshot: import("../src/index").MacAppShot["action_snapshot"] = { ...linuxSnapshot, session_id: "mac" };
+test("session IDs are optional only on the shared envelope", () => {
+  const owner: string = macSnapshot.session_id;
+  expect(owner).toBe("mac");
+  expect(linuxSnapshot.session_id).toBe(undefined);
+});

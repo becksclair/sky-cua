@@ -85,6 +85,9 @@ pub(super) async fn focus_window(
     window: &MacWindow,
     windows_front_to_back: &[MacWindow],
 ) -> Result<FocusReport, BackendError> {
+    if let Some(turn) = super::cua::Turn::current() {
+        turn.begin_write()?;
+    }
     let activation_error = windows::activate_application(window).err();
     let app_windows = app_windows(windows_front_to_back, window.pid);
     let raise_error = ax.raise_window(window, &app_windows).await.err();

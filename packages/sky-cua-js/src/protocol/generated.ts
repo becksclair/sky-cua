@@ -145,7 +145,71 @@ export type AppShotCaptureRequest = {
   flags?: AppShotCaptureFlags;
 };
 
+export type MacWindowTarget = { window_id: string; pid: number };
+export type MacRect = { x: number; y: number; width: number; height: number; space: string };
+
+export type MacWindow = MacWindowTarget & {
+  title?: string;
+  app_id?: string;
+  bounds?: MacRect;
+  focused: boolean;
+  hidden: boolean;
+};
+
+export type MacElement = {
+  element_index: number;
+  role: string;
+  name: string | null;
+  value: string | null;
+  bounds: MacRect | null;
+  semantic_actions: string[];
+};
+
+type DesktopAppShot = {
+  surface: "desktop";
+  appshot_id: string;
+  window_id: string;
+  app_id: string;
+  bounds: MacRect;
+  action_snapshot: { snapshot_id: string; session_id?: string };
+  semantic_projection: { elements: MacElement[]; accessibility: AppShotAccessibilityStatus };
+  coverage: { semantics_complete: boolean };
+};
+
+export type MacAppShot = DesktopAppShot & { action_snapshot: { session_id: string } };
+
+export type MacOperation =
+  | { kind: "activate_window" }
+  | { kind: "click"; x: number; y: number; mouse_button?: "left" | "right" | "l" | "r"; click_count?: number }
+  | { kind: "drag"; from_x: number; from_y: number; to_x: number; to_y: number }
+  | { kind: "move"; x: number; y: number }
+  | { kind: "press_key"; key: string }
+  | { kind: "scroll"; x: number; y: number; direction: ScrollDirection }
+  | { kind: "set_value"; element_index: number; value: string }
+  | { kind: "type_text"; text: string };
+
+export type MacActionRequest = {
+  type: "mac_action";
+  context: RequestContext & { appshot_id: string };
+  window: MacWindowTarget;
+  snapshot_id: string;
+  operation: MacOperation;
+  post_action_sleep_ms: number;
+};
+
+export type MacAppShotRequest = {
+  type: "mac_appshot";
+  context: RequestContext;
+  request_id: string;
+  target?: MacWindowTarget;
+  frontmost?: boolean;
+  flags?: AppShotCaptureFlags;
+};
+
 export type ServiceRequest =
+  | { type: "list_windows" }
+  | MacAppShotRequest
+  | MacActionRequest
   | HealthRequest
   | ClickRequest
   | DragRequest
@@ -159,6 +223,7 @@ export type ServiceRequest =
   | CancelTurnRequest;
 
 export type CuaJsCapability =
+  | typeof SERVICE_PROTOCOL.mac.capabilities[number]
   | "appshot_capture.v1"
   | "action.held_key"
   | "action.post_action_sleep_ms"
@@ -266,6 +331,7 @@ export type DisplayRef = {
 };
 
 export type AppShotCaptureResult = {
+  appshot?: DesktopAppShot;
   request_id: string;
   application: {
     name: string;
@@ -307,6 +373,7 @@ export type CuaJsServiceErrorCode =
   | "SKY_CUA_ACTION_OUTCOME_UNKNOWN"
   | "SKY_CUA_DEADLINE_EXCEEDED"
   | "SKY_CUA_TURN_CANCELLED"
+  | "SKY_CUA_DUPLICATE_ACTIVE_TURN"
   | "SKY_CUA_CANCEL_TURN_INVALID_CONTEXT"
   | "SKY_CUA_CANCEL_TURN_INVALID_REASON"
   | "SKY_CUA_TARGET_UNAVAILABLE"
@@ -357,6 +424,8 @@ export type ServiceError = {
 };
 
 export type ServiceResponse =
+  | { type: "list_windows"; windows: MacWindow[]; diagnostics: WindowActionDiagnostic[] }
+  | { type: "mac_action"; session_id: string; turn_id: string; snapshot_id: string; outcome: WindowActionOutcome }
   | HealthResponse
   | ActionResponse
   | GetScreenshotResponse
@@ -379,10 +448,13 @@ export type IdempotencyClass =
   | "not_applicable";
 
 export const REQUEST_IDEMPOTENCY: Readonly<Record<
-  "health" | ActionType | "get_screenshot" | "activate_window" | "appshot_capture" | "cancel_turn" | "error",
+  ServiceRequest["type"] | "error",
   IdempotencyClass
 >> = {
   health: "idempotent_read",
+  list_windows: "idempotent_read",
+  mac_appshot: "idempotent_read",
+  mac_action: "non_idempotent_mutation",
   click: "non_idempotent_mutation",
   drag: "non_idempotent_mutation",
   get_screenshot: "idempotent_read",
@@ -1416,6 +1488,7 @@ export const SERVICE_PROTOCOL = {
             "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
             "SKY_CUA_DEADLINE_EXCEEDED",
             "SKY_CUA_TURN_CANCELLED",
+            "SKY_CUA_DUPLICATE_ACTIVE_TURN",
             "SKY_CUA_CANCEL_TURN_INVALID_CONTEXT",
             "SKY_CUA_CANCEL_TURN_INVALID_REASON",
             "SKY_CUA_TARGET_UNAVAILABLE",
@@ -1480,6 +1553,7 @@ export const SERVICE_PROTOCOL = {
       "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
       "SKY_CUA_DEADLINE_EXCEEDED",
       "SKY_CUA_TURN_CANCELLED",
+      "SKY_CUA_DUPLICATE_ACTIVE_TURN",
       "SKY_CUA_CANCEL_TURN_INVALID_CONTEXT",
       "SKY_CUA_CANCEL_TURN_INVALID_REASON",
       "SKY_CUA_TARGET_UNAVAILABLE",
@@ -1530,6 +1604,10 @@ export const SERVICE_PROTOCOL = {
         "meaning": "Cancellation won before the action completed and the daemon stopped the turn.",
         "retry": "never"
       },
+      "SKY_CUA_DUPLICATE_ACTIVE_TURN": {
+        "meaning": "Another request is still active for this session and turn.",
+        "retry": "never"
+      },
       "SKY_CUA_CANCEL_TURN_INVALID_CONTEXT": {
         "meaning": "CancelTurn did not provide non-empty session_id and turn_id.",
         "retry": "never"
@@ -1565,6 +1643,9 @@ export const SERVICE_PROTOCOL = {
     "exhaustive": true,
     "classification": {
       "health": "idempotent_read",
+      "list_windows": "idempotent_read",
+      "mac_appshot": "idempotent_read",
+      "mac_action": "non_idempotent_mutation",
       "click": "non_idempotent_mutation",
       "drag": "non_idempotent_mutation",
       "get_screenshot": "idempotent_read",
@@ -1609,23 +1690,218 @@ export const SERVICE_PROTOCOL = {
       "scroll",
       "type_text"
     ],
-    "mac_placeholder_methods": [
+    "root_export": "sky",
+    "import_is_lazy": true,
+    "service_lifecycle_owner": "sky_cua_client_mcp",
+    "js_facade_may_start_or_restart_service": false,
+    "mac_methods": [
+      "activate_window",
+      "appshot_capture",
       "click",
       "drag",
       "get_app_state",
       "list_apps",
+      "move",
       "perform_secondary_action",
       "press_key",
       "scroll",
       "select_text",
       "set_value",
       "type_text"
+    ]
+  },
+  "mac": {
+    "capabilities": [
+      "action.post_action_sleep_ms",
+      "appshot_capture.v1",
+      "mac.list_windows",
+      "mac.appshot",
+      "mac.activate_window",
+      "mac.click",
+      "mac.drag",
+      "mac.move",
+      "mac.press_key",
+      "mac.scroll",
+      "mac.set_value",
+      "mac.type_text",
+      "transport.max_frame_64_mib",
+      "transport.ndjson",
+      "turn.cancel"
     ],
-    "mac_placeholder_error_code": "SKY_CUA_TARGET_UNAVAILABLE",
-    "root_export": "sky",
-    "import_is_lazy": true,
-    "service_lifecycle_owner": "sky_cua_client_mcp",
-    "js_facade_may_start_or_restart_service": false
+    "requests": {
+      "list": {
+        "type": "list_windows"
+      },
+      "capture": {
+        "type": "mac_appshot",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t"
+        },
+        "request_id": "shot",
+        "target": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "frontmost": false,
+        "flags": {
+          "include_ax_text": true
+        }
+      },
+      "activate_window": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "activate_window"
+        },
+        "post_action_sleep_ms": 0
+      },
+      "click": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "click",
+          "x": 12.0,
+          "y": 12.5,
+          "mouse_button": "right",
+          "click_count": 1
+        },
+        "post_action_sleep_ms": 0
+      },
+      "drag": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "drag",
+          "from_x": 1.0,
+          "from_y": 2.0,
+          "to_x": 4.0,
+          "to_y": 6.0
+        },
+        "post_action_sleep_ms": 0
+      },
+      "move": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "move",
+          "x": 2.5,
+          "y": 3.0
+        },
+        "post_action_sleep_ms": 0
+      },
+      "press_key": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "press_key",
+          "key": "Cmd+A"
+        },
+        "post_action_sleep_ms": 0
+      },
+      "scroll": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "scroll",
+          "x": 4.0,
+          "y": 5.0,
+          "direction": "down"
+        },
+        "post_action_sleep_ms": 0
+      },
+      "set_value": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "set_value",
+          "element_index": 1,
+          "value": "test"
+        },
+        "post_action_sleep_ms": 0
+      },
+      "type_text": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "type_text",
+          "text": "example"
+        },
+        "post_action_sleep_ms": 0
+      }
+    }
   }
 } as const;
 

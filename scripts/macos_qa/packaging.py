@@ -15,10 +15,10 @@ import sys
 import tarfile
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from _mcp_stdio import McpClient
 from _plugin_bundle import (
@@ -100,6 +100,85 @@ def verify_denied(report: dict[str, Any], identifier: str) -> None:
     assert identifier in report["readiness"]["recommended_next_step"]
 
 
+class Cell(Protocol):
+    def __call__(
+        self, title: str, code: str, *, cancel_when: Callable[[str], None] | None = None
+    ) -> Any: ...
+
+
+@contextmanager
+def installed_repl(launcher: Path, node: Path, cwd: Path, env: dict[str, str]) -> Iterator[Cell]:
+    """Exercise the install's real persistent JS tool over newline-delimited JSON-RPC."""
+    with subprocess.Popen(
+        [launcher], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as proc:
+        writer, reader = proc.stdin, proc.stdout
+        assert writer and reader
+        index = 0
+
+        def request(
+            method: str, *, cancel_when: Callable[[str], None] | None = None, **params: Any
+        ) -> dict[str, Any]:
+            nonlocal index
+            index += 1
+            message = {"jsonrpc": "2.0", "id": index, "method": method, "params": params}
+            print(json.dumps(message), file=writer, flush=True)
+            if cancel_when is not None:
+                cancel_when(params["_meta"]["turn_id"])
+                print(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/cancelled",
+                            "params": {"requestId": index},
+                        }
+                    ),
+                    file=writer,
+                    flush=True,
+                )
+            assert select.select([reader], [], [], 40)[0], "node_repl response timed out"
+            reply = json.loads(reader.readline())
+            assert reply["id"] == index and "result" in reply, reply
+            return reply["result"]
+
+        def cell(title: str, code: str, *, cancel_when: Callable[[str], None] | None = None) -> Any:
+            result = request(
+                "tools/call",
+                cancel_when=cancel_when,
+                name="js",
+                arguments={"title": title, "code": code},
+                _meta={"session_id": "guest-repl", "turn_id": f"turn-{index}"},
+            )
+            if cancel_when is not None:
+                assert (
+                    result["isError"] and "js execution cancelled" in result["content"][0]["text"]
+                ), result
+                return None
+            assert not result["isError"], result
+            return json.loads(result["content"][0]["text"])
+
+        try:
+            server = request(
+                "initialize",
+                protocolVersion="2025-11-25",
+                capabilities={},
+                clientInfo={"name": "sky-qa", "version": "1"},
+            )
+            assert server["serverInfo"]["name"] == "node_repl"
+            assert executable(proc.pid) == node
+            print(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
+                file=writer,
+                flush=True,
+            )
+            yield cell
+            writer.close()
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def verify_node(install: Path, launcher: Path) -> None:
     with tempfile.TemporaryDirectory(dir="/tmp") as work:
         env = {"HOME": work, "TMPDIR": work, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": work}
@@ -118,7 +197,6 @@ def verify_node(install: Path, launcher: Path) -> None:
         )
         assert json.loads(identity) == ["darwin", "arm64", "v26.15.0", "147", str(node)], identity
 
-        # The REPL uses newline-delimited JSON-RPC, unlike the desktop client's framing.
         code = """
             const {createCanvas} = await import('@napi-rs/canvas');
             const {default: sharp} = await import('sharp');
@@ -126,58 +204,8 @@ def verify_node(install: Path, launcher: Path) -> None:
             const info = await sharp(image).metadata();
             nodeRepl.write(JSON.stringify([info.format, info.width, info.height, sharp.versions.vips]));
         """
-        with subprocess.Popen(
-            [launcher], cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        ) as proc:
-            assert proc.stdin and proc.stdout
-            requests = [
-                {
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-11-25",
-                        "capabilities": {},
-                        "clientInfo": {"name": "sky-qa", "version": "1"},
-                    },
-                },
-                {"method": "notifications/initialized", "params": {}},
-                {
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "js",
-                        "arguments": {"title": "Load installed native packages", "code": code},
-                    },
-                },
-            ]
-            try:
-                for request in requests:
-                    print(json.dumps({"jsonrpc": "2.0", **request}), file=proc.stdin, flush=True)
-                    if "id" not in request:
-                        continue
-                    index = request["id"]
-                    assert select.select([proc.stdout], [], [], 30)[0], (
-                        "node_repl response timed out"
-                    )
-                    reply = json.loads(proc.stdout.readline())
-                    assert reply["id"] == index and "result" in reply, reply
-                    result = reply["result"]
-                    if index == 1:
-                        assert result["serverInfo"]["name"] == "node_repl"
-                        assert executable(proc.pid) == node
-                    else:
-                        assert not result["isError"], result
-                        assert json.loads(result["content"][0]["text"]) == [
-                            "png",
-                            3,
-                            2,
-                            "8.18.8",
-                        ], result
-                proc.stdin.close()
-                assert proc.wait(timeout=10) == 0
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
+        with installed_repl(launcher, node, Path(work), env) as cell:
+            assert cell("Load installed native packages", code) == ["png", 3, 2, "8.18.8"]
         print(
             "Installed darwin-arm64 Node 26.15.0 ABI 147: MCP Canvas PNG decoded by sharp",
             flush=True,
