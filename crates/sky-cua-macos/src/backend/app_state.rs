@@ -39,13 +39,12 @@ impl MacosDesktopBackend {
         let inventory = self.ax.windows().await;
         let windows_front_to_back = &inventory.rows;
         let selected = select_app_window(windows_front_to_back, selector.as_ref())?;
-        self.snapshot_for(selected, &inventory, capture_screen)
+        self.snapshot_for(selected, &inventory, capture_screen, false)
             .await
     }
 
-    /// The exact-window snapshot the service's AppShot path pairs with a
-    /// separate `screenshot`. It never falls back to another window: a window
-    /// that has disappeared is an error.
+    /// AppShots require the resolved owner and the requested pixels. A failed
+    /// capture must not become a successful AX-only observation.
     pub(super) async fn app_state_for_window(
         &self,
         window: &WindowInfo,
@@ -77,7 +76,7 @@ impl MacosDesktopBackend {
                     format!("macOS window {window_id} is no longer on screen"),
                 )
             })?;
-        self.snapshot_for(Some(selected), &inventory, capture_screen)
+        self.snapshot_for(Some(selected), &inventory, capture_screen, true)
             .await
     }
 
@@ -88,9 +87,17 @@ impl MacosDesktopBackend {
         selected: Option<MacWindow>,
         inventory: &crate::ax::Inventory,
         capture_screen: CaptureScreenMode,
+        exact_window: bool,
     ) -> Result<AppStateSnapshot, BackendError> {
-        let snapshot_id = new_snapshot_id();
         let (environment, status) = Self::probe();
+        let require_pixels = exact_window && capture_screen != CaptureScreenMode::Never;
+        if require_pixels && !status.screen_capture {
+            return Err(permissions::missing_permission_error(
+                Permission::ScreenCapture,
+            ));
+        }
+
+        let snapshot_id = new_snapshot_id();
         let capabilities = capabilities(&environment);
         let mut diagnostics = DiagnosticBuilder::new();
         if !status.post_event {
@@ -104,6 +111,9 @@ impl MacosDesktopBackend {
 
         let capture_source = match selected.as_ref() {
             Some(window) => {
+                if require_pixels {
+                    super::record_window_focus(window, &mut diagnostics);
+                }
                 let child = self
                     .ax
                     .remember(&snapshot_id, window, inventory, &mut diagnostics);
@@ -149,21 +159,23 @@ impl MacosDesktopBackend {
                     retried_after: None,
                 });
             }
-            Some(read_tree_with_retry(&self.ax, window, &inventory.rows).await)
+            Some(read_tree_with_retry(&self.ax, window, &inventory.rows, require_pixels).await)
         };
         let (capture_result, tree_read) = tokio::join!(capture_future, tree_future);
 
-        let capture = capture_result.map(|result| match result {
-            Ok(capture) => capture,
-            Err(error) => {
+        let capture = match capture_result {
+            None => None,
+            Some(Ok(capture)) => Some(capture.finish()),
+            Some(Err(error)) if require_pixels => return Err(error),
+            Some(Err(error)) => {
                 diagnostics.push_code(
                     error.code,
                     "macOS ScreenCaptureKit screenshot capture failed",
                     Some(error.message),
                 );
-                capture::empty_capture()
+                Some(capture::empty_capture())
             }
-        });
+        };
 
         let (focused_app, elements) = match selected.as_ref() {
             Some(window) => {
@@ -247,6 +259,7 @@ async fn read_tree_with_retry(
     ax: &AxRuntime,
     window: &MacWindow,
     windows_front_to_back: &[MacWindow],
+    require_same_frame: bool,
 ) -> TreeRead {
     let budget = TreeBudget::default();
     let first = ax
@@ -266,10 +279,7 @@ async fn read_tree_with_retry(
         }
     };
     let fresh = ax.windows().await.rows;
-    let Some(fresh_window) = fresh
-        .iter()
-        .find(|candidate| candidate.window_id == window.window_id && candidate.pid == window.pid)
-    else {
+    let Some(fresh_window) = retry_window(&fresh, window, require_same_frame) else {
         return TreeRead {
             result: Err(error),
             retried_after: None,
@@ -282,6 +292,20 @@ async fn read_tree_with_retry(
         result,
         retried_after: Some(error),
     }
+}
+
+// An exact capture may already have sampled the old frame. Keep the
+// original coverage error instead of projecting a moved tree onto it.
+fn retry_window<'a>(
+    fresh: &'a [MacWindow],
+    window: &MacWindow,
+    require_same_frame: bool,
+) -> Option<&'a MacWindow> {
+    fresh.iter().find(|candidate| {
+        candidate.window_id == window.window_id
+            && candidate.pid == window.pid
+            && (!require_same_frame || candidate.bounds == window.bounds)
+    })
 }
 
 /// `read_window_tree` reports a failed exact correlation as
@@ -423,6 +447,18 @@ mod tests {
     use super::*;
     use crate::coords::desktop_rect;
     use sky_cua_platform::model::{CaptureBackendKind, CoordinateSpace, PixelSize, RectF};
+
+    #[test]
+    fn appshot_retry_must_still_match_the_captured_frame() {
+        let original = window();
+        let mut fresh = [original.clone()];
+        assert!(retry_window(&fresh, &original, true).is_some());
+        fresh[0].bounds.x += 20.;
+        assert!(retry_window(&fresh, &original, true).is_none());
+        assert!(retry_window(&fresh, &original, false).is_some());
+        fresh[0].pid += 1;
+        assert!(retry_window(&fresh, &original, false).is_none());
+    }
 
     #[test]
     fn window_fallback_element_uses_screenshot_local_pixels() {

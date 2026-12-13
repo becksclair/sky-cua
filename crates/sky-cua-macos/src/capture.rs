@@ -4,7 +4,7 @@ mod content_cache;
 mod pixels;
 mod sck;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
@@ -38,7 +38,7 @@ pub async fn capture(
     snapshot_id: &str,
     source: CaptureSource,
     scope: CaptureScope,
-) -> Result<CaptureInfo, BackendError> {
+) -> Result<PendingCapture, BackendError> {
     if !permissions::status().screen_capture {
         return Err(permissions::missing_permission_error(
             Permission::ScreenCapture,
@@ -78,10 +78,11 @@ pub async fn capture(
             )
         }
     };
-    let mut info = build_capture_info(&captures_dir()?, snapshot_id, frame, scope, display).await?;
+    let dir = sky_cua_platform::capture_artifacts_dir();
+    let mut info = build_capture_info(&dir, snapshot_id, frame, scope, display).await?;
     if let Some(owner) = owner_rect {
         // Point conversion uses the union. Movement checks use the document.
-        info.source_logical_rect = Some(owner);
+        info.0.source_logical_rect = Some(owner);
     }
     Ok(info)
 }
@@ -113,14 +114,22 @@ pub fn empty_capture() -> CaptureInfo {
     }
 }
 
-fn captures_dir() -> Result<PathBuf, BackendError> {
-    let dir = sky_cua_platform::sky_cua_state_dir().map_err(|error| {
-        BackendError::new(
-            BackendErrorCode::Internal,
-            format!("failed to resolve macOS capture state directory: {error}"),
-        )
-    })?;
-    Ok(dir.join("captures"))
+/// Keep the file owned while the blocking encoder or a concurrent AX read
+/// may still outlive the caller's deadline.
+pub(crate) struct PendingCapture(CaptureInfo);
+
+impl PendingCapture {
+    pub(crate) fn finish(mut self) -> CaptureInfo {
+        std::mem::replace(&mut self.0, empty_capture())
+    }
+}
+
+impl Drop for PendingCapture {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0.screenshot_path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Converts the frame and writes the model image on the blocking pool, then
@@ -135,12 +144,12 @@ async fn build_capture_info(
     frame: sck::CapturedFrame,
     capture_scope: CaptureScope,
     display: Option<DisplayRef>,
-) -> Result<CaptureInfo, BackendError> {
+) -> Result<PendingCapture, BackendError> {
     let logical_rect = frame.logical_rect.clone();
     let timings = frame.timings;
     let captures_dir = captures_dir.to_path_buf();
     let snapshot = snapshot_id.to_owned();
-    let (model, convert_ms) = tokio::task::spawn_blocking(move || {
+    let (pending, convert_ms) = tokio::task::spawn_blocking(move || {
         let convert_started = Instant::now();
         let rgb = pixels::cg_image_to_rgb(&frame.image).map_err(|message| {
             BackendError::new(
@@ -161,14 +170,48 @@ async fn build_capture_info(
             ));
         }
         let convert_ms = convert_started.elapsed().as_millis();
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&captures_dir)
+            .map_err(|e| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    format!("create macOS capture directory: {e}"),
+                )
+            })?;
         let model = sky_cua_capture::prepare_model_capture_from_image(
             &captures_dir,
             &snapshot,
             image::DynamicImage::ImageRgb8(rgb),
             None,
             None,
-        )?;
-        Ok((model, convert_ms))
+        )
+        .inspect_err(|_| {
+            // Encoding can fail after creating the file, before it returns a path.
+            use sky_cua_capture::{
+                ModelScreenshotFormat::{Jpeg, Webp},
+                model_capture_output_path_for_format,
+            };
+            for format in [Jpeg, Webp] {
+                let _ = std::fs::remove_file(model_capture_output_path_for_format(
+                    &captures_dir,
+                    &snapshot,
+                    format,
+                ));
+            }
+        })?;
+        let mut capture = CaptureInfo {
+            image_backend: Some(CaptureBackendKind::ScreenCaptureKit),
+            capture_scope,
+            display,
+            source_logical_rect: Some(logical_rect.clone()),
+            logical_rect: Some(logical_rect),
+            ..empty_capture()
+        };
+        model.apply_to(&mut capture);
+        Ok((PendingCapture(capture), convert_ms))
     })
     .await
     .map_err(|error| {
@@ -183,20 +226,11 @@ async fn build_capture_info(
         shareable_content_reused = timings.content_reused,
         screenshot_ms = timings.screenshot.as_millis(),
         convert_ms,
-        encode_ms = model.encode_ms,
+        encode_ms = pending.0.model_image_encode_ms,
         "macOS ScreenCaptureKit capture"
     );
 
-    let mut capture = CaptureInfo {
-        image_backend: Some(CaptureBackendKind::ScreenCaptureKit),
-        capture_scope,
-        display,
-        source_logical_rect: Some(logical_rect.clone()),
-        logical_rect: Some(logical_rect),
-        ..empty_capture()
-    };
-    model.apply_to(&mut capture);
-    Ok(capture)
+    Ok(pending)
 }
 
 #[cfg(test)]
