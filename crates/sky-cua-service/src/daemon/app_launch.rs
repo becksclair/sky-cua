@@ -284,11 +284,13 @@ impl ServiceDaemon {
     /// Whether the focused window belongs to `pid`, or `None` when the
     /// focused window or its owner cannot be observed.
     async fn observe_frontmost(&self, pid: u32, deadline: tokio::time::Instant) -> Option<bool> {
-        match self
-            .with_desktop_deadline_until(deadline, self.backend.focused_window())
-            .await
-        {
-            Ok(Some(window)) => window.pid.map(|owner| owner == pid),
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        // This optional read can be dropped on its own. The desktop deadline
+        // helper also resets the AX session, invalidating the published AppShot.
+        match tokio::time::timeout_at(deadline, self.backend.focused_window()).await {
+            Ok(Ok(Some(window))) => window.pid.map(|owner| owner == pid),
             _ => None,
         }
     }

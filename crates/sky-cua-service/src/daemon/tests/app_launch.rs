@@ -1,6 +1,7 @@
 //! `LaunchInstalledApplication`: the service-side opt-in, the bounded wait for
 //! one launched window, and the exact-window destination AppShot.
 
+use sky_cua_platform::backend::ActionTargeting;
 use sky_cua_platform::model::DiagnosticEntry;
 
 use super::*;
@@ -29,6 +30,10 @@ struct LaunchBackend {
 
 #[async_trait::async_trait]
 impl DesktopBackend for LaunchBackend {
+    fn action_targeting(&self) -> ActionTargeting {
+        ActionTargeting::RequestWindow
+    }
+
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
         self.inner.probe_environment().await
     }
@@ -332,11 +337,13 @@ async fn a_listing_in_flight_when_the_wait_ends_is_allowed_to_finish() {
 }
 
 #[tokio::test]
-async fn a_stalled_focus_read_reports_focus_unknown_without_delaying_the_result() {
+async fn a_stalled_focus_read_returns_promptly_and_preserves_the_action_target() {
     let mut fixture = Launch::new("launch-slow-focus");
     fixture.backend.focus_delay = Duration::from_secs(30);
+    fixture.backend.inner.snapshot.focused_app = Some(fake_focused_app());
+    let daemon = fixture.daemon();
     let started = std::time::Instant::now();
-    let result = launched(fixture.run(BUNDLE_ID).await);
+    let result = launched(fixture.run_on(&daemon, BUNDLE_ID).await);
 
     assert!(
         started.elapsed() < Duration::from_secs(5),
@@ -344,8 +351,23 @@ async fn a_stalled_focus_read_reports_focus_unknown_without_delaying_the_result(
         started.elapsed()
     );
     assert_eq!(result.pid, LAUNCHED_PID);
-    assert!(result.appshot.is_some());
     assert_eq!(result.frontmost, None);
+    let appshot = result.appshot.expect("destination AppShot");
+    // On macOS a session reset clears the window retained for this snapshot.
+    assert_eq!(fixture.backend.resets.load(Ordering::SeqCst), 0);
+
+    let mut click = request(ActionName::Click, json!({"x": 10, "y": 10}));
+    click.appshot_id = Some(appshot.appshot_id);
+    match daemon
+        .handle(ServiceRequest::ExecuteAction {
+            request: Box::new(click),
+        })
+        .await
+    {
+        ServiceResponse::ExecuteAction { outcome } => assert!(outcome.success),
+        other => panic!("expected the destination AppShot to authorize the click, got {other:?}"),
+    }
+    assert_eq!(fixture.backend.captures.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
