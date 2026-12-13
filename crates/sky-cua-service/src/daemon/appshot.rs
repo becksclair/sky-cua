@@ -47,138 +47,51 @@ impl ServiceDaemon {
             "handling appshot_capture request"
         );
         let deadline = tokio::time::Instant::now() + desktop_request_deadline();
-        let capture_guard = Some(self.overlay.lock().await.prepare_for_capture());
-        // One request scope for the whole observe: target resolution, the
-        // targeted screenshot and AT-SPI correlation share one window listing
-        // per backend instead of relisting (~300 ms each on KWin).
+        let guard = self.overlay.lock().await.prepare_for_capture();
         let capture = self
             .with_desktop_deadline_until(
                 deadline,
-                sky_cua_platform::request_scope::scope(async {
-                    let resolved_window = if let Some(target) = target {
-                        let exact = self.backend.resolve_window_target(&target).await?;
-                        (
-                            WindowTarget {
-                                window_id: Some(exact.window_id.clone()),
-                                ..Default::default()
-                            },
-                            exact,
-                        )
-                    } else {
-                        let window = self.backend.focused_window().await?.ok_or_else(|| {
-                            BackendError::new(
-                                BackendErrorCode::InvalidRequest,
-                                "frontmost AppShot capture could not resolve a focused window",
-                            )
-                        })?;
-                        (
-                            WindowTarget {
-                                window_id: Some(window.window_id.clone()),
-                                ..Default::default()
-                            },
-                            window,
-                        )
-                    };
-
-                    let mut snapshot = self
-                        .backend
-                        .screenshot(Some(resolved_window.0), None)
-                        .await?;
-                    let capture = snapshot.capture.as_ref().ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorCode::Internal,
-                            "AppShot capture did not return capture metadata",
-                        )
-                    })?;
-                    if capture.capture_scope != CaptureScope::Window {
-                        return Err(BackendError::new(
-                            BackendErrorCode::CaptureBackendDowngraded,
-                            format!(
-                                "AppShot requires a target-window crop; backend returned {:?}",
-                                capture.capture_scope
-                            ),
-                        ));
-                    }
-
-                    let mut ax_read_succeeded = false;
-                    if flags.include_ax_text {
-                        match self
-                            .backend
-                            .get_app_state_for_window(&resolved_window.1, CaptureScreenMode::Never)
-                            .await
-                        {
-                            Ok(ax_snapshot) => {
-                                ax_read_succeeded =
-                                    !ax_snapshot.diagnostics.iter().any(|diagnostic| {
-                                        matches!(
-                                            diagnostic.code.as_str(),
-                                            "AccessibilityUnavailable"
-                                                | "AccessibilityCoverageLimited"
-                                        )
-                                    });
-                                snapshot.elements = ax_snapshot.elements;
-                                snapshot.diagnostics.extend(ax_snapshot.diagnostics);
-                            }
-                            Err(error) => snapshot.diagnostics.push(error.diagnostic()),
-                        }
-                    }
-                    // Project before caching so actions use the same bounds as the client.
-                    #[cfg(target_os = "macos")]
-                    if capture.backend
-                        == sky_cua_platform::model::CaptureBackendKind::ScreenCaptureKit
-                        && let Err(error) = sky_cua_macos::coords::project_element_bounds(
-                            &mut snapshot.elements,
-                            capture,
-                        )
-                    {
-                        snapshot.diagnostics.push(error.diagnostic());
-                    }
-                    Ok((snapshot, resolved_window.1, ax_read_succeeded))
-                }),
+                sky_cua_platform::request_scope::scope(
+                    self.capture_window(target, flags.include_ax_text),
+                ),
             )
             .await;
 
-        let (mut snapshot, resolved_window, ax_read_succeeded) = match capture {
+        let mut overlay = self.overlay.lock().await;
+        let (mut snapshot, window, ax_read_succeeded, mut sources) = match capture {
             Ok(capture) => capture,
             Err(error) => {
-                if let Some(capture_guard) = capture_guard {
-                    let _ = self
-                        .overlay
-                        .lock()
-                        .await
-                        .restore_after_capture(capture_guard);
-                }
+                overlay.restore_after_capture(guard);
                 return error_response(error.code, error.message);
             }
         };
-        if let Some(capture_guard) = capture_guard.as_ref() {
-            snapshot
-                .diagnostics
-                .extend(capture_guard.diagnostics.iter().cloned());
-        }
-        {
-            let mut overlay = self.overlay.lock().await;
-            overlay.apply_to_snapshot(&mut snapshot);
-            if let Some(capture_guard) = capture_guard {
-                snapshot
-                    .diagnostics
-                    .extend(overlay.restore_after_capture(capture_guard));
-            }
-        }
+        snapshot
+            .diagnostics
+            .extend(guard.diagnostics.iter().cloned());
+        overlay.apply_to_snapshot(&mut snapshot);
+        snapshot
+            .diagnostics
+            .extend(overlay.restore_after_capture(guard));
+        drop(overlay);
 
-        self.snapshots.lock().await.store(snapshot.clone());
-        let result_snapshot = snapshot;
-        let result_request_id = request_id.clone();
+        // A synthesized cursor can replace the source with a sibling image.
+        sources.track(&snapshot);
         let result = self
             .with_desktop_deadline_until(deadline, async move {
                 tokio::task::spawn_blocking(move || {
-                    appshot_result(
-                        &result_request_id,
-                        &result_snapshot,
-                        &resolved_window,
+                    let _sources = sources;
+                    let (result, artifact) = appshot_result(
+                        &request_id,
+                        &snapshot,
+                        &window,
                         flags.include_ax_text,
                         ax_read_succeeded,
-                    )
+                    )?;
+                    if let Some(capture) = snapshot.capture.as_mut() {
+                        capture.screenshot_path = Some(result.image.path.clone());
+                        capture.original_screenshot_path = None;
+                    }
+                    Ok((result, snapshot, artifact))
                 })
                 .await
                 .map_err(|error| {
@@ -190,12 +103,134 @@ impl ServiceDaemon {
             })
             .await;
         match result {
-            Ok(result) => ServiceResponse::AppShotCapture {
-                result: Box::new(result),
-            },
+            // A detached worker can outlive the deadline. Only the waiting
+            // request may publish the file and replace the action snapshot.
+            Ok((result, snapshot, mut artifact)) => {
+                self.snapshots.lock().await.store(snapshot);
+                artifact.disarm();
+                ServiceResponse::AppShotCapture {
+                    result: Box::new(result),
+                }
+            }
             Err(error) => error_response(error.code, error.message),
         }
     }
+
+    async fn capture_window(
+        &self,
+        target: Option<WindowTarget>,
+        include_ax: bool,
+    ) -> Result<(AppStateSnapshot, WindowInfo, bool, CaptureArtifactGuard), BackendError> {
+        let window = if let Some(target) = target {
+            let exact = self.backend.resolve_window_target(&target).await?;
+            // A backend may resolve by window ID alone. Check the owner too.
+            if cfg!(target_os = "macos") && target.pid.is_some() && target.pid != exact.pid {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidRequest,
+                    "AppShot window does not belong to the requested PID",
+                ));
+            }
+            exact
+        } else {
+            self.backend.focused_window().await?.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidRequest,
+                    "frontmost AppShot capture could not resolve a focused window",
+                )
+            })?
+        };
+
+        // macOS retains the window and sheet under the snapshot ID. Read the
+        // tree and pixels against one inventory and one retained observation.
+        let combined = cfg!(target_os = "macos") && include_ax;
+        let mut snapshot = if combined {
+            self.backend
+                .get_app_state_for_window(&window, CaptureScreenMode::Always)
+                .await?
+        } else {
+            self.backend
+                .screenshot(
+                    Some(WindowTarget {
+                        window_id: Some(window.window_id.clone()),
+                        // The pixel-only path resolves its own inventory before capture.
+                        #[cfg(target_os = "macos")]
+                        pid: window.pid,
+                        ..Default::default()
+                    }),
+                    None,
+                )
+                .await?
+        };
+        let mut sources = CaptureArtifactGuard::default();
+        sources.track(&snapshot);
+        let capture = snapshot.capture.as_ref().ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "AppShot capture did not return capture metadata",
+            )
+        })?;
+        if capture.capture_scope != CaptureScope::Window {
+            return Err(BackendError::new(
+                BackendErrorCode::CaptureBackendDowngraded,
+                format!(
+                    "AppShot requires a target-window crop; backend returned {:?}",
+                    capture.capture_scope
+                ),
+            ));
+        }
+        let ax_read_succeeded = if !include_ax {
+            snapshot.elements.clear();
+            false
+        } else if combined {
+            ax_available(&snapshot.diagnostics)
+        } else {
+            match self
+                .backend
+                .get_app_state_for_window(&window, CaptureScreenMode::Never)
+                .await
+            {
+                Ok(ax) => {
+                    let available = ax_available(&ax.diagnostics);
+                    snapshot.elements = ax.elements;
+                    snapshot.diagnostics.extend(ax.diagnostics);
+                    available
+                }
+                Err(error) => {
+                    snapshot.diagnostics.push(error.diagnostic());
+                    false
+                }
+            }
+        };
+        #[cfg(target_os = "macos")]
+        if capture.backend == sky_cua_platform::model::CaptureBackendKind::ScreenCaptureKit {
+            if !snapshot.focused_app.as_ref().is_some_and(|app| {
+                window.pid.is_some()
+                    && app.pid == window.pid
+                    && app.window_handle.as_deref() == Some(window.window_id.as_str())
+            }) || capture
+                .source_logical_rect
+                .as_ref()
+                .zip(window.bounds.as_ref())
+                .is_some_and(|(source, owner)| source != owner)
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::SnapshotStale,
+                    "macOS AppShot owner or frame changed during capture",
+                ));
+            }
+            sky_cua_macos::coords::project_element_bounds(&mut snapshot.elements, capture)?;
+        }
+        Ok((snapshot, window, ax_read_succeeded, sources))
+    }
+}
+
+fn ax_available(diagnostics: &[sky_cua_platform::model::DiagnosticEntry]) -> bool {
+    !diagnostics.iter().any(|d| {
+        matches!(
+            d.code.as_str(),
+            "AccessibilityUnavailable" | "AccessibilityCoverageLimited"
+        )
+    })
 }
 
 pub(crate) fn validate_request_id(request_id: &str) -> Result<(), &'static str> {
@@ -241,47 +276,23 @@ pub(crate) fn persist_image(
     );
     let destination = root.join(format!("{artifact_id}.{extension}"));
     let temporary = root.join(format!(".{artifact_id}.tmp"));
-    let _ = fs::remove_file(&temporary);
-    if let Err(error) = fs::copy(source, &temporary) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    let source_size = match fs::metadata(source).map(|metadata| metadata.len()) {
-        Ok(size) => size,
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-    };
-    if source_size == 0 || source_size > MAX_ARTIFACT_BYTES {
-        let _ = fs::remove_file(&temporary);
+    let _cleanup = PersistedArtifactGuard::new(temporary.clone());
+    let size = fs::copy(source, &temporary)?;
+    if size == 0 || size > MAX_ARTIFACT_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "captured AppShot image size {source_size} is outside the 1-{MAX_ARTIFACT_BYTES} byte range"
+                "captured AppShot image size {size} is outside the 1-{MAX_ARTIFACT_BYTES} byte range"
             ),
         ));
     }
-    let metadata = match fs::metadata(&temporary) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-    };
-    if metadata.len() == 0 {
-        let _ = fs::remove_file(&temporary);
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "captured AppShot image was empty",
-        ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
     }
-    if let Err(error) = fs::rename(&temporary, &destination) {
-        let _ = fs::remove_file(&temporary);
-        let _ = fs::remove_file(&destination);
-        return Err(error);
-    }
-    Ok((destination, metadata.len(), mime_type))
+    fs::rename(&temporary, &destination)?;
+    Ok((destination, size, mime_type))
 }
 
 pub(crate) fn ax_text(elements: &[ElementNode]) -> Option<String> {
@@ -364,7 +375,7 @@ fn appshot_result(
     window: &WindowInfo,
     include_ax_text: bool,
     ax_read_succeeded: bool,
-) -> Result<AppShotCaptureResult, BackendError> {
+) -> Result<(AppShotCaptureResult, PersistedArtifactGuard), BackendError> {
     let capture = snapshot.capture.as_ref().ok_or_else(|| {
         BackendError::new(
             BackendErrorCode::Internal,
@@ -377,21 +388,6 @@ fn appshot_result(
             "AppShot capture did not report image dimensions",
         )
     })?;
-    let appshot = desktop_appshot_envelope(
-        request_id,
-        snapshot,
-        window,
-        include_ax_text,
-        ax_read_succeeded,
-        AppShotTrigger::Observe,
-    )?;
-    let filename = appshot.image.filename.as_deref().ok_or_else(|| {
-        BackendError::new(
-            BackendErrorCode::Internal,
-            "desktop AppShot ContentRef did not include its private artifact filename",
-        )
-    })?;
-    let path = appshot_artifacts_dir().join(filename);
     let ax_text = (include_ax_text && ax_read_succeeded)
         .then(|| ax_text(&snapshot.elements))
         .flatten();
@@ -401,6 +397,9 @@ fn appshot_result(
         snapshot.environment.semantic_backend.clone(),
         ax_text.is_some(),
     );
+    let (appshot, artifact) =
+        desktop_appshot_envelope(request_id, snapshot, window, capture, &ax_status)?;
+    let path = &artifact.path;
     let focused = snapshot.focused_app.as_ref();
     let focused_is_target = focused.is_some_and(|app| {
         window.pid.is_some() && window.pid == app.pid
@@ -456,52 +455,19 @@ fn appshot_result(
         diagnostics: snapshot.diagnostics.clone(),
         appshot: Some(Box::new(appshot)),
     };
-    Ok(result)
-}
-
-fn cleanup_capture_artifacts(capture: &sky_cua_platform::model::CaptureInfo) {
-    let captures_root = sky_cua_platform::capture_artifacts_dir();
-    let paths = [
-        capture.screenshot_path.as_deref(),
-        capture.original_screenshot_path.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(Path::new);
-    for path in paths {
-        if path.parent() == Some(captures_root.as_path()) {
-            let _ = fs::remove_file(path);
-        }
-    }
+    Ok((result, artifact))
 }
 
 /// Build the universal desktop AppShot envelope from an exact-window capture.
 /// The private artifact is persisted once and referenced by ContentRef; no
 /// second screenshot is taken, keeping pixels and semantics on one snapshot.
-pub(crate) fn desktop_appshot_envelope(
+fn desktop_appshot_envelope(
     request_id: &str,
     snapshot: &AppStateSnapshot,
     window: &WindowInfo,
-    include_ax_text: bool,
-    ax_read_succeeded: bool,
-    trigger: AppShotTrigger,
-) -> Result<AppShotEnvelope, BackendError> {
-    let capture = snapshot.capture.as_ref().ok_or_else(|| {
-        BackendError::new(
-            BackendErrorCode::Internal,
-            "AppShot capture metadata was unavailable",
-        )
-    })?;
-    let _capture_artifact_guard = CaptureArtifactGuard { capture };
-    if capture.capture_scope != CaptureScope::Window {
-        return Err(BackendError::new(
-            BackendErrorCode::CaptureBackendDowngraded,
-            format!(
-                "desktop AppShot requires a target-window crop; backend returned {:?}",
-                capture.capture_scope
-            ),
-        ));
-    }
+    capture: &CaptureInfo,
+    ax_status: &AppShotAccessibilityStatus,
+) -> Result<(AppShotEnvelope, PersistedArtifactGuard), BackendError> {
     let source = capture
         .screenshot_path
         .as_deref()
@@ -512,12 +478,6 @@ pub(crate) fn desktop_appshot_envelope(
                 "AppShot capture did not produce an inspection image path",
             )
         })?;
-    if capture.pixel_size.is_none() {
-        return Err(BackendError::new(
-            BackendErrorCode::Internal,
-            "AppShot capture did not report image dimensions",
-        ));
-    }
     let (path, size_bytes, mime_type) =
         persist_image(request_id, Path::new(source), capture.model_image_format).map_err(
             |error| {
@@ -527,7 +487,7 @@ pub(crate) fn desktop_appshot_envelope(
                 )
             },
         )?;
-    let mut artifact_guard = PersistedArtifactGuard::new(path.clone());
+    let artifact_guard = PersistedArtifactGuard::new(path.clone());
     let content_id = path
         .file_stem()
         .map(|value| value.to_string_lossy().into_owned())
@@ -588,16 +548,9 @@ pub(crate) fn desktop_appshot_envelope(
     let semantic_projection = serde_json::json!({
         "elements": snapshot.elements,
         "focused_app": focused.filter(|_| focused_is_target),
-        "accessibility": appshot_ax_status(
-            include_ax_text,
-            ax_read_succeeded,
-            snapshot.environment.semantic_backend.clone(),
-            ax_text(&snapshot.elements).is_some(),
-        ),
+        "accessibility": ax_status,
     });
-    let semantics_complete = include_ax_text
-        && ax_read_succeeded
-        && snapshot.environment.semantic_backend != SemanticBackendKind::None
+    let semantics_complete = *ax_status != AppShotAccessibilityStatus::Unavailable
         && !snapshot.diagnostics.iter().any(|diagnostic| {
             matches!(
                 diagnostic.code.as_str(),
@@ -622,7 +575,7 @@ pub(crate) fn desktop_appshot_envelope(
     }
     let envelope = AppShotEnvelope {
         appshot_id: request_id.to_string(),
-        trigger,
+        trigger: AppShotTrigger::Observe,
         captured_at: Utc::now(),
         consistency: desktop_consistency(&snapshot.diagnostics),
         capture: AppShotCapture::Desktop {
@@ -652,38 +605,60 @@ pub(crate) fn desktop_appshot_envelope(
         ),
         diagnostics,
     };
-    artifact_guard.disarm();
-    Ok(envelope)
+    Ok((envelope, artifact_guard))
 }
 
-struct CaptureArtifactGuard<'a> {
-    capture: &'a sky_cua_platform::model::CaptureInfo,
+#[derive(Default)]
+struct CaptureArtifactGuard(Vec<PathBuf>);
+
+impl CaptureArtifactGuard {
+    fn track(&mut self, snapshot: &AppStateSnapshot) {
+        let Some(capture) = &snapshot.capture else {
+            return;
+        };
+        let root = sky_cua_platform::capture_artifacts_dir();
+        for path in [&capture.screenshot_path, &capture.original_screenshot_path]
+            .into_iter()
+            .flatten()
+        {
+            let path = PathBuf::from(path);
+            if path.parent() == Some(&root) && !self.0.contains(&path) {
+                self.0.push(path);
+            }
+        }
+    }
 }
 
-impl Drop for CaptureArtifactGuard<'_> {
+impl Drop for CaptureArtifactGuard {
     fn drop(&mut self) {
-        cleanup_capture_artifacts(self.capture);
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
 struct PersistedArtifactGuard {
-    path: Option<PathBuf>,
+    path: PathBuf,
+    published: bool,
 }
 
 impl PersistedArtifactGuard {
     fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+        Self {
+            path,
+            published: false,
+        }
     }
 
     fn disarm(&mut self) {
-        self.path = None;
+        self.published = true;
     }
 }
 
 impl Drop for PersistedArtifactGuard {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
@@ -822,7 +797,16 @@ mod tests {
 
     #[test]
     fn private_appshot_artifacts_use_one_hour_leases() {
-        assert_eq!(APPSHOT_TTL, Duration::from_secs(60 * 60));
+        let dir = std::env::temp_dir().join(sky_cua_platform::new_snapshot_id());
+        fs::create_dir(&dir).unwrap();
+        let image = dir.join("fixture.webp");
+        fs::write(&image, "private").unwrap();
+        let modified = image.metadata().unwrap().modified().unwrap();
+        cleanup_expired(&dir, modified + Duration::from_secs(3599));
+        assert!(image.exists());
+        cleanup_expired(&dir, modified + Duration::from_secs(3600));
+        assert!(!image.exists());
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

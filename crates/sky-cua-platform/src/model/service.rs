@@ -141,7 +141,8 @@ pub fn cua_service_capabilities_for_input_backend(backend: &InputBackendKind) ->
     CUA_SERVICE_CAPABILITIES
         .iter()
         .filter(|capability| {
-            (**capability != APPSHOT_CAPTURE_CAPABILITY_V1 || cfg!(target_os = "linux"))
+            (**capability != APPSHOT_CAPTURE_CAPABILITY_V1
+                || cfg!(any(target_os = "linux", target_os = "macos")))
                 && ((**capability == "linux.activate_window"
                     || **capability == "linux.get_screenshot")
                     || !capability.starts_with("linux.")
@@ -1131,6 +1132,19 @@ mod tests {
 
         assert_eq!(rendered["type"], "screenshot");
         assert!(rendered.get("display_target").is_none());
+    }
+
+    #[test]
+    fn appshot_capture_capability_is_independent_of_input_permission() {
+        for backend in [InputBackendKind::None, InputBackendKind::CgEvent] {
+            let capabilities = cua_service_capabilities_for_input_backend(&backend);
+            assert_eq!(
+                capabilities
+                    .iter()
+                    .any(|c| c == APPSHOT_CAPTURE_CAPABILITY_V1),
+                cfg!(any(target_os = "linux", target_os = "macos"))
+            );
+        }
     }
 
     #[test]

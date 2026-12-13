@@ -148,6 +148,33 @@ fresh CoreGraphics read confirms the
 window is still on screen, owned by the same process, and at the same frame.
 A capture never activates its window or changes the window order.
 
+**Dedicated AppShot capture.** A service advertising `appshot_capture.v1`
+accepts `appshot_capture` with a fresh `request_id` and either a `target`
+(prefer `pid` and `window_id` together) or `frontmost: true`. Both selectors,
+neither, missing or ambiguous windows, and a mismatched PID are invalid.
+The service checks the resolved PID again before capture, even for
+pixel-only requests, so a reused window ID cannot select another process.
+MCP `observe` uses the same handler. A successful response names the owner
+and window, reports window scope and image dimensions, and includes the
+private image's content reference. Pass `appshot.appshot_id` and
+`appshot.action_snapshot.snapshot_id` with the projected element index to
+`execute_action`. Observe again after the window or attached sheet changes.
+
+Discovery is independent of permission. Without Screen Recording, capture
+returns `PermissionRequired`. Without Accessibility, frontmost selection
+also returns `PermissionRequired`. An explicit window can still yield pixels
+with `ax_status: unavailable` and diagnostics. A fallback window title
+does not count as AX text. Setting `flags.include_ax_text` to false skips
+tree collection. A successful read with no text reports `empty`. A partial
+read can return useful text while `coverage.semantics_complete` is false.
+Pixels and AX share a snapshot ID but are sampled independently, so the
+service cannot promise an atomic frame.
+
+The service removes temporary capture files and keeps the published image
+in a private runtime directory (0700, files 0600). Its reference expires
+after one hour. Later captures reclaim up to 128 expired files at a time.
+The image lifetime does not extend the validity of an action snapshot.
+
 **Actions.** Semantic AX actions are tried first: focus, press, toggle,
 expand and collapse, select, value writes, the context-menu action, and named
 actions. A plain single left click on an element is an AX press. Other
@@ -372,6 +399,16 @@ it would mark every replacement daemon stale as well. The daemon exits after
 - `just verify-rust` on macOS: `cargo fmt --check`, clippy with
   `-D warnings`, and `cargo nextest run` over every workspace member except
   `sky-cua-linux` and `sky-cua-cosmic-helper`.
+- `just verify-macos-smokes appshot` checks the dedicated protocol in a
+  guest with an authorized QA daemon. The same fixture ran separately
+  against the installed service launched by the client on macOS 26.6.2.
+  On a single display, the 545-point covered window yielded a 380-pixel
+  image with the expected blue marker. One AX press reached the owner.
+  Across 59 samples the cover stayed active, the sibling remained above
+  the owner and the physical pointer stayed still. Opening a sheet then
+  replaying the request returned `SnapshotStale` with no second press.
+  Restarting with only Screen Recording allowed still returned the owner
+  image by ID, with unavailable AX text. Frontmost selection was denied.
 - Linux compile coverage of the shared changes: `cargo check --workspace
   --all-targets` in an arm64 Linux container with the packages
   `.github/workflows/rust.yml` installs.

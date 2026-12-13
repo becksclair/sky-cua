@@ -68,7 +68,8 @@ async fn model_capture_parity_for_a_synthetic_screen_capture_kit_frame() {
     };
     let capture = build_capture_info(&dir, "model", frame, CaptureScope::Window, None)
         .await
-        .unwrap();
+        .unwrap()
+        .finish();
     assert_exact_mapping(2.0, &capture);
     assert_eq!(capture.pixel_size, expected.pixel_size);
     assert_eq!(capture.original_pixel_size, expected.original_pixel_size);
@@ -184,7 +185,8 @@ async fn live_capture_window_and_display() {
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .finish();
         report("window", scale, timings, started, &capture);
         assert_exact_mapping(scale, &capture);
     }
@@ -211,7 +213,8 @@ async fn live_capture_window_and_display() {
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .finish();
         report("display", scale, timings, started, &capture);
         assert_exact_mapping(scale, &capture);
     }
@@ -230,4 +233,18 @@ async fn live_missing_window_is_geometry_missing() {
         error.message
     );
     eprintln!("{}", error.message);
+}
+
+#[test]
+fn abandoned_appshot_capture_removes_the_encoded_file() {
+    let dir = std::env::temp_dir().join(sky_cua_platform::new_snapshot_id());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("abandoned.webp");
+    std::fs::write(&path, "fixture").unwrap();
+    drop(super::PendingCapture(CaptureInfo {
+        screenshot_path: Some(path.display().to_string()),
+        ..super::empty_capture()
+    }));
+    assert!(!path.exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }

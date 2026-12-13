@@ -39,6 +39,7 @@ def main() -> None:
             "dialogs",
             "probes",
             "native",
+            "appshot",
             "observation",
             "engines",
             "chromium",
@@ -80,7 +81,11 @@ def main() -> None:
         return
     CONTROL.mkdir(mode=0o700)
     try:
-        if suite == "overlay":
+        if suite == "appshot":
+            from macos_qa.appshot import appshot
+
+            report.check("appshot", appshot, ", ".join(sorted(missing)))
+        elif suite == "overlay":
             report.check("overlay_stacking", stacking)
         elif suite != "observation":
             with fixture("Target") as target:

@@ -36,8 +36,23 @@ use crate::windows;
 /// Reported in `EnvironmentInfo.compositor`.
 const COMPOSITOR: &str = "macos-window-server";
 
-/// Diagnostic code for a targeted screenshot of a window that is not focused.
-const WINDOW_CAPTURED_IN_PLACE: &str = "WindowCapturedInPlace";
+fn record_window_focus(window: &crate::types::MacWindow, diagnostics: &mut DiagnosticBuilder) {
+    // ScreenCaptureKit captures the window wherever it is in the
+    // window stack, so a capture never brings it to the front.
+    let (code, state) = if window.focused {
+        ("WindowFocusVerified", "was already focused")
+    } else {
+        (
+            "WindowCapturedInPlace",
+            "was captured in place, without being brought to the front",
+        )
+    };
+    diagnostics.push_code(
+        code,
+        format!("macOS window {} {state}.", window.window_id),
+        None,
+    );
+}
 
 #[derive(Debug, Default)]
 pub struct MacosDesktopBackend {
@@ -330,21 +345,7 @@ impl DesktopBackend for MacosDesktopBackend {
             let child = self
                 .ax
                 .remember(&snapshot_id, &window, &inventory, &mut diagnostics);
-            // ScreenCaptureKit captures the window wherever it is in the
-            // window stack, so a capture never brings it to the front.
-            let (code, state) = if window.focused {
-                ("WindowFocusVerified", "was already focused")
-            } else {
-                (
-                    WINDOW_CAPTURED_IN_PLACE,
-                    "was captured in place, without being brought to the front",
-                )
-            };
-            diagnostics.push_code(
-                code,
-                format!("macOS window {} {state}.", window.window_id),
-                None,
-            );
+            record_window_focus(&window, &mut diagnostics);
             focused_app = Some(windows::window_to_focused_app(
                 &window,
                 &environment.displays,
@@ -371,7 +372,9 @@ impl DesktopBackend for MacosDesktopBackend {
             ));
         };
 
-        let capture = capture::capture(&snapshot_id, source, scope).await?;
+        let capture = capture::capture(&snapshot_id, source, scope)
+            .await?
+            .finish();
 
         Ok(AppStateSnapshot {
             snapshot_id,

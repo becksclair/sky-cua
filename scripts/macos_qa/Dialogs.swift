@@ -108,6 +108,11 @@ final class Handler: NSObject {
         guard let value = try? String(contentsOf: control, encoding: .utf8) else { return }
         try! FileManager.default.removeItem(at: control)
         if value == "dismiss" { dismiss(); return }
+        if value == "cover-owner" {
+            sibling.setFrameOrigin(NSPoint(x: owner.frame.minX + 30, y: owner.frame.minY))
+            sibling.makeKeyAndOrderFront(nil)
+            return
+        }
         if value == "overlap" {
             sibling.title = owner.title
             sibling.setFrame(owner.frame, display: true)

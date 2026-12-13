@@ -352,6 +352,10 @@ struct HangingBackend {
 
 #[async_trait::async_trait]
 impl DesktopBackend for HangingBackend {
+    async fn focused_window(&self) -> Result<Option<WindowInfo>, BackendError> {
+        std::future::pending().await
+    }
+
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
         self.probe_calls.fetch_add(1, Ordering::SeqCst);
         self.probe_started.notify_one();
