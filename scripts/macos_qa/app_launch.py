@@ -222,7 +222,6 @@ def run_app_launch(report: Results) -> None:
     set_opt_in(None)
     apps = {role: bundle(role) for role in ("Window", "NoWindow", "Decoy", "Late")}
     twins = [bundle("Twin", CONTROL / f"twin-{index}") for index in (1, 2)]
-    started: list[int] = []
     state: Payload = {}
     try:
         with session("default") as default:
@@ -242,7 +241,6 @@ def run_app_launch(report: Results) -> None:
             subprocess.run(["/usr/bin/open", "-g", apps["Decoy"]], check=True, timeout=30)
             wait_for(lambda: bool(pids_running(executable_of(apps["Decoy"]))), "decoy start")
             decoy_pid = pids_running(executable_of(apps["Decoy"]))[0]
-            started.append(decoy_pid)
             wait_for(lambda: bool(window_rows(decoy_pid)), "decoy window")
             # Activate the decoy so a frontmost fallback would pick it.
             subprocess.run(["/usr/bin/open", apps["Decoy"]], check=True, timeout=30)
@@ -254,7 +252,7 @@ def run_app_launch(report: Results) -> None:
             act = capture and "accessibility" in state["grants"]
             report.check(
                 "launch_cold_window",
-                lambda: cold(enabled, apps["Window"], decoy_pid, capture, state, started),
+                lambda: cold(enabled, apps["Window"], decoy_pid, capture, state),
             )
             report.check(
                 "launch_targeted_action",
@@ -266,7 +264,7 @@ def run_app_launch(report: Results) -> None:
                 lambda: warm(enabled, apps["Window"], state, capture, decoy_pid),
             )
             report.check(
-                "launch_no_window", lambda: no_window(enabled, apps["NoWindow"], started, decoy_pid)
+                "launch_no_window", lambda: no_window(enabled, apps["NoWindow"], decoy_pid)
             )
             set_opt_in(False)
             report.check("launch_live_opt_out", lambda: live_opt_out(enabled, apps["Late"]))
@@ -322,15 +320,12 @@ def refusals(live: Session, apps: dict[str, Path], twins: list[Path]) -> None:
         assert not launches(twin.parent), twin
 
 
-def cold(
-    live: Session, app: Path, decoy: int, capture: bool, state: Payload, started: list[int]
-) -> None:
+def cold(live: Session, app: Path, decoy: int, capture: bool, state: Payload) -> None:
     before = sample()
     error, result = live.launch(PREFIX + "Window")
     after = sample()
     assert not error, result
     pid = result["pid"]
-    started.append(pid)
     running = pids_running(executable_of(app))
     rows = window_rows(pid)
     state["cold"] = {
@@ -359,7 +354,7 @@ def cold(
         state["window_appshot"] = shot
     else:
         # Denied grants keep the launch and say why no destination was attached.
-        assert shot is None and reason(result), result
+        assert shot is None and reason(result) == "capture_failed", result
 
 
 def targeted_action(live: Session, state: Payload) -> None:
@@ -405,17 +400,22 @@ def warm(live: Session, app: Path, state: Payload, capture: bool, decoy: int) ->
     assert state["warm"]["running"] == [pid]
     assert [e["pid"] for e in launches() if e["role"] == "Window"] == [pid]
     assert state["warm"]["front_after"] == front, state["warm"]
+    rows = window_rows(pid)
+    assert [row["id"] for row in rows] == [state["cold"]["windows"][0]["id"]], rows
+    shot = result.get("destination_appshot")
     if capture:
-        assert str(result["destination_appshot"]["window_id"]) == str(window_rows(pid)[0]["id"])
+        assert shot and str(shot["window_id"]) == str(rows[0]["id"])
+        assert shot["app_id"] == PREFIX + "Window"
+    else:
+        assert shot is None and reason(result) == "capture_failed", result
 
 
-def no_window(live: Session, app: Path, started: list[int], decoy: int) -> None:
+def no_window(live: Session, app: Path, decoy: int) -> None:
     start = time.monotonic()
     error, result = live.launch(PREFIX + "NoWindow")
     elapsed = time.monotonic() - start
     assert not error, result
     pid = result["pid"]
-    started.append(pid)
     save("no-window-summary", {"pid": pid, "elapsed": elapsed, "reason": reason(result)})
     assert pids_running(executable_of(app)) == [pid]
     assert [e["pid"] for e in launches() if e["role"] == "NoWindow"] == [pid]
