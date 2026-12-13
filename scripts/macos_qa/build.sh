@@ -15,6 +15,7 @@ if [[ ${MACOS_QA_SUITE:-} != browse ]]; then
     xcrun clang -target arm64-apple-macosx14.0 -dynamiclib -fobjc-arc -framework AppKit \
         scripts/macos_qa/OrderTrace.m -o "$stage/OrderTrace.dylib"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ScrollFixture.swift -o "$stage/ScrollFixture"
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/LaunchFixture.swift -o "$stage/LaunchFixture"
 fi
 
 # The guest's Command Line Tools Python is too old for the shared MCP harness.
@@ -48,7 +49,7 @@ if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
     cp "$browse" "$stage/bin/browse"
     COPYFILE_DISABLE=1 tar -cf "$stage/Browse.tar" -C "$MACOS_QA_BROWSE_EXTENSION" .
 fi
-if [[ ${MACOS_QA_SUITE:-} == packaging || ${MACOS_QA_SUITE:-} == browse ]]; then
+if [[ ${MACOS_QA_SUITE:-} == packaging || ${MACOS_QA_SUITE:-} == browse || ${MACOS_QA_SUITE:-} == launch ]]; then
     if [[ ${MACOS_QA_SUITE:-} == browse && -n ${MACOS_QA_BROWSE_ARCHIVE:-} ]]; then
         cp "$MACOS_QA_BROWSE_ARCHIVE" "$stage/sky-cua-darwin-arm64.tar.gz"
     else

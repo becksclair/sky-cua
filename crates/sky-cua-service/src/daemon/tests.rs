@@ -28,6 +28,7 @@ use sky_cua_platform::model::{
 use sky_cua_platform::model::{BrowserResponse, DiagnosticEntry};
 use tokio::sync::Notify;
 
+mod app_launch;
 mod appshot_fence;
 #[cfg(target_os = "macos")]
 mod macos_observe;

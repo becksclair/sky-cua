@@ -19,6 +19,10 @@ const ACTION_VISUAL_REPLY_GRACE: Duration = Duration::from_millis(25);
 
 impl ServiceDaemon {
     pub(super) async fn handle_desktop_request(&self, request: ServiceRequest) -> ServiceResponse {
+        // A launch checks its policy first, then takes the lane with a bounded wait.
+        if let ServiceRequest::LaunchInstalledApplication { bundle_id } = request {
+            return self.handle_launch_installed_application(bundle_id).await;
+        }
         let desktop_lane = self.desktop_lane.lock().await;
         match request {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
@@ -136,10 +140,15 @@ impl ServiceDaemon {
                                 vec![]
                             },
                             destination_appshot,
+                            reused_running_instance: launched.reused_running_instance,
+                            frontmost: None,
                         }
                     }
                     Err(error) => error_response(error.code, error.message),
                 }
+            }
+            ServiceRequest::LaunchInstalledApplication { .. } => {
+                unreachable!("an installed application launch takes the desktop lane itself")
             }
             ServiceRequest::ListApps => {
                 debug!("handling list_apps request");
@@ -713,29 +722,40 @@ impl ServiceDaemon {
         })
     }
 
-    async fn capture_destination_appshot(
+    pub(super) async fn capture_destination_appshot(
         &self,
         target: Option<WindowTarget>,
     ) -> Option<Box<sky_cua_platform::model::AppShotEnvelope>> {
+        let prepared = self.prepare_destination_appshot(target).await?;
+        self.publish_destination_appshot(prepared).await
+    }
+
+    /// Captures a destination AppShot without publishing it, so a caller can
+    /// verify it first; a dropped capture leaves no snapshot or artifact.
+    pub(super) async fn prepare_destination_appshot(
+        &self,
+        target: Option<WindowTarget>,
+    ) -> Option<super::appshot::PreparedAppShot> {
         let request_id = format!(
             "destination-{}",
             sky_cua_platform::snapshot::new_snapshot_id()
         );
-        let response = self
-            .handle_appshot_capture(request_id, target, false, Default::default())
-            .await;
-        match response {
-            ServiceResponse::AppShotCapture { result } => {
-                let mut appshot = result.appshot?;
-                appshot.trigger = AppShotTrigger::DesktopActivation;
-                self.snapshots
-                    .lock()
-                    .await
-                    .store_appshot((*appshot).clone());
-                Some(appshot)
-            }
-            _ => None,
-        }
+        self.prepare_appshot_capture(request_id, target, false, Default::default())
+            .await
+            .ok()
+    }
+
+    pub(super) async fn publish_destination_appshot(
+        &self,
+        prepared: super::appshot::PreparedAppShot,
+    ) -> Option<Box<sky_cua_platform::model::AppShotEnvelope>> {
+        let mut appshot = self.publish_appshot(prepared).await.appshot?;
+        appshot.trigger = AppShotTrigger::DesktopActivation;
+        self.snapshots
+            .lock()
+            .await
+            .store_appshot((*appshot).clone());
+        Some(appshot)
     }
 }
 

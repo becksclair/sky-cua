@@ -134,6 +134,19 @@ pub trait DesktopBackend: Send + Sync {
             "application launch is only available on Linux backends",
         ))
     }
+    /// Launch, or reuse the single running instance of, the one installed
+    /// application registered for `bundle_id`, and return its own process id.
+    /// Never accepts a command line. Backends without a native application
+    /// registry return an unsupported error.
+    async fn launch_installed_application(
+        &self,
+        _bundle_id: &str,
+    ) -> Result<LaunchedApplication, BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "launching an installed application by bundle identifier is only available on macOS",
+        ))
+    }
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, BackendError> {
         Err(BackendError::new(
             BackendErrorCode::ActionUnsupportedForEnvironment,

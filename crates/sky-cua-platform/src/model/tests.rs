@@ -882,3 +882,53 @@ fn agent_cursor_capabilities_serializes_nested_effects_and_coverage() {
         serde_json::from_value(rendered).expect("deserialize");
     assert_eq!(round_tripped, caps);
 }
+
+#[test]
+fn bundle_identifier_selector_rejects_commands_paths_and_wildcards() {
+    for valid in [
+        "com.apple.TextEdit",
+        "org.example.fixture-app",
+        "io.sky_cua.Fixture2",
+    ] {
+        assert!(super::validate_bundle_identifier(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "",
+        "TextEdit",
+        "/Applications/TextEdit.app",
+        "open -a TextEdit",
+        "com.apple.*",
+        "com..apple",
+        ".com.apple",
+        "com.apple.TextEdit;rm",
+        "com.apple.TextEdit --args",
+        "file:///Applications/TextEdit.app",
+    ] {
+        assert!(
+            super::validate_bundle_identifier(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(super::validate_bundle_identifier(&format!("a.{}", "b".repeat(254))).is_err());
+}
+
+#[test]
+fn launch_response_without_new_fields_keeps_legacy_wire_shape() {
+    let legacy = json!({ "type": "launch_application", "pid": 7 });
+    let response: ServiceResponse = serde_json::from_value(legacy.clone()).expect("legacy decode");
+    assert_eq!(
+        response,
+        ServiceResponse::LaunchApplication {
+            pid: 7,
+            destination_appshot: None,
+            diagnostics: Vec::new(),
+            reused_running_instance: false,
+            frontmost: None,
+        }
+    );
+    assert_eq!(serde_json::to_value(&response).unwrap(), legacy);
+
+    let launched: super::LaunchedApplication =
+        serde_json::from_value(json!({ "pid": 9 })).expect("legacy launched decode");
+    assert!(!launched.reused_running_instance);
+}

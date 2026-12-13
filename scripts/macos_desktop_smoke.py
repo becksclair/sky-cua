@@ -47,6 +47,7 @@ def main() -> None:
             "overlay",
             "scroll",
             "shortcuts",
+            "launch",
             "all",
         ),
         default="all",
@@ -58,6 +59,18 @@ def main() -> None:
         from macos_qa.browse import verify_browse
 
         verify_browse()
+        return
+    if suite == "launch":
+        from macos_qa.app_launch import run_app_launch
+
+        launch_report = Results()
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_app_launch(launch_report)
+        finally:
+            shutil.rmtree(CONTROL)
+        if any(v.startswith(("FAIL", "BLOCKED")) for v in launch_report.results.values()):
+            sys.exit(1)
         return
     if suite == "packaging":
         from macos_qa.packaging import verify_package

@@ -1372,6 +1372,35 @@ pub struct PortalTokenResetOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LaunchedApplication {
     pub pid: u32,
+    /// The backend matched an already running instance instead of starting a
+    /// new process.
+    #[serde(default)]
+    pub reused_running_instance: bool,
+}
+
+/// Validates a macOS bundle identifier selector: reverse-DNS segments of
+/// ASCII letters, digits, `-` and `_`, at least two segments, at most 255
+/// bytes. Paths, command lines, whitespace and wildcards are rejected.
+pub fn validate_bundle_identifier(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.len() > 255 {
+        return Err("bundle_id must be 1 to 255 bytes".into());
+    }
+    let segments = value.split('.').collect::<Vec<_>>();
+    let valid = segments.len() >= 2
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "bundle_id {value:?} is not a bundle identifier such as com.apple.TextEdit; \
+             paths, commands, arguments and wildcards are not accepted"
+        ))
+    }
 }
 
 impl ActionOutcome {

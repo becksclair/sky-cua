@@ -107,6 +107,8 @@ Launches an application into the agent's private desktop.
   intentionally out of scope. The gate lives at the client only
   (`ServiceClient::is_isolated`); the daemon performs no isolation check and
   launches into whatever environment it was spawned with.
+- This is the Linux contract. macOS advertises a different, opt-in
+  `bundle_id` contract instead; see [`macos-app-launch.md`](macos-app-launch.md).
 
 ### Isolated daemon socket naming
 

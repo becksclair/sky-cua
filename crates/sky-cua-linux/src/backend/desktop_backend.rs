@@ -106,7 +106,10 @@ impl DesktopBackend for LinuxDesktopBackend {
         // no auto-reaper and would leak a zombie for the daemon's lifetime.
         std::mem::drop(child);
 
-        Ok(sky_cua_platform::model::LaunchedApplication { pid })
+        Ok(sky_cua_platform::model::LaunchedApplication {
+            pid,
+            reused_running_instance: false,
+        })
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, BackendError> {

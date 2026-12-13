@@ -11,6 +11,8 @@ pub mod types;
 pub mod window_match;
 
 #[cfg(target_os = "macos")]
+mod app_launch;
+#[cfg(target_os = "macos")]
 mod ax;
 #[cfg(target_os = "macos")]
 mod backend;
