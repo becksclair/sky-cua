@@ -1,6 +1,8 @@
 //! `LaunchInstalledApplication`: the service-side opt-in, the bounded wait for
 //! one launched window, and the exact-window destination AppShot.
 
+use sky_cua_platform::model::DiagnosticEntry;
+
 use super::*;
 
 const BUNDLE_ID: &str = "fake.app";
