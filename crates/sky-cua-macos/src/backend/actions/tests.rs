@@ -822,12 +822,15 @@ async fn fixture_request(
         .unwrap();
     let arguments = serde_json::from_str(&std::env::var("GESTURE_POINT").unwrap()).unwrap();
     let mut request = action_request(action, arguments, None, None);
-    backend.ax.remember(
-        request.snapshot_id.as_deref().unwrap(),
-        window,
-        &inventory,
-        &mut sky_cua_platform::diagnostics::DiagnosticBuilder::new(),
-    );
+    backend
+        .ax
+        .remember(
+            request.snapshot_id.as_deref().unwrap(),
+            window,
+            &inventory,
+            &mut sky_cua_platform::diagnostics::DiagnosticBuilder::new(),
+        )
+        .await;
     request.resolved_focused_app = Some(windows::window_to_focused_app(window, &[]));
     request
 }

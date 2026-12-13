@@ -193,11 +193,40 @@ foreground path, each with a `ProcessTargetedInputUnavailable` diagnostic:
 - Accessibility could not confirm that, for example because the grant is
   missing or the window could not be correlated.
 
-A chord that holds Command or Control always takes the foreground path. An
-application that is not active does not match key events against its menus,
-so a menu shortcut posted to its process does nothing; which chords are menu
-shortcuts depends on the application, and nearly all of them hold one of
-those two modifiers.
+For Command and Control, only two text operations have a background
+route. Both require the observed app's exact key window and a focused,
+nonsecure native `AXTextArea` with a writable, single selection. The
+backend compares the editor, range, character count and menu bindings
+against the observation, then checks window ownership, dialogs, focus
+and permissions again before sending input.
+
+| Chord | Background behavior |
+| --- | --- |
+| Command+A | A unique enabled A equivalent with the `selectAll:` identifier permits setting `AXSelectedTextRange` to the full UTF-16 range. This changes the selection directly. It does not run the menu handler or send a key. |
+| Control+A | With a caret on the first line and no matching menu equivalent, post one A down/up pair with Control flags to the process. The AppKit fixture moved the caret to offset zero. |
+| Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handled Command+J and Control+J as application bindings after activation. |
+
+`ShortcutEffectVerified` records a matching selection readback or an
+already satisfied destination with no dispatch. The backend refuses
+disabled, duplicate or unrecognized bindings and incomplete AX reads.
+If the menu exceeds the scan budget, only an already foreground editor
+can keep its ordinary keyboard path. Even on fallback, a change to the
+observed editor, binding or selection during activation requires a fresh
+observation. A failure after dispatch, including an unexpected selection
+or timeout, returns `CuaActionOutcomeUnknown`. Observe again and do not
+repeat the chord. A custom responder can interpret Control+A differently.
+The readback verifies the range only. App state can change between the
+last check and dispatch.
+
+The inactive AppKit fixture ignored a process-posted Command+A and
+showed no selection change after a menu press. Its foreground reference
+selected all nine UTF-16 units, including a non-BMP character. Control+A
+instead moved the caret from offset five to zero. To check both routes,
+set `MACOS_QA_ELECTRON_ZIP` to an Electron macOS arm64 archive and run
+`just verify-macos-smokes shortcuts` in Sky Box. The fixture records
+editor callbacks and Electron key effects independently of the MCP
+response. A separate covering application samples order and pointer
+position through settling and records focus loss and unexpected keys.
 
 A left click on a window that is not focused, single or multiple, is posted
 to the window's process as mouse events addressed to that window: its window
@@ -247,7 +276,7 @@ disconnecting the client does not abort an accepted desktop drag. Both
 macOS drag paths use fixed pacing and ignore `duration_ms`.
 
 Other secondary clicks and drags use the HID tap, as do pointer moves,
-scrolling, the `set_value` fallback and the chords above. Posted moves did
+scrolling, the `set_value` fallback and foreground-only chords. Posted moves did
 not trigger hover in the covered fixtures. Keyboard input that names no
 window goes to the current focus. Bringing an unfocused window forward is
 reported with `ProcessTargetedInputUnavailable`.
@@ -495,10 +524,10 @@ service binary into place with a rename, not an in-place overwrite.
   focused.
 - Secondary clicks and drags outside supported inactive documents can
   require foreground input. Scrolling, pointer moves, the `set_value`
-  fallback and chords that hold Command or Control can also move the real
+  fallback and foreground-only chords can also move the real
   pointer or bring the target forward. Window-addressed scroll events had
   no effect in the [original experiment](../research/2026-11-macos-per-window-targeting.md).
-- Process-targeted input is confirmed by transport only. An application
+- Except for the editor readbacks above, process-targeted input is confirmed by transport only. An application
   that ignores posted events while inactive reports success and shows no
   change; observe again to verify.
 - Process-targeted clicks rely on a private symbol and undocumented event

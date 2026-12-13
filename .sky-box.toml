@@ -26,6 +26,7 @@ stage = [
     "scripts/macos_qa/gestures.py",
     "scripts/macos_qa/scroll.html",
     "scripts/macos_qa/scroll.py",
+    "scripts/macos_qa/shortcuts.py",
     "scripts/macos_desktop_smoke.py",
 ]
 test = ["target/macos-qa/bin/python3.12", "-B", "scripts/macos_desktop_smoke.py"]

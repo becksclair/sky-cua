@@ -15,8 +15,9 @@ use crate::{permissions, windows};
 #[derive(Debug, Clone)]
 pub(super) struct Observation {
     snapshot: String,
-    window: MacWindow,
-    scope: Scope,
+    pub(super) window: MacWindow,
+    pub(super) scope: Scope,
+    pub(super) shortcut: super::shortcut::Snapshot,
 }
 
 fn missing_observation(accessibility: bool) -> BackendError {
@@ -27,7 +28,7 @@ fn missing_observation(accessibility: bool) -> BackendError {
     }
 }
 
-fn stale(reason: &str) -> BackendError {
+pub(super) fn stale(reason: &str) -> BackendError {
     BackendError::new(
         BackendErrorCode::SnapshotStale,
         format!("macOS {reason}; observe again"),
@@ -35,7 +36,7 @@ fn stale(reason: &str) -> BackendError {
 }
 
 impl AxRuntime {
-    pub(crate) fn remember(
+    pub(crate) async fn remember(
         &self,
         snapshot: &str,
         window: &MacWindow,
@@ -55,11 +56,13 @@ impl AxRuntime {
             );
             return None;
         };
+        let shortcut = self.shortcut_snapshot(window, scope).await;
         let mut recent = self.inner.observations.lock().ok()?;
         recent.push_back(Observation {
             snapshot: snapshot.to_owned(),
             window: window.clone(),
             scope: scope.clone(),
+            shortcut,
         });
         if recent.len() > super::refs::READS_TOTAL {
             recent.pop_front();
@@ -98,6 +101,7 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
         point: Option<(f64, f64)>,
+        fallback_keys: Option<&[String]>,
     ) -> Result<Option<i32>, BackendError> {
         let Some(observed) = self.observation(request)? else {
             return Ok(None);
@@ -116,12 +120,25 @@ impl AxRuntime {
                     .ok_or_else(|| stale("element reference expired"))
             })
             .transpose()?;
+        let recheck_editor = fallback_keys
+            .map(super::shortcut::is_candidate)
+            .transpose()?
+            .unwrap_or(false);
         self.inner
             .lanes
             .run(
                 observed.window.pid,
                 Duration::from_millis(500),
-                move |context, guard| observed.validate(context, guard, target.as_ref(), point),
+                move |context, guard| {
+                    let recipient = observed.validate(context, guard, target.as_ref(), point)?;
+                    // Activation can change first responder within the same window.
+                    if recheck_editor {
+                        observed
+                            .shortcut
+                            .recheck(context, guard, &observed.scope.root)?;
+                    }
+                    Ok(recipient)
+                },
             )
             .await
     }

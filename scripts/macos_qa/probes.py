@@ -59,7 +59,7 @@ def fixture(role: str, *args: str) -> Iterator[int]:
     contents.mkdir(parents=True, exist_ok=True)
     (contents / "MacOS").mkdir(exist_ok=True)
     executable = contents / "MacOS" / role
-    shutil.copy2(BUILD / "Fixture", executable)
+    shutil.copy2(BUILD / ("Shortcuts" if role == "Shortcuts" else "Fixture"), executable)
     (contents / "Info.plist").write_bytes(
         plistlib.dumps(
             {

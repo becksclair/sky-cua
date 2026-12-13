@@ -286,7 +286,9 @@ pub(super) fn perform(
         }
         PhysicalInput::PressKeys(chord) => {
             input::press_keys(keys, &chord)?;
-            Ok(success("CGEvent key sequence completed"))
+            Ok(success(
+                "CGEvent key sequence posted. Effect unverified. Observe before further input.",
+            ))
         }
         PhysicalInput::SetValue { at, value } => {
             if let Some((x, y)) = at {
