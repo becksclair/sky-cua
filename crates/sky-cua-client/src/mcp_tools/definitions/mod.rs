@@ -495,7 +495,7 @@ fn apply_desktop_launch_surface(
 fn macos_desktop_launch_app_tool() -> Value {
     grouped_tool(
         "desktop_launch_app",
-        "Open one installed macOS app by bundle_id (e.g. com.apple.TextEdit) in this shared desktop session, without activating it, or reuse its single running instance. Returns the app pid and, only when exactly one window results, its destination AppShot; otherwise DestinationAppShotUnavailable explains why. Commands, paths and arguments are refused.",
+        "Open an installed macOS app by bundle_id (e.g. com.apple.TextEdit) or reuse its single running instance. Sky requests a background launch, but the app can activate itself in this shared session. Returns the PID and an AppShot for a single verified window, or a DestinationAppShotUnavailable diagnostic. Commands, paths and arguments are refused.",
         LOCAL_DESTRUCTIVE_ACTION,
         json!({
             "bundle_id": {

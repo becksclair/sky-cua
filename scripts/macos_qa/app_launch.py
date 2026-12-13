@@ -249,15 +249,17 @@ def run_app_launch(report: Results) -> None:
             # Screen Recording alone allows the window AppShot; pressing a
             # control through its snapshot also needs Accessibility.
             capture = "screen_capture" in state["grants"]
-            act = capture and "accessibility" in state["grants"]
             report.check(
                 "launch_cold_window",
                 lambda: cold(enabled, apps["Window"], decoy_pid, capture, state),
             )
+            blocked = sorted({"screen_capture", "accessibility"} - set(state["grants"]))
+            if not blocked and "window_appshot" not in state:
+                blocked.append("cold launch did not verify a destination AppShot")
             report.check(
                 "launch_targeted_action",
                 lambda: targeted_action(enabled, state),
-                "" if act and "window_appshot" in state else "screen_capture/accessibility",
+                ", ".join(blocked),
             )
             report.check(
                 "launch_warm_reuse",
@@ -335,6 +337,7 @@ def cold(live: Session, app: Path, decoy: int, capture: bool, state: Payload) ->
         "windows": rows,
         "front_before": before["front"],
         "front_after": after["front"],
+        "front_after_executable": Path(executable(after["front"])).name,
         "frontmost": result.get("frontmost"),
         "reason": reason(result),
     }
@@ -342,7 +345,8 @@ def cold(live: Session, app: Path, decoy: int, capture: bool, state: Payload) ->
     assert [entry["pid"] for entry in launches() if entry["role"] == "Window"] == [pid]
     assert result["reused_running_instance"] is False
     assert len(rows) == 1, rows
-    # The launch never activates; this fixture never activates itself.
+    # This fixture never activates itself. A system alert taking focus must
+    # fail this check too, even if the launched app stayed in the background.
     assert before["front"] == decoy and after["front"] == decoy, state["cold"]
     assert result.get("frontmost") in (None, False), state["cold"]
     shot = result.get("destination_appshot")

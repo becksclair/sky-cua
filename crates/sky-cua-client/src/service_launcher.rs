@@ -1570,12 +1570,6 @@ fn should_retry(request: &ServiceRequest, failure: &CallFailure) -> bool {
     request.is_idempotent() || matches!(failure, CallFailure::BeforeWrite(_))
 }
 
-/// Same gate as [`should_retry`], applied to an already-converted
-/// `anyhow::Error` (the public `call_with_timeouts` boundary type). Recovers
-/// the original [`CallFailure`] from the error chain; when none is found (the
-/// error did not originate from `perform_call_on_stream` or the fresh
-/// connect), falls back to idempotency alone — the conservative, safe
-/// default for a failure of unknown stage.
 /// How long to wait for the service's reply to `request`.
 fn read_timeout_for(request: &ServiceRequest) -> Duration {
     match request {
@@ -1584,6 +1578,12 @@ fn read_timeout_for(request: &ServiceRequest) -> Duration {
     }
 }
 
+/// Same gate as [`should_retry`], applied to an already-converted
+/// `anyhow::Error` (the public `call_with_timeouts` boundary type). Recovers
+/// the original [`CallFailure`] from the error chain; when none is found (the
+/// error did not originate from `perform_call_on_stream` or the fresh
+/// connect), falls back to idempotency alone — the conservative, safe
+/// default for a failure of unknown stage.
 fn should_retry_error(request: &ServiceRequest, error: &anyhow::Error) -> bool {
     match error
         .chain()

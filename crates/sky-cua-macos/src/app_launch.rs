@@ -6,8 +6,7 @@
 //! not instances. A single running instance is reused without contacting
 //! Launch Services; more than one is refused. A cold launch asks Launch
 //! Services to open the bundle without activating it, never requests a new
-//! instance and never accepts a substitute application, so a retried or
-//! concurrent request cannot start a duplicate. The returned process id comes
+//! instance and never accepts a substitute application. The returned process id comes
 //! from Launch Services and must pass the same instance check before it is
 //! reported.
 
@@ -29,6 +28,8 @@ use tokio::sync::oneshot;
 const LAUNCH_REPORT_TIMEOUT: Duration = Duration::from_secs(15);
 /// `NSUserCancelledError` in `NSCocoaErrorDomain`.
 const NS_USER_CANCELLED_ERROR: isize = 3072;
+/// `userCanceledErr` in `NSOSStatusErrorDomain`.
+const USER_CANCELED_ERR: isize = -128;
 
 pub(crate) async fn launch_installed_application(
     bundle_id: &str,
@@ -245,20 +246,22 @@ fn launch_error(ns_error: Option<&NSError>) -> BackendError {
         );
     };
     let description = ns_error.localizedDescription().to_string();
-    if ns_error.code() == NS_USER_CANCELLED_ERROR
-        && ns_error.domain().to_string() == "NSCocoaErrorDomain"
-    {
+    let domain = ns_error.domain().to_string();
+    let code = ns_error.code();
+    if matches!(
+        (domain.as_str(), code),
+        ("NSCocoaErrorDomain", NS_USER_CANCELLED_ERROR)
+            | ("NSOSStatusErrorDomain", USER_CANCELED_ERR)
+    ) {
         return error(
             "LaunchCancelled",
-            format!("the launch was cancelled before the application started: {description}"),
+            format!("Launch Services reported a cancelled launch: {description}"),
         );
     }
     error(
         "LaunchFailed",
         format!(
-            "Launch Services could not launch the application ({} {}): {description}",
-            ns_error.domain(),
-            ns_error.code()
+            "Launch Services could not launch the application ({domain} {code}): {description}"
         ),
     )
 }
@@ -301,6 +304,24 @@ mod tests {
     use std::process::{Child, Command};
 
     use super::*;
+
+    #[test]
+    fn launch_cancellation_requires_the_matching_error_domain() {
+        let cocoa = NSString::from_str("NSCocoaErrorDomain");
+        let os_status = NSString::from_str("NSOSStatusErrorDomain");
+        let other = NSString::from_str("org.sky-cua.test.launch");
+        for cancelled in [NSError::new(3072, &cocoa), NSError::new(-128, &os_status)] {
+            assert_eq!(launch_error(Some(&cancelled)).code, "LaunchCancelled");
+        }
+        for failure in [
+            NSError::new(3072, &other),
+            NSError::new(-128, &cocoa),
+            NSError::new(1, &cocoa),
+        ] {
+            assert_eq!(launch_error(Some(&failure)).code, "LaunchFailed");
+        }
+        assert_eq!(launch_error(None).code, "LaunchFailed");
+    }
 
     /// A disposable bundle whose main executable and sibling helper are both
     /// copies of this ad hoc signed test binary (a copied platform binary such

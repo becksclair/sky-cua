@@ -1,140 +1,112 @@
 # macOS application launch
 
-## Status
+`desktop_launch_app` opens or reuses one installed app in the user's shared
+Mac session. It returns the app's PID and a destination AppShot when Sky can
+identify and capture a single window. The [Linux isolated desktop](isolated-xpra-desktop.md)
+keeps its existing command and argument contract.
 
-Implemented behind an explicit machine-level opt-in. Off by default.
-The Linux isolated-desktop contract in
-[`isolated-xpra-desktop.md`](isolated-xpra-desktop.md) is unchanged.
+## Enable the tool
 
-## Summary
-
-On macOS, `desktop_launch_app` opens one installed application, identified by
-its bundle identifier, in the user's shared desktop session. It returns the
-application's own process id and, only when exactly one window results, a
-destination AppShot of that window. It never runs a command line.
-
-## Opt-in
-
-A normal Mac session is shared with the user, so the tool is withdrawn until
-the machine config enables it:
+Launch is off by default. To enable it, add this top-level key to the machine
+configuration and start a new MCP session.
 
 ```toml
 # ~/.config/sky-cua/sky-cua.toml
 macos_app_launch = true
 ```
 
-- `SKY_CUA_MACOS_APP_LAUNCH=0` (also `off`, `false`, `no`) vetoes the feature
-  for one process. The variable can only disable; it never enables, and an
-  unrecognised value fails closed.
-- The MCP client reads the policy when a session starts. Without the opt-in,
-  `tools/list` omits `desktop_launch_app` and a direct call returns
-  `MacosAppLaunchDisabled` without contacting the service. Enabling it needs
-  a new session.
-- The service rereads the config on every `LaunchInstalledApplication`
-  request and refuses with `MacosAppLaunchDisabled` when it is off. Setting
-  `macos_app_launch = false` therefore stops launches immediately, including
-  from sessions that started while it was on and from a service that was
-  already running. An unreadable config refuses.
+The client omits the tool from discovery when disabled. A direct call then
+returns `MacosAppLaunchDisabled`. Both the client and the service recheck
+the setting at invocation. The service checks it again after waiting for
+the desktop. Setting the key to `false` also stops queued launches in
+sessions that previously advertised the tool. A missing, unreadable or
+malformed configuration cannot authorize a launch.
 
-## Selector
+`SKY_CUA_MACOS_APP_LAUNCH=0` vetoes launch for a process. Values of
+`off`, `false`, `no` and unrecognized values also disable it. The environment
+alone cannot enable this tool. A running service keeps its own environment.
 
-- `bundle_id` is the only argument, for example `com.apple.TextEdit`. It must
-  be reverse-DNS: at least two dot-separated segments of ASCII letters,
-  digits, `-` and `_`, at most 255 bytes.
-- `command`, `args`, paths, URLs, whitespace and wildcards are refused as
-  `InvalidRequest` before any request reaches the service.
-- Launch Services must register exactly one installed bundle for the
-  identifier. None gives `ApplicationNotFound`; several copies give
-  `ApplicationAmbiguous` and list their paths.
+## Select an application
 
-## Launch behavior
+Pass exactly one argument, such as `{"bundle_id":"com.apple.TextEdit"}`.
+The identifier must contain at least two nonempty segments separated by
+dots, with at most 255 bytes in total. Segments accept ASCII letters,
+digits, hyphens and underscores. The client rejects `command`, `args`,
+paths, URLs, whitespace and wildcards with `InvalidRequest`.
 
-1. The resolved bundle must still declare the identifier. Its instances are
-   processes of the current user whose kernel executable path is the bundle's
-   own `CFBundleExecutable`; helpers elsewhere in the bundle, including
-   siblings in `Contents/MacOS`, are not instances. One instance is reused
-   without contacting Launch Services, so a warm app is not reopened, activated or sent a reopen event.
-   The result has `reused_running_instance: true`. Several matches refuse
-   with `ApplicationAmbiguous` before anything launches.
-2. Otherwise Launch Services opens the bundle with activation off, without
-   adding a recent item, without requesting a new instance and without
-   accepting a substitute application. A request that races another launch
-   therefore attaches to the same process.
-3. The returned pid comes from Launch Services and must pass the same
-   instance check; otherwise the result is `LaunchIdentityMismatch`.
-4. If Launch Services reports nothing within 15 seconds the request fails
-   with `LaunchTimedOut`. It is not retried. A user cancellation (for example
-   at a first-launch confirmation) is `LaunchCancelled`; other failures are
-   `LaunchFailed` with the system's description.
+Launch Services must resolve the identifier to exactly one registered app
+bundle that still declares that identifier. Sky returns `ApplicationNotFound`
+if no copy is registered. Multiple copies return `ApplicationAmbiguous` with
+the conflicting paths.
 
-The MCP client never retries `LaunchInstalledApplication` after the request
-was written to the service.
+## Process identity and activation
+
+Sky looks for the bundle's main executable (`CFBundleExecutable`) among
+processes owned by the current user. A helper sharing the app's
+`Contents/MacOS` directory does not qualify.
+
+- One running instance returns its PID and `reused_running_instance: true`.
+  Sky sends no reopen or activation request. Multiple running instances
+  return `ApplicationAmbiguous`.
+- For a cold launch, Sky asks Launch Services to open the app without
+  activation, a recent item, a forced new instance or app substitution.
+  An app can still activate itself or show a window. Sky verifies the
+  returned PID against the same executable and owner before reporting it.
+  A mismatch returns `LaunchIdentityMismatch`.
+- The MCP result's `frontmost` field reports whether the focused window
+  belongs to the returned PID. The field is `null` if Sky cannot establish
+  ownership. Transient focus changes may occur before this measurement.
+
+A busy desktop can delay launch for up to 10 seconds. `DesktopBusy` means
+nothing was launched. Launch Services cancellation returns `LaunchCancelled`.
+Other launch errors return `LaunchFailed`. A missing completion after
+15 seconds returns `LaunchTimedOut`. The app may still start. Check
+`list_apps` before issuing another launch. The client never retries a
+launch after writing the request.
 
 ## Destination window
 
-The service checks the opt-in on arrival and again once it holds the desktop
-lane, so an opt-out made while the request waited prevents the launch. If
-another desktop request holds the lane for more than 10 seconds the request
-fails with `DesktopBusy` and nothing is launched.
+Sky waits up to 10 seconds for two consecutive listings with the same set
+of visible windows owned by the PID. An in-flight listing gets up to
+5 seconds of grace. A failed listing breaks the sequence.
 
-After a successful launch or reuse the service lists windows for up to
-10 seconds. A listing still running when the wait ends may finish within a
-5-second grace, so the end of the wait never abandons a listing. It needs the set of visible windows owned by the pid to be
-non-empty and unchanged across two listings, then exactly one window. It
-captures that window by its window id and pid. The AppShot is published (it
-becomes the current action snapshot and its artifact is kept) only when the
-capture reports the same window id and the requested bundle identifier and a
-fresh listing still shows that window as the pid's only visible window,
-reporting the same application. A rejected capture is dropped with its
-artifact and leaves the previous action snapshot current. Other windows,
-including the frontmost one, are never substituted.
+Only a single candidate is eligible. Sky captures it by window ID and PID,
+checks the AppShot's window ID and application identifier, and verifies
+ownership and uniqueness with a fresh listing. A rejected capture leaves
+the previous action snapshot current and discards the new image. Sky
+never substitutes the frontmost window.
 
-Otherwise the launch result stays intact and `diagnostics` carries one
-`DestinationAppShotUnavailable` entry whose JSON `details.reason` is:
+Capture uses the desktop request deadline (50 seconds by default).
+The final ownership and focus checks share 5 seconds. The client allows
+120 seconds for the reply, including time for session recovery.
 
-| `reason` | Meaning |
+A successful launch retains its PID even when capture fails.
+`DestinationAppShotUnavailable` in `diagnostics` includes a JSON
+`details.reason` that explains the missing AppShot.
+
+| Reason | Meaning |
 | --- | --- |
-| `no_window` | No visible window from the pid appeared during the wait. |
-| `multiple_windows` | More than one visible window, before or after the capture; `window_ids` lists them. |
-| `window_unsettled` | The window set was still changing when the wait ended. |
-| `capture_failed` | The exact-window capture failed, for example without Screen Recording. |
-| `identity_mismatch` | The capture, or the window afterwards, reported another window, owner or application. |
-| `capture_unverified` | Windows could not be listed again after the capture. |
-| `window_listing_failed` | Windows could not be listed. |
-
-## Visible impact
-
-- A cold launch starts the app in the background. Activation is not requested,
-  but some apps activate themselves or show a window over the current one.
-- A warm reuse changes nothing on screen.
-- `frontmost` reports whether the focused window belongs to the pid after the
-  launch. It is absent when the focused window or its owner cannot be
-  observed within 5 seconds.
-
-Every stage is bounded: the desktop lane wait 10 s, Launch Services 15 s, the
-window wait and grace 15 s, the exact-window capture 50 s, and the closing
-ownership and focus reads 5 s together, plus up to three 5 s session resets
-after a timed-out read. The MCP client waits 120 s for this request, longer
-than its usual 60 s, so a completed launch is not lost to a client read
-timeout.
-
-## Source paths
-
-- `crates/sky-cua-macos/src/app_launch.rs` — Launch Services resolution,
-  running-instance check, launch and identity verification.
-- `crates/sky-cua-service/src/daemon/app_launch.rs` — service opt-in, window
-  wait and destination AppShot.
-- `crates/sky-cua-client/src/mcp_tools/app_launch.rs` — MCP handler.
-- `crates/sky-cua-platform/src/config.rs` — `macos_app_launch` and
-  `SKY_CUA_MACOS_APP_LAUNCH`.
-- `scripts/probe_mcp_tool_surface.py --launch-surface macos-off|macos-on` —
-  stdio surface check.
+| `no_window` | No visible window appeared during the wait. |
+| `multiple_windows` | Multiple windows were visible before or after capture. See `window_ids`. |
+| `window_unsettled` | The window set failed to stabilize. |
+| `window_listing_failed` | Sky could not list the windows. |
+| `capture_failed` | Exact capture failed, for example when Screen Recording was denied. |
+| `identity_mismatch` | The window closed or its ID, owner or app failed verification. |
+| `capture_unverified` | Sky could not repeat the ownership check after capture. |
 
 ## Verification
 
-- `just verify-rust`; the `daemon::tests::app_launch` and
-  `mcp_tools::tests::macos_desktop_launch_app_*` suites cover the opt-in,
-  selectors, warm reuse, window wait, decoys and identity checks with fake
-  backends.
-- `scripts/test_probe_mcp_tool_surface.py` covers the probe's three launch
-  surfaces.
+- `just verify-rust` covers the tool schema, policy changes, a real helper
+  process, native cancellation errors, ambiguous windows, expired waits and
+  rejected captures.
+- `scripts/test_probe_mcp_tool_surface.py` covers the `macos-off`,
+  `macos-on` and `linux-isolated` discovery profiles.
+- `just verify-macos-smokes launch` runs the installed client and service
+  in a disposable Sky Box guest. The fixture logs process starts and button
+  presses independently. The suite also checks the foreground app and window
+  IDs using the window server. It requires the standalone Darwin build inputs.
+  Without Screen Recording or Accessibility, the action check reports
+  `BLOCKED` and the suite exits unsuccessfully. After granting only the
+  installed Sky CUA Service the required permissions in an authorized guest,
+  rerun the same build on that lease. The suite restarts the service and
+  checks effective permissions before acting.
