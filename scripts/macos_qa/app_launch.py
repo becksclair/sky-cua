@@ -10,6 +10,7 @@ guest's real home so its privacy grants appear in System Settings.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import plistlib
@@ -29,6 +30,7 @@ from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, sample, wait_for
 
 HOME = Path("/Users/admin")
 INSTALL = HOME / ".local/share/sky-cua"
+SERVICE = INSTALL / "bin/runtimes" / DARWIN_ARM64 / DARWIN_SERVICE
 LAUNCHER = HOME / ".local/bin/sky-cua-client"
 CONFIG = HOME / ".config/sky-cua/sky-cua.toml"
 RUNTIME = Path("/tmp/sky-launch")
@@ -208,7 +210,7 @@ def restart_service() -> None:
         pid = service_pid()
     except OSError:
         return
-    if executable(pid).endswith(str(DARWIN_SERVICE)):
+    if executable(pid) == str(SERVICE):
         os.kill(pid, 15)
         wait_for(lambda: not executable(pid), "previous service exit", 10)
         print(f"launch: stopped previous service {pid}", flush=True)
@@ -226,7 +228,8 @@ def run_app_launch(report: Results) -> None:
         with session("default") as default:
             peer = service_pid()
             state["service"] = {"pid": peer, "executable": executable(peer)}
-            assert state["service"]["executable"].endswith(str(DARWIN_SERVICE)), state
+            assert state["service"]["executable"] == str(SERVICE), state
+            state["service"]["sha256"] = hashlib.sha256(SERVICE.read_bytes()).hexdigest()
             state["grants"] = sorted(default.grants())
             print(f"launch: service {peer}, grants {state['grants']}", flush=True)
             report.check("launch_withdrawn_by_default", lambda: withdrawn(default, apps))
@@ -258,12 +261,20 @@ def run_app_launch(report: Results) -> None:
                 lambda: targeted_action(enabled, state),
                 "" if act and "window_appshot" in state else "screen_capture/accessibility",
             )
-            report.check("launch_warm_reuse", lambda: warm(enabled, apps["Window"], state, capture))
+            report.check(
+                "launch_warm_reuse",
+                lambda: warm(enabled, apps["Window"], state, capture, decoy_pid),
+            )
             report.check(
                 "launch_no_window", lambda: no_window(enabled, apps["NoWindow"], started, decoy_pid)
             )
             set_opt_in(False)
             report.check("launch_live_opt_out", lambda: live_opt_out(enabled, apps["Late"]))
+            if "action" in state:
+                # The no-window wait gives a delayed duplicate time to arrive.
+                state["action"]["settled_count"] = (CONTROL / "Window.state").read_text()
+                assert state["action"]["settled_count"] == "1"
+                assert not (CONTROL / "Decoy.state").exists()
     finally:
         save("state", state)
         save("launches", launches())
@@ -372,9 +383,14 @@ def targeted_action(live: Session, state: Payload) -> None:
     state["action"] = {"element": button, "count": counter.read_text()}
 
 
-def warm(live: Session, app: Path, state: Payload, capture: bool) -> None:
+def warm(live: Session, app: Path, state: Payload, capture: bool, decoy: int) -> None:
     pid = state["cold"]["pid"]
+    # The preceding targeted action has its own activation policy.
+    if sample()["front"] != decoy:
+        subprocess.run(["/usr/bin/open", CONTROL / "Decoy.app"], check=True, timeout=30)
+        wait_for(lambda: sample()["front"] == decoy, "decoy frontmost before warm launch", 5)
     front = sample()["front"]
+    assert front == decoy
     error, result = live.launch(PREFIX + "Window")
     assert not error, result
     state["warm"] = {
