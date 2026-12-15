@@ -264,7 +264,7 @@ async fn read_tree_with_retry(
 ) -> TreeRead {
     let budget = TreeBudget::default();
     let first = ax
-        .read_scoped_tree(
+        .read_window_tree(
             window,
             &app_windows(&inventory.rows, window.pid),
             budget,
@@ -288,7 +288,7 @@ async fn read_tree_with_retry(
         };
     };
     let result = ax
-        .read_scoped_tree(
+        .read_window_tree(
             fresh_window,
             &app_windows(&fresh, fresh_window.pid),
             budget,

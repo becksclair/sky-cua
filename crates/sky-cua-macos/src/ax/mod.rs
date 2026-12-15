@@ -143,17 +143,9 @@ impl AxRuntime {
     /// closed with `AccessibilityCoverageLimited` when the AX window cannot be
     /// correlated exactly, and with the `permissions` missing-grant error when
     /// Accessibility is not granted.
-    pub async fn read_window_tree(
-        &self,
-        window: &MacWindow,
-        app_windows: &[MacWindow],
-        budget: TreeBudget,
-    ) -> Result<AxTree, BackendError> {
-        self.read_scoped_tree(window, app_windows, budget, None)
-            .await
-    }
-
-    pub(crate) async fn read_scoped_tree(
+    /// The original inventory limits attached controls to the surfaces
+    /// chosen for capture. Only unscoped live probes omit it.
+    pub(crate) async fn read_window_tree(
         &self,
         window: &MacWindow,
         app_windows: &[MacWindow],
