@@ -273,8 +273,10 @@ write, an interrupted or unverified selection has an unknown outcome.
 
 An ordinary AppKit text view can mark its content as protected without
 changing its role. The shortcut path checks `AXContainsProtectedContent`
-when identifying the editor and again after reading its selection. A
-true, empty or malformed flag blocks the shortcut. A false flag or an
+when identifying the editor and again after reading its selection.
+Before ordinary key delivery, it rechecks the flag after the last
+selection and menu reads, then confirms the focused editor and window.
+A true, empty or malformed flag blocks the shortcut. A false flag or an
 explicitly unsupported attribute permits the remaining checks.
 
 This guard applies to both ordinary and background-only shortcuts.

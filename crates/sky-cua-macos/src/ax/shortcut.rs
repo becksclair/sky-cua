@@ -441,14 +441,19 @@ impl Snapshot {
         guard: &JobGuard<'_>,
         root: &AxElement,
     ) -> Result<(), BackendError> {
-        if matches!(self, Self::Editor { .. }) {
-            let current = snapshot(context, guard, root)?;
-            current.require_unprotected()?;
-            if current != *self {
-                return Err(stale("shortcut focus, selection or binding changed"));
-            }
+        let Self::Editor { focus, process, .. } = self else {
+            return Ok(());
+        };
+        let front = windows::front_process_pid().ok_or_else(unsupported)?;
+        let current = snapshot(context, guard, root)?;
+        current.require_unprotected()?;
+        if current != *self {
+            return Err(stale("shortcut focus, selection or binding changed"));
         }
-        Ok(())
+        // The ordinary keyboard fallback can dispatch directly after this
+        // check. Selection and menu getters may have changed the recipient
+        // or its protection without changing the values they returned.
+        check_recipient(context, guard, root, focus, *process, front)
     }
 }
 
