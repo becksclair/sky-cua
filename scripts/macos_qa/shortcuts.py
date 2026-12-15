@@ -67,8 +67,10 @@ def exercise(
 
     order = stack(before)
     assert window in order and peer in order and window_state(before, order[0])["pid"] == cover
-    if label in ("sheet", "blocked"):
+    if label == "sheet":
         assert len(order) == 4, "Expected the attached sheet beside the three fixture windows"
+    if label == "blocked":
+        assert any(w["pid"] == pid and w["title"] == "Blocking dialog" for w in before["windows"])
     start = time.time()
     try:
         result = d.call(
@@ -177,6 +179,10 @@ def check_shortcuts(d: Desktop) -> None:
                 error="SnapshotStale",
                 foreground=True,
             )
+        configure("modal")
+        exercise(
+            d, pid, cover, window, peer, "cmd+down", "blocked", error="ActionRequiresPhysicalInput"
+        )
         assert [
             json.loads(line) for line in (EVIDENCE / "Shortcuts.log").read_text().splitlines()
         ] == [{"activated": change} for _, change in changes]
@@ -263,16 +269,24 @@ def check_shortcuts(d: Desktop) -> None:
         (CONTROL / "delay").unlink()
         configure("reset")
         check("cmd+down", "sheet", error="SnapshotStale", change="sheet")
-        check("cmd+down", "blocked", error="ActionUnsupportedForEnvironment")
-        effects = [
-            json.loads(line) for line in (EVIDENCE / "Shortcuts.log").read_text().splitlines()
-        ]
+        # A fresh observation of the focused sheet permits ordinary foreground keys.
+        bring_forward("Shortcuts", pid, "sheet-focus")
+        shot = d.observe(window)
+        assert any(e["role"] == "dialog" for e in shot["elements"])
+        d.call(
+            "desktop_keyboard", operation="press_key", key="cmd+down", **appshot_action_fences(shot)
+        )
+        events = EVIDENCE / "Shortcuts.log"
+        wait_for(lambda: len(events.read_text().splitlines()) >= 5, "sheet command")
+        effects = [json.loads(line) for line in events.read_text().splitlines()]
         assert [(e["editor"], e["count"], e["action"]) for e in effects] == [
             ("Editor", 1, "select"),
             ("Editor", 2, "moveToBeginningOfParagraph:"),
             ("Editor", 3, "select"),
             ("Editor", 4, "select"),
+            ("Sheet", 1, "end"),
         ]
+        assert effects[-1]["front"] == pid
         for effect in effects[2:]:
             assert effect["range"] == reference["range"] and effect["text"] == reference["text"]
     with engine_app("electron") as pid, fixture("Cover", "partial", str(pid)) as cover:

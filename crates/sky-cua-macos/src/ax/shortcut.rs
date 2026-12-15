@@ -429,11 +429,6 @@ impl AxRuntime {
         if request.resolved_focused_app.as_ref().and_then(|a| a.pid) != u32::try_from(pid).ok() {
             return Err(stale("shortcut PID changed"));
         }
-        // An attached sheet owns keyboard focus, even when the observation
-        // names its document. Never redirect a document move into the sheet.
-        if key == Shortcut::DocumentEnd && observed.scope.attached.is_some() {
-            return Err(unsupported());
-        }
         match observed.shortcut {
             Snapshot::Foreground => return Ok(None),
             Snapshot::Incomplete => return Err(unsupported()),

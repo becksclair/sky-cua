@@ -220,11 +220,12 @@ and permissions again before sending input.
 | Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handles Command+J, Control+J and Command+Down as application bindings after activation. |
 
 Command+Down requires the AppKit Down Arrow character (U+F701), virtual
-key 125, glyph 106 and Command alone. A partial match, custom action or
-attached sheet prevents the move. An absent equivalent or a nonempty
-selection keeps the guarded foreground path. The background effect
-covers the caret position only. It promises no scrolling or other
-responder side effects.
+key 125, glyph 106 and Command alone. In a native editor, a partial,
+remapped, disabled or duplicate equivalent refuses the chord even in
+the foreground. An absent equivalent, nonempty selection or focused
+sheet keeps the guarded foreground path. The background effect covers
+the caret position only. It promises no scrolling or other responder
+side effects.
 
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
@@ -233,8 +234,9 @@ If the menu exceeds the scan budget (512 children or 220 ms), only an
 already foreground editor can keep its ordinary keyboard path. Even on
 fallback, a change to the observed editor, binding or selection during
 activation requires a fresh observation. A failure after dispatch,
-including an unexpected selection or timeout, returns `CuaActionOutcomeUnknown`. Observe again and do not
-repeat the chord. A custom responder can interpret Control+A differently.
+including an unexpected selection or timeout, returns
+`CuaActionOutcomeUnknown`. Observe again and do not repeat the chord.
+A custom responder can interpret Control+A differently.
 The readback verifies the range only. App state can change between the
 last check and dispatch.
 

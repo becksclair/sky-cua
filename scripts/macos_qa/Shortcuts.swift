@@ -122,7 +122,22 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         for i in 0..<520 { edit.addItem(withTitle: "Extra \(i)", action: nil, keyEquivalent: "") }
     case "selected": editors[2].setSelectedRange(NSRange(location: 0, length: 9))
     case "rename": select.title = "Other"
-    case "sheet": windows[1].beginSheet(NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 110), styleMask: .titled, backing: .buffered, defer: false))
+    case "sheet", "modal":
+        let panel = NSPanel(contentRect: NSRect(x: 150, y: 310, width: 240, height: 110),
+                            styleMask: .titled, backing: .buffered, defer: false)
+        if command == "sheet" {
+            let editor = Editor(frame: panel.contentView!.bounds)
+            editor.label = "Sheet"
+            editor.string = "sky🌙text"
+            panel.contentView = editor
+            windows[1].beginSheet(panel)
+            precondition(panel.makeFirstResponder(editor))
+        } else {
+            panel.title = "Blocking dialog"
+            panel.makeKeyAndOrderFront(nil)
+            DispatchQueue.main.async { app.runModal(for: panel) }
+        }
+    case "sheet-focus": precondition(windows[1].attachedSheet?.firstResponder is Editor)
     case "normal", "reset":
         select.title = "Select All"
         select.isEnabled = true
