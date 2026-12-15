@@ -131,6 +131,11 @@ def verify_layout(displays: list[Payload], screens: list[Payload]) -> None:
         }
 
 
+def verify_pixels(frame: list[float], scale: float, size: list[int]) -> None:
+    w, h = frame[2:]
+    assert size == [w * scale, h * scale], (frame, scale, size)
+
+
 def panels_match(state: Payload) -> bool:
     return sorted(state["panels"]) == sorted(s["frame"] for s in state["screens"])
 
@@ -226,9 +231,9 @@ class Run:
         measured = json.loads(subprocess.check_output([t.binary, "measure"], input=data, timeout=5))
         width, height = measured["size"]
         assert measured["blue"], "missing target marker"
-        x, y, w, h = before["frame"]
+        x, y, _, h = before["frame"]
         assert before["scale"] == screen["scale"]
-        assert 0 < width <= w * before["scale"] and abs(width * h / w - height) <= 1
+        verify_pixels(before["frame"], before["scale"], measured["size"])
         button = control(shot, "button", "Target")
         point, pixels = coordinates(shot["bounds"], button["bounds"], width, height)
         assert abs(point[0] - x - 220) <= 2 and abs(y + h - point[1] - 80) <= 2, point
@@ -290,7 +295,9 @@ class Run:
             hit=before["ax_hit"],
         )
 
-    def transition(self, name: str, count: int, timeout: int) -> list[Payload]:
+    def transition(self, name: str, expected: list[Payload], timeout: int) -> list[Payload]:
+        frames = [s["frame"] for s in expected]
+        self.cursor("show")
         wait_for(lambda: panels_match(self.target.read()), "active overlay panels", 5)
         state = self.target.read()
         marker = {
@@ -305,7 +312,7 @@ class Run:
         ready.touch()
         self.record(ready.name, **marker)
         started = refresh = time.monotonic()
-        while len(self.target.read()["screens"]) != count:
+        while len(self.target.read()["screens"]) != len(expected):
             now = time.monotonic()
             if now - started > timeout:
                 raise TimeoutError(name)
@@ -314,11 +321,16 @@ class Run:
                 self.cursor("show")
                 refresh = now
             time.sleep(0.2)
-        wait_for(
-            lambda: len(self.displays()) == count and panels_match(self.target.read()),
-            f"service and panels after {name}",
-            8,
-        )
+
+        def settled() -> bool:
+            sample = self.target.read()
+            return (
+                [s["frame"] for s in sample["screens"]] == frames
+                and panels_match(sample)
+                and [rect(d["logical_rect"]) for d in self.displays()] == frames
+            )
+
+        wait_for(settled, f"service, arrangement and panels after {name}", 8)
         time.sleep(0.5)
         assert panels_match(self.target.read())
         return self.layout(name)
@@ -358,9 +370,9 @@ class Run:
 
         stale, point = self.observe(other)
         if phase == "hotplug":
-            assert self.transition("disconnect", 1, timeout) == [primary]
+            assert self.transition("disconnect", [primary], timeout) == [primary]
             self.target.place(100, 150)
-            restored = self.transition("reconnect", 2, timeout)
+            restored = self.transition("reconnect", screens, timeout)
             assert restored[0] == primary and restored[1]["frame"] == other["frame"]
             other = restored[1]
 

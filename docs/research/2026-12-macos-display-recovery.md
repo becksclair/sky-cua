@@ -15,9 +15,10 @@ MACOS_QA_ARCHIVE="$ARCHIVE" MACOS_QA_SUITE=display-recovery \
 This moves one blue window between two positions, puts a red decoy from
 another process at the old location, requires a stale refusal and checks
 fresh delivery. A slow accessibility read holds the desktop lane while
-the installed client queues and cancels another fenced click. The test
-checks admission, cancellation, both windows' mouse-down and action counts
-and a fresh click. Only the guest installs the archive and runs its own daemon.
+the installed client queues and cancels another fenced click. The admission
+log and `Cancelled` reply establish cancellation. Both windows' mouse-down
+and action counts check for unintended delivery before a fresh click.
+Only the guest installs the archive and runs its own daemon.
 
 For a **separately approved disposable guest with a human at its windowed
 console**, append `--manual-lock`. The test never locks or unlocks a session.
@@ -57,7 +58,8 @@ PYTHONPATH=scripts python3 -m macos_qa.display_recovery \
 
 Use a new private output path per invocation. Both runs compare the service's
 display list with AppKit, move the same window and check its ID, frame, scale,
-decoded image size, blue marker, button projection, pointer and callbacks.
+native decoded image size, blue marker, button projection, pointer and callbacks.
+Use the default image bounds so this small window is delivered at backing scale.
 The system-wide Accessibility hit must report a button in the expected
 process. WindowServer must independently show the expected window at the point.
 Coordinate the scaled partial-text check in #75 separately on this layout.

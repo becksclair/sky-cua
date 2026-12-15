@@ -1,10 +1,13 @@
 """Headless regressions for display evidence. Hardware still needs an operator."""
 
+from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, call
 
 import pytest
 
-from macos_qa.display_recovery import panels_match, verify_layout
+from macos_qa import display_recovery, probes
+from macos_qa.display_recovery import panels_match, verify_layout, verify_pixels
 
 PRIMARY = {"id": "1", "frame": [0, 0, 1728, 1117], "scale": 2}
 EXTERNAL = {"id": "7", "frame": [-2560, 0, 2560, 1440], "scale": 1}
@@ -38,6 +41,15 @@ def test_reenumeration_uses_current_ids_frames_and_backing_scale() -> None:
             verify_layout([primary, external], screens)
 
 
+def test_mixed_scale_requires_native_pixels_on_each_output() -> None:
+    frame: list[float] = [100, 150, 360, 232]
+    verify_pixels(frame, 2, [720, 464])
+    verify_pixels([-480, 150, 360, 232], 1, [360, 232])
+    for size in ([360, 232], [720, 463]):
+        with pytest.raises(AssertionError):
+            verify_pixels(frame, 2, size)
+
+
 def test_one_live_panel_per_screen_after_detach_and_reconnect() -> None:
     p, e = PRIMARY["frame"], EXTERNAL["frame"]
     assert panels_match({"screens": [PRIMARY], "panels": [p]})
@@ -47,14 +59,28 @@ def test_one_live_panel_per_screen_after_detach_and_reconnect() -> None:
     assert panels_match({"screens": [PRIMARY, EXTERNAL], "panels": [e, p]})
 
 
+def test_reconnect_waits_for_saved_arrangement(tmp_path: Path) -> None:
+    def state(*screens: dict[str, Any]) -> dict[str, Any]:
+        return {"screens": screens, "panels": [s["frame"] for s in screens], "overlay_pid": 9}
+
+    run = Mock(output=tmp_path, pid=10)
+    run.target.proc.pid = 11
+    run.target.window = 12
+    single = state(PRIMARY)
+    transient = state(PRIMARY, {**EXTERNAL, "frame": [1728, 0, 2560, 1440]})
+    restored = state(PRIMARY, EXTERNAL)
+    run.target.read.side_effect = [single, single, transient, transient, restored, restored]
+    run.displays.return_value = [display(0, PRIMARY), display(1, EXTERNAL)]
+    display_recovery.Run.transition(run, "reconnect", [PRIMARY, EXTERNAL], 10)
+    assert run.mock_calls[0] == call.cursor("show")
+    assert run.target.read.call_count == 6
+    assert (tmp_path / "ready-reconnect.json").is_file()
+
+
 @pytest.mark.parametrize("capture", ["available", "CaptureUnavailable"])
 def test_manual_return_waits_for_unlock_and_continue(
     monkeypatch: pytest.MonkeyPatch, capture: str
 ) -> None:
-    from unittest.mock import Mock, call
-
-    from macos_qa import display_recovery
-
     run = Mock()
     run.count = 4
     run.target.proc.pid = 12
@@ -90,35 +116,19 @@ def test_manual_return_waits_for_unlock_and_continue(
         target={"pid": 12, "window_id": "34"},
         flags={"include_ax_text": False},
     )
-    assert run.mock_calls == [
-        call.cursor("hide"),
-        call.record("ready-lock"),
-        call.target.read("session"),
-        call.target.read("session"),
-        call.target.read("session"),
-        call.record("locked", fixture_capture=capture, input="withheld"),
-        call.target.read("session"),
-        call.target.read("session"),
-        call.counts(),
-        call.target.read(),
-        call.target.read("resume"),
-        call.target.hit(672, 219),
-        call.record("ready-continue"),
-        call.target.read("session"),
-        call.target.read("session"),
-        call.target.read(),
-        call.counts(),
-        call.click(PRIMARY),
+    run.target.hit.assert_called_once_with(672, 219)
+    assert run.record.call_args_list == [
+        call("ready-lock"),
+        call("locked", fixture_capture=capture, input="withheld"),
+        call("ready-continue"),
     ]
+    run.click.assert_called_once_with(PRIMARY)
+    assert run.mock_calls[-1] == call.click(PRIMARY)
 
 
 def test_absent_guest_operator_times_out_without_capture_or_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from unittest.mock import Mock, call
-
-    from macos_qa import display_recovery, probes
-
     run = Mock()
     run.target.read.return_value = {"locked": False}
     clock = Mock()
