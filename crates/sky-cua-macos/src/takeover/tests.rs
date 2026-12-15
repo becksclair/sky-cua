@@ -84,6 +84,32 @@ fn in_flight_down_finishes_before_its_one_up() {
 }
 
 #[test]
+fn writer_cannot_overtake_a_normal_release() {
+    let session = Session::start().unwrap();
+    let control = session.control();
+    let epoch = session.epoch().unwrap();
+    let (started, releasing) = mpsc::channel();
+    let (finish, wait) = mpsc::channel();
+    let held = epoch
+        .press(
+            || (),
+            move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(LIMIT).unwrap();
+            },
+        )
+        .unwrap();
+    drop(held);
+    releasing.recv_timeout(LIMIT).unwrap();
+    assert_eq!(control.phase(), Phase::Armed);
+    assert!(!control.wait_idle(Duration::ZERO));
+    assert_eq!(epoch.dispatch(|| panic!()), Err(Refusal::InputBusy));
+    finish.send(()).unwrap();
+    assert!(control.wait_idle(LIMIT));
+    assert_eq!(epoch.dispatch(|| 1), Ok(1));
+}
+
+#[test]
 fn cleanup_ignores_stalled_writer_host_and_disconnect_during_release() {
     let session = Session::start().unwrap();
     let control = session.control();

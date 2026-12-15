@@ -94,6 +94,8 @@ pub(super) fn check_resume(control: &Control) -> Result<(), Refusal> {
 
 impl Session {
     /// Only call after explicit interactive sharing and control opt-in.
+    /// The daemon must admit a single interactive session and serialize
+    /// writes through cleanup. Keep that slot until stopped and idle.
     /// No permission prompts, automatic fallback, foreground or overlay work.
     pub fn arm_interactive() -> Result<Self, Refusal> {
         available()?;

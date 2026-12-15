@@ -5,6 +5,15 @@ This is the native guard for an interactive operator. The session owner in
 validated observations and transport. Ordinary MCP and JS actions, background
 actions and previews never arm the guard. There is no new wire command.
 
+The daemon session owner in #178 must admit only one interactive session at
+a time, even across callers and windows. Claim that slot before arming and
+keep it through pauses. Each guard has its own echo matcher and release stack.
+Serialize MCP and JS writes through one writer, including the final release.
+On disconnect or replacement, retain a `Control`, stop the session and wait
+for `Control::wait_idle` to succeed before admitting another writer or
+session. A timeout keeps admission closed. Stop and cleanup must never need
+the writer lock.
+
 - Call `Session::arm_interactive` only for an explicitly shared foreground
   control session. Refuse takeover-dependent work on `MonitoringUnavailable`
   or `InputBusy`. No grant is requested. Offer a separate one-shot action only
