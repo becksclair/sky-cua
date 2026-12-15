@@ -21,9 +21,9 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_screen_capture_kit::{
-    SCFrameStatus, SCStream, SCStreamDelegate, SCStreamFrameInfoContentRect,
-    SCStreamFrameInfoContentScale, SCStreamFrameInfoDisplayTime, SCStreamFrameInfoScaleFactor,
-    SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
+    SCContentFilter, SCFrameStatus, SCStream, SCStreamConfiguration, SCStreamDelegate,
+    SCStreamFrameInfoContentRect, SCStreamFrameInfoContentScale, SCStreamFrameInfoDisplayTime,
+    SCStreamFrameInfoScaleFactor, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 use tokio::sync::{SemaphorePermit, oneshot};
 
@@ -125,7 +125,21 @@ impl Pixels<'_> {
 pub(super) static PEAK_HANDLES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(test)]
+#[derive(Default, Debug)]
+pub(super) struct Timing {
+    complete: usize,
+    future_at_entry: usize,
+    future_at_admission: usize,
+}
+
+#[cfg(test)]
+pub(super) static TIMING: std::sync::LazyLock<Mutex<Timing>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+#[derive(Clone)]
 struct Output {
+    producer: u64,
     session: Arc<Session>,
     width: usize,
     height: usize,
@@ -146,47 +160,67 @@ define_class!(
     unsafe impl SCStreamOutput for Delegate {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn sample(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
+            #[cfg(test)]
+            let entered = now();
             let output = self.ivars();
             let session = &output.session;
             if kind != SCStreamOutputType::Screen || session.check().is_err() {
                 return;
             }
-            match output.frame(sample) {
-                Ok(frame) => {
-                    // One permit reference belongs to Output. Every other
-                    // reference is a retained buffer, including this callback.
-                    #[cfg(test)]
-                    PEAK_HANDLES.fetch_max(
-                        Arc::strong_count(&output.permit) - 1,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    session.slot().push(frame, now());
-                    session.received.notify_waiters();
+            let frame = output.frame(sample);
+            #[cfg(test)]
+            if let Ok(frame) = &frame {
+                PEAK_HANDLES.fetch_max(
+                    Arc::strong_count(&output.permit) - 1,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if let Ok(mut timing) = TIMING.lock() {
+                    timing.complete += 1;
+                    timing.future_at_entry += usize::from(frame.info.display_time > entered);
                 }
-                Err(status) => session.invalidate(status),
             }
+            output.receive(frame);
         }
     }
 
     unsafe impl SCStreamDelegate for Delegate {
         #[unsafe(method(stream:didStopWithError:))]
         fn failed(&self, _stream: &SCStream, _error: &NSError) {
-            self.ivars().session.invalidate(Status::Lost);
+            self.ivars().receive(Err(Status::Lost));
         }
 
         #[unsafe(method(streamDidBecomeInactive:))]
         fn inactive(&self, _stream: &SCStream) {
-            self.ivars().session.invalidate(Status::Lost);
+            self.ivars().receive(Err(Status::Lost));
         }
 
         #[unsafe(method(outputVideoEffectDidStartForStream:))]
         fn video_effect(&self, _stream: &SCStream) {
-            self.ivars().session.invalidate(Status::Suspended);
+            self.ivars().receive(Err(Status::Suspended));
         }
     }
 );
 
 impl Output {
+    fn receive(&self, sample: Result<Frame<Surface>, Status>) {
+        let mut slot = self.session.slot();
+        let admitted = now();
+        #[cfg(test)]
+        if let Ok(frame) = &sample
+            && let Ok(mut timing) = TIMING.lock()
+        {
+            timing.future_at_admission += usize::from(frame.info.display_time > admitted);
+        }
+        slot.receive(self.producer, sample, admitted);
+        let status = slot.status;
+        drop(slot);
+        if status.terminal() {
+            self.session.stop.cancel();
+        } else if status == Status::Complete {
+            self.session.received.notify_waiters();
+        }
+    }
+
     fn frame(&self, sample: &CMSampleBuffer) -> Result<Frame<Surface>, Status> {
         // SAFETY: SCK delivers a live sample and immutable frame attachments
         // for the duration of this callback. Retain only the image buffer.
@@ -288,6 +322,8 @@ impl Output {
 }
 
 pub(super) struct Stream {
+    filter: Retained<SCContentFilter>,
+    config: Retained<SCStreamConfiguration>,
     stream: Retained<SCStream>,
     delegate: Retained<Delegate>,
     started: bool,
@@ -321,6 +357,7 @@ impl Stream {
             config.setQueueDepth(4);
             config.setMinimumFrameInterval(CMTime::new(1, 30));
             let this = Delegate::alloc().set_ivars(Output {
+                producer: 0,
                 session,
                 width,
                 height,
@@ -328,26 +365,68 @@ impl Stream {
                 permit: Arc::new(permit),
             });
             let delegate: Retained<Delegate> = msg_send![super(this), init];
-            let stream = SCStream::initWithFilter_configuration_delegate(
-                SCStream::alloc(),
-                &filter,
-                &config,
-                Some(ProtocolObject::from_ref(&*delegate)),
-            );
-            let queue = DispatchQueue::new("sky.cua.preview", None);
-            stream
-                .addStreamOutput_type_sampleHandlerQueue_error(
-                    ProtocolObject::from_ref(&*delegate),
-                    SCStreamOutputType::Screen,
-                    Some(&queue),
-                )
-                .map_err(|_| Status::Lost)?;
+            let stream = Self::attach(&filter, &config, &delegate)?;
             Ok(Self {
+                filter,
+                config,
                 stream,
                 delegate,
                 started: false,
             })
         })
+    }
+
+    fn attach(
+        filter: &SCContentFilter,
+        config: &SCStreamConfiguration,
+        delegate: &Delegate,
+    ) -> Result<Retained<SCStream>, Status> {
+        // SAFETY: immutable exact-window request and a private serial queue.
+        autoreleasepool(|_| unsafe {
+            let stream = SCStream::initWithFilter_configuration_delegate(
+                SCStream::alloc(),
+                filter,
+                config,
+                Some(ProtocolObject::from_ref(delegate)),
+            );
+            let queue = DispatchQueue::new("sky.cua.preview", None);
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(delegate),
+                    SCStreamOutputType::Screen,
+                    Some(&queue),
+                )
+                .map_err(|_| Status::Lost)?;
+            Ok(stream)
+        })
+    }
+
+    /// Retire the old output before requesting a fresh first frame. The
+    /// supervisor revalidates the original root while capture is stopped.
+    pub async fn retire(&mut self) -> Result<(), Status> {
+        // SAFETY: this is the same output we registered on this stream.
+        unsafe {
+            self.stream
+                .removeStreamOutput_type_error(
+                    ProtocolObject::from_ref(&*self.delegate),
+                    SCStreamOutputType::Screen,
+                )
+                .map_err(|_| Status::Lost)?;
+        }
+        self.stop().await
+    }
+
+    pub async fn restart(&mut self) -> Result<(), Status> {
+        debug_assert!(!self.started);
+        let mut output = self.delegate.ivars().clone();
+        output.session.check()?;
+        output.producer = output.session.slot().producer;
+        let this = Delegate::alloc().set_ivars(output);
+        // SAFETY: Delegate is an NSObject subclass with initialized ivars.
+        let delegate: Retained<Delegate> = unsafe { msg_send![super(this), init] };
+        self.stream = Self::attach(&self.filter, &self.config, &delegate)?;
+        self.delegate = delegate;
+        self.start().await
     }
 
     pub async fn start(&mut self) -> Result<(), Status> {

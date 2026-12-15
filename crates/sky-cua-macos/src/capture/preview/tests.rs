@@ -26,6 +26,49 @@ fn fake(ms: u64) -> Frame<Arc<u64>> {
     }
 }
 
+#[tokio::test]
+async fn validation_wait_is_active_but_abandoning_a_read_restores_idle_expiry() {
+    let (reads, mut requests) = mpsc::channel(1);
+    let (_finish, closed) = oneshot::channel();
+    let preview = Preview {
+        session: Arc::new(Session {
+            scope: fake(1).info.scope,
+            generation: 1,
+            latest: Mutex::new(Latest::new(now())),
+            received: tokio::sync::Notify::new(),
+            revoked: CuaCancellation::new(),
+            stop: CuaCancellation::new(),
+        }),
+        reads,
+        closed,
+    };
+    let later = || now() + IDLE_TIMEOUT + Duration::from_millis(500);
+    {
+        let verifying = preview.verify();
+        tokio::pin!(verifying);
+        let pending = tokio::select! {
+            result = &mut verifying => panic!("unexpected early result {result:?}"),
+            request = requests.recv() => request.unwrap(),
+        };
+        assert_eq!(preview.session.slot().check(later()), Ok(()));
+        assert!(!pending.is_closed());
+    }
+    assert_eq!(preview.session.slot().check(later()), Err(Status::Expired));
+}
+
+#[test]
+fn validation_is_bounded_and_cannot_restart_an_expired_share() {
+    let mut slot = Latest::<()>::new(Duration::ZERO);
+    slot.begin_validation(Duration::ZERO).unwrap();
+    assert_eq!(slot.check(IDLE_TIMEOUT), Ok(()));
+    assert_eq!(slot.check(latest::VALIDATION_TIMEOUT), Err(Status::Busy));
+    slot.idle(latest::VALIDATION_TIMEOUT);
+    assert_eq!(slot.check(latest::VALIDATION_TIMEOUT), Err(Status::Busy));
+
+    let mut slot = Latest::<()>::new(Duration::ZERO);
+    assert_eq!(slot.begin_validation(IDLE_TIMEOUT), Err(Status::Expired));
+}
+
 #[test]
 fn slow_consumer_pins_one_surface_and_never_queues() {
     let mut slot = Latest::new(Duration::ZERO);
@@ -87,6 +130,85 @@ fn recovery_drops_in_flight_and_late_presentations_from_a_busy_lane() {
     }
     slot.push(fake(6), at(7));
     assert_eq!(*slot.read(at(7)).unwrap().surface, 6);
+}
+
+#[test]
+fn only_an_unpainted_recovery_allows_one_refresh() {
+    let at = Duration::from_millis;
+    let mut slot = Latest::new(at(1));
+    slot.invalidate(Status::Idle);
+    assert!(!slot.take_refresh());
+    slot.validated_again(at(2));
+    slot.invalidate(Status::Idle);
+    assert!(!slot.take_refresh(), "no waiting reader");
+    slot.begin_validation(at(3)).unwrap();
+    assert!(slot.take_refresh());
+    assert!(!slot.take_refresh());
+    slot.push(fake(4), at(4));
+    slot.push(fake(2), at(5));
+    assert_eq!(*slot.read(at(5)).unwrap().surface, 4);
+
+    slot.validated_again(at(6));
+    slot.push(fake(7), at(7));
+    assert!(!slot.take_refresh());
+    for status in [
+        Status::Incomplete,
+        Status::Stale,
+        Status::Blank,
+        Status::Suspended,
+        Status::Revoked,
+        Status::Stopped,
+        Status::Lost,
+    ] {
+        let mut slot = Latest::<()>::new(at(1));
+        slot.begin_validation(at(1)).unwrap();
+        slot.validated_again(at(2));
+        slot.invalidate(status);
+        assert!(!slot.take_refresh(), "{status:?}");
+    }
+}
+
+#[test]
+fn replacement_rejects_even_recent_frames_from_the_retired_stream() {
+    let at = Duration::from_millis;
+    let mut slot = Latest::new(at(1));
+    slot.begin_validation(at(2)).unwrap();
+    slot.validated_again(at(2));
+    assert!(slot.take_refresh());
+    slot.fence(at(4));
+    for ms in [1, 2, 3, 4, 6] {
+        slot.push(fake(ms), at(5));
+        assert!(!slot.has_frame());
+    }
+    assert!(!slot.take_refresh());
+    slot.push(fake(5), at(5));
+    assert_eq!(*slot.read(at(5)).unwrap().surface, 5);
+}
+
+#[test]
+fn retired_callbacks_cannot_publish_or_stop_the_replacement() {
+    let at = Duration::from_millis;
+    for terminal in [Status::Revoked, Status::Lost, Status::Stopped] {
+        let mut slot = Latest::new(at(1));
+        let old = slot.producer;
+        slot.begin_validation(at(2)).unwrap();
+        slot.validated_again(at(2));
+        assert!(slot.take_refresh());
+        let next = slot.producer;
+        assert_ne!(old, next);
+
+        slot.receive(old, Ok(fake(3)), at(3));
+        slot.receive(old, Err(Status::Lost), at(3));
+        assert!(!slot.has_frame());
+        slot.fence(at(4));
+        slot.receive(next, Ok(fake(5)), at(5));
+        slot.receive(old, Ok(fake(6)), at(6));
+        slot.receive(old, Err(Status::Stopped), at(6));
+        assert_eq!(*slot.read(at(6)).unwrap().surface, 5);
+        slot.invalidate(terminal);
+        slot.receive(next, Ok(fake(7)), at(7));
+        assert_eq!(slot.read(at(7)).err(), Some(terminal));
+    }
 }
 
 #[test]
@@ -230,6 +352,18 @@ async fn stage(operation: &str) {
     })
     .await
     .unwrap();
+}
+
+// The guest probe holds the worker here only after native stop completed.
+type Handoff = (oneshot::Sender<()>, oneshot::Receiver<()>);
+static HANDOFF: Mutex<Option<Handoff>> = Mutex::new(None);
+
+pub(super) async fn handoff() {
+    let gate = HANDOFF.lock().unwrap().take();
+    if let Some((stopped, resume)) = gate {
+        stopped.send(()).unwrap();
+        let _ = resume.await;
+    }
 }
 
 async fn released() {
@@ -532,10 +666,30 @@ async fn live_preview_scope() {
             }
         );
     }
+    let mut active = backend
+        .start_preview(scope.clone(), CuaCancellation::new())
+        .await
+        .unwrap();
+    let busy = backend.ax.hold_preview_lane(pid as i32, 5500).await;
+    let since = now();
+    let resumed = tokio::time::timeout(
+        Duration::from_secs(8),
+        active.read(|info, _| {
+            assert!(info.display_time > since + IDLE_TIMEOUT);
+            info.sequence
+        }),
+    )
+    .await
+    .unwrap();
+    eprintln!("read across 5.5s AX hold: {resumed:?}");
+    busy.await.unwrap();
+    active.stop().await.unwrap();
+    released().await;
+
     stage("freeze").await;
     tokio::time::sleep(Duration::from_millis(450)).await;
     let mut idle = backend
-        .start_preview(scope, CuaCancellation::new())
+        .start_preview(scope.clone(), CuaCancellation::new())
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -553,8 +707,68 @@ async fn live_preview_scope() {
     })
     .await
     .unwrap();
+    let busy = backend.ax.hold_preview_lane(pid as i32, 650).await;
+    let held = now();
+    let frozen = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match idle
+                .read(|info, pixels| {
+                    assert!(info.display_time > held + Duration::from_millis(500));
+                    decode(info, pixels).2
+                })
+                .await
+            {
+                Err(status) if !status.terminal() => {
+                    tokio::time::sleep(Duration::from_millis(25)).await
+                }
+                result => break result,
+            }
+        }
+    })
+    .await;
+    eprintln!("static checksum after AX hold: {frozen:?}");
+    eprintln!("exact window {:?}", *native::TIMING.lock().unwrap());
+    busy.await.unwrap();
+    assert!(resumed.is_ok(), "an active reader expired: {resumed:?}");
+    assert_eq!(frozen, Ok(Ok(0xC0DE)));
     tokio::time::sleep(IDLE_TIMEOUT + Duration::from_millis(500)).await;
     assert_eq!(idle.read(|_, _| ()).await, Err(Status::Expired));
     released().await;
+    for reason in [Status::Revoked, Status::Lost] {
+        let signal = CuaCancellation::new();
+        let mut reader = backend
+            .start_preview(scope.clone(), signal.clone())
+            .await
+            .unwrap();
+        let (stopped, retired) = oneshot::channel();
+        let (resume, gate) = oneshot::channel();
+        *HANDOFF.lock().unwrap() = Some((stopped, gate));
+        let busy = backend.ax.hold_preview_lane(pid as i32, 650).await;
+        let change = async {
+            retired.await.unwrap();
+            if reason == Status::Revoked {
+                signal.cancel();
+                released().await;
+            } else {
+                stage("sheet").await;
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                resume.send(()).unwrap();
+            }
+        };
+        let denied = reader.read(|_, _| panic!("borrowed after handoff scope loss"));
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+            tokio::join!(denied, change)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(reason));
+        busy.await.unwrap();
+        released().await;
+        eprintln!("retired stream: {reason:?} with zero pixels and both permits released");
+        if reason == Status::Lost {
+            stage("dismiss").await;
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+    }
     stage("resume").await;
 }

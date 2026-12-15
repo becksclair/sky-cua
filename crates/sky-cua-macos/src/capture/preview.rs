@@ -84,7 +84,22 @@ struct Session {
     stop: CuaCancellation,
 }
 
+// Only startup and an actual reader extend the idle deadline. Background
+// checks cannot keep an abandoned share alive.
+struct Validation<'a>(&'a Session);
+
+impl Drop for Validation<'_> {
+    fn drop(&mut self) {
+        self.0.slot().idle(now());
+    }
+}
+
 impl Session {
+    fn validating(&self) -> Result<Validation<'_>, Status> {
+        self.slot().begin_validation(now())?;
+        Ok(Validation(self))
+    }
+
     fn slot(&self) -> std::sync::MutexGuard<'_, Latest<Surface>> {
         self.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -96,14 +111,12 @@ impl Session {
         }
     }
 
-    /// Discard presentations from the pause. Wait at most one freshness
-    /// interval for a new frame before rechecking the root, even on idle.
+    /// Wait at most one freshness interval before rechecking the root.
     async fn await_fresh_frame(&self) {
-        self.slot().validated_again(now());
         let _ = tokio::time::timeout(latest::MAX_AGE, async {
             loop {
                 let frame = self.received.notified();
-                if self.slot().status == Status::Complete {
+                if self.slot().has_frame() {
                     break;
                 }
                 frame.await;
@@ -167,12 +180,16 @@ impl Preview {
 
     async fn verify(&self) -> Result<(), Status> {
         self.session.check()?;
+        let _validation = self.session.validating()?;
         let (tx, rx) = oneshot::channel();
-        if self.reads.send(tx).await.is_err() || rx.await.is_err() {
-            self.session.check()?;
-            return Err(Status::Lost);
+        let reply = async { self.reads.send(tx).await.is_ok() && rx.await.is_ok() };
+        match tokio::time::timeout(latest::VALIDATION_TIMEOUT, reply).await {
+            Ok(true) => return self.session.check(),
+            Ok(false) => {}
+            Err(_) => self.session.invalidate(Status::Busy),
         }
-        self.session.check()
+        self.session.check()?;
+        Err(Status::Lost)
     }
 
     /// Accepted frames and superseded/unusable complete frames.
@@ -196,6 +213,19 @@ impl MacosDesktopBackend {
         scope: Scope,
         revoked: CuaCancellation,
     ) -> Result<Preview, Status> {
+        tokio::time::timeout(
+            latest::VALIDATION_TIMEOUT,
+            self.open_preview(scope, revoked),
+        )
+        .await
+        .map_err(|_| Status::Busy)?
+    }
+
+    async fn open_preview(
+        &self,
+        scope: Scope,
+        revoked: CuaCancellation,
+    ) -> Result<Preview, Status> {
         let permit = STREAMS.try_acquire().map_err(|_| Status::Busy)?;
         let ax = self.ax.clone();
         let pid = scope.owner.pid as i32;
@@ -207,8 +237,8 @@ impl MacosDesktopBackend {
         let root = tokio::select! {
             biased;
             _ = revoked.cancelled() => return Err(Status::Revoked),
-            result = tokio::time::timeout(latest::IDLE_TIMEOUT, ax.preview_root(pid, id)) =>
-                result.map_err(|_| Status::Busy)?.map_err(|_| Status::Busy)?.ok_or(Status::Lost)?,
+            result = ax.preview_root(pid, id) =>
+                result.map_err(|_| Status::Busy)?.ok_or(Status::Lost)?,
         };
         let request = tokio::select! {
             biased;
@@ -233,12 +263,14 @@ impl MacosDesktopBackend {
             reads,
             closed,
         };
+        let startup = preview.session.validating()?;
         let (ready, started) = oneshot::channel();
         let mut stream = Stream::new(request, session.clone(), permit)?;
         tokio::spawn(async move {
             let run = async {
-                let inspect = async || {
+                let inspect = async |mut demand: Option<&mut Stream>| {
                     let mut paused = false;
+                    let mut retired = None::<&mut Stream>;
                     loop {
                         // Only one job may be queued, even behind a slow action.
                         let probe = ax.preview_root(pid, id);
@@ -260,11 +292,34 @@ impl MacosDesktopBackend {
                             Ok(current) if current.as_ref() != Some(&root) => {
                                 return Err(Status::Lost);
                             }
-                            Ok(_) if paused => {
+                            Ok(_) if retired.is_some() => {
+                                // Recheck the root with the old stream fully stopped.
+                                session.slot().fence(now());
+                                retired.take().unwrap().restart().await?;
                                 session.await_fresh_frame().await;
                                 paused = false;
                             }
-                            Ok(_) => return Ok(()),
+                            Ok(_) if paused => {
+                                session.slot().validated_again(now());
+                                if demand.is_some() {
+                                    session.await_fresh_frame().await;
+                                }
+                                paused = false;
+                            }
+                            Ok(_) => {
+                                // A frozen window may send only idle notifications.
+                                // Refresh once on demand, fenced by two root checks.
+                                let Some(stream) = demand.take() else {
+                                    return Ok(());
+                                };
+                                if !session.slot().take_refresh() {
+                                    return Ok(());
+                                }
+                                stream.retire().await?;
+                                #[cfg(test)]
+                                tests::handoff().await;
+                                retired = Some(stream);
+                            }
                             Err(_) => {
                                 session.invalidate(Status::Incomplete);
                                 paused = true;
@@ -274,21 +329,27 @@ impl MacosDesktopBackend {
                     }
                 };
                 // Publish the reason before dropping a pending reply or startup sender.
-                let verify = async || {
-                    inspect()
+                let verify = async |demand: Option<&mut Stream>| {
+                    inspect(demand)
                         .await
                         .inspect_err(|&reason| session.invalidate(reason))
                 };
-                verify().await?;
+                verify(None).await?;
                 stream.start().await?;
-                verify().await?;
+                verify(Some(&mut stream)).await?;
                 ready.send(()).map_err(|_| Status::Stopped)?;
                 loop {
                     let request = tokio::select! {
                         read = requests.recv() => match read { Some(tx) => Some(tx), None => break Ok(Status::Stopped) },
                         _ = tokio::time::sleep(Duration::from_millis(200)) => None,
                     };
-                    verify().await?;
+                    verify(
+                        request
+                            .as_ref()
+                            .filter(|tx| !tx.is_closed())
+                            .map(|_| &mut stream),
+                    )
+                    .await?;
                     if let Some(reply) = request {
                         let _ = reply.send(());
                     }
@@ -311,6 +372,7 @@ impl MacosDesktopBackend {
             return Err(Status::Lost);
         }
         preview.session.check()?;
+        drop(startup);
         Ok(preview)
     }
 }

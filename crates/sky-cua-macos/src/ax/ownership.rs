@@ -430,7 +430,7 @@ impl AxRuntime {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let first = lanes
-                .run(pid, Duration::from_secs(2), move |_, _| {
+                .run(pid, Duration::from_millis(ms + 2000), move |_, _| {
                     tx.send(()).unwrap();
                     std::thread::sleep(Duration::from_millis(ms));
                     Ok(std::thread::current().id())

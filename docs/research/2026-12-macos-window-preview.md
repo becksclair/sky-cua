@@ -24,8 +24,14 @@ input authority or updates an AppShot.
   queue slots each, at most 30 fps and 16,777,216 pixels per frame.
   One replaceable frame plus one reader can survive a callback. The callback
   may briefly own a third buffer. A stalled reader retains its admission slot.
-- After 250 ms a frame is stale. After five seconds without a read the
-  subscription expires. A slow reader skips superseded frames.
+- Reject frames with a presentation time in the future or at or before
+  the start or recovery fence. After 250 ms a frame is stale. A slow
+  reader skips superseded frames.
+- After five seconds without a read the subscription expires. Startup
+  and a reader waiting for validation each have a separate ten-second
+  validation limit. Hitting it ends the share with `Busy`. Completing or
+  abandoning the wait restores idle expiry. Background checks never extend
+  the deadline.
 - Starts require existing Screen Recording and Accessibility grants and an
   active console session. Exact single-window capture with child windows
   disabled requires macOS 14.2 or newer. An unsupported or unverified share
@@ -41,6 +47,13 @@ input authority or updates an AppShot.
   root check must succeed before the reader can borrow pixels. Two probes
   may be queued or running per process lane. Cancelled probes count toward
   that limit until dequeued or dropped. Ordinary actions use no probe slots.
+- A static window may send only idle notifications after a pause. If there
+  is still no new frame after revalidation, a waiting reader can request
+  one refresh. The worker stops the old stream, revalidates the AX root
+  and starts its replacement with the same filter, settings and permit.
+  A new complete frame must pass the normal timestamp and geometry checks.
+  The worker checks ownership again before releasing the read. An invalid
+  sample, ordinary idle notification or dropped reader cannot start a refresh.
 
 ## Reproduction
 
@@ -111,3 +124,31 @@ disconnect. Locked sessions and permission loss were injected in tests.
 The run did not change TCC grants, switch Spaces, minimize the window or
 lock the guest. The missing-window case used an ordered-out window.
 High-density displays remain unverified.
+
+## Recovery checks after review
+
+On the same OS and display configuration, a 5.5 s AX hold originally
+expired an active read. A frozen document failed to produce its checksum
+within three seconds of a 650 ms hold. Reapplying the original filter
+did not force a repaint. A separate screenshot sample failed the stream
+metadata checks. Neither workaround is used.
+
+With archive
+`6454d47eb1690c851e6f260f5cdb36584afc29ee0d3181ca3b6d9f5cb5943bc5`,
+the waiting reader recovered after the long hold and the frozen document
+returned a fresh `0xC0DE` after the short one. Of 327 complete window
+samples through this point, none had a future presentation time at callback
+entry or admission. A future timestamp is still rejected.
+
+The fixture held the worker between native stop and replacement. Withdrawal
+returned `Revoked` and opening a sheet returned `Lost`. Each case released both
+permits without delivering pixels. Separate tests injected late samples and
+errors from the retired delegate. Each delegate has its own identity within
+the subscription, checked under the frame lock.
+
+All three desktop controls passed. There were 60 distinct samples and 58
+marker changes. The slow-reader run recorded 2,008 accepted frames, 188
+reads, 1,820 drops and one confirmed button press. Read p50/p95 was
+49.00/83.29 ms, compared with 50.71/149.83 ms for direct capture. Start
+through first usable read took 214.56/889.13 ms. These timings varied
+between runs and do not establish a general speedup.
