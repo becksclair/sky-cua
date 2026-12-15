@@ -1,5 +1,6 @@
 //! macOS JavaScript input is window-scoped. The daemon, never the caller,
 //! supplies the native backend with its capture transform and AX objects.
+use sky_cua_platform::effect_trace::{Event as Mark, record};
 use sky_cua_platform::model::{
     AppShotCaptureFlags, CuaBackendRequest, MacOperation, MacWindowTarget,
 };
@@ -154,6 +155,7 @@ impl ServiceDaemon {
         action: &PendingAction,
         cancellation: CuaCancellation,
     ) -> Result<CuaBackendResponse, BackendError> {
+        record(0, Mark::Writer);
         let (request, pacing) = match action {
             PendingAction::Desktop(request) => (CuaBackendRequest::Desktop(request.clone()), 0),
             PendingAction::Window {
@@ -177,6 +179,8 @@ impl ServiceDaemon {
                 )
             }
         };
+        record(0, Mark::Validation);
+        record(0, Mark::Dispatch);
         let result = self
             .backend
             .execute_cua_action(request, cancellation.clone())

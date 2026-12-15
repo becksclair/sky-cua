@@ -129,6 +129,7 @@ class McpClient:
 
         self._stack = ExitStack()
         self._closed = False
+        self.payload_bytes = 0
         self.read_timeout = read_timeout
         self.client_name = client_name
         self.client_version = client_version
@@ -196,6 +197,7 @@ class McpClient:
 
     def _write_message(self, payload: dict[str, Any]) -> None:
         encoded = json.dumps(payload).encode("utf-8")
+        self.payload_bytes += len(encoded)
         message = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded
         if self.proc.stdin is None:
             raise RuntimeError("MCP client stdin is closed")
@@ -222,6 +224,7 @@ class McpClient:
 
         length = int(headers["content-length"])
         body = self._read_exactly_with_timeout(stdout_fd, length, deadline)
+        self.payload_bytes += len(body)
         value = json.loads(body.decode("utf-8"))
         if not isinstance(value, dict):
             raise RuntimeError(f"unexpected MCP response payload: {value!r}")

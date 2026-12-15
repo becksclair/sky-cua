@@ -17,6 +17,11 @@ elif [[ $suite == upgrade* || $suite == cua* || $suite == gestures ]]; then
         : "${MACOS_QA_ELECTRON_ZIP:?Set the Electron archive path}"
         xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Gestures.swift -o "$stage/Gestures"
     fi
+elif [[ $suite == effects ]]; then
+    : "${MACOS_QA_ARCHIVE:?Pin the desktop archive for effect replay}"
+    for fixture in Fixture Effects; do
+        xcrun swiftc -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"
+    done
 elif [[ $suite == display-recovery ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/DisplayRecovery.swift -o "$stage/DisplayRecovery"
 elif [[ $suite == signed-observation ]]; then
@@ -83,7 +88,7 @@ if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:
 fi
 if [[ $suite == background_only ]] ||
    [[ $suite == shortcuts && -n ${MACOS_QA_ARCHIVE:-} ]] ||
-   [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|cross-drag|display-recovery|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
+   [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|cross-drag|display-recovery|signed-observation|exclusion|effects|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

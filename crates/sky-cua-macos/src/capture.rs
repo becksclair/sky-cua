@@ -4,6 +4,7 @@ mod content_cache;
 mod pixels;
 mod sck;
 
+use sky_cua_platform::effect_trace::{Event as Mark, record};
 use std::path::Path;
 use std::time::Instant;
 
@@ -44,6 +45,7 @@ pub async fn capture(
             Permission::ScreenCapture,
         ));
     }
+    record(0, Mark::CaptureStart);
     let mut owner_rect = None;
     let (frame, display) = match source {
         CaptureSource::Window { owner, children } => {
@@ -79,6 +81,7 @@ pub async fn capture(
             )
         }
     };
+    record(0, Mark::Frame);
     let dir = sky_cua_platform::capture_artifacts_dir();
     let mut info = build_capture_info(&dir, snapshot_id, frame, scope, display).await?;
     if let Some(owner) = owner_rect {
@@ -182,6 +185,7 @@ async fn build_capture_info(
                     format!("create macOS capture directory: {e}"),
                 )
             })?;
+        record(0, Mark::EncodeStart);
         let model = sky_cua_capture::prepare_model_capture_from_image(
             &captures_dir,
             &snapshot,
@@ -203,6 +207,7 @@ async fn build_capture_info(
                 ));
             }
         })?;
+        record(0, Mark::EncodeEnd);
         let mut capture = CaptureInfo {
             image_backend: Some(CaptureBackendKind::ScreenCaptureKit),
             capture_scope,
