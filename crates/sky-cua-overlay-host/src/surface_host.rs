@@ -773,6 +773,12 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .as_ref()
             .is_some_and(|frame| frame.animating)
             || self.glow_active()
+            // A new display can break full coverage while an acquire holds
+            // the old surfaces. Keep ticking the visible cursor so it can
+            // bind the replacements without waiting for another command.
+            || (self.platform.surface_replacement_pending()
+                && self.lifecycle_state == AgentOverlayHostLifecycleState::BackendReady
+                && self.state.as_ref().is_some_and(|state| state.visible))
     }
 
     /// The agent-in-control lease: a visible overlay state on a renderer that

@@ -404,6 +404,10 @@ impl SurfacePlatform for MacosPanelPlatform {
         }
     }
 
+    fn surface_replacement_pending(&self) -> bool {
+        self.panels_replaced
+    }
+
     fn begin_frame(&mut self, visible: bool) -> bool {
         self.frame_visible = visible;
         if self.presence == PanelPresence::OrderedOut && self.panels_need_rebuild.get() {

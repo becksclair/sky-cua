@@ -77,7 +77,9 @@ mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use anyhow::Result;
-    use sky_cua_platform::model::{AgentCursorBackendKind, AgentOverlayHostLifecycleState};
+    use sky_cua_platform::model::{
+        AgentCursorBackendKind, AgentCursorState, AgentOverlayHostLifecycleState,
+    };
 
     use super::*;
     use crate::{
@@ -93,10 +95,11 @@ mod tests {
         system_cursor::{SystemCursorAdapter, SystemPointerPosition},
     };
 
-    /// Records how the host lets go of it. Teardown calls nothing else.
+    /// Records native surface replacement and teardown without opening windows.
     #[derive(Debug)]
     struct FakePlatform {
         calls: Rc<RefCell<Vec<&'static str>>>,
+        replaced: bool,
     }
 
     impl Drop for FakePlatform {
@@ -127,7 +130,7 @@ mod tests {
         }
 
         fn surface_count(&self) -> usize {
-            unreachable!()
+            0
         }
 
         fn slot(&self, _index: usize) -> SurfaceSlot {
@@ -153,8 +156,17 @@ mod tests {
             unreachable!()
         }
 
-        fn take_surface_change(&mut self, _can_rebuild_wgpu_surfaces: bool) -> SurfaceChange {
-            unreachable!()
+        fn take_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) -> SurfaceChange {
+            if can_rebuild_wgpu_surfaces && std::mem::take(&mut self.replaced) {
+                self.calls.borrow_mut().push("rebound");
+                SurfaceChange::Replaced
+            } else {
+                SurfaceChange::None
+            }
+        }
+
+        fn surface_replacement_pending(&self) -> bool {
+            self.replaced
         }
 
         fn begin_frame(&mut self, _visible: bool) -> bool {
@@ -190,7 +202,7 @@ mod tests {
         }
 
         fn latest_pointer_position(&mut self) -> Option<SystemPointerPosition> {
-            unreachable!()
+            None
         }
 
         fn wait(&mut self, _duration: Duration) {
@@ -198,10 +210,8 @@ mod tests {
         }
     }
 
-    /// Drops a host with this worker and returns how its platform was let go.
-    fn tear_down(acquire_worker: Option<AcquireWorker>) -> Vec<&'static str> {
-        let calls = Rc::default();
-        drop(OverlaySurfaceHost {
+    fn test_host(acquire_worker: Option<AcquireWorker>) -> OverlaySurfaceHost<FakePlatform> {
+        OverlaySurfaceHost {
             acquire_worker,
             renderer: SelectedRenderer::Unsupported { reason: None },
             surface_guards: Vec::new(),
@@ -217,10 +227,49 @@ mod tests {
             presentation: Presentation::default(),
             unplayed_gesture: None,
             platform: PlatformOwner::new(FakePlatform {
-                calls: Rc::clone(&calls),
+                calls: Rc::default(),
+                replaced: false,
             }),
-        });
+        }
+    }
+
+    fn tear_down(acquire_worker: Option<AcquireWorker>) -> Vec<&'static str> {
+        let host = test_host(acquire_worker);
+        let calls = Rc::clone(&host.platform.calls);
+        drop(host);
         calls.take()
+    }
+
+    #[test]
+    fn a_resting_visible_cursor_rebinds_replaced_panels_after_acquire() {
+        let (worker, running) = AcquireWorker::with_running_acquire();
+        let mut host = test_host(Some(worker));
+        host.platform.replaced = true;
+        host.state = Some(AgentCursorState {
+            visible: true,
+            sequence: 1,
+            model_point: None,
+            native_point: None,
+            snapshot_id: None,
+            window_handle: None,
+            source_action: None,
+            updated_at_ms: 1,
+        });
+        assert!(!host.glow_active());
+        host.tick();
+        assert!(host.platform.calls.borrow().is_empty());
+        drop(running);
+        host.tick();
+        assert_eq!(*host.platform.calls.borrow(), ["rebound"]);
+        assert!(!host.should_animate());
+
+        host.platform.replaced = true;
+        host.state.as_mut().unwrap().visible = false;
+        host.tick();
+        host.state.as_mut().unwrap().visible = true;
+        host.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
+        host.tick();
+        assert_eq!(*host.platform.calls.borrow(), ["rebound"]);
     }
 
     #[test]
