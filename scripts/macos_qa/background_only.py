@@ -401,7 +401,11 @@ def run_background_only(suite: str) -> None:
                 const show = v=>nodeRepl.write(JSON.stringify(v)); let shot; show(true);
             """,
             )
-            if suite == "background_editor":
+            if suite == "background_web":
+                from macos_qa.strict_web import web_rows
+
+                web_rows(desktop, cell, report)
+            elif suite == "background_editor":
                 editor_keys(desktop, cell, report)
             else:
                 appkit(desktop, cell)

@@ -178,7 +178,10 @@ class McpClient:
         self._write_message(
             {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         )
-        return McpResponse(self._read_message())
+        reply = self._read_message()
+        if reply.get("id") != request_id:
+            raise RuntimeError(f"MCP response did not match request {request_id}")
+        return McpResponse(reply)
 
     def tools_list(self) -> list[dict[str, Any]]:
         response = self.call_raw(2, "tools/list", {})

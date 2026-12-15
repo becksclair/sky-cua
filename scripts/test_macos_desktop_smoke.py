@@ -259,3 +259,44 @@ def test_native_gesture_needs_one_effect_in_the_right_window(
     for wrong in ([[False] * 3] * 2, [flags, flags]):
         with pytest.raises(AssertionError):
             verify_callbacks(operation, 3, callbacks, wrong)
+
+
+def test_mcp_rejects_an_unread_cancellation_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    from _mcp_stdio import McpClient
+
+    client = object.__new__(McpClient)
+    monkeypatch.setattr(client, "_write_message", lambda _: None)
+    monkeypatch.setattr(client, "_read_message", lambda: {"id": 77, "result": {}})
+    with pytest.raises(RuntimeError, match="did not match request 78"):
+        client.tools_call(78, "observe", {})
+
+
+def test_missing_callback_drains_mcp_reply_before_failing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from unittest.mock import Mock
+
+    from macos_qa import strict_sessions as sessions
+
+    client = Mock()
+    session = sessions.Session(Mock(client=client), Mock(), 1, 2, 3, 4, 5)
+    monkeypatch.setattr(session, "measure", lambda label, dispatch, **kwargs: dispatch())
+    monkeypatch.setattr(sessions, "wait_for", Mock(side_effect=TimeoutError("no callback")))
+    calls = Mock()
+    for name in ("submit", "interrupt", "response"):
+        monkeypatch.setattr(sessions.cancellation, name, getattr(calls, name))
+    with pytest.raises(TimeoutError, match="no callback"):
+        session.action(
+            "mcp",
+            "cancel",
+            {},
+            "desktop_scroll",
+            "scroll",
+            strict=True,
+            mcp={},
+            js={},
+            interrupt=tmp_path / "marker",
+        )
+    assert [call[0] for call in calls.mock_calls] == ["submit", "interrupt", "response"]
+    calls.interrupt.assert_called_once_with(client, "cancel")
+    calls.response.assert_called_once_with(client)

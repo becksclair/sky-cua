@@ -11,11 +11,11 @@ from pathlib import Path
 from live_desktop_smoke import appshot_action_fences
 from macos_qa import cancellation, presence
 from macos_qa.app_launch import service_pid
-from macos_qa.delivery import Desktop, Payload, save, window_state
+from macos_qa.delivery import Desktop, Payload, coordinates, save, window_state
 from macos_qa.gestures import verify_sampling
 from macos_qa.overlay import lines
 from macos_qa.packaging import Cell
-from macos_qa.probes import EVIDENCE, sample, wait_for
+from macos_qa.probes import CONTROL, EVIDENCE, sample, wait_for
 
 REFUSAL = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
 
@@ -29,6 +29,7 @@ class Session:
     cover: int
     pid: int
     shield: int
+    verify_web_events: bool = False
 
     def observe(self, caller: str, label: str) -> Payload:
         if caller == "mcp":
@@ -36,8 +37,28 @@ class Session:
         return self.cell(
             label,
             f"""shot=await sky.get_app_state({{target:{{pid:{self.pid},window_id:'{self.target}'}},request_id:'check'}});
-            show({{bounds:shot.appshot.bounds}})""",
+            show({{bounds:shot.appshot.bounds,elements:shot.appshot.semantic_projection.elements
+                .filter(e=>['Inner list','Page row 001','Two columns','Clipped list','Partial row','Stacked lists','Nested rows'].includes(e.name)),
+                  size:shot.image.dimensions}})""",
         )
+
+    def point(
+        self, caller: str, shot: Payload, node: Payload, *, offset: tuple[float, float] = (0.5, 0.5)
+    ) -> tuple[tuple[float, float], dict[str, float]]:
+        if caller == "mcp":
+            return self.desktop.point(shot, node, offset=offset)
+        size = shot["size"]
+        return coordinates(
+            shot["bounds"], node["bounds"], size["width"], size["height"], offset=offset
+        )
+
+    def shield_command(self, mode: str) -> None:
+        command = CONTROL / "Shield"
+        pending = command.with_suffix(".tmp")
+        pending.write_text(mode)
+        pending.replace(command)
+        wait_for(lambda: not command.exists(), "set cover width")
+        time.sleep(0.35)
 
     def measure(
         self,
@@ -45,18 +66,38 @@ class Session:
         dispatch: Callable[[], Payload],
         *,
         strict: bool,
+        point: tuple[float, ...] = (),
     ) -> Payload:
         peer = service_pid()
         self.desktop.call("session_presence", operation="release")
         presence.record(label + "-before", peer, [])
-        before = sample()
+        before = sample(*point)
         if strict:
-            assert before["front"] == self.shield
+            assert before["front"] == self.shield, "cover is not active"
+            if point:
+                assert before["hit"] == self.shield, "covered point failed hit test"
         start = time.time()
-        result = dispatch()
+        failure = None
+        try:
+            result = dispatch()
+        except RuntimeError as error:
+            failure = error
+            result = {"failed": True}
         returned = time.time()
         time.sleep(2.2)
-        after = sample()
+        after = sample(*point)
+        presence.record(label, peer, [] if strict else [presence.DISPLAY, presence.SYSTEM])
+        covered_read = None
+        published = after
+        if self.verify_web_events and after["front"] == self.shield:
+            # Wait through full coverage before allowing a throttled renderer to publish.
+            # Only change the fixture bounds, never repeat a scroll.
+            covered_read = self.desktop.observe(self.target)
+            self.desktop.call("session_presence", operation="release")
+            self.shield_command("strip")
+            time.sleep(2.2)
+            published = sample(*point)
+            self.shield_command("full")
         trace = lines(EVIDENCE / "Shield.log")
         baseline = next(row for row in reversed(trace) if "order" in row and row["time"] <= start)
         ticks = [baseline, *(row for row in trace if "order" in row and row["time"] > start)]
@@ -64,6 +105,8 @@ class Session:
         record = {
             "before": before,
             "after": after,
+            "published": published,
+            "readback": covered_read,
             "ticks": ticks,
             "events": events,
             "start": start,
@@ -73,7 +116,6 @@ class Session:
         save(label, record)
         verify_sampling(ticks, baseline["time"], returned)
         assert ticks[-1]["time"] >= returned + 2
-        presence.record(label, peer, [] if strict else [presence.DISPLAY, presence.SYSTEM])
         assert before["buttons"] == after["buttons"] == 0
         if strict:
             assert not events
@@ -85,8 +127,11 @@ class Session:
                 assert tick["buttons"] == tick["modifiers"] == 0
                 assert tick["pointer"] == before["pointer"] and tick["order"] == baseline["order"]
             assert after["front"] == self.shield and after["pointer"] == before["pointer"]
+            assert window_state(before, self.sibling) == window_state(published, self.sibling)
             for window in (self.sibling, self.cover):
                 assert window_state(before, window) == window_state(after, window)
+        if failure is not None:
+            raise failure
         return record
 
     def action(
@@ -100,6 +145,7 @@ class Session:
         strict: bool,
         mcp: Payload,
         js: Payload,
+        point: tuple[float, ...] = (),
         expected: str | None = None,
         interrupt: Path | None = None,
     ) -> Payload:
@@ -112,9 +158,13 @@ class Session:
                 if interrupt:
                     client = self.desktop.client
                     cancellation.submit(client, shot, tool, **mcp, **policy)
-                    wait_for(interrupt.is_file, "callback before cancellation")
-                    cancellation.interrupt(client, "cancel")
-                    return cancellation.response(client)
+                    # Even a missing marker must leave the shared transport in sync.
+                    try:
+                        wait_for(interrupt.is_file, "callback before cancellation")
+                    finally:
+                        cancellation.interrupt(client, "cancel")
+                        reply = cancellation.response(client)
+                    return reply
                 return self.desktop.call(
                     tool, expected_error=expected, **appshot_action_fences(shot), **mcp, **policy
                 )
@@ -133,7 +183,9 @@ class Session:
                 }}"""
             return self.cell(label, call)
 
-        record = self.measure(label, send, strict=strict)
+        record = self.measure(label, send, strict=strict, point=point)
+        if interrupt:
+            assert interrupt.is_file(), "missing cancellation marker"
         result = record["result"]
         if expected:
             assert result["code"] == expected and result["message"]

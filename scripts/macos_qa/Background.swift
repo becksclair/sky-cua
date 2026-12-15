@@ -18,6 +18,38 @@ func shieldIsKey(_ pid: Int32) -> Bool {
     return title as? String == "Shield"
 }
 
+// A throttled renderer may publish the DOM event only when uncovered.
+// Use an independent retained row as the cancellation signal instead.
+@Sendable func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func rowPosition(_ row: AXUIElement) -> CGFloat? {
+    guard let value = attribute(row, "AXPosition") else { return nil }
+    var point = CGPoint.zero
+    guard AXValueGetValue(value as! AXValue, .cgPoint, &point) else { return nil }
+    return point.y
+}
+
+func watch(_ name: String) -> (AXUIElement, CGFloat)? {
+    let owner = AXUIElementCreateApplication(Int32(args[3])!)
+    let windows = attribute(owner, "AXWindows") as? [AXUIElement] ?? []
+    var pending = windows.filter { (attribute($0, "AXTitle") as? String)?.contains("SkyTarget") == true }
+    for _ in 0..<1500 {
+        guard let node = pending.popLast() else { break }
+        if attribute(node,"AXRole") as? String == "AXStaticText",
+           attribute(node,"AXValue") as? String == name, let y = rowPosition(node) {
+            return (node, y)
+        }
+        let children = attribute(node, "AXChildren") as? [AXUIElement] ?? []
+        pending.append(contentsOf: children.reversed())
+    }
+    return nil
+}
+
+var watched: (AXUIElement, CGFloat)?
 func desktop(_ pids: [Int32]) -> [String: Any] {
     let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                           kCGNullWindowID) as! [[String: Any]]
@@ -143,7 +175,16 @@ let sibling = cover ? nil : surface("Peer", frame.offsetBy(dx: 35, dy: 25))
 let command = directory.appendingPathComponent(role)
 Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     if let action = try? String(contentsOf: command, encoding: .utf8) {
-        if action == "offsets" {
+        if cover && action.hasPrefix("Inner row ") {
+            watched = watch(action)
+            if watched != nil {
+                try! Data().write(to: directory.appendingPathComponent("watching"), options: .atomic)
+            }
+        } else if cover && (action == "strip" || action == "full") {
+            var bounds = NSScreen.screens[0].visibleFrame.insetBy(dx: 20, dy: 30)
+            if action == "strip" { bounds.size.width = 450 }
+            main.setFrame(main.frameRect(forContentRect: bounds), display: true)
+        } else if action == "offsets" {
             try! JSONEncoder().encode(regions.map { $0.contentView.bounds.minY }).write(
                 to: directory.appendingPathComponent(role + ".json"), options: .atomic)
         } else if action == "shift" {
@@ -159,6 +200,10 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     }
     if cover {
         let pids = [ProcessInfo.processInfo.processIdentifier, Int32(args[3])!]
+        if let (row, old) = watched, let y = rowPosition(row), y < old {
+            watched = nil
+            try! Data().write(to: directory.appendingPathComponent("page-changed"), options: .atomic)
+        }
         var tick = desktop(pids)
         tick["key"] = app.keyWindow?.windowNumber ?? -1
         tick["active"] = app.isActive

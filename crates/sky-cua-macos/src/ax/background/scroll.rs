@@ -164,22 +164,49 @@ impl AxRuntime {
         observed: Observation,
     ) -> Result<ActionOutcome, BackendError> {
         let (dx, dy) = scroll_deltas(request)?;
-        let (direction, distance) = Direction::from_lines(dx, dy).ok_or_else(unavailable)?;
-        if hosts_chromium_engine(&observed.window) {
-            return Err(background_unavailable(
-                "Web row reveal has no verified strict route",
-            ));
-        }
+        let web = hosts_chromium_engine(&observed.window);
+        let unsupported_target = || {
+            if web {
+                background_unavailable(
+                    "Select one fully visible, named region of web text rows for vertical scrolling",
+                )
+            } else {
+                unavailable()
+            }
+        };
+        let (direction, distance) = Direction::from_lines(dx, dy).ok_or_else(unsupported_target)?;
         let node = request
             .resolved_element
             .as_ref()
-            .filter(|n| n.role == "pane")
-            .ok_or_else(unavailable)?;
-        let rect = element_desktop_rect(request, node.bounds.as_ref().ok_or_else(unavailable)?)?;
+            .filter(|n| {
+                if web {
+                    n.role == "group" && n.name.as_ref().is_some_and(|name| !name.trim().is_empty())
+                } else {
+                    n.role == "pane"
+                }
+            })
+            .ok_or_else(unsupported_target)?;
+        let rect = element_desktop_rect(
+            request,
+            node.bounds.as_ref().ok_or_else(unsupported_target)?,
+        )?;
         let viewport = [rect.x, rect.y, rect.width, rect.height];
         let pid = observed.window.pid;
         let area = self.retained(pid, node.backend_ref.as_deref())?;
         let by_point = request.arguments.get("x").is_some();
+        let point = if web && by_point {
+            let number = |name: &str| {
+                request.arguments[name]
+                    .as_f64()
+                    .ok_or_else(unsupported_target)
+            };
+            Some(crate::coords::action_point_to_desktop(
+                (number("x")?, number("y")?),
+                request.resolved_capture.as_ref(),
+            )?)
+        } else {
+            None
+        };
         let sent = Arc::new(AtomicBool::new(false));
         let writing = sent.clone();
         let result = self
@@ -189,6 +216,23 @@ impl AxRuntime {
                 let front = windows::front_process_pid()
                     .filter(|p| *p != pid)
                     .ok_or_else(unavailable)?;
+                if web {
+                    use crate::ax::scroll::{BackgroundScroll, Region};
+                    let region = Region {
+                        observed: &observed,
+                        root: &area,
+                        frame: viewport,
+                        point,
+                        front,
+                    };
+                    return match region.reveal(context, guard, &writing, direction, distance)? {
+                        BackgroundScroll::Moved { message }
+                        | BackgroundScroll::AtBoundary { message } => Ok(actions::success(message)),
+                        BackgroundScroll::Unavailable(reason) => {
+                            Err(background_unavailable(&reason))
+                        }
+                    };
+                }
                 let before = Bar::inspect(&area, viewport, guard)?;
                 if by_point {
                     exclude_nested_pane(&before.document, guard)?;

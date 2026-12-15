@@ -80,7 +80,16 @@ for protected editor content. A WebKit text area can return an empty
 value for this check even in the foreground. In that case `Cmd+A`
 can be refused. Do not retry with a different input method.
 
-Other routes, including web scrolling, activation and text writes,
+In Brave and Electron, use vertical `scroll` in one fully visible named
+region with a single column of aligned text rows. Leave more than 1.5
+points on every side between the region and the page or any enclosing
+container. Aim near the start of the text, inside the horizontal span
+shared by all rows. Sky reveals a
+clipped row through Accessibility and checks that the row became visible,
+the sampled rows moved in the requested direction and the region stayed
+put. At a confirmed edge it sends nothing. Both installed clients passed
+up and down in both fixtures.
+Page scrolling, partly clipped regions, activation and text writes
 are refused before input with
 `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
 observation errors still apply. Never retry a refusal without the policy.

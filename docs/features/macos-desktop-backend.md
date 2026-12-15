@@ -212,7 +212,17 @@ with image coordinates in one unambiguous pane. A direct scroll requires
 one measurable document and a writable vertical AX scroll bar. Sky checks
 that both moved in the requested direction and sends nothing at a confirmed
 edge. Use `desktop_keyboard` with `operation: "press_key"` or JavaScript
-`press_key` to change the selection in the existing editor. Web scrolling,
+`press_key` to change the selection in the existing editor. For Brave and
+Electron, target the index of a named, fully visible scrolling region in
+one document with a single column of aligned text rows. The Accessibility
+tree must split into rows at just one parent. Wrappers with one child
+are fine. An inner list can otherwise supply every visible row while
+its siblings are clipped to the edge of the outer list. The region must
+clear the page and enclosing containers by over 1.5 points on all four
+sides. Give JavaScript a point near the start of the text within every
+row’s width. Sky reveals a clipped row and
+verifies the direction of movement against the sampled visible rows.
+Ambiguous columns, clipped regions, unconfirmed edges, whole pages,
 typing and other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
 before input. Background-only actions neither request nor extend automatic
 sleep prevention. Sky verifies the AX value, but an app can react independently.
@@ -425,7 +435,22 @@ For an unfocused window, the backend can scroll an AppKit scroll bar or
 reveal a clipped Chromium or Electron row through Accessibility. It reads
 back the effect. At a known boundary it sends nothing. If no suitable
 route is found, `BackgroundScrollUnavailable` explains the foreground
-fallback. An uncertain write is never retried.
+fallback in ordinary mode. An uncertain write is never retried.
+
+When a row shrinks to a sliver at the edge, the reported distance is
+a lower bound. It excludes the part of the row that might still be
+visible. A nested list can move independently of the requested region.
+Strict scrolling rejects that layout even when only a single pixel of
+an outer row is visible next to the inner list.
+
+The installed `background_web` suite exercised both desktop MCP and Darwin
+JavaScript with Brave and Electron. A numbered row moved in the requested
+direction while the target remained fully covered, with no change to the
+outer page, sibling or foreground. Chromium can defer a DOM scroll event
+while covered. After the two-second settling period and independent AX
+readback, the fixture exposed a strip of the window to check exactly one
+corresponding inner-list event. Exposure alone produced none. The product
+never changes the cover or repeats a scroll to obtain a callback.
 
 Other secondary clicks and drags use the HID tap, as do pointer moves,
 physical scrolling, the `set_value` fallback and foreground-only chords. Posted moves did

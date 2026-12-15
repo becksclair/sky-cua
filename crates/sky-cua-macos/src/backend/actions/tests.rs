@@ -927,7 +927,7 @@ fn mac_cua_coordinates_use_the_returned_image_and_element_indices_are_snapshot_l
     let mut panes = state.clone();
     panes.elements[0].role = "pane".into();
     panes.elements[0].bounds = Some(crate::coords::desktop_rect(120., 50., 40., 20.));
-    let at = |s: &AppStateSnapshot, x| crate::backend::cua::scroll_pane(s, (x, 20.));
+    let at = |s: &AppStateSnapshot, x| crate::backend::cua::scroll_pane(s, (x, 20.), false);
     assert_eq!(at(&panes, 16.).unwrap(), panes.elements[0]);
     assert!(at(&panes, 45.).is_err());
     crate::coords::project_element_bounds(&mut panes.elements, panes.capture.as_ref().unwrap())
@@ -938,6 +938,22 @@ fn mac_cua_coordinates_use_the_returned_image_and_element_indices_are_snapshot_l
         at(&panes, 16.).unwrap_err().code,
         "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
     );
+    let at = |s: &AppStateSnapshot, x| crate::backend::cua::scroll_pane(s, (x, 20.), true);
+    let mut web = panes.clone();
+    web.elements[0].role = "document".into();
+    web.elements[1].role = "group".into();
+    web.elements[1].name = Some("List".into());
+    web.elements[1].parent_index = Some(0);
+    assert_eq!(at(&web, 16.).unwrap(), web.elements[1]);
+    web.elements[1].name = None;
+    assert!(at(&web, 16.).is_err());
+    web.elements[1].name = Some("List".into());
+    web.elements[1].parent_index = Some(1);
+    assert!(at(&web, 16.).is_err());
+    web.elements[1].parent_index = Some(0);
+    web.elements.push(web.elements[1].clone());
+    assert!(at(&web, 16.).is_err());
+
     let action = |op| window_action(op, state.clone());
     let drag = |x| {
         action(MacOperation::Drag {
