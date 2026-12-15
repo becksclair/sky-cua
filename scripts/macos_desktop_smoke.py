@@ -62,6 +62,7 @@ def main() -> None:
             "launch",
             "cua",
             "cua-cancellation",
+            "takeover",
             "cua-denied",
             "cua-screen-only",
             "exclusion",
@@ -252,6 +253,11 @@ def main() -> None:
         return
     CONTROL.mkdir(mode=0o700)
     try:
+        if suite == "takeover":
+            from macos_qa.takeover import run_takeover
+
+            run_takeover()
+            return
         if suite == "dialogs-installed":
             from macos_qa.attachments import installed
 

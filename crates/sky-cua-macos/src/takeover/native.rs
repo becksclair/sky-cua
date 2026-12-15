@@ -1,0 +1,473 @@
+//! An opt-in, listen-only session tap on its own run loop. No event text,
+//! window contents or user key history ever leave the callback.
+use super::*;
+use crate::keymap::vk;
+use block2::RcBlock;
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::{
+    NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+};
+use objc2_core_foundation::{
+    CFMachPort, CFRetained, CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode,
+};
+use objc2_core_graphics::{
+    CGEvent, CGEventField as Field, CGEventFlags as Flags, CGEventSource as Source,
+    CGEventSourceStateID as SourceId, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType as Kind, CGMouseButton, CGPreflightListenEventAccess,
+    CGPreflightPostEventAccess,
+};
+use objc2_foundation::NSNotification;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::mpsc;
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+    fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
+}
+
+const TYPES: &[Kind] = &[
+    Kind::KeyDown,
+    Kind::KeyUp,
+    Kind::FlagsChanged,
+    Kind::ScrollWheel,
+    Kind::LeftMouseDown,
+    Kind::RightMouseDown,
+    Kind::OtherMouseDown,
+    Kind::LeftMouseUp,
+    Kind::RightMouseUp,
+    Kind::OtherMouseUp,
+    Kind::MouseMoved,
+    Kind::LeftMouseDragged,
+    Kind::RightMouseDragged,
+    Kind::OtherMouseDragged,
+    Kind::TabletPointer,
+];
+
+fn modifiers() -> Flags {
+    Flags::MaskShift
+        | Flags::MaskControl
+        | Flags::MaskAlternate
+        | Flags::MaskCommand
+        | Flags::MaskSecondaryFn
+}
+
+fn available() -> Result<(), Refusal> {
+    // SAFETY: this Carbon query has no arguments or side effects.
+    preflight(
+        CGPreflightListenEventAccess(),
+        CGPreflightPostEventAccess(),
+        unsafe { IsSecureEventInputEnabled() } != 0,
+    )
+}
+
+fn preflight(listen: bool, post: bool, secure: bool) -> Result<(), Refusal> {
+    if !listen || !post || secure {
+        return Err(Refusal::MonitoringUnavailable);
+    }
+    Ok(())
+}
+
+fn idle_input() -> Result<(), Refusal> {
+    let source = SourceId::CombinedSessionState;
+    if Source::flags_state(source).intersects(modifiers())
+        || (0..32).any(|button| Source::button_state(source, CGMouseButton(button)))
+    {
+        return Err(Refusal::InputBusy);
+    }
+    Ok(())
+}
+
+pub(super) fn check_resume(control: &Control) -> Result<(), Refusal> {
+    if control.lock().heartbeat.is_some() {
+        if available().is_err() || !autoreleasepool(|_| crate::console::ready()) {
+            control.interrupt(Reason::MonitorLost);
+            return Err(Refusal::MonitoringUnavailable);
+        }
+        idle_input()?;
+    }
+    Ok(())
+}
+
+impl Session {
+    /// Only call after explicit interactive sharing and control opt-in.
+    /// The daemon must admit a single interactive session and serialize
+    /// writes through cleanup. Keep that slot until stopped and idle.
+    /// No permission prompts, automatic fallback, foreground or overlay work.
+    pub fn arm_interactive() -> Result<Self, Refusal> {
+        available()?;
+        idle_input()?;
+        let session = Self::start()?;
+        let control = session.control();
+        let (ready, result) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("sky-local-stop".into())
+            .spawn(move || {
+                let reason = autoreleasepool(|_| monitor(&control, ready));
+                control.interrupt(reason);
+            })
+            .map_err(|_| Refusal::MonitoringUnavailable)?;
+        result
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| Refusal::MonitoringUnavailable)?;
+        session.epoch()?;
+        Ok(session)
+    }
+}
+
+fn monitor(control: &Control, ready: mpsc::SyncSender<()>) -> Reason {
+    let Some(run_loop) = CFRunLoop::current() else {
+        return Reason::MonitorLost;
+    };
+    let mask = TYPES.iter().fold(0u64, |mask, kind| mask | (1 << kind.0));
+    // SAFETY: the single run loop owns this source, and removes and invalidates
+    // it before returning. The borrowed control lives on its caller's stack.
+    let Some(port) = (unsafe {
+        CGEvent::tap_create(
+            CGEventTapLocation::SessionEventTap,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::ListenOnly,
+            mask,
+            Some(tap),
+            std::ptr::from_ref(control).cast_mut().cast(),
+        )
+    }) else {
+        return Reason::MonitorLost;
+    };
+    let Some(source) = CFMachPort::new_run_loop_source(None, Some(&port), 0) else {
+        return Reason::MonitorLost;
+    };
+    // SAFETY: CoreFoundation's constant is valid for this run loop's lifetime.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    run_loop.add_source(Some(&source), mode);
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let on_sleep = control.clone();
+    let block =
+        RcBlock::new(move |_: NonNull<NSNotification>| on_sleep.interrupt(Reason::SessionInactive));
+    // SAFETY: AppKit names and notification signature match. The block owns its
+    // Control and is safe on the posting thread, including during removal.
+    let observers = unsafe {
+        [
+            NSWorkspaceSessionDidResignActiveNotification,
+            NSWorkspaceScreensDidSleepNotification,
+            NSWorkspaceWillSleepNotification,
+        ]
+        .map(|name| {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        })
+    };
+    let mut startup = Some(ready);
+    let reason = loop {
+        if matches!(control.phase(), Phase::Stopped(_))
+            || !port.is_valid()
+            || !CGEvent::tap_is_enabled(&port)
+            || available().is_err()
+        {
+            break Reason::MonitorLost;
+        }
+        if !autoreleasepool(|_| crate::console::ready()) {
+            break Reason::SessionInactive;
+        }
+        let now = Instant::now();
+        {
+            let mut state = control.lock();
+            if state.expired(now) {
+                break Reason::MonitorLost;
+            }
+            state.heartbeat = Some(now);
+        }
+        if let Some(tx) = startup.take()
+            && (idle_input().is_err() || tx.send(()).is_err())
+        {
+            break Reason::MonitorLost;
+        }
+        let result = autoreleasepool(|_| CFRunLoop::run_in_mode(mode, 0.01, false));
+        if matches!(
+            result,
+            CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
+        ) {
+            break Reason::MonitorLost;
+        }
+    };
+    control.interrupt(reason);
+    run_loop.remove_source(Some(&source), mode);
+    port.invalidate();
+    for observer in observers {
+        // SAFETY: the token came from this notification center.
+        unsafe { center.removeObserver((*observer).as_ref()) };
+    }
+    reason
+}
+
+fn field(event: &CGEvent, id: Field) -> i64 {
+    CGEvent::integer_value_field(Some(event), id)
+}
+
+unsafe extern "C-unwind" fn tap(
+    _: CGEventTapProxy,
+    kind: Kind,
+    event: NonNull<CGEvent>,
+    context: *mut c_void,
+) -> *mut CGEvent {
+    // SAFETY: see monitor. The event is borrowed only during this callback.
+    let control = unsafe { &*context.cast::<Control>() };
+    if matches!(
+        kind,
+        Kind::TapDisabledByTimeout | Kind::TapDisabledByUserInput
+    ) {
+        control.interrupt(Reason::MonitorLost);
+    } else {
+        activity(control, kind, unsafe { event.as_ref() });
+    }
+    event.as_ptr()
+}
+
+fn activity(control: &Control, kind: Kind, event: &CGEvent) {
+    if field(event, Field::EventSourceUnixProcessID) == i64::from(std::process::id())
+        && control
+            .0
+            .echoes
+            .lock()
+            .unwrap()
+            .consume(kind, event, Instant::now())
+    {
+        return;
+    }
+    // A single Escape stops immediately. Other keys, including accessibility
+    // shortcuts, pass through untouched and pause on their first transition.
+    if kind == Kind::KeyDown && field(event, Field::KeyboardEventKeycode) == i64::from(vk::ESCAPE) {
+        control.interrupt(Reason::Escape);
+    } else if kind != Kind::MouseMoved
+        || field(event, Field::MouseEventDeltaX) != 0
+        || field(event, Field::MouseEventDeltaY) != 0
+    {
+        control.interrupt(Reason::Activity);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Echoes {
+    serial: i64,
+    pending: VecDeque<(i64, Kind, u64, Instant)>,
+}
+
+impl Echoes {
+    fn mark(&mut self, event: &CGEvent, now: Instant) {
+        // WindowServer assigns zero timestamps on receipt. Stamp every
+        // primitive at posting, including a preallocated, delayed release.
+        // SAFETY: CLOCK_UPTIME_RAW returns CGEvent uptime in nanoseconds.
+        let timestamp = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
+        CGEvent::set_timestamp(Some(event), timestamp);
+        self.serial += 1;
+        CGEvent::set_integer_value_field(Some(event), Field::EventSourceUserData, self.serial);
+        if self.pending.len() == 64 {
+            self.pending.pop_front();
+        }
+        self.pending
+            .push_back((self.serial, CGEvent::r#type(Some(event)), timestamp, now));
+    }
+
+    fn consume(&mut self, kind: Kind, event: &CGEvent, now: Instant) -> bool {
+        let tag = field(event, Field::EventSourceUserData);
+        let timestamp = CGEvent::timestamp(Some(event));
+        let index = self.pending.iter().position(|&(id, ty, time, sent)| {
+            id == tag
+                && ty == kind
+                && time == timestamp
+                && now.duration_since(sent) < Duration::from_millis(250)
+        });
+        index.and_then(|i| self.pending.remove(i)).is_some()
+    }
+}
+
+// Only a private CGEventCreateCopy is transferred, never the caller's
+// mutable event. It is consumed exclusively by the cleanup thread.
+struct OwnedUp(CFRetained<CGEvent>);
+// SAFETY: a uniquely owned Core Graphics event has no thread affinity.
+// No references to this copy escape before transfer.
+unsafe impl Send for OwnedUp {}
+
+impl OwnedUp {
+    fn post(self, control: &Control) {
+        control.post(&self.0);
+    }
+}
+
+impl Control {
+    fn post(&self, event: &CGEvent) {
+        self.0.echoes.lock().unwrap().mark(event, Instant::now());
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
+    }
+}
+
+impl Epoch {
+    /// Use for prepared foreground HID pairs only. The caller must retain
+    /// existing recipient, permission and input-source checks and pacing.
+    pub fn post_pair(&self, down: &CGEvent, up: &CGEvent) -> Result<Held, Refusal> {
+        // A posted up may not yet be reflected in the shared key state.
+        // Give a stale epoch precedence and recheck when reserving the post.
+        self.check_authority(&self.control.lock())?;
+        let source = SourceId::CombinedSessionState;
+        let busy = match (CGEvent::r#type(Some(down)), CGEvent::r#type(Some(up))) {
+            (Kind::LeftMouseDown, Kind::LeftMouseUp) => {
+                Source::button_state(source, CGMouseButton::Left)
+            }
+            (Kind::RightMouseDown, Kind::RightMouseUp) => {
+                Source::button_state(source, CGMouseButton::Right)
+            }
+            (Kind::KeyDown, Kind::KeyUp) | (Kind::FlagsChanged, Kind::FlagsChanged) => {
+                let code = field(down, Field::KeyboardEventKeycode);
+                if code != field(up, Field::KeyboardEventKeycode) {
+                    return Err(Refusal::InvalidEvent);
+                }
+                let code = u16::try_from(code).map_err(|_| Refusal::InvalidEvent)?;
+                let modifier = match code {
+                    vk::SHIFT | vk::RIGHT_SHIFT => Flags::MaskShift,
+                    vk::COMMAND | vk::RIGHT_COMMAND => Flags::MaskCommand,
+                    vk::OPTION | vk::RIGHT_OPTION => Flags::MaskAlternate,
+                    vk::CONTROL | vk::RIGHT_CONTROL => Flags::MaskControl,
+                    vk::FUNCTION => Flags::MaskSecondaryFn,
+                    _ => Flags::empty(),
+                };
+                if CGEvent::r#type(Some(down)) == Kind::FlagsChanged {
+                    let before = CGEvent::flags(Some(up)) & modifiers();
+                    let after = CGEvent::flags(Some(down)) & modifiers();
+                    if modifier.is_empty()
+                        || before.intersects(modifier)
+                        || after != before | modifier
+                    {
+                        return Err(Refusal::InvalidEvent);
+                    }
+                    if Source::flags_state(source).intersects(modifier) {
+                        return Err(Refusal::InputBusy);
+                    }
+                } else if !modifier.is_empty() {
+                    return Err(Refusal::InvalidEvent);
+                }
+                Source::key_state(source, code)
+            }
+            _ => return Err(Refusal::InvalidEvent),
+        };
+        if busy {
+            return Err(Refusal::InputBusy);
+        }
+        let release = OwnedUp(CGEvent::new_copy(Some(up)).ok_or(Refusal::InvalidEvent)?);
+        let control = self.control.clone();
+        self.press(|| self.control.post(down), move || release.post(&control))
+    }
+
+    pub fn post_motion(&self, event: &CGEvent) -> Result<(), Refusal> {
+        if !matches!(
+            CGEvent::r#type(Some(event)),
+            Kind::MouseMoved | Kind::ScrollWheel
+        ) {
+            return Err(Refusal::InvalidEvent);
+        }
+        self.dispatch(|| self.control.post(event))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denied_or_suspended_input_is_unavailable() {
+        for (listen, post, secure) in [
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            assert_eq!(
+                preflight(listen, post, secure),
+                Err(Refusal::MonitoringUnavailable)
+            );
+        }
+        assert_eq!(preflight(true, true, false), Ok(()));
+    }
+
+    #[test]
+    fn echoes_are_bounded_exact_and_one_use() {
+        let now = Instant::now();
+        let event = CGEvent::new_keyboard_event(None, vk::ANSI_A, true).unwrap();
+        let mut echoes = Echoes::default();
+        echoes.mark(&event, now);
+        let timestamp = CGEvent::timestamp(Some(&event));
+        assert_ne!(timestamp, 0, "WindowServer replaces zero timestamps");
+        CGEvent::set_timestamp(Some(&event), timestamp + 1);
+        assert!(!echoes.consume(Kind::KeyDown, &event, now));
+        CGEvent::set_timestamp(Some(&event), timestamp);
+        assert!(!echoes.consume(Kind::KeyUp, &event, now));
+        assert!(echoes.consume(Kind::KeyDown, &event, now));
+        assert!(!echoes.consume(Kind::KeyDown, &event, now));
+        for _ in 0..100 {
+            echoes.mark(&event, now);
+        }
+        assert_eq!(echoes.pending.len(), 64);
+        assert!(!echoes.consume(Kind::KeyDown, &event, now + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn interrupted_pairs_are_refused_before_input_validation() {
+        let session = Session::start().unwrap();
+        let stale = session.epoch().unwrap();
+        let event = CGEvent::new_keyboard_event(None, vk::ANSI_A, true).unwrap();
+        session.control().pause();
+        session.resume_after_user_request(|| Some(())).unwrap();
+        assert!(matches!(
+            stale.post_pair(&event, &event),
+            Err(Refusal::Interrupted)
+        ));
+    }
+
+    #[test]
+    fn simultaneous_input_pauses_and_escape_stops_without_consuming_the_key() {
+        let session = Session::start().unwrap();
+        let control = session.control();
+        let event = CGEvent::new_keyboard_event(None, vk::ESCAPE, true).unwrap();
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            Field::EventSourceUnixProcessID,
+            i64::from(std::process::id()),
+        );
+        control
+            .0
+            .echoes
+            .lock()
+            .unwrap()
+            .mark(&event, Instant::now());
+        activity(&control, Kind::KeyDown, &event);
+        assert_eq!(control.phase(), Phase::Armed);
+        for kind in [
+            Kind::LeftMouseDown,
+            Kind::ScrollWheel,
+            Kind::FlagsChanged,
+            Kind::KeyUp,
+        ] {
+            activity(&control, kind, &event);
+            assert_eq!(control.phase(), Phase::Paused(Reason::Activity));
+            session.resume_after_user_request(|| Some(())).unwrap();
+        }
+        let motion = CGEvent::new_mouse_event(
+            None,
+            Kind::MouseMoved,
+            objc2_core_foundation::CGPoint { x: 10., y: 20. },
+            CGMouseButton::Left,
+        )
+        .unwrap();
+        activity(&control, Kind::MouseMoved, &motion);
+        assert_eq!(control.phase(), Phase::Armed);
+        CGEvent::set_integer_value_field(Some(&motion), Field::MouseEventDeltaX, 2);
+        activity(&control, Kind::MouseMoved, &motion);
+        assert_eq!(control.phase(), Phase::Paused(Reason::Activity));
+        activity(&control, Kind::KeyDown, &event);
+        assert_eq!(control.phase(), Phase::Stopped(Reason::Escape));
+        assert_eq!(
+            field(&event, Field::KeyboardEventKeycode),
+            i64::from(vk::ESCAPE)
+        );
+    }
+}

@@ -1,0 +1,193 @@
+use super::*;
+use std::sync::mpsc;
+
+const LIMIT: Duration = Duration::from_secs(2);
+
+#[tokio::test]
+async fn admission_and_delayed_plans_cannot_cross_the_hold_or_resume() {
+    let session = Session::start().unwrap();
+    let control = session.control();
+    let old = session.epoch().unwrap();
+    let signal = old.cancellation();
+    let waiter = tokio::spawn(async move { signal.cancelled().await });
+    tokio::task::yield_now().await;
+    control.pause();
+    tokio::time::timeout(LIMIT, waiter).await.unwrap().unwrap();
+    assert_eq!(control.phase(), Phase::Paused(Reason::HostPause));
+    assert!(session.epoch().is_err());
+    assert_eq!(old.dispatch(|| panic!()), Err(Refusal::Interrupted));
+    assert!(matches!(
+        session.resume_after_user_request(|| None::<()>),
+        Err(Refusal::ObservationRequired)
+    ));
+    assert!(
+        session
+            .resume_after_user_request(|| {
+                control.interrupt(Reason::Activity);
+                Some(1)
+            })
+            .is_err()
+    );
+    let (fresh, observation) = session.resume_after_user_request(|| Some(2)).unwrap();
+    assert_eq!(observation, 2);
+    assert_ne!(fresh.number(), old.number());
+    assert!(old.cancellation().is_cancelled());
+    assert_eq!(old.dispatch(|| panic!()), Err(Refusal::Interrupted));
+    assert_eq!(fresh.dispatch(|| 5), Ok(5));
+    control.stop();
+    control.pause();
+    assert_eq!(control.phase(), Phase::Stopped(Reason::HostStop));
+    assert!(
+        session
+            .resume_after_user_request(|| -> Option<()> { panic!() })
+            .is_err()
+    );
+}
+
+#[test]
+fn no_text_suffix_or_second_action_at_any_boundary() {
+    for stop in 0..=4 {
+        let session = Session::start().unwrap();
+        let epoch = session.epoch().unwrap();
+        let mut ledger = String::new();
+        for (i, ch) in "abcd".chars().enumerate() {
+            if i == stop {
+                session.control().interrupt(Reason::Activity);
+            }
+            if epoch.dispatch(|| ledger.push(ch)).is_err() {
+                break;
+            }
+        }
+        assert_eq!(ledger, "abcd"[..stop]);
+    }
+}
+
+#[test]
+fn in_flight_down_finishes_before_its_one_up() {
+    let session = Session::start().unwrap();
+    let control = session.control();
+    let epoch = session.epoch().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let held = epoch
+        .press(
+            || {
+                control.stop();
+                assert_eq!(epoch.dispatch(|| panic!()), Err(Refusal::Interrupted));
+                assert!(rx.try_recv().is_err());
+            },
+            move || tx.send("up").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(rx.recv_timeout(LIMIT).unwrap(), "up");
+    assert!(held.release(LIMIT));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn writer_cannot_overtake_a_normal_release() {
+    let session = Session::start().unwrap();
+    let control = session.control();
+    let epoch = session.epoch().unwrap();
+    let (started, releasing) = mpsc::channel();
+    let (finish, wait) = mpsc::channel();
+    let held = epoch
+        .press(
+            || (),
+            move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(LIMIT).unwrap();
+            },
+        )
+        .unwrap();
+    drop(held);
+    releasing.recv_timeout(LIMIT).unwrap();
+    assert_eq!(control.phase(), Phase::Armed);
+    assert!(!control.wait_idle(Duration::ZERO));
+    assert_eq!(epoch.dispatch(|| panic!()), Err(Refusal::InputBusy));
+    finish.send(()).unwrap();
+    assert!(control.wait_idle(LIMIT));
+    assert_eq!(epoch.dispatch(|| 1), Ok(1));
+}
+
+#[test]
+fn cleanup_ignores_stalled_writer_host_and_disconnect_during_release() {
+    let session = Session::start().unwrap();
+    let control = session.control();
+    let epoch = session.epoch().unwrap();
+    let (log, seen) = mpsc::channel();
+    let (ack, wait) = mpsc::channel();
+    let shift = log.clone();
+    let modifier = epoch
+        .press(|| (), move || shift.send("shift up").unwrap())
+        .unwrap();
+    let button = epoch
+        .press(
+            || (),
+            move || {
+                log.send("mouse up").unwrap();
+                wait.recv_timeout(LIMIT).unwrap();
+            },
+        )
+        .unwrap();
+    epoch
+        .dispatch(|| {
+            control.pause();
+            // Writer still owns this primitive. No host consumes the signal.
+            assert_eq!(seen.recv_timeout(LIMIT).unwrap(), "mouse up");
+            drop(session);
+            assert_eq!(control.phase(), Phase::Stopped(Reason::Disconnected));
+            drop(button);
+            drop(modifier);
+            ack.send(()).unwrap();
+            assert_eq!(seen.recv_timeout(LIMIT).unwrap(), "shift up");
+            assert!(!control.wait_idle(Duration::ZERO));
+        })
+        .unwrap();
+    assert!(control.wait_idle(LIMIT));
+    assert!(seen.try_recv().is_err());
+    assert_eq!(epoch.dispatch(|| panic!()), Err(Refusal::Interrupted));
+}
+
+#[test]
+fn no_up_for_rejected_down_or_already_released_key() {
+    let session = Session::start().unwrap();
+    let epoch = session.epoch().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let key = epoch.press(|| (), move || tx.send(1).unwrap()).unwrap();
+    assert!(key.release(LIMIT));
+    session.control().stop();
+    assert!(epoch.press(|| panic!(), || panic!()).is_err());
+    assert_eq!(rx.into_iter().collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn suspended_monitor_refuses_dispatch_before_watchdog_wakes() {
+    let session = Session::start().unwrap();
+    let epoch = session.epoch().unwrap();
+    let control = session.control();
+    let now = Instant::now();
+    let mut state = control.lock();
+    state.heartbeat = Some(now);
+    assert!(!state.expired(now + MONITOR_TIMEOUT - Duration::from_nanos(1)));
+    assert!(state.expired(now + MONITOR_TIMEOUT));
+    state.heartbeat = Some(now - MONITOR_TIMEOUT);
+    drop(state);
+    assert_eq!(epoch.dispatch(|| panic!()), Err(Refusal::Interrupted));
+}
+
+#[test]
+fn every_loss_of_authority_is_terminal() {
+    for reason in [
+        Reason::MonitorLost,
+        Reason::SessionInactive,
+        Reason::Disconnected,
+        Reason::Escape,
+    ] {
+        let session = Session::start().unwrap();
+        let old = session.epoch().unwrap();
+        session.control().interrupt(reason);
+        assert!(old.cancellation().is_cancelled());
+        assert_eq!(session.control().phase(), Phase::Stopped(reason));
+        assert!(session.resume_after_user_request(|| Some(())).is_err());
+    }
+}

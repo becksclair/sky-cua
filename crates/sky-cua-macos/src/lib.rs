@@ -7,6 +7,8 @@
 pub mod coords;
 pub mod keymap;
 pub mod power_assertions;
+#[cfg(any(test, target_os = "macos"))]
+pub mod takeover;
 pub mod types;
 pub mod window_match;
 
@@ -18,6 +20,8 @@ mod ax;
 mod backend;
 #[cfg(target_os = "macos")]
 mod capture;
+#[cfg(target_os = "macos")]
+mod console;
 #[cfg(target_os = "macos")]
 mod displays;
 #[cfg(target_os = "macos")]
