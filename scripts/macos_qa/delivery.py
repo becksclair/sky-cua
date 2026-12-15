@@ -452,7 +452,7 @@ def check_wake(report: Results, desktop: Desktop, engine: str, pid: int, window:
 
 
 def engine_checks(report: Results, desktop: Desktop, engine: str) -> None:
-    with engine_app(engine) as pid, fixture("Cover", "partial", str(pid)) as cover:
+    with engine_app(engine) as pid, fixture("Cover", "partial", str(pid), "gestures") as cover:
         bring_forward("Cover", cover)
         window = desktop.window(pid, "SkyTarget clicks=0 backs=0")
         sibling = desktop.window(pid, "SkySibling clicks=0 backs=0")

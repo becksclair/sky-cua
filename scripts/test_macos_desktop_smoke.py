@@ -7,7 +7,8 @@ import pytest
 
 import macos_desktop_smoke
 from macos_qa.delivery import coordinates, verify_click, verify_trace
-from macos_qa.gestures import verify_drop
+from macos_qa.gestures import verify_covered, verify_drop, verify_sampling
+from macos_qa.installed_gestures import verify_callbacks
 
 
 def test_guest_checks_refuse_a_personal_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,3 +141,69 @@ def test_transient_disturbance_cannot_be_hidden_by_restoring_the_stack() -> None
     for disturbance in ({"active": False}, {"order": [3, 1, 2]}, {"pointer": [12, 15]}):
         with pytest.raises(AssertionError):
             check(tick, {**tick, "time": 0.3, **disturbance}, last)
+
+
+def test_gesture_evidence_requires_a_continuous_trace_through_settlement() -> None:
+    trace = [{"time": n / 10} for n in range(1, 10)]
+    verify_sampling(trace, 0, 0.4)
+    for partial in ([], trace[4:], trace[:-2], trace[:2] + trace[6:]):
+        with pytest.raises(AssertionError):
+            verify_sampling(partial, 0, 0.4)
+
+
+def test_drag_needs_both_cover_hits_and_no_transient_disruption() -> None:
+    stack, pointer = [3, 2, 1], [41.0, 67.0]
+    tick: dict[str, Any] = {
+        "active": True,
+        "order": stack,
+        "pointer": pointer,
+        "front": 42,
+        "hits": [42, 42],
+        "buttons": 0,
+    }
+    verify_covered([tick], stack, pointer, 42, 2)
+    for changed in (
+        {"order": [3, 1, 2]},
+        {"active": False},
+        {"front": 11},
+        {"hits": [42]},
+        {"hits": [42, 11]},
+        {"pointer": [40, 67]},
+        {"buttons": 1},
+    ):
+        with pytest.raises(AssertionError):
+            verify_covered([tick, {**tick, **changed}, tick], stack, pointer, 42, 2)
+
+
+@pytest.mark.parametrize(
+    ("operation", "sequence", "flags"),
+    [
+        ("move", [("entered", 120, 0)], [True, False, False]),
+        ("secondary_click", [("secondary", 60, 2), ("menu", 0, 0)], [False, True, False]),
+        (
+            "drag",
+            [("down", 30, 1), ("drag", 45, 1), ("drop", 210, 0), ("finished", 0, 0)],
+            [False, False, True],
+        ),
+    ],
+)
+def test_native_gesture_needs_one_effect_in_the_right_window(
+    operation: str, sequence: list[tuple[str, int, int]], flags: list[bool]
+) -> None:
+    state = [flags, [False] * 3]
+    callbacks = [
+        {"event": kind, "x": x, "buttons": buttons, "window": 3} for kind, x, buttons in sequence
+    ]
+    verify_callbacks(operation, 3, callbacks, state)
+    for changed in (
+        callbacks[:-1],
+        callbacks * 2,
+        [*callbacks, {**callbacks[-1], "window": 4}],
+        [{**callbacks[0], "x": 1}, *callbacks[1:]],
+        [{**callbacks[0], "window": 4}, *callbacks[1:]],
+    ):
+        with pytest.raises(AssertionError):
+            verify_callbacks(operation, 3, changed, state)
+    for wrong in ([[False] * 3] * 2, [flags, flags]):
+        with pytest.raises(AssertionError):
+            verify_callbacks(operation, 3, callbacks, wrong)

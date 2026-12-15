@@ -45,6 +45,7 @@ def main() -> None:
             "appshot",
             "observation",
             "engines",
+            "gestures",
             "chromium",
             "electron",
             "overlay",
@@ -72,12 +73,21 @@ def main() -> None:
         parser.error("--steal-focus requires cua-screen-only")
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
-    if suite in ("packaging", "launch", "browse", "exclusion") or suite.startswith(
+    if suite in ("packaging", "launch", "browse", "exclusion", "gestures") or suite.startswith(
         ("cua", "upgrade")
     ):
         from macos_qa.packaging import record_archive
 
         record_archive()
+    if suite == "gestures":
+        from macos_qa.installed_gestures import run_gestures
+
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_gestures()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite.startswith("upgrade"):
         from macos_qa.upgrade import run_upgrade
 

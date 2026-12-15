@@ -4,8 +4,13 @@ set -euo pipefail
 stage=target/macos-qa
 mkdir -p "$stage/bin" "$stage/lib"
 suite=${MACOS_QA_SUITE:-}
-if [[ $suite == upgrade* || $suite == cua* ]]; then
+if [[ $suite == upgrade* || $suite == cua* || $suite == gestures ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
+    if [[ $suite == gestures ]]; then
+        : "${MACOS_QA_CHROMIUM_APP:?Set the Brave application path}"
+        : "${MACOS_QA_ELECTRON_ZIP:?Set the Electron archive path}"
+        xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Gestures.swift -o "$stage/Gestures"
+    fi
 elif [[ $suite == exclusion ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ExclusionFixture.swift -o "$stage/ExclusionFixture"
 elif [[ $suite != browse && $suite != packaging ]]; then
@@ -63,7 +68,7 @@ fi
 if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:-} ) ]]; then
     cp "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" "$stage/node-only.tar.gz"
 fi
-if [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|exclusion|upgrade|upgrade-denied)$ ]]; then
+if [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|exclusion|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

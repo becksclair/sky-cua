@@ -75,8 +75,9 @@ const MAX_TEXT_KEY_EVENTS: usize = 6_250;
 /// guest that took 20 to 33 ms an event, pacing included, as a field filled.
 const MAX_CHECKED_TEXT_KEY_EVENTS: usize = 1_000;
 
-pub fn move_pointer(x: f64, y: f64) -> Result<(), BackendError> {
+pub fn move_pointer(x: f64, y: f64, interrupted: impl Fn() -> bool) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
+    check_input(&interrupted)?;
     poster.mouse(CGEventType::MouseMoved, (x, y), CGMouseButton::Left, 0)
 }
 
@@ -108,6 +109,7 @@ pub fn click(
     }
     let poster = Poster::new(Route::HidTap)?;
     let (down, up, cg_button) = button_events(button);
+    check_input(cancelled)?;
     poster.mouse(CGEventType::MouseMoved, (x, y), CGMouseButton::Left, 0)?;
     sleep(HOVER_DWELL);
     for click_state in 1..=i64::from(count) {
@@ -125,35 +127,72 @@ pub fn click(
     Ok(())
 }
 
+type Point = (f64, f64);
+
 /// Presses at `from`, moves through interpolated points, and releases at `to`.
 pub fn drag(
-    from: (f64, f64),
-    to: (f64, f64),
+    from: Point,
+    to: Point,
+    check_target: impl Fn(&[Point], Point) -> Result<(), BackendError>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
-    poster.mouse(CGEventType::MouseMoved, from, CGMouseButton::Left, 0)?;
-    sleep(HOVER_DWELL);
-    let up = |at| poster.mouse_event(CGEventType::LeftMouseUp, at, CGMouseButton::Left, 1);
+    post_drag(
+        &poster,
+        from,
+        to,
+        |path, travel| {
+            check_target(path, travel)?;
+            check_input(cancelled)
+        },
+        |event| poster.post(event),
+        sleep,
+    )
+}
+
+fn post_drag(
+    poster: &Poster,
+    from: Point,
+    to: Point,
+    check: impl Fn(&[Point], Point) -> Result<(), BackendError>,
+    mut post: impl FnMut(&CGEvent),
+    pause: impl Fn(Duration),
+) -> Result<(), BackendError> {
+    let make = |kind, at, clicks| poster.mouse_event(kind, at, CGMouseButton::Left, clicks);
+    let up = |at| make(CGEventType::LeftMouseUp, at, 1);
+    // Check the whole route in one window list before moving the pointer,
+    // then again after hover has had a chance to open a panel.
+    let mut path = plan::drag_path(from, to);
+    path.insert(0, from);
+    let moved = make(CGEventType::MouseMoved, from, 0)?;
+    check(&path, (0., 0.))?;
+    post(&moved);
+    pause(HOVER_DWELL);
+    let down = make(CGEventType::LeftMouseDown, from, 1)?;
     let mut release = up(from)?;
-    check_input(cancelled)?;
-    poster.mouse(CGEventType::LeftMouseDown, from, CGMouseButton::Left, 1)?;
+    check(&path, (0., 0.))?;
+    post(&down);
     let dragged = (|| {
-        sleep(DRAG_EDGE_DWELL);
-        for point in plan::drag_path(from, to) {
-            check_input(cancelled)?;
+        pause(DRAG_EDGE_DWELL);
+        let travel = |at: Point| (at.0 - from.0, at.1 - from.1);
+        for (&last, &point) in path.iter().zip(&path[1..]) {
+            let event = make(CGEventType::LeftMouseDragged, point, 1)?;
             let next_release = up(point)?;
-            poster.mouse(CGEventType::LeftMouseDragged, point, CGMouseButton::Left, 1)?;
+            check(&[point], travel(last))?;
+            post(&event);
             release = next_release;
-            sleep(DRAG_STEP_GAP);
+            pause(DRAG_STEP_GAP);
         }
-        sleep(DRAG_EDGE_DWELL);
-        Ok(())
+        pause(DRAG_EDGE_DWELL);
+        check(&[to], travel(to))
     })();
-    // Release even when a dragged event failed, so the button is never left
-    // held on the user's desktop.
-    poster.post(&release);
-    dragged
+    // Even on target loss, release exactly once at the last posted point.
+    // A partial gesture may already have changed the app. Never retry it.
+    post(&release);
+    dragged.map_err(|_| BackendError::new(
+        BackendErrorCode::CuaActionOutcomeUnknown,
+        "macOS drag interrupted after mouse-down. Release posted at the last point. Observe before further input.",
+    ))
 }
 
 /// Current pointer in the same desktop points as a CGEvent location.
@@ -494,6 +533,67 @@ mod tests {
 
     use super::*;
     use crate::keymap::vk;
+
+    #[test]
+    fn interrupted_physical_drag_releases_only_at_the_last_posted_point() {
+        let poster = Poster::unchecked(Route::HidTap).unwrap();
+        let from = (30., 80.);
+        let to = (210., 80.);
+        let path = plan::drag_path(from, to);
+        // Interrupt before hover, after each post and during the final dwell.
+        for stop in 0..=path.len() + 3 {
+            let mut events = Vec::new();
+            let sent = std::cell::Cell::new(0_usize);
+            let result = post_drag(
+                &poster,
+                from,
+                to,
+                |points, travel| {
+                    if sent.get() < 2 {
+                        assert_eq!(points[0], from);
+                        assert_eq!(points[1..], path);
+                        assert_eq!(travel, (0., 0.));
+                    } else {
+                        let last = sent.get().checked_sub(3).map_or(from, |index| path[index]);
+                        assert_eq!(travel, (last.0 - from.0, last.1 - from.1));
+                        assert_eq!(points.len(), 1);
+                    }
+                    check_input(&|| sent.get() == stop)
+                },
+                |event| {
+                    let at = CGEvent::location(Some(event));
+                    events.push((CGEvent::r#type(Some(event)), (at.x, at.y)));
+                    sent.set(events.len());
+                },
+                |_| {},
+            );
+            if stop == 0 {
+                assert!(events.is_empty());
+                assert!(result.is_err());
+                continue;
+            }
+            assert_eq!(events[0], (CGEventType::MouseMoved, from));
+            if stop == 1 {
+                assert_eq!(events.len(), 1);
+            } else {
+                let count = stop.min(path.len() + 2);
+                assert_eq!(events.len(), count + 1);
+                assert_eq!(events[1], (CGEventType::LeftMouseDown, from));
+                assert_eq!(
+                    events[count],
+                    (CGEventType::LeftMouseUp, events[count - 1].1)
+                );
+                for (event, at) in events[2..count].iter().zip(&path) {
+                    assert_eq!(*event, (CGEventType::LeftMouseDragged, *at));
+                }
+            }
+            if stop <= path.len() + 2 {
+                assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
 
     #[test]
     fn cancelled_chord_releases_only_held_modifiers_once() {

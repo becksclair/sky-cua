@@ -1,5 +1,6 @@
 //! CoreGraphics window enumeration, app listing, and target resolution.
 
+mod gesture;
 mod list;
 mod process;
 #[cfg(test)]
@@ -7,6 +8,7 @@ mod tests;
 
 use std::collections::HashMap;
 
+pub(crate) use gesture::ForegroundGesture;
 pub(crate) use list::is_document;
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};

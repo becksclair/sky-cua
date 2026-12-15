@@ -521,7 +521,9 @@ impl DesktopBackend for MacosDesktopBackend {
             | delivery::DeliveryRoute::WindowGesture(_) => {
                 target.map(|target| (target, self.order.before()))
             }
-            delivery::DeliveryRoute::Hid | delivery::DeliveryRoute::ProcessKeys(_) => None,
+            delivery::DeliveryRoute::Hid
+            | delivery::DeliveryRoute::HidGesture(_)
+            | delivery::DeliveryRoute::ProcessKeys(_) => None,
         };
         let (posted, background) =
             tokio::task::spawn_blocking(move || -> Result<_, BackendError> {
