@@ -49,9 +49,23 @@ fn live_takeover() {
         .build()
         .unwrap();
     for trial in 0..60 {
-        assert_eq!(windows::front_process_pid(), Some(pid));
+        assert_eq!(
+            windows::front_process_pid(),
+            Some(pid),
+            "before trial {trial}"
+        );
         let session = Session::arm_interactive().expect("requires existing listen and post access");
         let control = session.control();
+        let check_front = |stage: &str| {
+            let front = windows::front_process_pid();
+            if front != Some(pid) {
+                // Drain a pending up before failing the test. Never refocus.
+                control.stop();
+                let drained = control.wait_idle(LIMIT);
+                panic!("focus lost {stage} in trial {trial}, drained={drained}");
+            }
+        };
+        check_front("after arming");
         let epoch = session.epoch().unwrap();
         let signal = epoch.cancellation();
         let host = runtime.spawn(async move {
@@ -64,10 +78,12 @@ fn live_takeover() {
         // A positive control proves a second character really reaches the field.
         if trial == 0 {
             for _ in 0..2 {
+                check_front("before positive control");
                 assert!(text().unwrap().release(LIMIT));
                 thread::sleep(Duration::from_millis(15));
             }
         }
+        check_front("before down");
         let held = match trial % 3 {
             0 => text(),
             1 => epoch.post_pair(&mouse(Kind::LeftMouseDown), &mouse(Kind::LeftMouseUp)),
@@ -75,6 +91,7 @@ fn live_takeover() {
         }
         .unwrap();
         thread::sleep(Duration::from_millis(20));
+        check_front("while held");
         assert_eq!(control.phase(), Phase::Armed, "self echo at trial {trial}");
         let synthetic = trial % 2 == 1;
         let wheel =
@@ -89,6 +106,7 @@ fn live_takeover() {
         }
         assert!(control.wait_idle(LIMIT));
         let released = Instant::now();
+        check_front("after cleanup");
         let ack = runtime.block_on(host).unwrap();
         let (detected, hold) = control.lock().timing.unwrap();
         assert_eq!(
@@ -113,6 +131,7 @@ fn live_takeover() {
             SourceId::CombinedSessionState,
             vk::ANSI_A
         ));
+        check_front("after state checks");
         let ns = |time: Instant| time.duration_since(start).as_nanos() as u64;
         println!(
             "takeover {}",

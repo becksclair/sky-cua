@@ -32,11 +32,23 @@ def capture(name: str, window: int) -> None:
     assert path.stat().st_size
 
 
+def stable_target(pid: int, x: float, y: float) -> None:
+    # A single front sample missed late guest activation after capture.
+    # Do not reactivate the target or interact with whatever displaced it.
+    until = time.monotonic() + 5
+    while True:
+        state = sample(x, y)
+        assert state["front"] == pid and state["hit"] == pid, "focus lost before arming"
+        assert state["buttons"] == state["modifiers"] == 0
+        if time.monotonic() >= until:
+            return
+        time.sleep(0.25)
+
+
 def run_takeover() -> None:
+    # Let the fresh guest finish login before launching the synthetic app.
+    time.sleep(10)
     with fixture("Takeover") as pid:
-        # Give login-time apps a chance to finish activating on a fresh VM.
-        # Establish focus only before the baseline, never between trials.
-        time.sleep(3)
         bring_forward("Takeover", pid)
         before = sample()
         assert before["front"] == pid
@@ -48,7 +60,15 @@ def run_takeover() -> None:
         assert before["buttons"] == before["modifiers"] == 0
         target = json.dumps({"pid": pid, "x": x, "y": y})
         capture("before", window["id"])
-        output = probe("takeover", TAKEOVER_TARGET=target)
+        try:
+            stable_target(pid, x, y)
+            output = probe("takeover", TAKEOVER_TARGET=target)
+        except (AssertionError, subprocess.CalledProcessError):
+            state = sample()
+            owners = {w["owner"] for w in state["windows"] if w["pid"] == state["front"]}
+            system = {"SecurityAgent", "System Settings", "loginwindow", "CoreServicesUIAgent"}
+            print("fixture front", state["front"] == pid, "system UI front", bool(owners & system))
+            raise
         wait_for(lambda: len(ledger()) >= 124, "missing AppKit transitions")
         time.sleep(0.25)
         rows = ledger()
