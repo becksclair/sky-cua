@@ -1,11 +1,14 @@
 """Observe editor callbacks independently of the installed action response."""
 
+import json
+import subprocess
 import time
 from functools import partial
 
-from macos_qa.delivery import Desktop, Payload, control
+from macos_qa.delivery import Desktop, Payload, control, save
 from macos_qa.packaging import Cell
 from macos_qa.probes import (
+    BUILD,
     CONTROL,
     Results,
     bring_forward,
@@ -190,6 +193,12 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
 
         for caller in ("mcp", "js"):
             report.check(f"{caller}-ctrl-getter", partial(ctrl_redirect, session, caller))
+            for key in ("cmd+a", "ctrl+a"):
+                for mode in ("protect", "protect-on-read"):
+                    label = f"{caller}-{key}-{mode}"
+                    report.check(
+                        label, partial(protected_editor, session, caller, key, mode, label)
+                    )
 
         configure("reset")
         bring_forward("Shortcuts", pid)
@@ -216,7 +225,54 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             check_web_caret()
             assert not [e for e in editor_effects() if e["time"] >= record["start"]]
             report.record(label, "REFUSED, WEB CARET UNCHANGED")
-        assert all(report.results[f"{caller}-ctrl-getter"] == "PASS" for caller in ("mcp", "js"))
+        assert not any(result.startswith("FAIL") for result in report.results.values())
+
+
+def protected_editor(session: Session, caller: str, key: str, mode: str, label: str) -> None:
+    def protection() -> Payload:
+        return json.loads(
+            subprocess.check_output(
+                [BUILD / "Shortcuts", "protection", str(session.pid)], timeout=4
+            )
+        )
+
+    configure("reset")
+    bring_forward("Shield", session.shield)
+    time.sleep(0.35)
+    shot = session.observe(caller, label)
+    initial = protection()
+    configure(mode)
+    before = protection()
+    try:
+        record = session.action(
+            caller,
+            label,
+            shot,
+            "desktop_keyboard",
+            "press_key",
+            strict=True,
+            mcp={"operation": "press_key", "key": key},
+            js={"key": key},
+            expected=REFUSAL,
+        )
+    finally:
+        configure("protection-state")
+        status = json.loads((CONTROL / "protection-state.json").read_bytes())
+        after = protection()
+        save(
+            label + "-guard",
+            {"initial": initial, "before": before, "after": after, "editor": status},
+        )
+    assert initial["state"] in ("unsupported", "unprotected")
+    assert before["state"] == ("protected" if mode == "protect" else initial["state"])
+    assert after["state"] == "protected"
+    assert status == {
+        "protected": True,
+        "focused": True,
+        "unchanged": True,
+        "lineReads": 2 if mode == "protect-on-read" else 0,
+    }
+    assert not [e for e in editor_effects() if e["time"] >= record["start"]]
 
 
 def ctrl_redirect(session: Session, caller: str) -> None:

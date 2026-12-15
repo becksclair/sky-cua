@@ -4,6 +4,31 @@ import WebKit
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let args = CommandLine.arguments
+if args[1] == "protection" {
+    // Read the same synthetic editor from outside its process. Never request its text.
+    let owner = AXUIElementCreateApplication(Int32(args[2])!)
+    var focused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &focused) == .success else { exit(3) }
+    let field = focused as! AXUIElement
+    var role: CFTypeRef?
+    var subrole: CFTypeRef?
+    var flag: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
+          role as? String == kAXTextAreaRole else { exit(4) }
+    let substatus = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+    guard [.success, .noValue, .attributeUnsupported].contains(substatus),
+          subrole as? String != kAXSecureTextFieldSubrole else { exit(5) }
+    let key = NSAccessibility.Attribute.containsProtectedContent.rawValue
+    let status = AXUIElementCopyAttributeValue(field, key as CFString, &flag)
+    var state = "error"
+    if status == .attributeUnsupported { state = "unsupported" }
+    if status == .noValue { state = "empty" }
+    if status == .success, let flag, CFGetTypeID(flag) == CFBooleanGetTypeID() {
+        state = (flag as! Bool) ? "protected" : "unprotected"
+    }
+    log(["state": state, "status": status.rawValue])
+    exit(0)
+}
 let control = URL(fileURLWithPath: args[2], isDirectory: true)
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
@@ -26,10 +51,18 @@ final class Editor: NSTextView {
     var label = ""
     var effects = 0
     var redirectOnLine = false
+    var protectOnLine = false
     var lineReads = 0
 
     override func accessibilityInsertionPointLineNumber() -> Int {
         let saved = super.accessibilityInsertionPointLineNumber()
+        if protectOnLine {
+            lineReads += 1
+            if lineReads == 2 {
+                protectOnLine = false
+                setAccessibilityProtectedContent(true)
+            }
+        }
         if redirectOnLine {
             lineReads += 1
             if lineReads == 2 {
@@ -78,6 +111,10 @@ final class Editor: NSTextView {
     func record(_ action: String) {
         let time = Date().timeIntervalSince1970
         effects += 1
+        if isAccessibilityProtectedContent() {
+            log(["time": time, "protectedEffect": effects, "action": action])
+            return
+        }
         let range = selectedRange()
         window!.title = "\(label) \(effects) \(range.location):\(range.length)"
         // A fast AX write can fit between two ticks of the cover's timer.
@@ -145,6 +182,24 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     let request = control.appendingPathComponent("Shortcuts")
     guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
     switch command {
+    case "protect", "protect-on-read":
+        let editor = editors[2]
+        editor.lineReads = 0
+        if command == "protect" {
+            editor.setAccessibilityProtectedContent(true)
+        } else {
+            editor.protectOnLine = true
+        }
+    case "protection-state":
+        let editor = editors[2]
+        let state: [String: Any] = [
+            "protected": editor.isAccessibilityProtectedContent(),
+            "focused": windows[1].firstResponder === editor,
+            "unchanged": editor.selectedRange() == NSRange(location: 5, length: 0),
+            "lineReads": editor.lineReads,
+        ]
+        try! JSONSerialization.data(withJSONObject: state).write(
+            to: control.appendingPathComponent("protection-state.json"), options: .atomic)
     case "ctrl-getter":
         editors[2].lineReads = 0
         editors[2].redirectOnLine = true
@@ -236,6 +291,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         if start.menu == nil { edit.addItem(start) }
         editors[2].setAccessibilitySubrole(nil)
         editors[2].redirectOnLine = false
+        editors[2].protectOnLine = false
+        if editors[2].isAccessibilityProtectedContent() {
+            editors[2].setAccessibilityProtectedContent(false)
+        }
         editors[2].string = "sky🌙text"
         windows[1].makeFirstResponder(editors[2])
         editors[2].setSelectedRange(NSRange(location: 5, length: 0))
