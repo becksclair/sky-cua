@@ -6,13 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{ActionName, ActionOutcome, ActionRequest};
 
-use super::element::{AxErr, as_bool, as_f64, as_string, cf_number, cf_string, cf_strings};
+use super::element::{
+    AxElement, AxErr, as_bool, as_f64, as_string, cf_number, cf_string, cf_strings,
+};
 use super::refs::AxRef;
 use super::target::stale;
 use super::tree::ax_error;
 use super::{ACTION_WAIT, AxRuntime, actions};
 use crate::permissions::{self, Permission};
 use crate::windows;
+
+mod scroll;
 
 pub(crate) fn background_unavailable(reason: &str) -> BackendError {
     BackendError::new(BackendErrorCode::BackgroundOnlyUnavailable, reason)
@@ -24,10 +28,12 @@ fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError
             Permission::Accessibility,
         ));
     }
-    if *action != ActionName::SetValue {
-        return Err(background_unavailable(
-            "Only an AX slider value can be changed in background-only mode",
-        ));
+    if !matches!(action, ActionName::SetValue | ActionName::Scroll) {
+        return Err(background_unavailable(match action {
+            ActionName::PressKey => "No verified background-only keyboard route",
+            ActionName::TypeText => "Cannot verify the inactive editor for every text segment",
+            _ => "This action has no verified inactive-window route",
+        }));
     }
     Ok(())
 }
@@ -43,7 +49,22 @@ fn slider_read<T>(result: Result<T, AxErr>) -> Result<T, BackendError> {
 }
 
 impl AxRuntime {
-    pub(crate) async fn background_slider(
+    fn retained(&self, pid: i32, reference: Option<&str>) -> Result<AxElement, BackendError> {
+        let reference = reference
+            .and_then(AxRef::parse)
+            .filter(|r| r.pid == pid)
+            .ok_or_else(|| {
+                background_unavailable("Expected a retained element of the observed window")
+            })?;
+        self.inner
+            .refs
+            .lock()
+            .ok()
+            .and_then(|refs| refs.get(&reference))
+            .ok_or_else(|| stale("element reference expired"))
+    }
+
+    pub(crate) async fn background_action(
         &self,
         request: &ActionRequest,
     ) -> Result<ActionOutcome, BackendError> {
@@ -52,14 +73,19 @@ impl AxRuntime {
             .observation(request)?
             .ok_or_else(|| stale("no window observation"))?;
         let pid = observed.window.pid;
-        let unavailable =
-            || background_unavailable("Expected a writable numeric slider in an inactive window");
         if observed.scope.attached.is_some()
             || observed.scope.modal
             || request.resolved_focused_app.as_ref().and_then(|a| a.pid) != u32::try_from(pid).ok()
         {
-            return Err(unavailable());
+            return Err(background_unavailable(
+                "An exact window without a dialog is required",
+            ));
         }
+        if request.action == ActionName::Scroll {
+            return self.strict_scroll(request, observed).await;
+        }
+        let unavailable =
+            || background_unavailable("Expected a writable numeric slider in an inactive window");
         let node = request
             .resolved_element
             .as_ref()
@@ -74,19 +100,7 @@ impl AxRuntime {
                 background_unavailable("Expected a finite value within the observed slider range")
             })?;
         let (current, minimum, maximum) = (range.current, range.minimum, range.maximum);
-        let reference = node
-            .backend_ref
-            .as_deref()
-            .and_then(AxRef::parse)
-            .filter(|r| r.pid == pid)
-            .ok_or_else(unavailable)?;
-        let element = self
-            .inner
-            .refs
-            .lock()
-            .ok()
-            .and_then(|refs| refs.get(&reference))
-            .ok_or_else(|| stale("slider reference expired"))?;
+        let element = self.retained(pid, node.backend_ref.as_deref())?;
         let sent = Arc::new(AtomicBool::new(false));
         let writing = sent.clone();
         let result = self
@@ -180,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn permission_precedes_route_selection_and_only_set_value_can_reach_ax() {
+    fn permission_precedes_strict_route_selection() {
         use ActionName::*;
         for action in [
             Click,
@@ -203,7 +217,7 @@ mod tests {
                 eligible(false, &action).unwrap_err().code,
                 "PermissionRequired"
             );
-            if action != SetValue {
+            if !matches!(action, SetValue | Scroll) {
                 assert_eq!(
                     eligible(true, &action).unwrap_err().code,
                     "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
@@ -211,5 +225,6 @@ mod tests {
             }
         }
         assert!(eligible(true, &SetValue).is_ok());
+        assert!(eligible(true, &Scroll).is_ok());
     }
 }

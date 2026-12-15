@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use sky_cua_platform::model::{
-    ActionName, CuaBackendRequest, CuaBackendResponse, CuaCancellation, CuaMouseButton,
-    MacOperation,
+    ActionName, CoordinateSpace, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
+    CuaMouseButton, MacOperation,
 };
 
 use super::*;
@@ -212,14 +212,19 @@ async fn dispatch(
         ));
     }
     if background_only {
-        if !matches!(operation, MacOperation::SetValue { .. }) {
+        if matches!(operation, MacOperation::ActivateWindow {}) {
             return Err(ax::background_unavailable(
-                "Only a writable slider has a background-only route",
+                "Activation requires foreground input",
             ));
         }
-        return backend
-            .background_action(&window_action(operation, snapshot)?)
-            .await;
+        let pane = if let MacOperation::Scroll { x, y, .. } = &operation {
+            Some(scroll_pane(&snapshot, (*x, *y))?)
+        } else {
+            None
+        };
+        let mut request = window_action(operation, snapshot)?;
+        request.resolved_element = request.resolved_element.or(pane);
+        return backend.background_action(&request).await;
     }
     if matches!(operation, MacOperation::ActivateWindow {}) {
         let inventory = backend.ax.windows().await;
@@ -265,6 +270,42 @@ async fn dispatch(
             });
     }
     backend.execute_action(request).await
+}
+
+// Resolve strict image coordinates against the original AppShot. Ordinary
+// coordinate scrolling keeps its existing wheel behavior.
+pub(super) fn scroll_pane(
+    snapshot: &AppStateSnapshot,
+    pixels: (f64, f64),
+) -> Result<sky_cua_platform::model::ElementNode, BackendError> {
+    let capture = snapshot.capture.as_ref();
+    let mut found = None;
+    for node in snapshot.elements.iter().filter(|n| n.role == "pane") {
+        let Some(bounds) = &node.bounds else { continue };
+        let rect = match bounds.space {
+            CoordinateSpace::DesktopLogical => crate::coords::element_bounds(bounds, capture)?,
+            CoordinateSpace::StreamPixels => bounds.clone(),
+            CoordinateSpace::StreamLogical => {
+                return Err(ax::background_unavailable(
+                    "Cannot map a logical stream to the captured window image",
+                ));
+            }
+        };
+        let (x, y) = pixels;
+        if x >= rect.x
+            && x < rect.right()
+            && y >= rect.y
+            && y < rect.bottom()
+            && found.replace(node).is_some()
+        {
+            return Err(ax::background_unavailable(
+                "Overlapping scroll areas at that point",
+            ));
+        }
+    }
+    found
+        .cloned()
+        .ok_or_else(|| ax::background_unavailable("No observed scroll pane at that point"))
 }
 
 pub(super) fn window_action(

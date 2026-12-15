@@ -204,8 +204,13 @@ The image lifetime does not extend the validity of an action snapshot.
 
 **Background-only actions.** Pass `background_only: true` on a desktop MCP or
 Darwin JavaScript action to require `mac.background_only.v1` on the dispatch
-connection. Only an observed writable numeric slider in an inactive app can
-use this route. Other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
+connection. For inactive AppKit windows the installed suite covers both
+callers on writable numeric sliders and vertical scroll panes. Use
+`desktop_scroll` with the pane's `element_index`, or JavaScript `scroll`
+with image coordinates in one unambiguous pane. A direct scroll requires
+one measurable document and a writable vertical AX scroll bar. Sky checks
+that both moved in the requested direction and sends nothing at a confirmed
+edge. Web scrolling and other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
 before input. Background-only actions neither request nor extend automatic
 sleep prevention. Sky verifies the AX value, but an app can react independently.
 The [JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)

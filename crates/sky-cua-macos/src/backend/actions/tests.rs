@@ -813,6 +813,22 @@ fn mac_cua_coordinates_use_the_returned_image_and_element_indices_are_snapshot_l
         doctor_report: None,
         agent_cursor: None,
     };
+    // A strict scroll must identify the same single pane whether the AX
+    // tree arrived before or after the captured pixels.
+    let mut panes = state.clone();
+    panes.elements[0].role = "pane".into();
+    panes.elements[0].bounds = Some(crate::coords::desktop_rect(120., 50., 40., 20.));
+    let at = |s: &AppStateSnapshot, x| crate::backend::cua::scroll_pane(s, (x, 20.));
+    assert_eq!(at(&panes, 16.).unwrap(), panes.elements[0]);
+    assert!(at(&panes, 45.).is_err());
+    crate::coords::project_element_bounds(&mut panes.elements, panes.capture.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(at(&panes, 16.).unwrap(), panes.elements[0]);
+    panes.elements.push(panes.elements[0].clone());
+    assert_eq!(
+        at(&panes, 16.).unwrap_err().code,
+        "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
+    );
     let action = |op| window_action(op, state.clone());
     let drag = |x| {
         action(MacOperation::Drag {

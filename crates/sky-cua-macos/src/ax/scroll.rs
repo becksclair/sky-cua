@@ -61,7 +61,7 @@ const MAX_REFERENCES: usize = 16;
 /// Children read from one element.
 const MAX_CHILDREN: usize = 4_096;
 /// Time for the application to apply a write before it is read back.
-const SETTLE: Duration = Duration::from_millis(150);
+pub(super) const SETTLE: Duration = Duration::from_millis(150);
 /// Movement smaller than this, in points or in scroll-bar units scaled to
 /// points, is no movement.
 const EPSILON: f64 = 0.5;
@@ -617,7 +617,7 @@ fn edge_frames(element: &AxElement, rect: Rect, direction: Direction) -> Option<
     Some(frames)
 }
 
-fn frame(element: &AxElement) -> Option<Rect> {
+pub(super) fn frame(element: &AxElement) -> Option<Rect> {
     let position = element.copy_attribute(&cf_string("AXPosition")).ok()?;
     let size = element.copy_attribute(&cf_string("AXSize")).ok()?;
     let (x, y) = as_point(&position)?;
@@ -859,7 +859,7 @@ pub(crate) fn intersect(a: Rect, b: Rect) -> Option<Rect> {
     (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
-fn same_frame(a: Option<Rect>, b: Option<Rect>) -> bool {
+pub(super) fn same_frame(a: Option<Rect>, b: Option<Rect>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() < EPSILON),
         _ => false,
