@@ -331,9 +331,13 @@ def test_host_judges_only_the_fresh_input_set(
     root = tmp_path / "vm"
     remote = root / "artifacts/codex-e2e/codex-cua/20260101T000000Z"
     remote.mkdir(parents=True)
-    client = tmp_path / "target/release/sky-cua-client"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "cargo"))
+    client = tmp_path / "cargo/release/sky-cua-client"
     client.parent.mkdir(parents=True)
     client.write_bytes(b"fixture")
+    stale = tmp_path / "target/release/sky-cua-client"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old build")
     receipt: dict[str, Any] = {}
     judge_calls = []
 
@@ -347,7 +351,7 @@ def test_host_judges_only_the_fresh_input_set(
                 "codex", None if fault == "actor" else TERRA_MODEL, provider="openai"
             ),
             "installed": {
-                "client_sha256": "stale" if fault == "build" else sha256_file(client),
+                "client_sha256": sha256_file(stale if fault == "build" else client),
                 "symlink": False,
             },
         }

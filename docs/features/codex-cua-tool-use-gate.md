@@ -42,6 +42,10 @@ input. Check GTK, Pillow, a real Wayland session and an already paired
 [OpenCode Browse](opencode-browse.md) test profile with the browser running.
 Both machines need an existing authorized Codex CLI capable of emitting
 verifiable model usage. Leave `SKY_CUA_MODEL_SUPPORTS_IMAGES` unset.
+Keep `CARGO_TARGET_DIR` consistent across the build, staging and judge steps.
+With a custom directory the host copies the selected executables and build
+stamp into the guest's `target/release` and compares the installed client's
+digest against that same host build.
 
 If any prerequisite is missing, record the blocked route. Do not change
 personal settings, grant permissions, sync credentials or substitute another

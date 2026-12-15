@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import build_plugin
 import run_gui_testing_vm_smoke as vm
 from run_gui_testing_vm_smoke import (
     CODEX_CUA_JUDGE_DISPATCH,
@@ -135,7 +136,8 @@ def test_skip_host_build_needs_current_stamp_and_executables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(vm, "REPO_ROOT", tmp_path)
-    release = tmp_path / "target/release"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "custom"))
+    release = tmp_path / "custom/release"
     release.mkdir(parents=True)
     for name in vm.RUNTIME_PACKAGES:
         binary = release / name
@@ -152,8 +154,9 @@ def test_skip_host_build_needs_current_stamp_and_executables(
         vm.verify_host_runtime_artifacts()
 
 
+@pytest.mark.parametrize("layout", ["default", "relative", "external"])
 def test_skip_sync_compares_without_modifying_guest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
 ) -> None:
     if not shutil.which("rsync"):
         pytest.skip("requires rsync")
@@ -164,17 +167,40 @@ def test_skip_sync_compares_without_modifying_guest(
     (local / "artifacts").mkdir()
     (local / "artifacts/ignored").touch()
     monkeypatch.setattr(vm, "REPO_ROOT", local)
-    original = vm.checkout_rsync
+    monkeypatch.setattr(build_plugin, "REPO_ROOT", local)
+    if layout == "default":
+        monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    else:
+        target = "out/cargo" if layout == "relative" else str(tmp_path / "custom")
+        monkeypatch.setenv("CARGO_TARGET_DIR", target)
+        stale = local / "target/release/sky-cua-client"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("stale")
+    client = build_plugin.release_client_binary_path()
+    client.parent.mkdir(parents=True, exist_ok=True)
+    for package in vm.RUNTIME_PACKAGES:
+        (client.parent / package).write_text("current")
+    vm.stamp_path_for(client).write_text("current stamp")
+    (remote / "target/release").mkdir(parents=True)
+    original = vm.checkout_transfers
 
     def local_rsync(
         target: str, port: int, ssh: list[str], path: Path, *, verify: bool
-    ) -> list[str]:
-        command = original(target, port, ssh, path, verify=verify)
-        assert "--dry-run" in command
-        assert command[-1] == f"guest:{remote}/"
-        return [*command[:-1], f"{remote}/"]
+    ) -> list[list[str]]:
+        commands = original(target, port, ssh, path, verify=verify)
+        for command in commands:
+            assert ("--dry-run" in command) == verify
+            assert command[-1].startswith(f"guest:{remote}/")
+            command[-1] = command[-1].removeprefix("guest:")
+        return commands
 
-    monkeypatch.setattr(vm, "checkout_rsync", local_rsync)
+    monkeypatch.setattr(vm, "checkout_transfers", local_rsync)
+    for command in local_rsync("guest", 22, [], remote, verify=False):
+        subprocess.run(command, check=True)
+    installed = remote / "target/release/sky-cua-client"
+    assert installed.read_text() == "current"
+    assert vm.stamp_path_for(installed).read_text() == "current stamp"
+    assert not (remote / "out/cargo").exists()
     vm.verify_checkout("guest", 22, [], remote)
     (remote / "__pycache__").mkdir()
     (remote / "__pycache__/smoke.pyc").touch()
@@ -187,6 +213,11 @@ def test_skip_sync_compares_without_modifying_guest(
     with pytest.raises(SystemExit, match="--skip-sync"):
         vm.verify_checkout("guest", 22, [], remote)
     assert (remote / "runner").read_text() == "bb"
+    (remote / "runner").write_text("aa")
+    installed.write_text("changed")
+    with pytest.raises(SystemExit, match="--skip-sync"):
+        vm.verify_checkout("guest", 22, [], remote)
+    assert installed.read_text() == "changed"
 
 
 def test_list_has_no_side_effects_and_settings_are_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
