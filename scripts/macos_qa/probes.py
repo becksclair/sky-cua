@@ -37,9 +37,11 @@ def sample(*point: float) -> dict[str, Any]:
 
 
 @contextmanager
-def process(name: str, command: list[str], **kwargs: Any) -> Iterator[int]:
+def process(
+    name: str, command: list[str], *, output: Path = EVIDENCE, **kwargs: Any
+) -> Iterator[int]:
     with (
-        (EVIDENCE / f"{name}.log").open("a") as log,
+        (output / f"{name}.log").open("a") as log,
         subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, **kwargs) as proc,
     ):
         try:

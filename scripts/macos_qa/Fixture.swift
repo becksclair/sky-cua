@@ -3,7 +3,12 @@ import AppKit
 import ApplicationServices
 
 let args = CommandLine.arguments
+#if SIGNED_OBSERVATION
+if args.count == 3 && args[1] == "pixels" { measureMarker(URL(fileURLWithPath: args[2])) }
+guard args.count == 4 && ["Observation", "Cover"].contains(args[1]) else { exit(2) }
+#else
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
+#endif
 
 func emit(_ object: [String: Any]) {
     let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
@@ -76,7 +81,12 @@ final class TestWindow: NSWindow {
             emit(["key": event.keyCode, "flags": event.modifierFlags.rawValue])
         }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            #if SIGNED_OBSERVATION
+            let p = convertPoint(toScreen: event.locationInWindow)
+            emit(["down": label, "point": [p.x, NSScreen.screens[0].frame.maxY - p.y]])
+            #else
             emit(["down": label, "button": event.buttonNumber, "window": windowNumber])
+            #endif
         }
         if role == "Repl" && event.type == .leftMouseDown {
             try! Data().write(to: control.appendingPathComponent("drag-started"))
@@ -104,6 +114,15 @@ final class TestWindow: NSWindow {
 }
 
 final class Counter: NSButton {
+    #if SIGNED_OBSERVATION
+    override func draw(_ dirtyRect: NSRect) {
+        guard title == "Count Observation" else { super.draw(dirtyRect); return }
+        NSColor.magenta.setFill()
+        bounds.fill()
+        (title as NSString).draw(at: NSPoint(x: 12, y: 18), withAttributes: [.foregroundColor: NSColor.black])
+    }
+    #endif
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func rightMouseDown(with event: NSEvent) { increment() }
 
@@ -126,7 +145,7 @@ final class Counter: NSButton {
     }
 }
 
-func makeWindow(_ name: String, frame: NSRect) -> TestWindow {
+func makeWindow(_ name: String, frame: NSRect, show: Bool = true) -> TestWindow {
     let window = TestWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable],
                             backing: .buffered, defer: false)
     window.label = name
@@ -154,11 +173,15 @@ func makeWindow(_ name: String, frame: NSRect) -> TestWindow {
         content.addSubview(delayed)
         content.setAccessibilityChildren([button, delayed])
     }
-    window.makeKeyAndOrderFront(nil)
+    if show { window.makeKeyAndOrderFront(nil) }
     emit(["created": name, "window": window.windowNumber,
           "pid": ProcessInfo.processInfo.processIdentifier])
     return window
 }
+
+#if SIGNED_OBSERVATION
+runSignedObservation()
+#endif
 
 let screen = NSScreen.screens[0].visibleFrame.insetBy(dx: 10, dy: 20)
 let partial = NSRect(x: 25, y: 380, width: 385, height: 430)
