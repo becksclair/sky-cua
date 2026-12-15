@@ -9,14 +9,13 @@ use objc2_app_kit::{
     NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFMachPort, CFRetained, CFRunLoop, CFRunLoopRunResult, CFString,
-    CFType, kCFRunLoopDefaultMode,
+    CFMachPort, CFRetained, CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventField as Field, CGEventFlags as Flags, CGEventSource as Source,
     CGEventSourceStateID as SourceId, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventTapProxy, CGEventType as Kind, CGMouseButton, CGPreflightListenEventAccess,
-    CGPreflightPostEventAccess, CGSessionCopyCurrentDictionary,
+    CGPreflightPostEventAccess,
 };
 use objc2_foundation::NSNotification;
 use std::collections::VecDeque;
@@ -82,36 +81,9 @@ fn idle_input() -> Result<(), Refusal> {
     Ok(())
 }
 
-fn active_session() -> bool {
-    let Some(dict) = CGSessionCopyCurrentDictionary() else {
-        return false;
-    };
-    // SAFETY: CGSession returns immutable string keys and CF property list values.
-    let dict: CFRetained<CFDictionary<CFString, CFType>> =
-        unsafe { CFRetained::cast_unchecked(dict) };
-    console_ready(|name| {
-        dict.get(&CFString::from_str(name))
-            .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
-    }) && crate::windows::front_process_pid().is_some_and(|pid| {
-        // NSWorkspace's frontmost application goes stale without a main
-        // run loop. A synchronous name lookup also handles unbundled apps.
-        let mut name = [0u8; 128];
-        // SAFETY: the buffer is writable for the supplied byte count.
-        let len = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
-        len > 0 && !name.starts_with(b"loginwindow\0")
-    })
-}
-
-fn console_ready(flag: impl Fn(&str) -> Option<bool>) -> bool {
-    flag("kCGSSessionOnConsoleKey") == Some(true)
-        // CGSession.h spells LoginDone with one S, unlike OnConsole.
-        && flag("kCGSessionLoginDoneKey") == Some(true)
-        && flag("CGSSessionScreenIsLocked") != Some(true)
-}
-
 pub(super) fn check_resume(control: &Control) -> Result<(), Refusal> {
     if control.lock().heartbeat.is_some() {
-        if available().is_err() || !autoreleasepool(|_| active_session()) {
+        if available().is_err() || !autoreleasepool(|_| crate::console::ready()) {
             control.interrupt(Reason::MonitorLost);
             return Err(Refusal::MonitoringUnavailable);
         }
@@ -194,7 +166,7 @@ fn monitor(control: &Control, ready: mpsc::SyncSender<()>) -> Reason {
         {
             break Reason::MonitorLost;
         }
-        if !autoreleasepool(|_| active_session()) {
+        if !autoreleasepool(|_| crate::console::ready()) {
             break Reason::SessionInactive;
         }
         let now = Instant::now();
@@ -399,22 +371,6 @@ impl Epoch {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_logged_in_unlocked_console_can_arm() {
-        let ready = |console, login, locked| {
-            console_ready(|name| match name {
-                "kCGSSessionOnConsoleKey" => console,
-                "kCGSessionLoginDoneKey" => login,
-                "CGSSessionScreenIsLocked" => locked,
-                _ => None,
-            })
-        };
-        assert!(ready(Some(true), Some(true), None));
-        assert!(!ready(Some(true), Some(true), Some(true)));
-        assert!(!ready(Some(false), Some(true), None));
-        assert!(!ready(Some(true), None, None));
-    }
 
     #[test]
     fn denied_or_suspended_input_is_unavailable() {

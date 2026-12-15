@@ -21,6 +21,8 @@ mod backend;
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
+mod console;
+#[cfg(target_os = "macos")]
 mod displays;
 #[cfg(target_os = "macos")]
 mod input;
