@@ -525,6 +525,12 @@ retry the text. An ordinary call also stops this way after 45 s, before its
 client stops waiting. The recipient check applies to ordinary
 desktop MCP calls, JavaScript actions and the `set_value` fallback.
 
+Both `press_key` and `type_text` require the focused element to report
+protection as false or the protection attribute as unsupported. An empty
+value can therefore prevent input even in an ordinary web field. In the
+[WebKit fixture](../research/2026-12-macos-native-timing.md#webkit-editor-coverage),
+foreground Command+A was refused and the caret stayed in place.
+
 ### Permissions and signing
 
 On Apple Silicon, the installed client opens the exact
