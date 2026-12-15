@@ -11,8 +11,11 @@ controls in a partial result have unknown state.
 Use `lookup(revision, identity)` against the accepted projection. The retained
 AX object anchors each identity. A new process, sibling window, changed frame
 or attachment, missing revision, or lost event breaks continuity. Rows and
-cells and their descendants get fresh identities on rescan. Index and
-parent index are local to the new projection. A reparent includes the full
+cells and their descendants get fresh identities on rescan. A retained
+action on a descendant of a recycled container fails with `SnapshotStale`
+even if its label, handle and bounds still match. Raw revisions keep empty
+wrappers so a refresh can compare the actual child lists. A one-shot
+snapshot omits those wrappers. Each index belongs only to its own read. A reparent includes the full
 new row. Bounds are desktop points. There is no backend reference. Actions
 still require a current one-shot observation and live recipient checks.
 

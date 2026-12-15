@@ -180,7 +180,7 @@ impl AxRuntime {
             }),
             budget,
             deadline,
-            generation,
+            output: tree::Output::Snapshot(generation),
         };
         let inner = Arc::clone(&self.inner);
         let mut output = self
@@ -415,7 +415,7 @@ struct TreeRequest {
     attachments: Option<Vec<AxElement>>,
     budget: TreeBudget,
     deadline: Instant,
-    generation: u64,
+    output: tree::Output,
 }
 
 /// Records one walk of a Chromium window, so a cold start can be judged from
@@ -473,7 +473,7 @@ fn walk_root(
             names,
             root,
             context.pid,
-            request.generation,
+            request.output,
             deadline,
             request.budget,
             request.attachments.as_deref(),

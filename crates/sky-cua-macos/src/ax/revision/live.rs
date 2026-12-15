@@ -73,7 +73,7 @@ async fn live_ax_revisions() {
     let budget = TreeBudget::default();
     let read = |base, target| ax.changes(pid, id, base, target, budget);
     let seven = capture(&ax, &window, "7").await;
-    let old = seven.element_index.unwrap();
+    let snapshot_index = seven.element_index;
     let mut view = Projection::default();
     let started = Instant::now();
     let first = read(None, None).await.unwrap();
@@ -91,7 +91,7 @@ async fn live_ax_revisions() {
         .find(|row| row.data.role == "button" && row.data.name.as_deref() == Some("7"))
         .unwrap();
     let key = original.id;
-    assert_eq!(original.data.element_index, old);
+    let old = original.data.element_index;
     let bounds = original.data.bounds.as_ref().unwrap();
     let point = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
     ax.validate_action(&seven, Some(point), None, None)
@@ -206,6 +206,12 @@ async fn live_ax_revisions() {
     let fresh = read(view.revision(), None).await.unwrap();
     assert!(fresh.refreshed.is_none() && fresh.changes.is_empty());
     assert!(view.apply(&fresh));
+    // A raw revision includes otherwise pruned ancestors. Only compare
+    // snapshot indices with other snapshot indices for this negative control.
+    assert_eq!(
+        capture(&ax, &window, "%").await.element_index,
+        snapshot_index
+    );
     let details = capture(&ax, &window, "Details").await;
     let nested = view
         .nodes()

@@ -159,6 +159,14 @@ pub(crate) struct WalkOutput {
     pub stats: WalkStats,
 }
 
+/// Snapshots prune empty wrappers. Revisions must compare the exact
+/// ordered children of each refreshed node, including those wrappers.
+#[derive(Clone, Copy)]
+pub(super) enum Output {
+    Snapshot(u64),
+    Structure,
+}
+
 /// Breadth-first walk from `root` within `budget`, emitted in pre-order.
 ///
 /// Breadth-first reading means a budget stop keeps the shallow structure of
@@ -169,7 +177,7 @@ pub(crate) fn walk(
     names: &Names,
     root: &AxElement,
     pid: i32,
-    generation: u64,
+    output: Output,
     deadline: Instant,
     budget: TreeBudget,
     attachments: Option<&[AxElement]>,
@@ -238,8 +246,11 @@ pub(crate) fn walk(
             stats.empty_web_areas += usize::from(children.is_empty());
         }
         let draft = vocab::draft(&attrs, window_frame);
-        if parent.is_none() || draft.is_informative() {
+        let informative = parent.is_none() || draft.is_informative();
+        if informative || matches!(output, Output::Structure) {
             kept += 1;
+        }
+        if informative {
             stats.web_elements += usize::from(in_web_area);
             if in_web_area
                 && attrs.enabled != Some(false)
@@ -294,7 +305,7 @@ pub(crate) fn walk(
         truncated = true;
     }
 
-    let (elements, handles, stamps) = emit_pre_order(visited, pid, generation, budget.max_elements);
+    let (elements, handles, stamps) = emit_pre_order(visited, pid, output, budget.max_elements);
     Ok(WalkOutput {
         tree: AxTree {
             elements,
@@ -311,7 +322,7 @@ pub(crate) fn walk(
 fn emit_pre_order(
     mut visited: Vec<Visited>,
     pid: i32,
-    generation: u64,
+    output: Output,
     max_elements: usize,
 ) -> (
     Vec<sky_cua_platform::model::ElementNode>,
@@ -327,16 +338,22 @@ fn emit_pre_order(
         let node = &mut visited[index];
         node.stamp.virtualized_parent = virtualized_parent;
         let unstable = !node.stamp.reusable();
-        let keep = node.parent.is_none() || node.draft.is_informative();
+        let keep = matches!(output, Output::Structure)
+            || node.parent.is_none()
+            || node.draft.is_informative();
         let child_parent = if keep && elements.len() < max_elements {
             let out = elements.len();
             let draft = std::mem::replace(&mut node.draft, empty_draft());
-            let reference = AxRef {
-                pid,
-                generation,
-                index: out,
+            let reference = match output {
+                Output::Snapshot(generation) => AxRef {
+                    pid,
+                    generation,
+                    index: out,
+                }
+                .format(),
+                Output::Structure => String::new(),
             };
-            elements.push(draft.into_node(out, parent_out, reference.format()));
+            elements.push(draft.into_node(out, parent_out, reference));
             handles.push(node.element.clone());
             stamps.push(std::mem::take(&mut node.stamp));
             Some(out)
@@ -559,6 +576,14 @@ mod tests {
     }
 
     #[test]
+    fn structure_keeps_the_direct_child_lists_needed_for_targeted_refresh() {
+        let nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
+        let (rows, _, _) = emit_pre_order(nodes, 42, Output::Structure, 100);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].parent_index, Some(1));
+    }
+
+    #[test]
     fn pruning_a_recycled_wrapper_does_not_make_its_child_stable() {
         let mut nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
         for (node, role) in nodes.iter_mut().zip(["AXWindow", "AXRow", "AXButton"]) {
@@ -567,7 +592,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let (_, _, stamps) = emit_pre_order(nodes, 42, 9, 100);
+        let (_, _, stamps) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
         assert_eq!(stamps.len(), 2);
         assert!(stamps[0].reusable());
         assert!(!stamps[1].reusable());
@@ -586,7 +611,7 @@ mod tests {
             (Some(1), Some("Back")),
             (Some(2), Some("Content")),
         ]);
-        let (elements, handles, stamps) = emit_pre_order(nodes, 42, 9, 100);
+        let (elements, handles, stamps) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
         let summary: Vec<(usize, Option<usize>, Option<&str>)> = elements
             .iter()
             .map(|node| (node.element_index, node.parent_index, node.name.as_deref()))
@@ -617,7 +642,7 @@ mod tests {
             (Some(0), Some("B")),
             (Some(1), Some("A1")),
         ]);
-        let (elements, _, _) = emit_pre_order(nodes, 1, 1, 2);
+        let (elements, _, _) = emit_pre_order(nodes, 1, Output::Snapshot(1), 2);
         let names: Vec<Option<&str>> = elements.iter().map(|node| node.name.as_deref()).collect();
         assert_eq!(names, vec![None, Some("A")]);
     }

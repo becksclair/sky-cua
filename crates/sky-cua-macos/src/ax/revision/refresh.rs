@@ -159,7 +159,7 @@ impl AxRuntime {
                             ),
                             budget,
                             deadline,
-                            generation: 0,
+                            output: tree::Output::Structure,
                         };
                         let mut walk = walk_root(
                             context,
@@ -252,8 +252,7 @@ impl Baseline {
     }
 
     /// Re-read dirty subtrees and their ancestor chains. Verify each child
-    /// list in order. Even a pruned wrapper forces a full walk if the direct
-    /// children cannot be accounted for. No partial splice can delete rows.
+    /// list in order, including empty wrappers. No partial splice can delete rows.
     fn refresh(
         &self,
         scope: &Dirty,
@@ -311,9 +310,6 @@ impl Baseline {
                 frame = Some(vocab::desktop_frame(&attrs)?);
             }
             let draft = vocab::draft(&attrs, frame);
-            if i != 0 && !draft.is_informative() {
-                return None;
-            }
             elements.push(draft.into_node(i, node.data.parent_index, String::new()));
             refreshed.push(node.id);
         }
