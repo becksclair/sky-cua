@@ -74,9 +74,9 @@ const KEY_EVENT_GAP: Duration = Duration::from_millis(4);
 /// refused up front; otherwise it would keep typing into whatever the next
 /// request brings to the front.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
-/// The same bound for text addressed to a window. Confirming the recipient
-/// before each event took about 23 ms in the guest, so this is about 46 s.
-const MAX_WINDOW_TEXT_KEY_EVENTS: usize = 2_000;
+/// The same bound when the recipient is confirmed before each event. That
+/// took about 23 ms an event in the guest, pacing included, so about 35 s.
+const MAX_CHECKED_TEXT_KEY_EVENTS: usize = 1_500;
 
 pub fn move_pointer(x: f64, y: f64) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
@@ -194,9 +194,9 @@ pub fn scroll(
 
 /// Fails when typing `text` would post more key events than one request
 /// may. Call before any input of the request is posted.
-pub fn ensure_text_fits(text: &str, names_window: bool) -> Result<(), BackendError> {
-    let limit = if names_window {
-        MAX_WINDOW_TEXT_KEY_EVENTS
+pub fn ensure_text_fits(text: &str, checked: bool) -> Result<(), BackendError> {
+    let limit = if checked {
+        MAX_CHECKED_TEXT_KEY_EVENTS
     } else {
         MAX_TEXT_KEY_EVENTS
     };

@@ -358,8 +358,8 @@ empty value deletes the selected content.
 Physical typing goes through the system text-input path, so application
 features such as automatic capitalisation and autocorrection apply to it.
 One request types at most 6250 key events (each line break, tab, and run of
-up to 20 characters is one, about 25 s of typing), or 2000 when it names a
-window, because each part is then checked; longer text is an
+up to 20 characters is one, about 25 s of typing), or 1500 when an ordinary
+call names a window, because each part is then checked. Longer text is an
 `InvalidRequest` before any input is posted, because posting cannot be
 cancelled once the request's deadline has passed.
 
@@ -368,8 +368,10 @@ while that window and its dialog are unchanged and still receive keys on the
 route chosen for the request. Otherwise typing stops with
 `CuaActionOutcomeUnknown`. The earlier parts were delivered, so observe again
 before continuing. The backend does not refocus the window, switch routes or
-retry the text. This applies to ordinary desktop MCP calls, JavaScript
-actions and the `set_value` fallback.
+retry the text. An ordinary call also stops this way after 45 s, before its
+client stops waiting. If the client exits sooner, typing into the confirmed
+window can continue until then. The recipient check applies to ordinary
+desktop MCP calls, JavaScript actions and the `set_value` fallback.
 
 ### Permissions and signing
 

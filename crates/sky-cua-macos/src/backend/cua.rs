@@ -6,6 +6,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use serde_json::json;
 use sky_cua_platform::model::{
@@ -71,6 +72,16 @@ impl Turn {
     }
 }
 
+/// Longest an ordinary call keeps typing into a window. It ends before the
+/// MCP client's 60 s read, which can also cover an 8 s cursor wait.
+const TYPING_BUDGET: Duration = Duration::from_secs(45);
+
+/// Whether typing has to bound itself: each part is checked, and no JS turn
+/// supplies a deadline and cancellation.
+pub(super) fn bounds_typing(request: &ActionRequest) -> bool {
+    focus::request_window_id(request).is_some() && Turn::current().is_none()
+}
+
 /// Confirm typed text still goes to the observed window on the chosen route.
 /// Called only from the blocking input worker. A JS turn is re-entered so the
 /// AX lane enforces the same snapshot frame and cancellation as at entry.
@@ -79,6 +90,7 @@ pub(super) fn recheck_text(
     ax: &crate::ax::AxRuntime,
     request: &ActionRequest,
     route: super::delivery::DeliveryRoute,
+    elapsed: Duration,
 ) -> Result<(), BackendError> {
     // Text that names no window follows the current focus.
     if focus::request_window_id(request).is_none() {
@@ -90,6 +102,12 @@ pub(super) fn recheck_text(
         Some(turn) => {
             turn.check()?;
             runtime.block_on(TURN.scope(turn.clone(), validate))
+        }
+        None if elapsed >= TYPING_BUDGET => {
+            return Err(BackendError::new(
+                BackendErrorCode::DesktopRequestDeadlineExceeded,
+                "macOS typing took too long",
+            ));
         }
         None => runtime.block_on(validate),
     }?;
@@ -310,7 +328,7 @@ mod tests {
             environment: None,
         };
         // No window was named, so the text follows the current focus.
-        recheck_text(None, &ax, &request, DeliveryRoute::Hid).unwrap();
+        recheck_text(None, &ax, &request, DeliveryRoute::Hid, TYPING_BUDGET).unwrap();
 
         request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {
             app_id: "app".to_string(),
@@ -324,8 +342,15 @@ mod tests {
             display: None,
         });
         for route in [DeliveryRoute::Hid, DeliveryRoute::ProcessKeys(7)] {
-            recheck_text(None, &ax, &request, route)
-                .expect_err("the window can no longer be confirmed");
+            let refusal = |elapsed| {
+                recheck_text(None, &ax, &request, route, elapsed)
+                    .unwrap_err()
+                    .code
+            };
+            let expired = BackendErrorCode::DesktopRequestDeadlineExceeded.as_str();
+            // The window can no longer be confirmed.
+            assert_ne!(refusal(Duration::ZERO), expired);
+            assert_eq!(refusal(TYPING_BUDGET), expired);
         }
     }
 }

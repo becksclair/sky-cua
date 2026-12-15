@@ -432,7 +432,13 @@ def desktop_typing() -> None:
         bring_forward("Repl", pid)
         shot = desktop.observe(owner)
         _, pixels = desktop.point(shot, control(shot, "text", "Edit Repl"), offset=(0.8, 0.5))
-        desktop.call("desktop_pointer", operation="click", **appshot_action_fences(shot), **pixels)
+        desktop.call(
+            "desktop_pointer",
+            operation="click",
+            expected_error=None,
+            **appshot_action_fences(shot),
+            **pixels,
+        )
         # A key event carries up to 20 characters, so this text needs several.
         text = " and typed in several parts by the desktop tool"
         value = "Repl original" + text

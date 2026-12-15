@@ -518,7 +518,7 @@ fn text_too_long_to_type_in_one_request_is_refused_before_any_input() {
         None,
     );
     assert!(plan_action(&request).is_ok());
-    // Rechecking the window before each event makes that too slow.
+    // Checking the window before each event makes that too slow.
     request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {
         app_id: "app".to_string(),
         name: "App".to_string(),
@@ -530,7 +530,14 @@ fn text_too_long_to_type_in_one_request_is_refused_before_any_input() {
         window_title: None,
         display: None,
     });
-    assert_eq!(plan_action(&request).unwrap_err().code, "InvalidRequest");
+    let mut fits = |events: usize| {
+        request.arguments = serde_json::json!({ "text": "\n".repeat(events) });
+        plan_action(&request)
+            .map(|_| ())
+            .map_err(|error| error.code)
+    };
+    assert_eq!(fits(1_500), Ok(()));
+    assert_eq!(fits(1_501), Err("InvalidRequest"));
 }
 
 #[test]
