@@ -2,7 +2,7 @@
 
 import time
 
-from macos_qa.delivery import Desktop, Payload
+from macos_qa.delivery import Desktop, Payload, control
 from macos_qa.packaging import Cell
 from macos_qa.probes import CONTROL, Results, bring_forward, fixture, wait_for
 from macos_qa.shortcuts import configure, editor_effects
@@ -167,13 +167,14 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
         configure("reset")
         bring_forward("Shortcuts", pid)
         configure("web")
-        time.sleep(1)
         check_web_caret()
         bring_forward("Shield", shield)
         time.sleep(0.5)
         for caller in ("mcp", "js"):
             label = f"{caller}-webkit-refusal"
             shot = session.observe(caller, label)
+            if caller == "mcp":
+                control(shot, "text", "Web editor")
             record = session.action(
                 caller,
                 label,
@@ -193,8 +194,14 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
 def check_web_caret() -> None:
     marker = CONTROL / "web-unchanged"
     marker.unlink(missing_ok=True)
-    configure("web-check")
-    wait_for(marker.is_file, "unchanged WebKit caret")
+
+    def ready() -> bool:
+        if marker.is_file():
+            return True
+        configure("web-check")
+        return marker.is_file()
+
+    wait_for(ready, "unchanged WebKit caret")
 
 
 def check_callback(session: Session, record: Payload, event: Payload) -> None:
