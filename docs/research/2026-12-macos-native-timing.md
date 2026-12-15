@@ -200,6 +200,18 @@ suite on `4230102e` passed both shortcuts and both menu refusals, as well as
 all 87 default timing trials. No production error handling changed for this
 fixture correction.
 
+After the retained-element checks landed, AppKit changed the test field's
+identity when the fixture withdrew its value setter. All four requests
+stopped as stale before a click. The fixture now advertises the same text
+field while it waits for a focus click. Separate trials change its identifier.
+On `40dbbed2`, the three US clears succeeded, the French shortcut failed
+before the click and all four changed identifiers were refused as stale.
+All five refusals preserved the field contents with no input callback.
+The same run passed 87/87 default trials. Its 24 covered clicks per setting
+took 57.2/72.3 ms at the new hold and 92.9/112.9 ms at the old hold (p50/p95).
+Four more measured holds under 20 ms succeeded. Short hover failed again
+at 12 ms in one of three trials.
+
 In a separate installed-archive Sky Box run, all 17 cross-app drag cases passed.
 The foreground and JavaScript drops each produced a single matching receiver
 read and no decoy read. All nine cases that started dragging released once,
