@@ -280,6 +280,8 @@ def run_fallback_anchor_smoke(*, agent: str, model: str | None = None) -> int:
             extra={
                 "fixture": "fallback-anchor",
                 "fallback_proved": fallback_proved,
+                "stdout": None,
+                "stderr": None,
                 "ok": ok,
             },
         )

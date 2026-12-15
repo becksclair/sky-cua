@@ -406,6 +406,7 @@ def test_run_fallback_anchor_smoke_passes_when_fallback_proved(
     result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
     assert result["fallback_proved"] is True
     assert result["ok"] is True
+    assert result["stdout"] is None and result["stderr"] is None
     assert not (tmp_path / "pi.stdout.log").exists()
 
 
