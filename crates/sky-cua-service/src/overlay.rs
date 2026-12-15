@@ -17,6 +17,8 @@ const OVERLAY_HIDE_FOR_CAPTURE_ENV: &str = "SKY_CUA_OVERLAY_HIDE_FOR_CAPTURE";
 const SCREENSHOT_CURSOR_ENV: &str = "SKY_CUA_SCREENSHOT_CURSOR";
 const OVERLAY_IDLE_CLEANUP_MS: u64 = 15_000;
 
+mod action_visuals;
+pub(crate) use action_visuals::ActionVisuals;
 mod cursor_geometry;
 mod gesture;
 mod host;
@@ -2023,7 +2025,10 @@ mod tests {
         }
     }
 
-    fn action_request(action: ActionName, arguments: serde_json::Value) -> ActionRequest {
+    pub(super) fn action_request(
+        action: ActionName,
+        arguments: serde_json::Value,
+    ) -> ActionRequest {
         ActionRequest {
             action,
             appshot_id: None,
@@ -2153,7 +2158,7 @@ mod tests {
         }
     }
 
-    fn unique_temp_dir(name: &str) -> std::path::PathBuf {
+    pub(super) fn unique_temp_dir(name: &str) -> std::path::PathBuf {
         let dir = crate::test_paths::socket_temp_root().join(format!(
             "sky-cua-agent-cursor-{name}-{}-{}",
             std::process::id(),

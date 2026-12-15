@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+from contextlib import ExitStack, nullcontext
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -125,3 +127,31 @@ def test_a_run_that_stopped_before_its_controls_does_not_pass() -> None:
 def test_the_display_password_is_answered_in_process() -> None:
     # A made-up password. The expected bytes came from OpenSSL's DES-ECB.
     assert vnc_response("dummykey", bytes(range(16))).hex() == "2d2f40e4d0f564add29a393481c6c343"
+
+
+@pytest.mark.parametrize("connected", [22, 23])
+def test_exclusion_uses_the_installed_daemon_without_a_synthetic_cursor(connected: int) -> None:
+    from macos_qa import exclusion
+
+    spawn = Mock(return_value=nullcontext(22))
+    with (
+        patch.multiple(
+            exclusion,
+            process=spawn,
+            environment=Mock(return_value={}),
+            wait_for=Mock(),
+            installed_client=Mock(),
+            Desktop=Mock(),
+            service_pid=Mock(return_value=connected),
+            executable=Mock(return_value=str(exclusion.SERVICE)),
+        ),
+        ExitStack() as stack,
+        nullcontext() if connected == 22 else pytest.raises(AssertionError),
+    ):
+        exclusion.installed_desktop(stack)
+    spawn.assert_called_once_with(
+        "daemon",
+        [str(exclusion.SERVICE), "daemon"],
+        env={"SKY_CUA_SCREENSHOT_CURSOR": "off"},
+        cwd=exclusion.RUNTIME,
+    )

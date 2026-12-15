@@ -55,6 +55,10 @@ pub(super) fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
             if serve_client(&mut backend, &mut stream, "socket") {
                 return Ok(());
             }
+            // Continuous publishers must not starve the frame deadline.
+            if last_tick.elapsed() >= backend.pointer_tick_interval() {
+                break;
+            }
         }
         // Frames are paced by deadline, not by a fixed sleep after each one,
         // so render time does not stretch the period. The interval is re-read
@@ -73,7 +77,7 @@ pub(super) fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
                 next_tick
             };
             backend.tick();
-            next_tick = last_tick + interval;
+            next_tick = last_tick + backend.pointer_tick_interval();
         }
         // The run loop is turned on every pass, even when frames are running
         // late, so AppKit is never starved by rendering.

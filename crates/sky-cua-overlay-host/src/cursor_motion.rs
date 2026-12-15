@@ -279,6 +279,60 @@ impl CursorMotionDriver {
         self.last_step = None;
     }
 
+    /// On Mac the latest hotspot owns every frame. A completed drag leaves
+    /// a short trail at its destination without replaying the input path.
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    pub(crate) fn snap(&mut self, input: MotionStepInput) -> MotionFrame {
+        if !input.visible {
+            return self.step(input);
+        }
+        self.capture_suspended = false;
+        self.now_ms = input.now_ms;
+        let mut target = input.target;
+        if let Some(gesture) = self.pending.take() {
+            let arrival = input
+                .bounds
+                .clamp(*gesture.points.last().expect("nonempty gesture"));
+            self.active = Some(ActiveGesture {
+                gesture,
+                started_at_ms: input.now_ms,
+                arrival,
+            });
+        }
+        if let Some(active) = &self.active {
+            if input.now_ms.saturating_sub(active.started_at_ms) >= active.gesture.duration_ms {
+                self.active = None;
+            } else {
+                target = Some((
+                    active.arrival.x.into(),
+                    active.arrival.y.into(),
+                    active.gesture.space.clone(),
+                ));
+            }
+        }
+        let (pos, space) = match target {
+            Some((x, y, space)) => (
+                Some(input.bounds.clamp(MotionPoint {
+                    x: x as f32,
+                    y: y as f32,
+                })),
+                Some(space),
+            ),
+            None => (None, None),
+        };
+        MotionFrame {
+            pos,
+            space,
+            rotation_deg: 0.0,
+            cloud_alpha: 1.0,
+            feedback: self.feedback_frame(true),
+            animating: self.active.is_some(),
+            settled: true,
+            heading_deg: 0.0,
+            speed: 0.0,
+        }
+    }
+
     /// Advances the driver by one frame. Call exactly once per rendered
     /// frame; hidden frames freeze all state and reset the dt baseline so
     /// hidden wall time never integrates into the glide.
@@ -502,7 +556,7 @@ impl CursorMotionDriver {
                     },
                 ) <= motion::CURSOR_SETTLE_PX as f32
             });
-        let feedback = visible.then(|| self.feedback_frame()).flatten();
+        let feedback = visible.then(|| self.feedback_frame(false)).flatten();
         let animating = visible
             && (!settled
                 || self.pending.is_some()
@@ -521,7 +575,7 @@ impl CursorMotionDriver {
         }
     }
 
-    fn feedback_frame(&self) -> Option<FeedbackFrame> {
+    fn feedback_frame(&self, completed: bool) -> Option<FeedbackFrame> {
         let active = self.active.as_ref()?;
         let mut trail_samples = Vec::new();
         if is_slide(&active.gesture) {
@@ -530,7 +584,11 @@ impl CursorMotionDriver {
             // asymmetry (do not "fix" it).
             sample_trail(
                 &active.gesture.points,
-                feedback_progress(active, self.now_ms),
+                if completed {
+                    1.0
+                } else {
+                    feedback_progress(active, self.now_ms)
+                },
                 &mut trail_samples,
             );
         }
@@ -634,6 +692,56 @@ mod tests {
         let frame = driver.step(input_at(base, 0, Some((x, y))));
         assert!(frame.settled, "first step must snap");
         driver
+    }
+
+    #[test]
+    fn mac_first_drawable_frame_snaps_even_across_a_seam_and_held_acquire() {
+        let base = Instant::now();
+        let mut driver = CursorMotionDriver::new();
+        let mut input = input_at(base, 0, Some((1900.0, 100.0)));
+        assert_eq!(driver.snap(input.clone()).pos.unwrap().x, 1900.0);
+        driver.skip_frame();
+        input.bounds.min_x = -1920.0;
+        input.target = Some((-1800.25, 30.5, CoordinateSpace::DesktopLogical));
+        let frame = driver.snap(input.clone());
+        assert_eq!(
+            frame.pos,
+            Some(MotionPoint {
+                x: -1800.25,
+                y: 30.5
+            })
+        );
+        assert!(frame.settled && frame.feedback.is_none());
+        assert_eq!(frame.speed, 0.0);
+        driver.start_gesture(tap(-1800.25, 30.5));
+        assert_eq!(
+            driver.snap(input.clone()).feedback.unwrap().ripple_center,
+            frame.pos.unwrap()
+        );
+        driver.abandon_gestures();
+        input.target = Some((50.0, 25.0, CoordinateSpace::DesktopLogical));
+        let next = driver.snap(input);
+        assert!(next.feedback.is_none());
+        assert_eq!(next.pos.unwrap().x, 50.0);
+    }
+
+    #[test]
+    fn mac_drag_completion_never_moves_the_glyph_back_to_pointer_down() {
+        let base = Instant::now();
+        let mut driver = CursorMotionDriver::new();
+        let end = MotionPoint { x: 900.0, y: 800.0 };
+        driver.start_gesture(MotionGesture {
+            kind: AgentOverlayGestureKind::Drag,
+            points: vec![MotionPoint { x: 100.0, y: 100.0 }, end],
+            space: CoordinateSpace::DesktopLogical,
+            duration_ms: 200,
+        });
+        for i in [0, 1, 10, 15, 20] {
+            let frame = driver.snap(input_at(base, i, Some((900.0, 800.0))));
+            assert_eq!(frame.pos, Some(end));
+            assert_eq!(frame.feedback.is_some(), i < 13);
+            assert!(frame.settled);
+        }
     }
 
     #[test]

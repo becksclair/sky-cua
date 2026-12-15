@@ -226,6 +226,7 @@ mod tests {
             last_frame_submission_us: None,
             presentation: Presentation::default(),
             unplayed_gesture: None,
+            actions: Default::default(),
             platform: PlatformOwner::new(FakePlatform {
                 calls: Rc::default(),
                 replaced: false,

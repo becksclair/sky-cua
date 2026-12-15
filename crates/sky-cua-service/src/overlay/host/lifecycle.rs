@@ -152,14 +152,16 @@ impl<E: OverlayHostEndpoint> ManagedOverlayHost<E> {
         }
     }
 
-    fn ensure_running(&mut self) -> Result<(), String> {
+    pub(in crate::overlay) fn ensure_running(&mut self) -> Result<(), String> {
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return Ok(()),
                 Ok(Some(status)) => {
                     self.child = None;
                     self.endpoint.cleanup();
-                    return Err(format!("overlay host exited early with status {status}"));
+                    if !cfg!(target_os = "macos") {
+                        return Err(format!("overlay host exited early with status {status}"));
+                    }
                 }
                 Err(error) => return Err(format!("failed to inspect overlay host: {error}")),
             }

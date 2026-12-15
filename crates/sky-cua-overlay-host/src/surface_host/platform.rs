@@ -140,6 +140,12 @@ pub trait SurfacePlatform: std::fmt::Debug {
         true
     }
 
+    /// The window server needs a run-loop turn before newly shown
+    /// surfaces can take their first frame.
+    fn awaiting_order_in(&self) -> bool {
+        false
+    }
+
     /// A known missing target prevents presentation until a later tick.
     fn waiting_for_target(&self) -> bool {
         false

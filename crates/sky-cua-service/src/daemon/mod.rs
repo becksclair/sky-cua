@@ -97,7 +97,7 @@ pub struct ServiceDaemon {
     backend: Box<dyn DesktopBackend>,
     sessions: SessionStore,
     snapshots: tokio::sync::Mutex<SnapshotManager>,
-    overlay: tokio::sync::Mutex<OverlayController>,
+    overlay: crate::overlay::ActionVisuals,
     phone: tokio::sync::Mutex<crate::phone::PhoneManager>,
     #[cfg(unix)]
     phone_direct: tokio::sync::Mutex<Option<crate::phone::DirectRuntime>>,
@@ -214,7 +214,7 @@ impl ServiceDaemon {
             backend,
             sessions: SessionStore::new(),
             snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
-            overlay: tokio::sync::Mutex::new(OverlayController::new(&socket_path)),
+            overlay: OverlayController::new(&socket_path).into(),
             phone: tokio::sync::Mutex::new(phone),
             #[cfg(unix)]
             phone_direct: tokio::sync::Mutex::new(phone_direct),
@@ -470,7 +470,7 @@ impl ServiceDaemon {
             backend: crate::backend_factory::create_backend(),
             sessions: SessionStore::new(),
             snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
-            overlay: tokio::sync::Mutex::new(OverlayController::new_for_tests()),
+            overlay: OverlayController::new_for_tests().into(),
             phone: tokio::sync::Mutex::new(crate::phone::PhoneManager::new()),
             #[cfg(unix)]
             phone_direct: tokio::sync::Mutex::new(None),
@@ -1083,6 +1083,23 @@ impl ServiceDaemon {
             .unwrap_or(sky_cua_platform::model::CUA_SERVICE_MAX_DEADLINE_MS);
         let deadline_at =
             tokio::time::Instant::now() + Duration::from_millis(u64::from(deadline_ms));
+        // A Mac cursor publication can outlive its action. Take the lane
+        // before draining it so no action can relight a hidden panel mid-capture.
+        let mac_lane = if self.backend.supports_mac_cua() {
+            match tokio::time::timeout_at(deadline_at, self.desktop_lane.lock()).await {
+                Ok(lane) => Some(lane),
+                Err(_) => {
+                    return cua_error_response(
+                        "SKY_CUA_DEADLINE_EXCEEDED",
+                        "the screenshot deadline elapsed while waiting for the desktop lane",
+                        context.as_ref(),
+                        Some("never"),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         let capture_guard = match tokio::time::timeout_at(deadline_at, self.overlay.lock()).await {
             Ok(mut overlay) => overlay.prepare_for_capture(),
             Err(_) => {
@@ -1094,7 +1111,9 @@ impl ServiceDaemon {
                 );
             }
         };
-        let desktop_lane =
+        let desktop_lane = if let Some(lane) = mac_lane {
+            lane
+        } else {
             match tokio::time::timeout_at(deadline_at, self.desktop_lane.lock()).await {
                 Ok(lane) => lane,
                 Err(_) => {
@@ -1110,10 +1129,11 @@ impl ServiceDaemon {
                         Some("never"),
                     );
                 }
-            };
+            }
+        };
         let result =
             tokio::time::timeout_at(deadline_at, self.backend.screenshot(None, None)).await;
-        drop(desktop_lane);
+        let _mac_capture_lane = self.backend.supports_mac_cua().then_some(desktop_lane);
         match result {
             Err(_) => {
                 let _ = self

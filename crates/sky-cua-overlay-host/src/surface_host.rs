@@ -14,7 +14,10 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use sky_cua_platform::model::{AgentCursorState, AgentOverlayHostLifecycleState, DiagnosticEntry};
+use sky_cua_platform::effect_trace::{Event, record};
+use sky_cua_platform::model::{
+    AgentCursorBackendKind, AgentCursorState, AgentOverlayHostLifecycleState, DiagnosticEntry,
+};
 
 use crate::{
     GestureEventTracker, OVERLAY_HOST_PROTOCOL_VERSION, OverlayArrivalCondition,
@@ -61,6 +64,37 @@ const PRESENT_POLL: Duration = Duration::from_millis(1);
 /// skipped. Only the first frame of a stalled acquire pays it.
 const ACQUIRE_WAIT: Duration = Duration::from_millis(50);
 
+/// A cursor publication and its optional committed feedback share a call.
+/// Record presentation only on the first surface submitting its glyph.
+#[derive(Debug, Default)]
+struct ActionFrames {
+    sequence: u64,
+    pending: Option<u64>,
+    resolved: u64,
+    needs_tick: bool,
+    dropped: u64,
+}
+
+impl ActionFrames {
+    fn replace(&mut self, call: Option<u64>) {
+        if let Some(old) = self.pending
+            && Some(old) != call
+        {
+            record(old, Event::Lost);
+            self.resolved = old;
+            self.dropped += 1;
+        }
+        self.pending = call.filter(|id| *id > self.resolved);
+    }
+
+    fn presented(&mut self) {
+        if let Some(call) = self.pending.take() {
+            record(call, Event::Present);
+            self.resolved = call;
+        }
+    }
+}
+
 // Field order is drop order: the renderer and the wgpu surfaces go before the
 // instance, and all of them before the platform's native surfaces.
 #[derive(Debug)]
@@ -87,6 +121,7 @@ pub struct OverlaySurfaceHost<P: SurfacePlatform> {
     /// Sequence of the latest gesture abandoned before its feedback started.
     /// An arrival wait for it never reports an arrival.
     unplayed_gesture: Option<u64>,
+    actions: ActionFrames,
     platform: PlatformOwner<P>,
 }
 
@@ -120,6 +155,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             last_frame_submission_us: None,
             presentation: Presentation::default(),
             unplayed_gesture: None,
+            actions: ActionFrames::default(),
             platform: PlatformOwner::new(platform),
         };
         host.platform.prime()?;
@@ -157,19 +193,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 let (ok, gesture, diagnostics) =
                     crate::validate_gesture_message(message.gesture, &mut self.gesture_tracker);
                 if ok && let Some(gesture) = gesture {
-                    self.motion.start_gesture(MotionGesture {
-                        kind: gesture.kind,
-                        points: gesture
-                            .points
-                            .iter()
-                            .map(|point| MotionPoint {
-                                x: point.x as f32,
-                                y: point.y as f32,
-                            })
-                            .collect(),
-                        space: gesture.coordinate_space,
-                        duration_ms: gesture.duration_ms,
-                    });
+                    self.start_feedback(gesture);
                     return self.render_reply_with_diagnostics(diagnostics);
                 }
                 self.reply(ok, diagnostics)
@@ -180,12 +204,26 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 self.reply(true, Vec::new())
             }
             OverlayHostMessageKind::SetCursor => {
+                if self.platform.backend_kind() == AgentCursorBackendKind::MacosPanel {
+                    if let Some(call) = message.sequence {
+                        return self.queue_action(call, message);
+                    }
+                    self.actions.replace(None);
+                    self.abandon_gestures();
+                }
                 self.state = message.state;
                 self.sync_stacking_target();
                 self.render_reply()
             }
             OverlayHostMessageKind::Hide => self.hide(message.sequence, message.reason),
             OverlayHostMessageKind::Show => {
+                if self.platform.backend_kind() == AgentCursorBackendKind::MacosPanel
+                    && self.state.as_ref().and_then(cursor_point)
+                        != message.state.as_ref().and_then(cursor_point)
+                {
+                    self.actions.replace(None);
+                    self.abandon_gestures();
+                }
                 self.state = message.state;
                 if let Some(state) = self.state.as_mut() {
                     state.visible = true;
@@ -195,6 +233,55 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 self.render_reply()
             }
         }
+    }
+
+    fn start_feedback(&mut self, gesture: sky_cua_platform::model::AgentOverlayGestureEvent) {
+        self.motion.start_gesture(MotionGesture {
+            kind: gesture.kind,
+            points: gesture
+                .points
+                .iter()
+                .map(|point| MotionPoint {
+                    x: point.x as f32,
+                    y: point.y as f32,
+                })
+                .collect(),
+            space: gesture.coordinate_space,
+            duration_ms: gesture.duration_ms,
+        });
+    }
+
+    /// The socket loop can accept many publications per refresh. Defer the
+    /// draw to the next tick, without waiting for Metal on the request path.
+    fn queue_action(&mut self, call: u64, message: OverlayHostMessage) -> OverlayHostReply {
+        let Some(state) = message.state else {
+            return self.reply(false, Vec::new());
+        };
+        if state.sequence <= self.actions.sequence || !state.visible {
+            return self.reply(false, Vec::new());
+        }
+        // Recheck a changed target promptly, preserving any ongoing stall budget.
+        self.actions.needs_tick = !matches!(self.renderer, SelectedRenderer::Unsupported { .. });
+        self.actions.sequence = state.sequence;
+        if self.actions.pending != Some(call)
+            && self.actions.resolved < call
+            && cursor_point(&state).is_some()
+        {
+            record(call, Event::CursorReceive);
+        }
+        self.actions.replace(cursor_point(&state).map(|_| call));
+        self.abandon_gestures();
+        self.state = Some(state);
+        self.sync_stacking_target();
+        if message.gesture.is_some() {
+            let (ok, gesture, diagnostics) =
+                crate::validate_gesture_message(message.gesture, &mut self.gesture_tracker);
+            if let Some(gesture) = gesture {
+                self.start_feedback(gesture);
+            }
+            return self.reply(ok, diagnostics);
+        }
+        self.reply(true, Vec::new())
     }
 
     fn sync_stacking_target(&mut self) {
@@ -216,6 +303,9 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         // from the same pose; a plain hide drops the gesture pipeline and
         // marks the next show cold.
         self.motion.hide(sequence.is_some());
+        if sequence.is_none() {
+            self.actions.replace(None);
+        }
         // With no drawable surface there is nothing to hide and nothing to
         // confirm, so the barrier is not reported as applied.
         let barrier = sequence.filter(|_| self.active_surface_count() > 0);
@@ -414,6 +504,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     /// off screen, and every later reply reports the reason. Repeating it is
     /// harmless.
     fn fail_closed(&mut self, detail: &str) {
+        self.actions.needs_tick = false;
         self.lifecycle_state = AgentOverlayHostLifecycleState::BackendUnsupported;
         // A renderer that already failed closed keeps its reason: from then on
         // `detail` is that same reason coming back out of `draw`, and wrapping
@@ -438,8 +529,16 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     /// asks whether one can take a frame again, so frames resume within one
     /// idle interval of a surface coming back.
     pub(crate) fn pointer_tick_interval(&self) -> Duration {
-        if self.presentation.surfaces_gone() {
+        if self.presentation.surfaces_gone() && !self.actions.needs_tick {
             return crate::IDLE_TICK_INTERVAL;
+        }
+        // Ordering hidden panels in cannot draw a frame. Service AppKit
+        // promptly until the first drawable, then resume display cadence.
+        if self.actions.pending.is_some()
+            && self.platform.awaiting_order_in()
+            && !self.presentation.wait_exhausted()
+        {
+            return PRESENT_POLL;
         }
         // Reads the platform's geometry snapshot: this is re-derived on every
         // timer fire and must not query the windowing system.
@@ -523,6 +622,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .set_hidden(should_hide_system_cursor)
             .context("failed to update the system cursor adapter")?;
         let outcome = self.draw(device)?;
+        self.actions.needs_tick = false;
         self.presentation.record(outcome, Instant::now());
         if self.presentation.awaiting() {
             // The time until a surface takes a frame again is time nobody
@@ -595,7 +695,14 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         self.render_current().map(|_| ())
     }
 
-    fn reply(&self, ok: bool, diagnostics: Vec<DiagnosticEntry>) -> OverlayHostReply {
+    fn reply(&self, ok: bool, mut diagnostics: Vec<DiagnosticEntry>) -> OverlayHostReply {
+        if self.actions.dropped > 0 {
+            diagnostics.push(diagnostic(
+                "OverlayFramesDropped",
+                "Cursor targets replaced before presentation.",
+                Some(format!("count={}", self.actions.dropped)),
+            ));
+        }
         OverlayHostReply {
             version: OVERLAY_HOST_PROTOCOL_VERSION,
             ok,
@@ -736,7 +843,16 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             let SelectedRenderer::Wgpu(renderer, _) = &mut self.renderer else {
                 unreachable!("the renderer just acquired a frame");
             };
+            let hotspot = spec.cursor.as_ref().is_some_and(|p| {
+                (0.0..f64::from(width)).contains(&p.x) && (0.0..f64::from(height)).contains(&p.y)
+            });
+            if hotspot && let Some(call) = self.actions.pending {
+                record(call, Event::CursorDraw);
+            }
             renderer.present(frame, &spec);
+            if hotspot {
+                self.actions.presented();
+            }
         }
         Ok(())
     }
@@ -755,13 +871,18 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .motion
             .upcoming_space(target.as_ref().map(|(_, _, space)| space.clone()));
         let bounds = self.motion_bounds(bounds_space.as_ref());
-        self.motion.step(MotionStepInput {
+        let input = MotionStepInput {
             now: Instant::now(),
             now_ms,
             visible,
             target,
             bounds,
-        })
+        };
+        if self.platform.backend_kind() == AgentCursorBackendKind::MacosPanel {
+            self.motion.snap(input)
+        } else {
+            self.motion.step(input)
+        }
     }
 
     fn should_animate(&self) -> bool {
@@ -769,7 +890,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         // gesture is pending arrival or playing feedback, or the cloud is
         // mid-bloom; pending gestures have no epoch expiry, so no duration
         // reaper may run here.
-        self.last_motion
+        self.actions.needs_tick || self.last_motion
             .as_ref()
             .is_some_and(|frame| frame.animating)
             || self.glow_active()
@@ -822,7 +943,9 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             // While no surface has taken the latest frame, the pose is one
             // nobody was shown (it may predate a hide), so it is not reported
             // as an arrival.
-            settled: frame.settled && !self.presentation.awaiting(),
+            settled: frame.settled
+                && !self.presentation.awaiting()
+                && self.actions.pending.is_none(),
             pending_gesture_feedback: self.motion.pending_gesture_feedback()
                 || self.presentation.awaiting(),
         })
@@ -885,6 +1008,29 @@ mod tests {
         cursor_asset,
         renderer::{CursorImage, draw_cursor_asset},
     };
+
+    #[test]
+    fn only_the_last_pending_call_is_counted_as_presented_once() {
+        let mut frames = super::ActionFrames::default();
+        for call in 1..=64 {
+            frames.replace(Some(call));
+        }
+        assert_eq!(frames.dropped, 63);
+        assert_eq!(frames.pending, Some(64));
+        frames.presented();
+        frames.replace(Some(64)); // Completion feedback for the same action.
+        assert_eq!(frames.pending, None);
+        assert_eq!(frames.resolved, 64);
+        frames.replace(Some(65));
+        frames.replace(None); // A hide withdraws the pending target.
+        frames.presented();
+        assert_eq!(frames.dropped, 64);
+        assert_eq!(frames.resolved, 65);
+        frames.replace(Some(65)); // Late feedback cannot undo the loss.
+        assert_eq!(frames.pending, None);
+        frames.replace(Some(0)); // An inherited point has no publication.
+        assert_eq!(frames.pending, None);
+    }
 
     #[test]
     fn tick_interval_is_refresh_rate_while_visible_or_animating_and_idle_otherwise() {

@@ -10,6 +10,8 @@ pub enum Event {
     FinalValidation,
     Dispatch,
     CursorPublish,
+    CursorReceive,
+    CursorDraw,
     Present,
     Lost,
     BarrierStart,

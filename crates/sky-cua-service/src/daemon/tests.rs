@@ -74,6 +74,7 @@ struct BlockingBackend {
 #[derive(Debug, Clone)]
 struct ArrivalCheckingBackend {
     snapshot: AppStateSnapshot,
+    mac: bool,
     arrival_marker: PathBuf,
     dispatched_after_arrival: Arc<AtomicBool>,
 }
@@ -328,6 +329,10 @@ impl DesktopBackend for BlockingBackend {
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl DesktopBackend for ArrivalCheckingBackend {
+    fn supports_mac_cua(&self) -> bool {
+        self.mac
+    }
+
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
         Ok(self.snapshot.environment.clone())
     }
@@ -1481,6 +1486,7 @@ async fn execute_action_waits_for_cursor_arrival_before_backend_dispatch() {
     crate::overlay::test_support::write_fake_overlay_host(&host_path);
     let dispatched_after_arrival = Arc::new(AtomicBool::new(false));
     let backend = ArrivalCheckingBackend {
+        mac: false,
         snapshot: snapshot(None, Vec::new()),
         arrival_marker,
         dispatched_after_arrival: dispatched_after_arrival.clone(),
@@ -2689,7 +2695,7 @@ fn daemon_with_phone_and_overlay(
         backend,
         sessions: SessionStore::new(),
         snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
-        overlay: tokio::sync::Mutex::new(overlay),
+        overlay: overlay.into(),
         phone: tokio::sync::Mutex::new(phone),
         #[cfg(unix)]
         phone_direct: tokio::sync::Mutex::new(None),
