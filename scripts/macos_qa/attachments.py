@@ -197,6 +197,7 @@ def nested(desktop: Desktop) -> None:
         assert "AXFocusedUIElement AXButton - Anchor nested " in tree
         blocked_inputs(desktop, pending, "sheet", "SnapshotStale")
         shot = desktop.observe(owner)
+        assert len(shot["elements"]) > 300
         click(desktop, shot, "sheet", "ActionRequiresPhysicalInput")
         click(desktop, shot, "nested")
         assert readback()["presses"] == ["nested"]

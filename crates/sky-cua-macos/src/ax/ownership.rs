@@ -127,6 +127,18 @@ fn find_ancestor<T>(
     ))
 }
 
+struct AttachmentSearch<'a> {
+    windows: &'a [MacWindow],
+    claimed: HashSet<u32>,
+    incomplete: HashSet<u32>,
+}
+
+impl AttachmentSearch<'_> {
+    fn has_unclaimed(&self) -> bool {
+        self.claimed.len() < self.windows.len()
+    }
+}
+
 // An AXPopover can be a child of its anchor button. Follow controls
 // only while a server surface is missing from the AX window inventory.
 // Stop at the next sheet or popover so it becomes the parent of its
@@ -134,9 +146,8 @@ fn find_ancestor<T>(
 fn direct_attachments(
     root: &AxElement,
     parent: u32,
-    windows: &[MacWindow],
     guard: &JobGuard<'_>,
-    surfaces: &mut HashSet<u32>,
+    search: &mut AttachmentSearch<'_>,
 ) -> Result<Vec<Attachment>, BackendError> {
     let mut children = Vec::new();
     for name in ["AXChildren", "AXSheets"] {
@@ -158,8 +169,8 @@ fn direct_attachments(
         }
     }
     let direct = children.len();
-    let mut incomplete = false;
-    let batch = if surfaces.len() < windows.len() {
+    let budget = super::TreeBudget::default().max_elements;
+    let batch = if search.has_unclaimed() {
         cf_strings(&["AXRole", "AXPosition", "AXSize", "AXChildren"])
     } else {
         cf_strings(&["AXRole", "AXPosition", "AXSize"])
@@ -167,7 +178,7 @@ fn direct_attachments(
     let mut found = Vec::new();
     let mut index = 0;
     while let Some(child) = children.get(index).cloned() {
-        if index >= direct && surfaces.len() == windows.len() {
+        if index >= direct && !search.has_unclaimed() {
             break;
         }
         index += 1;
@@ -180,12 +191,15 @@ fn direct_attachments(
             get(0).and_then(|v| as_string(v)).as_deref(),
             Some("AXSheet" | "AXPopover")
         ) {
-            if surfaces.len() < windows.len()
+            if search.has_unclaimed()
                 && let Some(descendants) = get(3)
             {
-                let remaining = MAX_CHILDREN_PER_NODE.saturating_sub(children.len());
-                let (items, capped) = as_elements_capped(descendants, remaining);
-                incomplete |= capped;
+                let remaining = budget.saturating_sub(children.len());
+                let (items, capped) =
+                    as_elements_capped(descendants, remaining.min(MAX_CHILDREN_PER_NODE));
+                if capped {
+                    search.incomplete.insert(parent);
+                }
                 children.extend(items);
             }
             continue;
@@ -199,11 +213,12 @@ fn direct_attachments(
         };
         // Frame twins are unsafe to capture and must not reappear as
         // standalone documents just because their attachment failed.
-        let matches: Vec<_> = windows
+        let matches: Vec<_> = search
+            .windows
             .iter()
             .filter(|w| frame_matches(w, &candidate))
             .collect();
-        surfaces.extend(matches.iter().map(|w| w.window_id));
+        search.claimed.extend(matches.iter().map(|w| w.window_id));
         let &[surface] = matches.as_slice() else {
             return Err(uncertain());
         };
@@ -215,9 +230,6 @@ fn direct_attachments(
             element: child,
             parent,
         });
-    }
-    if incomplete && surfaces.len() < windows.len() {
-        return Err(uncertain());
     }
     Ok(found)
 }
@@ -245,10 +257,9 @@ impl Scope {
         owner: u32,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        windows: &[MacWindow],
-        surfaces: &mut HashSet<u32>,
+        search: &mut AttachmentSearch<'_>,
     ) -> Result<(), BackendError> {
-        self.inactive = direct_attachments(&self.root, owner, windows, guard, surfaces)?;
+        self.inactive = direct_attachments(&self.root, owner, guard, search)?;
         if self.inactive.is_empty() {
             return Ok(());
         }
@@ -259,7 +270,7 @@ impl Scope {
             if !seen.insert(id) {
                 return Err(uncertain());
             }
-            let nested = direct_attachments(&child.element, id, windows, guard, surfaces)?;
+            let nested = direct_attachments(&child.element, id, guard, search)?;
             self.inactive.extend(nested);
             index += 1;
         }
@@ -329,10 +340,14 @@ pub(super) fn inspect(
 
     // A bad attachment invalidates only its owner. Conflicting claims
     // invalidate both claimants, regardless of iteration order.
-    let mut surfaces = app.scopes.keys().copied().collect();
+    let mut search = AttachmentSearch {
+        windows,
+        claimed: app.scopes.keys().copied().collect(),
+        incomplete: HashSet::new(),
+    };
     let mut owners = HashMap::new();
     for (&id, scope) in &mut app.scopes {
-        if let Err(error) = scope.resolve_attachments(id, context, guard, windows, &mut surfaces) {
+        if let Err(error) = scope.resolve_attachments(id, context, guard, &mut search) {
             guard.ensure_wanted()?;
             app.failures.insert(id, error);
         }
@@ -344,6 +359,14 @@ pub(super) fn inspect(
             }
         }
     }
+    // A later sheet or sibling may account for the last server surface.
+    // Only then can we tell whether a capped search could hide a popover.
+    if search.has_unclaimed() {
+        for id in search.incomplete {
+            let owner = owners.get(&id).copied().unwrap_or(id);
+            app.failures.entry(owner).or_insert_with(uncertain);
+        }
+    }
     for (child, owner) in owners {
         if app.scopes.contains_key(&child) {
             app.failures.insert(child, uncertain());
@@ -351,8 +374,8 @@ pub(super) fn inspect(
         }
     }
     // A distinct title can still prove an independent AXWindow in a frame tie.
-    surfaces.retain(|id| !app.scopes.contains_key(id));
-    app.children = surfaces;
+    search.claimed.retain(|id| !app.scopes.contains_key(id));
+    app.children = search.claimed;
     app.scopes.retain(|id, _| !app.failures.contains_key(id));
     for (&id, scope) in &app.scopes {
         if let Some(focused) = &focused

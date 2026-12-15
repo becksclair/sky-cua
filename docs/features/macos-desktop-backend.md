@@ -125,8 +125,10 @@ fails. Unresolved ownership gives `AccessibilityCoverageLimited`.
 
 Each sheet or popover needs a bounded AXParent path to its owner and
 a unique same-process server frame. When a server surface lacks an AX
-window, the backend searches up to 250 descendants per surface for
-attachments under controls such as buttons. Only the innermost attachment
+window, the backend searches for attachments under controls such as buttons
+(up to 250 children per node and 1,500 descendants per surface). A capped
+search blocks its owner if a surface remains unaccounted for after all
+windows and sheets have been checked. Only the innermost attachment
 accepts input. When several branches qualify, focus must identify one.
 A point must also lie in its bounds and hit its AX subtree.
 This includes the current pointer position for a wheel with no point.
