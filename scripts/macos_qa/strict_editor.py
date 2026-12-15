@@ -211,6 +211,10 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             shot = session.observe(caller, label)
             if caller == "mcp":
                 control(shot, "text", "Web editor")
+            # A missing value must not stand in for the native-only refusal.
+            flag = editor_protection(pid)
+            save(label + "-flag", flag)
+            assert flag["state"] in ("unsupported", "unprotected")
             record = session.action(
                 caller,
                 label,
@@ -228,21 +232,22 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
         assert not any(result.startswith("FAIL") for result in report.results.values())
 
 
-def protected_editor(session: Session, caller: str, key: str, mode: str, label: str) -> None:
-    def protection() -> Payload:
-        return json.loads(
-            subprocess.check_output(
-                [BUILD / "Shortcuts", "protection", str(session.pid)], timeout=4
-            )
-        )
+def editor_protection(pid: int) -> Payload:
+    return json.loads(
+        subprocess.check_output([BUILD / "Shortcuts", "protection", str(pid)], timeout=4)
+    )
 
+
+def protected_editor(session: Session, caller: str, key: str, mode: str, label: str) -> None:
     configure("reset")
     bring_forward("Shield", session.shield)
     time.sleep(0.35)
     shot = session.observe(caller, label)
-    initial = protection()
+    initial = editor_protection(session.pid)
+    assert initial["state"] in ("unsupported", "unprotected"), initial
     configure(mode)
-    before = protection()
+    before = editor_protection(session.pid)
+    assert before["state"] == ("protected" if mode == "protect" else initial["state"]), before
     try:
         record = session.action(
             caller,
@@ -258,13 +263,11 @@ def protected_editor(session: Session, caller: str, key: str, mode: str, label: 
     finally:
         configure("protection-state")
         status = json.loads((CONTROL / "protection-state.json").read_bytes())
-        after = protection()
+        after = editor_protection(session.pid)
         save(
             label + "-guard",
             {"initial": initial, "before": before, "after": after, "editor": status},
         )
-    assert initial["state"] in ("unsupported", "unprotected")
-    assert before["state"] == ("protected" if mode == "protect" else initial["state"])
     assert after["state"] == "protected"
     assert status == {
         "protected": True,

@@ -56,15 +56,12 @@ final class Editor: NSTextView {
 
     override func accessibilityInsertionPointLineNumber() -> Int {
         let saved = super.accessibilityInsertionPointLineNumber()
-        if protectOnLine {
-            lineReads += 1
-            if lineReads == 2 {
-                protectOnLine = false
-                setAccessibilityProtectedContent(true)
-            }
+        lineReads += 1
+        if protectOnLine && lineReads == 2 {
+            protectOnLine = false
+            setAccessibilityProtectedContent(true)
         }
         if redirectOnLine {
-            lineReads += 1
             if lineReads == 2 {
                 redirectOnLine = false
                 precondition(window?.makeFirstResponder(editors[3]) == true)
