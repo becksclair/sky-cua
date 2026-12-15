@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -19,6 +19,7 @@ import live_fallback_anchor_smoke
 import live_portal_downgrade_smoke
 import live_targeted_screenshot_smoke
 import live_wayland_pointer_smoke
+from _agent_route import AgentRoute
 from _codex_exec import DEFAULT_MODEL, DEFAULT_REASONING_EFFORT
 from _pointer_geometry import adjusted_origin_for_visible_monitor
 from _smoke_config import LIVE_SMOKE_MODEL, LIVE_SMOKE_REASONING_EFFORT
@@ -220,48 +221,76 @@ def test_observe_payload_proves_fallback_table(payload: object, expected: bool) 
     assert live_fallback_anchor_smoke.observe_payload_proves_fallback(payload) is expected
 
 
-def test_stdout_proves_fallback_scans_raw_jsonl_including_embedded_json_strings(
-    tmp_path: Path,
-) -> None:
-    fallback_element = {
-        "elements": [
-            {
-                "element_index": 0,
-                "role": "window",
-                "state_flags": ["vision_anchor", "physical_target"],
-            }
-        ]
-    }
-    lines = [
-        json.dumps({"type": "tool_use_start", "tool": "sky_cua_observe"}),
-        # Result payload embedded as a JSON string within a text content
-        # block, the shape pi/opencode raw transcripts actually use.
-        json.dumps(
-            {
-                "type": "tool_result",
-                "content": [{"type": "text", "text": json.dumps(fallback_element)}],
-            }
-        ),
-        "not json at all",
+FALLBACK_PAYLOAD = {
+    "elements": [
+        {
+            "element_index": 0,
+            "role": "window",
+            "state_flags": ["vision_anchor", "physical_target"],
+        }
     ]
-    stdout_path = tmp_path / "pi.stdout.log"
-    stdout_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    assert live_fallback_anchor_smoke.stdout_proves_fallback(stdout_path) is True
+}
+FALLBACK_SUMMARY = "role=window states=native_window_fallback,physical_target,vision_anchor,active"
 
 
-def test_stdout_proves_fallback_false_without_matching_evidence(tmp_path: Path) -> None:
-    stdout_path = tmp_path / "pi.stdout.log"
-    stdout_path.write_text(
-        json.dumps({"type": "tool_use_start", "tool": "sky_cua_observe"}) + "\n",
-        encoding="utf-8",
-    )
+def _pi_result(text: str, *, tool: str = "observe", failed: bool = False) -> dict[str, Any]:
+    return {
+        "type": "tool_execution_end",
+        "toolName": f"mcp__sky_cua__{tool}",
+        "isError": failed,
+        "result": {"content": [{"type": "text", "text": text}]},
+    }
 
-    assert live_fallback_anchor_smoke.stdout_proves_fallback(stdout_path) is False
+
+def _opencode_result(
+    text: str, *, tool: str = "observe", status: str = "completed"
+) -> dict[str, Any]:
+    calls = [{"tool": f"sky_cua.{tool}", "status": status}]
+    return {
+        "type": "tool_use",
+        "part": {
+            "tool": "execute",
+            "state": {"output": text, "metadata": {"metadata": {"toolCalls": calls}}},
+        },
+    }
 
 
-def test_stdout_proves_fallback_false_for_missing_file(tmp_path: Path) -> None:
-    assert live_fallback_anchor_smoke.stdout_proves_fallback(tmp_path / "missing.log") is False
+@pytest.mark.parametrize(
+    ("agent", "event", "expected"),
+    [
+        ("pi", _pi_result(json.dumps(FALLBACK_PAYLOAD)), True),
+        ("pi", _pi_result(FALLBACK_SUMMARY), True),
+        ("opencode", _opencode_result(json.dumps(FALLBACK_PAYLOAD)), True),
+        ("opencode", _opencode_result(FALLBACK_SUMMARY), True),
+        ("pi", _pi_result("role=window states=focused"), False),
+        ("pi", _pi_result(FALLBACK_SUMMARY, failed=True), False),
+        ("pi", _pi_result(FALLBACK_SUMMARY, tool="doctor"), False),
+        ("opencode", _opencode_result(FALLBACK_SUMMARY, status="error"), False),
+        ("opencode", {"type": "text", "part": {"type": "text", "text": FALLBACK_SUMMARY}}, False),
+        (
+            "pi",
+            {
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": FALLBACK_SUMMARY}],
+                },
+            },
+            False,
+        ),
+    ],
+)
+def test_only_recorded_observe_results_prove_fallback(
+    tmp_path: Path, agent: str, event: dict[str, Any], expected: bool
+) -> None:
+    log = tmp_path / "stdout.log"
+    log.write_text(f"not json\n{json.dumps(event)}\n", encoding="utf-8")
+    assert live_fallback_anchor_smoke.observe_results_prove_fallback(agent, log) is expected
+
+
+def test_missing_log_does_not_prove_fallback(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.log"
+    assert live_fallback_anchor_smoke.observe_results_prove_fallback("pi", missing) is False
 
 
 def test_text_proves_fallback_true_on_real_captured_line() -> None:
@@ -293,20 +322,6 @@ def test_text_proves_fallback_false_without_either_flag() -> None:
 def test_text_proves_fallback_false_on_empty_or_garbage_text() -> None:
     assert live_fallback_anchor_smoke.text_proves_fallback("") is False
     assert live_fallback_anchor_smoke.text_proves_fallback("not a states line at all") is False
-
-
-def test_stdout_proves_fallback_true_on_text_only_states_line(tmp_path: Path) -> None:
-    # No structured JSON anywhere in the file, only the text-summary form
-    # sky-cua's observe result actually takes in some agent CLIs' raw logs.
-    stdout_path = tmp_path / "opencode.stdout.log"
-    stdout_path.write_text(
-        "role=window states=native_window_fallback,physical_target,vision_anchor,"
-        "container,content_like,focused,active "
-        "bounds=(563.0,336.0 652.0x394.0 DesktopLogical)\n",
-        encoding="utf-8",
-    )
-
-    assert live_fallback_anchor_smoke.stdout_proves_fallback(stdout_path) is True
 
 
 def test_kill_fallback_anchor_mpv_matches_command_line_markers(
@@ -387,6 +402,21 @@ def test_run_fallback_anchor_smoke_fails_without_fallback_evidence(
     assert result["ok"] is False
 
 
+def test_run_fallback_anchor_smoke_fails_when_the_host_did_not_confirm_the_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _wire_fallback_anchor_smoke_fakes(
+        tmp_path, monkeypatch, fallback_element_present=True, identity_confirmed=False
+    )
+
+    assert live_fallback_anchor_smoke.run_fallback_anchor_smoke(agent="pi") == 1
+
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert result["fallback_proved"] is True
+    assert result["model_identity"]["verified"] is False
+
+
 def test_run_fallback_anchor_smoke_tears_down_mpv_process(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -415,6 +445,7 @@ def _wire_fallback_anchor_smoke_fakes(
     monkeypatch: pytest.MonkeyPatch,
     *,
     fallback_element_present: bool,
+    identity_confirmed: bool = True,
     patch_teardown: bool = True,
 ) -> None:
     class FakeLaunchProcess:
@@ -431,27 +462,21 @@ def _wire_fallback_anchor_smoke_fakes(
         **_kwargs: object,
     ) -> object:
         stdout = artifact_dir / f"{agent}.stdout.log"
-        if fallback_element_present:
-            body = {
-                "elements": [
-                    {
-                        "element_index": 0,
-                        "role": "window",
-                        "state_flags": ["vision_anchor", "physical_target"],
-                    }
-                ]
-            }
-        else:
-            body = {"elements": []}
-        stdout.write_text(
-            json.dumps({"type": "tool_result", "result": body}) + "\n",
-            encoding="utf-8",
+        payload = FALLBACK_PAYLOAD if fallback_element_present else {"elements": []}
+        stdout.write_text(json.dumps(_pi_result(json.dumps(payload))) + "\n", encoding="utf-8")
+        identity = _model_profiles.model_identity(
+            agent, _model_profiles.TERRA_MODEL if identity_confirmed else None, provider="openai"
         )
-        return live_fallback_anchor_smoke.subprocess.CompletedProcess([agent], returncode=0)
+        return _agent_mcp_smoke.AgentRun([agent], 0, identity=identity)
 
     monkeypatch.setattr(live_fallback_anchor_smoke, "make_artifact_dir", lambda *_args: tmp_path)
     monkeypatch.setattr(
         live_fallback_anchor_smoke.subprocess, "Popen", lambda *_a, **_k: FakeLaunchProcess()
+    )
+    monkeypatch.setattr(
+        live_fallback_anchor_smoke,
+        "prepare_route",
+        lambda agent, _model: AgentRoute(agent, _model_profiles.TERRA_MODEL),
     )
     monkeypatch.setattr(live_fallback_anchor_smoke, "run_agent", fake_run_agent)
     monkeypatch.setattr(live_fallback_anchor_smoke.time, "sleep", lambda *_a: None)
@@ -467,20 +492,6 @@ def test_agent_smoke_prompt_tells_agents_to_return_after_action() -> None:
     )
 
     assert "After a successful sky-cua action, return immediately" in prompt
-
-
-def test_agent_smoke_pi_prompt_documents_generic_mcp_wrapper() -> None:
-    prompt = live_agent_mcp_smoke.build_agent_prompt(
-        agent="pi",
-        fixture_title="sky-cua agent smoke",
-        prompt_suffix="dismiss it by confirming OK",
-    )
-
-    assert "Pi's generic mcp tool" in prompt
-    assert "args set to a JSON string" in prompt
-    assert "args set to a JSON object" not in prompt
-    assert 'args "{\\"operation\\":\\"press_key\\",\\"key\\":\\"Enter\\"}"' in prompt
-    assert "Do not call desktop list_resources with title_contains" in prompt
 
 
 def test_pointer_fixture_adjusts_origin_when_fullscreen_allocation_is_clipped() -> None:
@@ -648,133 +659,6 @@ def test_wayland_pointer_smoke_requires_gnome_eis_diagnostics() -> None:
     del os.environ["SKY_CUA_REQUIRE_EIS"]
 
 
-def test_agent_smoke_accepts_opencode_tool_use_event_shape() -> None:
-    event = {
-        "type": "tool_use",
-        "part": {
-            "type": "tool",
-            "tool": "sky_cua_desktop_pointer",
-            "state": {
-                "status": "completed",
-                "output": "Invoked the element semantically through AT-SPI.",
-            },
-        },
-    }
-
-    assert live_agent_mcp_smoke._tool_evidence_from_stdout_line(json.dumps(event)) is True
-
-
-def test_agent_smoke_accepts_grouped_action_tool_evidence(tmp_path: Path) -> None:
-    stdout = tmp_path / "agent.stdout.log"
-    stdout.write_text(
-        json.dumps(
-            {
-                "type": "tool_use",
-                "part": {
-                    "type": "tool",
-                    "tool": "sky_cua_desktop_pointer",
-                    "state": {"status": "completed", "output": "clicked"},
-                },
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(stdout) is True
-
-
-def test_agent_smoke_rejects_read_only_tool_as_action_evidence(tmp_path: Path) -> None:
-    stdout = tmp_path / "agent.stdout.log"
-    stdout.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "type": "tool_execution_start",
-                        "tool": "sky_cua_observe",
-                        "toolCallId": "tool-1",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "type": "tool_execution_end",
-                        "result": {"redacted": True},
-                        "toolCallId": "tool-1",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(stdout) is True
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(stdout) is False
-
-
-def test_agent_smoke_rejects_server_only_tool_result(tmp_path: Path) -> None:
-    stdout = tmp_path / "agent.stdout.log"
-    stdout.write_text(
-        json.dumps(
-            {
-                "type": "tool_execution_end",
-                "server": "sky_cua",
-                "result": {"redacted": True},
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(stdout) is False
-
-
-def test_agent_smoke_redacted_opencode_event_preserves_tool_evidence(tmp_path: Path) -> None:
-    raw = tmp_path / "opencode.raw.jsonl"
-    redacted = tmp_path / "opencode.redacted.jsonl"
-    raw.write_text(
-        json.dumps(
-            {
-                "type": "tool_use",
-                "part": {
-                    "type": "tool",
-                    "tool": "sky_cua_desktop_pointer",
-                    "state": {
-                        "status": "completed",
-                        "output": "secret desktop text",
-                    },
-                },
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    _agent_mcp_smoke.redact_pi_json_stdout(raw, redacted)
-
-    redacted_text = redacted.read_text(encoding="utf-8")
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(redacted) is True
-    assert "secret desktop text" not in redacted_text
-    assert "sky_cua_desktop_pointer" in redacted_text
-
-
-def test_pi_smoke_default_model_uses_expected_auth_key() -> None:
-    assert _model_profiles.model_profile("pi_mcp").model == (
-        _agent_mcp_smoke.DEFAULT_PI_SMOKE_MODEL
-    )
-    assert (
-        _model_profiles.model_profile("opencode_mcp").model
-        == _agent_mcp_smoke.DEFAULT_OPENCODE_SMOKE_MODEL
-    )
-    keys = _agent_mcp_smoke.model_auth_environment_keys(
-        "pi", _agent_mcp_smoke.DEFAULT_PI_SMOKE_MODEL
-    )
-    assert "OPENAI_API_KEY" in keys
-    assert "OPENCODE_API_KEY" not in keys
-    assert "OPENROUTER_API_KEY" not in keys
-
-
 def test_pi_smoke_cwd_has_git_head() -> None:
     cwd = _agent_mcp_smoke.prepare_pi_smoke_cwd()
     try:
@@ -790,156 +674,6 @@ def test_pi_smoke_cwd_has_git_head() -> None:
         )
     finally:
         _agent_mcp_smoke.shutil.rmtree(cwd, ignore_errors=True)
-
-
-def test_agent_smoke_accepts_payload_after_non_payload_state() -> None:
-    event = {
-        "type": "tool_use",
-        "part": {
-            "type": "tool",
-            "tool": "sky_cua_desktop_pointer",
-            "state": {"status": "completed"},
-            "toolResult": {"content": [{"type": "text", "text": "clicked"}]},
-        },
-    }
-
-    assert live_agent_mcp_smoke._tool_evidence_from_stdout_line(json.dumps(event)) is True
-
-
-def test_agent_smoke_rejects_status_only_completed_state() -> None:
-    event = {
-        "type": "tool_use",
-        "tool": "sky_cua_desktop_pointer",
-        "state": "completed",
-    }
-
-    assert live_agent_mcp_smoke._tool_evidence_from_stdout_line(json.dumps(event)) is False
-
-
-def test_agent_smoke_rejects_opencode_failed_tool_use_event_shape() -> None:
-    event = {
-        "type": "tool_use",
-        "part": {
-            "type": "tool",
-            "tool": "sky_cua_desktop_pointer",
-            "state": {
-                "status": "failed",
-                "error": "boom",
-            },
-        },
-    }
-
-    assert live_agent_mcp_smoke._tool_evidence_from_stdout_line(json.dumps(event)) is False
-
-
-def test_agent_smoke_redacted_top_level_error_rejects_tool_evidence(tmp_path: Path) -> None:
-    raw = tmp_path / "opencode.raw.jsonl"
-    redacted = tmp_path / "opencode.redacted.jsonl"
-    raw.write_text(
-        json.dumps(
-            {
-                "type": "tool_use",
-                "tool": "sky_cua_desktop_pointer",
-                "error": "boom",
-                "result": {"content": [{"type": "text", "text": "clicked"}]},
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    _agent_mcp_smoke.redact_pi_json_stdout(raw, redacted)
-
-    redacted_text = redacted.read_text(encoding="utf-8")
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(redacted) is False
-    assert "boom" not in redacted_text
-    assert "clicked" not in redacted_text
-    assert "result_declares_failure" in redacted_text
-
-
-@pytest.mark.parametrize(
-    "state",
-    [
-        {"status": "failed", "output": "boom"},
-        {"status": "failed", "content": [{"type": "text", "text": "boom"}]},
-        {"isError": True, "output": "boom"},
-    ],
-)
-def test_agent_smoke_rejects_opencode_failed_state_with_payload(
-    state: dict[str, object],
-) -> None:
-    event = {
-        "type": "tool_use",
-        "part": {
-            "type": "tool",
-            "tool": "sky_cua_desktop_pointer",
-            "state": state,
-        },
-    }
-
-    assert live_agent_mcp_smoke._tool_evidence_from_stdout_line(json.dumps(event)) is False
-
-
-def test_agent_smoke_accepts_pi_split_tool_start_and_end_events(tmp_path: Path) -> None:
-    stdout = tmp_path / "pi.stdout.log"
-    stdout.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "server": "sky_cua",
-                        "tool": "sky_cua_observe",
-                        "toolCallId": "tool-1",
-                        "toolName": "mcp",
-                        "type": "tool_execution_start",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "isError": False,
-                        "result": {"redacted": True},
-                        "toolCallId": "tool-1",
-                        "toolName": "mcp",
-                        "type": "tool_execution_end",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(stdout) is True
-
-
-def test_agent_smoke_accepts_pi_anonymous_split_action_events(tmp_path: Path) -> None:
-    stdout = tmp_path / "pi.stdout.log"
-    stdout.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "args": {"tool": "sky_cua_desktop_action"},
-                        "tool": "sky_cua_desktop_action",
-                        "toolName": "mcp",
-                        "type": "tool_execution_start",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "isError": False,
-                        "result": {"redacted": True},
-                        "toolName": "mcp",
-                        "type": "tool_execution_end",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(stdout) is True
 
 
 def test_pi_redactor_summarizes_ctx_execute_stdio_mcp_intent_without_evidence(
@@ -984,8 +718,6 @@ def test_pi_redactor_summarizes_ctx_execute_stdio_mcp_intent_without_evidence(
     assert "pi_mcp_wrapper.sh" not in text
     assert "press_key" not in text
     assert "ctx_execute_mcp_intent" in text
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(redacted) is False
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(redacted) is False
 
 
 def test_pi_redactor_rejects_ctx_execute_without_known_mcp_wrapper(tmp_path: Path) -> None:
@@ -1024,7 +756,6 @@ def test_pi_redactor_rejects_ctx_execute_without_known_mcp_wrapper(tmp_path: Pat
     _agent_mcp_smoke.redact_pi_json_stdout(raw, redacted)
 
     assert "ctx_execute_mcp_intent" not in redacted.read_text(encoding="utf-8")
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(redacted) is False
 
 
 def test_pi_redactor_rejects_ctx_execute_with_generic_client_name_only(tmp_path: Path) -> None:
@@ -1063,251 +794,6 @@ def test_pi_redactor_rejects_ctx_execute_with_generic_client_name_only(tmp_path:
     _agent_mcp_smoke.redact_pi_json_stdout(raw, redacted)
 
     assert "ctx_execute_mcp_intent" not in redacted.read_text(encoding="utf-8")
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(redacted) is False
-
-
-def test_agent_smoke_rejects_mismatched_split_tool_completion(tmp_path: Path) -> None:
-    stdout = tmp_path / "pi.stdout.log"
-    stdout.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "tool": "sky_cua_desktop_pointer",
-                        "toolCallId": "sky",
-                        "type": "tool_execution_start",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "result": {"redacted": True},
-                        "toolCallId": "other",
-                        "type": "tool_execution_end",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(stdout) is False
-
-
-def test_agent_smoke_rejects_pi_failed_anonymous_action_before_success(
-    tmp_path: Path,
-) -> None:
-    stdout = tmp_path / "pi.stdout.log"
-    stdout.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "tool": "sky_cua_desktop_action",
-                        "toolName": "mcp",
-                        "type": "tool_execution_start",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "isError": False,
-                        "result": {"redacted": True},
-                        "result_declares_failure": True,
-                        "toolName": "mcp",
-                        "type": "tool_execution_end",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "isError": False,
-                        "result": {"redacted": True},
-                        "toolName": "mcp",
-                        "type": "tool_execution_end",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_action_tool_evidence(stdout) is False
-
-
-def test_agent_smoke_rejects_pi_failed_split_tool_before_unrelated_success(
-    tmp_path: Path,
-) -> None:
-    stdout = tmp_path / "pi.stdout.log"
-    stdout.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "server": "sky_cua",
-                        "tool": "sky_cua_observe",
-                        "toolCallId": "tool-1",
-                        "toolName": "mcp",
-                        "type": "tool_execution_start",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "isError": True,
-                        "result": {"redacted": True, "result_declares_failure": True},
-                        "toolCallId": "tool-1",
-                        "toolName": "mcp",
-                        "type": "tool_execution_end",
-                    }
-                ),
-                json.dumps(
-                    {
-                        "isError": False,
-                        "result": {"redacted": True},
-                        "toolName": "mcp",
-                        "type": "tool_execution_end",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    assert live_agent_mcp_smoke._stdout_has_sky_cua_tool_evidence(stdout) is False
-
-
-def test_agent_smoke_fails_without_action_tool_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class ClosedFixtureProcess:
-        def poll(self) -> int:
-            return 0
-
-    def fake_popen(_argv: list[str]) -> ClosedFixtureProcess:
-        return ClosedFixtureProcess()
-
-    def fake_run_agent(
-        agent: str,
-        _prompt: str,
-        artifact_dir: Path,
-        **_kwargs: object,
-    ) -> object:
-        stdout = artifact_dir / f"{agent}.stdout.log"
-        stdout.write_text(
-            json.dumps(
-                {
-                    "type": "tool_use",
-                    "tool": "sky_cua_observe",
-                    "result": {"redacted": True},
-                }
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        return live_agent_mcp_smoke.subprocess.CompletedProcess([agent], returncode=0)
-
-    monkeypatch.setattr(live_agent_mcp_smoke, "make_artifact_dir", lambda *_args: tmp_path)
-    monkeypatch.setattr(live_agent_mcp_smoke.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(live_agent_mcp_smoke, "run_agent", fake_run_agent)
-
-    assert live_agent_mcp_smoke.run_fixture_smoke(agent="pi", fixture_name="zenity") == 1
-
-    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
-    assert result["tool_evidence"] is True
-    assert result["action_tool_evidence"] is False
-
-
-def test_opencode_agent_runner_preserves_status_and_redacts_stdout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_run(argv: list[str], **kwargs: Any) -> object:
-        captured["argv"] = argv
-        captured["env"] = kwargs["env"]
-        captured["has_project_override"] = (Path(kwargs["cwd"]) / "opencode.json").exists()
-        stdout = cast(Any, kwargs["stdout"])
-        stdout.write(
-            json.dumps(
-                {
-                    "type": "tool_use",
-                    "tool": "sky_cua_desktop_pointer",
-                    "output": "secret desktop text",
-                }
-            )
-            + "\n"
-        )
-        return _agent_mcp_smoke.subprocess.CompletedProcess(argv, returncode=7)
-
-    monkeypatch.setenv("OPENCODE_API_KEY", "opencode-secret")
-    monkeypatch.setenv("MOONSHOT_API_KEY", "moonshot-secret")
-    monkeypatch.setenv("CONTEXT7_API_KEY", "context-secret")
-    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
-    monkeypatch.delenv("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG", raising=False)
-    monkeypatch.setattr(_agent_mcp_smoke.subprocess, "run", fake_run)
-
-    proc = _agent_mcp_smoke.run_agent(
-        "opencode", "use sky cua", tmp_path, model="opencode-go/test-model", gate_deploy=False
-    )
-
-    assert proc.returncode == 7
-    assert captured["argv"][:3] == ["script", "-q", "-e"]
-    assert "--standalone --auto" in captured["argv"][4]
-    assert captured["has_project_override"] is False
-    assert "--model opencode-go/test-model" in captured["argv"][4]
-    env = cast(dict[str, str], captured["env"])
-    assert env["OPENCODE_API_KEY"] == "opencode-secret"
-    assert env["MOONSHOT_API_KEY"] == "moonshot-secret"
-    assert env["CONTEXT7_API_KEY"] == "context-secret"
-    assert "SSH_AUTH_SOCK" not in env
-    stdout = (tmp_path / "opencode.stdout.log").read_text(encoding="utf-8")
-    assert "secret desktop text" not in stdout
-    assert '"result": {"redacted": true}' in stdout
-
-
-def test_opencode_agent_runner_uses_configured_default_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_run(argv: list[str], **kwargs: Any) -> object:
-        captured["argv"] = argv
-        captured["env"] = kwargs["env"]
-        return _agent_mcp_smoke.subprocess.CompletedProcess(argv, returncode=0)
-
-    monkeypatch.setenv("OPENCODE_API_KEY", "opencode-secret")
-    monkeypatch.delenv("SKY_CUA_SMOKE_OPENCODE_MODEL", raising=False)
-    monkeypatch.setattr(_agent_mcp_smoke.subprocess, "run", fake_run)
-
-    proc = _agent_mcp_smoke.run_agent("opencode", "use sky cua", tmp_path, gate_deploy=False)
-
-    assert proc.returncode == 0
-    assert f"--model {_agent_mcp_smoke.DEFAULT_OPENCODE_SMOKE_MODEL}" in captured["argv"][4]
-    env = cast(dict[str, str], captured["env"])
-    assert env["OPENCODE_API_KEY"] == "opencode-secret"
-
-
-def test_claude_agent_runner_explicit_model_precedes_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_run(argv: list[str], **kwargs: Any) -> object:
-        captured["argv"] = argv
-        return _agent_mcp_smoke.subprocess.CompletedProcess(argv, returncode=0)
-
-    monkeypatch.setenv("SKY_CUA_SMOKE_CLAUDE_MODEL", "environment-model")
-    monkeypatch.setattr(_agent_mcp_smoke.shutil, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(_agent_mcp_smoke.subprocess, "run", fake_run)
-
-    proc = _agent_mcp_smoke.run_agent(
-        "claude", "use sky cua", tmp_path, model="explicit-model", gate_deploy=False
-    )
-
-    assert proc.returncode == 0
-    argv = cast(list[str], captured["argv"])
-    assert argv[argv.index("--model") + 1] == "explicit-model"
 
 
 def _cua_call(call_id: str, tool: str, **arguments: Any) -> dict[str, Any]:

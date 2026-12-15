@@ -19,6 +19,10 @@ if [[ -n "${SKY_CUA_MODEL_SUPPORTS_IMAGES:-}" ]]; then
 	install_policy_args+=(--model-supports-images "${SKY_CUA_MODEL_SUPPORTS_IMAGES}")
 fi
 
+# Stop before installing anything if the guest has no approved model route.
+python3 "${remote_root}/scripts/testing-vm/reset-pi-model-route.py"
+python3 "${remote_root}/scripts/live_agent_mcp_smoke.py" --agent pi --mode route
+
 # Install sky-cua MCP server for Pi
 python3 "${remote_root}/scripts/install_mcp_server.py" \
 	--host pi \
@@ -58,5 +62,5 @@ for skill in computer-use browser-use; do
 done
 
 # Minimal wiring check: prove Pi sees the sky-cua schema and one read-only tool
-# call succeeds (free model). Substantive tool-use coverage is the codex-cua profile.
+# call succeeds. Substantive tool-use coverage is the codex-cua profile.
 python3 "${remote_root}/scripts/live_agent_mcp_smoke.py" --agent pi --mode wiring || exit 1

@@ -69,7 +69,7 @@ MCP_JSON_PATH = ".mcp.json"
 # rather than the whole file.
 SMOKE_ALLOWLIST_STRUCTURES = (
     ("scripts/_agent_mcp_smoke.py", "SKY_CUA_RUNTIME_ENV_ALLOWLIST = {"),
-    ("scripts/run_gui_testing_vm_smoke.py", "AGENT_AUTH_ENV_KEYS = ("),
+    ("scripts/run_gui_testing_vm_smoke.py", "AGENT_ENV_KEYS = ("),
     ("scripts/run_gui_testing_vm_smoke.py", "MCP_LAUNCH_POLICY_ENV_KEYS = ("),
 )
 

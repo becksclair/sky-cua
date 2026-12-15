@@ -49,7 +49,9 @@ raw tool evidence containing both fallback flags with no richer AT-SPI role.
 - On 2026-07-08,
   `python3 scripts/live_agentic_loop_smoke.py --agent opencode --fixture fallback-anchor`
   passed on the installed singleton daemon and returned
-  `fallback_proved: true`.
+  `fallback_proved: true`. That run predates the
+  [live test model policy](inference-policy.md#opencode-and-pi-routes). The smoke now
+  also requires the approved model in the host's record and has not been rerun live.
 
 ## Known limitations
 

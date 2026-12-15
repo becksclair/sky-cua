@@ -219,9 +219,8 @@ restart or reload the host session. For Pi, run `/reload` or restart Pi.
 
 For production-like Linux GUI and non-Codex harness proof, use the Arch
 `testing-vm` path in `docs/operations/gui-desktop-test-harness.md`. The VM provisioner
-installs OpenCode, and `scripts/testing-vm/sync-opencode-to-vm.sh` copies the
-host OpenCode config/auth without copying the host OpenCode database, logs, or
-snapshots.
+installs OpenCode and Pi. Each guest uses its own account logins. The sync scripts
+update the CLIs and copy no host configuration or credentials.
 
 Deploy and distribute Codex plugin builds:
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 
-from _agent_mcp_smoke import DEFAULT_PI_SMOKE_MODEL
 from live_agent_mcp_smoke import FIXTURES, run_fixture_smoke
 from live_fallback_anchor_smoke import run_fallback_anchor_smoke
 
@@ -38,12 +37,7 @@ def main() -> int:
     parser.add_argument(
         "--model",
         default=None,
-        help=(
-            f"Agent model override. Pi defaults to {DEFAULT_PI_SMOKE_MODEL} when omitted. "
-            "For opencode with --fixture fallback-anchor, omitting --model runs a "
-            "pre-flight that probes DEFAULT_FALLBACK_ANCHOR_MODELS and auto-selects the "
-            "first reachable one instead of a hardcoded default."
-        ),
+        help="Accepted only when it names the approved model for this host.",
     )
     args = parser.parse_args()
     if args.fixture == "fallback-anchor":

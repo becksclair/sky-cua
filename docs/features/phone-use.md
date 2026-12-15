@@ -336,40 +336,48 @@ uv run python scripts/live_phone_companion_setup_smoke.py --driver direct --seri
 # phone-native pointer overlay (companion advertises the plane, a screenshot
 # reports it live, and a benign device-space tap + swipe route backend=companion).
 uv run python scripts/live_phone_workflow_smoke.py --workflow full --serial <serial>
-uv run python scripts/live_phone_workflow_smoke.py --workflow settings --agent claude --serial <serial>
+uv run python scripts/live_phone_workflow_smoke.py --workflow settings --agent opencode --serial <serial>
 ```
 
 `--driver agent` (default) has an agent CLI run
-`phone_connection(operation="connect")` +
-`phone_setup(operation="install_companion")`; the ground-truth checks gate the
-pass. The default agent is `claude` (Claude Code reliably surfaces the phone MCP
-tools). In this companion-setup harness, the default OpenCode model used during
-the 2026-06-20 run saw the phone-use skill but did not expose the phone MCP
-tools to the agent, so the ground-truth gate treats that condition honestly
-rather than counting prose as setup proof. Tool-call evidence is parsed when the
-agent emits structured tool events; `--require-tool-evidence` makes it a hard
-gate. `--driver direct` drives the MCP tools deterministically (no agent CLI).
-Proven live on the API-36 emulator 2026-06-20 (`--driver direct` 8/8, and
-`--driver agent --agent claude`). The pure helpers are unit-tested in
+`phone_connection(operation="connect")` and
+`phone_setup(operation="install_companion")`. The default agent is `pi`. OpenCode
+is also supported, and Claude Code is blocked by the
+[live test model policy](inference-policy.md#opencode-and-pi-routes). The route is
+checked before adb runs. A pass needs the approved model in the host's record, both
+calls recorded as successful, and the device ground truth. `--driver direct` drives
+the MCP tools deterministically, with no agent CLI or model.
+
+Both agentic smokes refuse a device that is not an emulator unless
+`--allow-physical-device` is given. The cold reset uninstalls the companion, so use
+that flag only on a device set aside for testing.
+
+Earlier live runs used other models: `--driver direct` 8/8 and `--driver agent
+--agent claude`, both on the API-36 emulator on 2026-06-20. The agent lane has not
+been run live with the approved model. The pure helpers are unit-tested in
 `test_phone_companion_setup_smoke.py`.
 
 The workflow smoke's adb resumed-activity parser, per-workflow ground-truth
 evaluation, prompt builders, and CLI options are unit-tested in
 `test_live_phone_workflow_smoke.py`; the live workflows themselves require a
-ready device and an agent CLI, and SKIP honestly otherwise. Because the agent
+ready device and an approved agent route. A missing device SKIPS, and a blocked
+route, including a missing agent CLI, FAILS. An unconfirmed model stops the run
+before the next workflow. Because the agent
 reaches sky-cua through its locally deployed MCP runtime, the workflow smoke (via
-`run_agent`) is subject to the [deploy freshness gate](../../scripts/deploy_freshness.py). Proven green on the API-36 emulator
-2026-06-20 (`--workflow full --agent claude`, 7 passed / 2 skipped / 0 failed):
+`run_agent`) is subject to the [deploy freshness gate](../../scripts/deploy_freshness.py). The
+workflow starts from the home screen and fails if the target app stays in front. It
+passes only with the approved model in the host's record and a successful sky-cua
+call that drives the phone.
+
+Earlier live runs used other models, and the approved model has not been run live.
+On the API-36 emulator 2026-06-20 (`--workflow full --agent claude`, 7 passed / 2 skipped / 0 failed):
 the settings agent landed on `com.android.settings/.Settings$AccessibilitySettingsActivity`,
 the browser agent landed on `com.android.chrome` and produced the expected answer
 (a soft signal — the browser ground truth proves the agent reached Chrome, not
 that a specific search ran), and the overlay probe reported `native_overlay=true`
-with the tap and swipe routing `backend=companion`. The `tool_evidence` steps SKIP
-under `claude` (plain-text mode emits no structured tool events); pass
-`--require-tool-evidence` with a JSON-mode agent to make them a hard gate. Evidence
-is any-of: each workflow accepts any of several phone action tools, so an efficient
-agent that reaches Settings via `phone_setup(operation="open_settings")`
-(instead of tapping) still passes. Proven live 2026-06-21 with `--agent
+with the tap and swipe routing `backend=companion`. Several
+calls count as driving the phone, so an efficient agent that reaches Settings via
+`phone_setup(operation="open_settings")` instead of tapping still passes. Proven live 2026-06-21 with `--agent
 opencode --model kimi-for-coding/k2p7`: kimi drove the Settings →
 Accessibility workflow in three tool calls
 (`phone_connection(operation="connect")` →

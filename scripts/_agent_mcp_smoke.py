@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Shared helpers for agent MCP smoke harnesses (OpenCode, Pi, Claude)."""
+"""Shared helpers for agent MCP smoke harnesses (OpenCode and Pi)."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -14,14 +13,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-from _model_profiles import model_profile
+from _agent_route import (
+    AgentRoute,
+    SkyToolCall,
+    agent_argv,
+    observed_identity,
+    prepare_agent_route,
+    sky_tool_calls,
+)
+from _model_profiles import model_identity
 from _smoke_config import env_flag
 from deploy_freshness import assert_runtime_fresh, deployed_client_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OPENCODE_SMOKE_MODEL = model_profile("opencode_mcp").model
-DEFAULT_PI_SMOKE_MODEL = model_profile("pi_mcp").model
-DEFAULT_CLAUDE_SMOKE_MODEL = model_profile("claude_mcp").model
 TOOL_FAILURE_STATUSES = {"canceled", "cancelled", "error", "failed", "failure", "timeout"}
 SKY_CUA_CTX_EXECUTE_MCP_WRAPPER_MARKERS = (
     "pi_mcp_wrapper.sh",
@@ -134,16 +138,45 @@ def make_artifact_dir(agent_name: str, profile_name: str) -> Path:
     return artifact_dir
 
 
+class AgentRun(subprocess.CompletedProcess[str]):
+    """A finished agent process plus the host evidence read before redaction."""
+
+    def __init__(
+        self,
+        args: list[str],
+        returncode: int,
+        *,
+        identity: dict[str, str | bool | None],
+        tool_calls: tuple[SkyToolCall, ...] = (),
+    ) -> None:
+        super().__init__(args, returncode, stdout="", stderr="")
+        self.identity = identity
+        self.tool_calls = tool_calls
+
+
+def prepare_route(agent: str, model: str | None = None) -> AgentRoute:
+    """Check the route in the environment the agent will run in."""
+    return prepare_agent_route(agent, model, base_env=agent_environment())
+
+
 def run_agent(
     agent: str,
     prompt: str,
     artifact_dir: Path,
-    cwd: Path | None = None,
     timeout: float = 300,
     model: str | None = None,
+    route: AgentRoute | None = None,
     gate_deploy: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    """Invoke an agent CLI with a prompt and capture output."""
+) -> AgentRun:
+    """Invoke an agent CLI with a prompt and capture output.
+
+    Callers that change the desktop or a device first should call
+    ``prepare_route`` before that and pass the result as ``route``.
+    """
+    if route is None:
+        route = prepare_route(agent, model)
+    elif route.host != agent:
+        raise ValueError(f"route for {route.host} cannot run {agent}")
     # Deploy-freshness gate: the agent reaches sky-cua through its own MCP config,
     # which points at the locally deployed runtime — refuse to run against a stale
     # deploy. gate_deploy=False for unit tests that
@@ -152,123 +185,75 @@ def run_agent(
         assert_runtime_fresh(deployed_client_path())
     stdout_path = artifact_dir / f"{agent}.stdout.log"
     stderr_path = artifact_dir / f"{agent}.stderr.log"
-    selected_model: str | None = None
-
-    if agent == "opencode":
-        # OpenCode requires a pseudo-TTY to produce output when invoked
-        # non-interactively. Use `script` to provide one.
-        opencode_model = model or os.environ.get(
-            "SKY_CUA_SMOKE_OPENCODE_MODEL", DEFAULT_OPENCODE_SMOKE_MODEL
-        )
-        selected_model = opencode_model
-        model_arg = f" --model {shlex.quote(opencode_model)}"
-        command = f"opencode run --standalone --auto --format json{model_arg} {shlex.quote(prompt)}"
-        argv = [
-            "script",
-            "-q",
-            "-e",
-            "-c",
-            command,
-            "/dev/null",
-        ]
-    elif agent == "pi":
-        pi_model = model or os.environ.get("SKY_CUA_SMOKE_PI_MODEL", DEFAULT_PI_SMOKE_MODEL)
-        selected_model = pi_model
-        argv = [
-            "pi",
-            "--model",
-            pi_model,
-            "--no-session",
-            "--no-builtin-tools",
-            "--mode",
-            "json",
-            "-p",
-            prompt,
-        ]
-    elif agent == "claude":
-        claude_bin = shutil.which("claude") or shutil.which("openclaude")
-        if claude_bin is None:
-            raise FileNotFoundError("neither claude nor openclaude is on PATH")
-        claude_model = model or os.environ.get(
-            "SKY_CUA_SMOKE_CLAUDE_MODEL", DEFAULT_CLAUDE_SMOKE_MODEL
-        )
-        argv = [
-            claude_bin,
-            "--dangerously-skip-permissions",
-            "--model",
-            claude_model,
-            "-p",
-            prompt,
-        ]
-    else:
-        raise ValueError(f"unknown agent: {agent}")
-
-    env = agent_environment()
-    for key in model_auth_environment_keys(agent, selected_model):
-        value = os.environ.get(key)
-        if value:
-            env[key] = value
+    argv = agent_argv(route, prompt)
+    env = {**agent_environment(), **route.extra_env}
 
     keep_raw_agent_log = env_flag("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG")
-    stdout_capture_path = stdout_path
-    raw_stdout_path: Path | None = None
-    if agent in {"opencode", "pi"} and not keep_raw_agent_log:
+    capture_path = stdout_path
+    if not keep_raw_agent_log:
         with tempfile.NamedTemporaryFile(
             prefix=f"{agent}.stdout.",
             suffix=".raw.jsonl",
             dir=artifact_dir,
             delete=False,
         ) as raw_file:
-            raw_stdout_path = Path(raw_file.name)
-        stdout_capture_path = raw_stdout_path
+            capture_path = Path(raw_file.name)
 
-    # opencode loads a project-level opencode.json/opencode.jsonc from its working
-    # directory, which in a repo worktree can override the sky_cua MCP server to a
-    # different binary (e.g. a sibling main checkout) that lacks the tools under
-    # test. Run opencode from a neutral directory when the caller did not pin a
-    # cwd, so it uses the user's global config — whose sky_cua points at the
-    # deployed runtime the deploy-freshness gate validates. Other agents keep the
-    # repo cwd.
-    run_cwd = cwd or REPO_ROOT
-    neutral_cwd: Path | None = None
-    if agent == "opencode" and cwd is None:
-        neutral_cwd = Path(tempfile.mkdtemp(prefix="sky-cua-opencode-cwd-"))
-        run_cwd = neutral_cwd
-    elif agent == "pi" and cwd is None:
-        neutral_cwd = prepare_pi_smoke_cwd()
-        run_cwd = neutral_cwd
+    # OpenCode loads a project-level opencode.json from its working directory, which
+    # in a repo worktree can point sky_cua at a different binary. A neutral directory
+    # keeps the global config, whose sky_cua is the runtime the gate validates.
+    run_cwd = (
+        prepare_pi_smoke_cwd()
+        if agent == "pi"
+        else Path(tempfile.mkdtemp(prefix="sky-cua-opencode-cwd-"))
+    )
 
     try:
         with (
-            stdout_capture_path.open("w", encoding="utf-8") as stdout,
+            capture_path.open("w", encoding="utf-8") as stdout,
             stderr_path.open("w", encoding="utf-8") as stderr,
         ):
             try:
-                proc = subprocess.run(
+                returncode = subprocess.run(
                     argv,
                     cwd=run_cwd,
+                    # Pi reads a piped stdin to the end before it starts.
+                    stdin=subprocess.DEVNULL,
                     stdout=stdout,
                     stderr=stderr,
                     text=True,
                     timeout=timeout,
                     env=env,
-                )
+                ).returncode
             except subprocess.TimeoutExpired:
-                proc = subprocess.CompletedProcess(argv, returncode=-9, stdout="", stderr="")
+                returncode = -9
+        run = AgentRun(
+            argv,
+            returncode,
+            identity=observed_identity(route, capture_path, env, run_cwd),
+            tool_calls=sky_tool_calls(agent, capture_path),
+        )
     finally:
-        if neutral_cwd is not None:
-            shutil.rmtree(neutral_cwd, ignore_errors=True)
+        shutil.rmtree(run_cwd, ignore_errors=True)
 
-    if raw_stdout_path is not None:
-        redact_pi_json_stdout(raw_stdout_path, stdout_path)
-        raw_stdout_path.unlink(missing_ok=True)
+    if capture_path != stdout_path:
+        redact_pi_json_stdout(capture_path, stdout_path)
+        capture_path.unlink(missing_ok=True)
 
-    return proc
+    return run
 
 
 def prepare_pi_smoke_cwd() -> Path:
-    """Create a tiny git worktree for Pi, which expects a valid HEAD."""
+    """Create a tiny git worktree for Pi, which expects a valid HEAD.
+
+    The project entry overrides only how the user-level sky_cua server is exposed.
+    Pi otherwise offers MCP tools through codemode, where scripts can call models.
+    """
     cwd = Path(tempfile.mkdtemp(prefix="sky-cua-pi-cwd-"))
+    (cwd / ".pi").mkdir()
+    (cwd / ".pi" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"sky_cua": {"exposure": "direct"}}}) + "\n", encoding="utf-8"
+    )
     subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
     subprocess.run(["git", "config", "user.email", "smoke@example.invalid"], cwd=cwd, check=True)
     subprocess.run(["git", "config", "user.name", "Smoke Test"], cwd=cwd, check=True)
@@ -277,6 +262,7 @@ def prepare_pi_smoke_cwd() -> Path:
 
 
 def agent_environment() -> dict[str, str]:
+    """Allowlisted environment. Provider API keys stay out, so none can be billed."""
     env = {
         key: value
         for key, value in os.environ.items()
@@ -285,32 +271,6 @@ def agent_environment() -> dict[str, str]:
         or key.startswith("LC_")
     }
     return env
-
-
-def model_auth_environment_keys(agent: str, selected_model: str | None) -> tuple[str, ...]:
-    if agent == "opencode":
-        return (
-            "CONTEXT7_API_KEY",
-            "FIREWORKS_API_KEY",
-            "MOONSHOT_API_KEY",
-            "OPENAI_API_KEY",
-            "OPENCODE_API_KEY",
-        )
-    if agent != "pi" or selected_model is None:
-        return ()
-    provider = selected_model.split("/", 1)[0].lower()
-    shared_keys = ("CONTEXT7_API_KEY",)
-    if provider in {"opencode", "opencode-go"}:
-        return (*shared_keys, "OPENCODE_API_KEY")
-    if provider == "openrouter":
-        return (*shared_keys, "OPENROUTER_API_KEY")
-    if provider == "fireworks":
-        return (*shared_keys, "FIREWORKS_API_KEY")
-    if provider == "openai":
-        return (*shared_keys, "OPENAI_API_KEY")
-    if provider == "moonshot":
-        return (*shared_keys, "MOONSHOT_API_KEY")
-    return shared_keys
 
 
 def redact_pi_json_stdout(raw_path: Path, output_path: Path) -> None:
@@ -378,9 +338,6 @@ def redacted_pi_event(event: dict[str, Any]) -> dict[str, Any] | None:
         compact_tool_results = [item for item in redacted_tool_results if item is not None]
         if compact_tool_results:
             redacted["toolResults"] = compact_tool_results
-    code_mode_results = opencode_code_mode_tool_results(event)
-    if code_mode_results:
-        redacted.setdefault("toolResults", []).extend(code_mode_results)
     for key in NESTED_EVENT_KEYS:
         value = event.get(key)
         if isinstance(value, dict):
@@ -396,70 +353,6 @@ def redacted_pi_event(event: dict[str, Any]) -> dict[str, Any] | None:
     if set(redacted) == {"type"}:
         return None
     return redacted if redacted else None
-
-
-def opencode_code_mode_tool_results(event: dict[str, Any]) -> list[dict[str, Any]]:
-    """Retain successful returned MCP identities from OpenCode's execute records.
-
-    Code and search catalog text are not evidence. Require both a completed
-    runtime tool-call record and its matching returned sky-cua result envelope.
-    """
-    part = event.get("part")
-    if event.get("type") != "tool_use" or not isinstance(part, dict):
-        return []
-    state = part.get("state")
-    if part.get("tool") != "execute" or not isinstance(state, dict):
-        return []
-    if state.get("status") != "completed" or event_declares_failure(event):
-        return []
-    metadata = state.get("metadata")
-    metadata = metadata.get("metadata") if isinstance(metadata, dict) else None
-    calls = metadata.get("toolCalls") if isinstance(metadata, dict) else None
-    output = state.get("output")
-    if not isinstance(calls, list) or not isinstance(output, str):
-        return []
-    completed_tools = {
-        call["tool"].removeprefix("sky_cua.")
-        for call in calls
-        if isinstance(call, dict)
-        and isinstance(call.get("tool"), str)
-        and call["tool"].startswith("sky_cua.")
-        and call.get("status") == "completed"
-    }
-    try:
-        returned = json.loads(output)
-    except json.JSONDecodeError:
-        return []
-    results: list[dict[str, Any]] = []
-
-    def collect(value: object) -> None:
-        if isinstance(value, list):
-            for item in value:
-                collect(item)
-        elif isinstance(value, dict):
-            tool = value.get("tool")
-            result = value.get("result")
-            if isinstance(tool, str) and isinstance(result, dict):
-                if (
-                    tool in completed_tools
-                    and result.get("success") is not False
-                    and not payload_declares_failure(value)
-                ):
-                    results.append(
-                        {
-                            "tool": f"sky_cua_{tool}",
-                            "status": "completed",
-                            "result": {"redacted": True},
-                        }
-                    )
-            elif value.get("status") != "rejected":
-                # Envelopes may be returned under named keys or inside
-                # Promise.allSettled records; rejected records are not evidence.
-                for item in value.values():
-                    collect(item)
-
-    collect(returned)
-    return results
 
 
 def ctx_execute_mcp_intent_summary(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -690,7 +583,7 @@ def dismissed_from_mapping(value: dict[str, Any]) -> bool | None:
 def write_result(
     artifact_dir: Path,
     agent: str,
-    proc: subprocess.CompletedProcess[str],
+    proc: AgentRun,
     dialog_alive: bool,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -705,7 +598,22 @@ def write_result(
     }
     if extra:
         result.update(extra)
+    # No caller can report success for a run whose model the host did not confirm.
+    result["model_identity"] = proc.identity
+    result["ok"] = bool(result["ok"]) and proc.identity["verified"] is True
 
     result_path = artifact_dir / "result.json"
     result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return result
+
+
+def write_blocked_result(artifact_dir: Path, agent: str, reason: str) -> dict[str, Any]:
+    """Record a route that was refused before any prompt."""
+    result: dict[str, Any] = {
+        "agent": agent,
+        "blocked": reason,
+        "model_identity": model_identity(agent, None),
+        "ok": False,
+    }
+    (artifact_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
