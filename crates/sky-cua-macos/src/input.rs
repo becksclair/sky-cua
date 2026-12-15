@@ -74,9 +74,9 @@ const KEY_EVENT_GAP: Duration = Duration::from_millis(4);
 /// refused up front; otherwise it would keep typing into whatever the next
 /// request brings to the front.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
-/// The same bound when the recipient is confirmed before each event. That
-/// took about 23 ms an event in the guest, pacing included, so about 35 s.
-const MAX_CHECKED_TEXT_KEY_EVENTS: usize = 1_500;
+/// The same bound when the recipient is confirmed before each event. In the
+/// guest that took 20 to 33 ms an event, pacing included, as a field filled.
+const MAX_CHECKED_TEXT_KEY_EVENTS: usize = 1_000;
 
 pub fn move_pointer(x: f64, y: f64) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;

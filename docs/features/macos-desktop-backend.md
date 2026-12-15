@@ -358,7 +358,7 @@ empty value deletes the selected content.
 Physical typing goes through the system text-input path, so application
 features such as automatic capitalisation and autocorrection apply to it.
 One request types at most 6250 key events (each line break, tab, and run of
-up to 20 characters is one, about 25 s of typing), or 1500 when an ordinary
+up to 20 characters is one, about 25 s of typing), or 1000 when an ordinary
 call names a window, because each part is then checked. Longer text is an
 `InvalidRequest` before any input is posted, because posting cannot be
 cancelled once the request's deadline has passed.

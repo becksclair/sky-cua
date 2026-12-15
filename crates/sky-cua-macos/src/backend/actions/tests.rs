@@ -536,8 +536,8 @@ fn text_too_long_to_type_in_one_request_is_refused_before_any_input() {
             .map(|_| ())
             .map_err(|error| error.code)
     };
-    assert_eq!(fits(1_500), Ok(()));
-    assert_eq!(fits(1_501), Err("InvalidRequest"));
+    assert_eq!(fits(1_000), Ok(()));
+    assert_eq!(fits(1_001), Err("InvalidRequest"));
 }
 
 #[test]
