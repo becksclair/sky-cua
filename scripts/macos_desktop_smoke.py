@@ -44,6 +44,7 @@ def main() -> None:
             "native",
             "appshot",
             "observation",
+            "signed-observation",
             "engines",
             "gestures",
             "chromium",
@@ -79,6 +80,15 @@ def main() -> None:
         from macos_qa.packaging import record_archive
 
         record_archive()
+    if suite == "signed-observation":
+        from macos_qa.signed_observation import run_guest
+
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_guest()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite == "gestures":
         from macos_qa.installed_gestures import run_gestures
 
