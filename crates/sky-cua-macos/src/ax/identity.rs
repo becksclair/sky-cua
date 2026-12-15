@@ -55,9 +55,17 @@ impl Stamp {
     fn matches_path(
         &self,
         target: &AxElement,
+        deadline: Instant,
         mut read: impl FnMut(&AxElement) -> Option<(Stamp, Vec<AxElement>)>,
     ) -> Option<()> {
         let path = self.path.as_deref()?;
+        let mut read = |element: &AxElement| {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let result = read(element)?;
+            (Instant::now() < deadline).then_some(result)
+        };
         for (i, (handle, expected)) in path.iter().enumerate() {
             let (live, children) = read(handle)?;
             if &live != expected || children.len() > 32 {
@@ -93,13 +101,10 @@ impl Stamp {
             let names = Names::new();
             let deadline = Instant::now() + Duration::from_millis(150);
             let mut stats = WalkStats::default();
-            self.matches_path(element, |handle| {
-                if Instant::now() >= deadline {
-                    return None;
-                }
+            self.matches_path(element, deadline, |handle| {
                 let (attrs, children, capped) =
                     tree::read_element(&names, handle, deadline, &mut stats).ok()?;
-                (!capped && !stats.incomplete && !stats.identity_gap && Instant::now() < deadline)
+                (!capped && !stats.incomplete && !stats.identity_gap)
                     .then(|| (Stamp::from_attrs(&attrs), children))
             })
             .ok_or_else(|| stale("cannot verify a recycled ancestor of the target"))?;
@@ -218,6 +223,11 @@ fn unchanged_identifiable_row_accepts_a_fresh_button() {
     ]);
     assert!(stamp.verify_live(&stamp, Some(Ok(Some(true)))).is_ok());
     assert!(stamp.verify_live(&stamp, Some(Ok(Some(false)))).is_err());
+    assert!(
+        stamp
+            .matches_path(&child, Instant::now(), |_| panic!("expired probe"))
+            .is_none()
+    );
     for case in [
         "unchanged",
         "new title",
@@ -227,40 +237,41 @@ fn unchanged_identifiable_row_accepts_a_fresh_button() {
         "partial",
         "detached",
     ] {
-        let result = stamp.matches_path(&child, |element| {
-            if element == &root {
-                return Some((
-                    window.clone(),
-                    if case == "replaced" {
-                        vec![peer.clone()]
+        let result =
+            stamp.matches_path(&child, Instant::now() + Duration::from_secs(1), |element| {
+                if element == &root {
+                    return Some((
+                        window.clone(),
+                        if case == "replaced" {
+                            vec![peer.clone()]
+                        } else {
+                            vec![row.clone(), peer.clone()]
+                        },
+                    ));
+                }
+                if element == &peer {
+                    return match case {
+                        "partial" => None,
+                        "duplicate" => Some((model.clone(), vec![])),
+                        _ => Some((window.clone(), vec![])),
+                    };
+                }
+                let mut current = model.clone();
+                if case == "new title" {
+                    current.title = Some("Folder B".into());
+                }
+                if case == "absent" {
+                    current.identifier = None;
+                }
+                Some((
+                    current,
+                    if case == "detached" {
+                        vec![]
                     } else {
-                        vec![row.clone(), peer.clone()]
+                        vec![child.clone()]
                     },
-                ));
-            }
-            if element == &peer {
-                return match case {
-                    "partial" => None,
-                    "duplicate" => Some((model.clone(), vec![])),
-                    _ => Some((window.clone(), vec![])),
-                };
-            }
-            let mut current = model.clone();
-            if case == "new title" {
-                current.title = Some("Folder B".into());
-            }
-            if case == "absent" {
-                current.identifier = None;
-            }
-            Some((
-                current,
-                if case == "detached" {
-                    vec![]
-                } else {
-                    vec![child.clone()]
-                },
-            ))
-        });
+                ))
+            });
         assert_eq!(result.is_some(), case == "unchanged", "{case}");
     }
 }

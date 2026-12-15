@@ -11,13 +11,21 @@ controls in a partial result have unknown state.
 Use `lookup(revision, identity)` against the accepted projection. The retained
 AX object anchors each identity. A new process, sibling window, changed frame
 or attachment, missing revision, or lost event breaks continuity. Rows and
-cells and their descendants get fresh identities on rescan. A retained
-action on a descendant of a recycled container fails with `SnapshotStale`
-even if its label, handle and bounds still match. Raw revisions keep empty
-wrappers so a refresh can compare the actual child lists. A one-shot
-snapshot omits those wrappers. Each index belongs only to its own read. A reparent includes the full
-new row. Bounds are desktop points. There is no backend reference. Actions
-still require a current one-shot observation and live recipient checks.
+cells and their descendants get fresh identities on rescan. Raw revisions
+keep empty wrappers so a refresh can compare the actual child lists.
+A one-shot snapshot omits those wrappers. Each index belongs only to its
+own read. A reparent includes the full new row. Bounds are desktop points.
+There is no backend reference.
+
+Actions still require a current one-shot observation and live recipient
+checks. For a control inside a row, the full retained path must still
+match. Each row needs a label and an identifier unique among its siblings
+both at capture and at commit. A changed label rejects a reused identifier.
+The live check permits up to eight ancestors and 32 children per parent
+within 150 ms. Incomplete evidence, unidentifiable rows, cells and
+collection containers prevent a retained descendant write. These checks
+cannot distinguish models if the app silently reuses every exposed field
+and object, including the unique row identifier and label.
 
 `dirty` reports hints in the base revision. Pass a known target to probe its
 subtree even when the app sends no signal. When `refreshed` lists identities,
