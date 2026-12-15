@@ -57,6 +57,13 @@ Diagnostics specific to this backend:
   Both conditions leave `semantics_complete` false. The separate
   `projection_truncated` flag describes client filtering and paging.
   A CoreGraphics fallback title alone never counts as AX text.
+- `AccessibilityWebContentMissing` marks a Chromium or Electron window whose
+  complete tree has no page content after any activation attempt. The
+  window's own controls remain usable and `semantics_complete` is false.
+  Dialogs and panels are exempt because they can have no page.
+- `AccessibilityWebActionsMissing` marks a page whose enabled buttons and
+  links are all exposed without a press action. `semantics_complete` is
+  false. Observe again, because a renderer can publish its actions late.
 - `WindowFocusVerified`: a targeted capture's window was already focused.
 - `WindowCapturedInPlace`: a targeted capture's window was not focused and
   was captured where it is.
@@ -718,9 +725,10 @@ service binary into place with a rename, not an in-place overwrite.
   round trip per element on every read). An element that reports a state
   but offers neither a settable attribute nor a press fallback fails the
   action with `ActionRequiresPhysicalInput`.
-- The guest verified dormant Chromium and Electron trees with part of the
-  window visible during initialization. A fully obscured window can lack
-  web content or actions on its first observation.
+- Brave covered since its first window can withhold its page, or only its
+  press actions, even after activation. Observation reports the gap and
+  never uncovers the window. Electron woke under the same cover. See the
+  [cold-start results](../research/2026-12-macos-desktop-probes.md#windows-covered-since-creation).
 - Multiple displays, mixed display scale factors and grant continuity for
   Developer ID upgrades remain unverified. A changed ad hoc build can
   require a fresh grant even if System Settings shows both switches on.

@@ -604,6 +604,8 @@ fn desktop_appshot_envelope(
                     | "AccessibilityCoverageLimited"
                     | "AccessibilityTreeTimedOut"
                     | "AccessibilityTreeTruncated"
+                    | "AccessibilityWebContentMissing"
+                    | "AccessibilityWebActionsMissing"
             )
         });
     let mut diagnostics = snapshot.diagnostics.clone();

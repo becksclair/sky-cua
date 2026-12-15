@@ -133,6 +133,8 @@ struct Visited {
 /// Per-walk measurements, for diagnostics and live probes.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct WalkStats {
+    /// The root is an ordinary window rather than a dialog or panel.
+    pub standard_window: bool,
     pub read: usize,
     pub round_trips: usize,
     pub web_areas: usize,
@@ -141,6 +143,9 @@ pub(crate) struct WalkStats {
     pub empty_web_areas: usize,
     /// Informative descendants of web areas retained in the output.
     pub web_elements: usize,
+    /// Enabled page buttons and links, and how many of them offer a press.
+    pub web_controls: usize,
+    pub web_pressable: usize,
 }
 
 pub(crate) struct WalkOutput {
@@ -207,6 +212,9 @@ pub(crate) fn walk(
         if parent.is_none() || matches!(attrs.role.as_deref(), Some("AXSheet" | "AXPopover")) {
             window_frame = vocab::desktop_frame(&attrs);
         }
+        if parent.is_none() {
+            stats.standard_window = attrs.subrole.as_deref() == Some("AXStandardWindow");
+        }
         let is_web_area = attrs.role.as_deref() == Some("AXWebArea");
         if is_web_area {
             stats.web_areas += 1;
@@ -216,6 +224,18 @@ pub(crate) fn walk(
         if parent.is_none() || draft.is_informative() {
             kept += 1;
             stats.web_elements += usize::from(in_web_area);
+            if in_web_area
+                && attrs.enabled != Some(false)
+                && matches!(attrs.role.as_deref(), Some("AXButton" | "AXLink"))
+            {
+                stats.web_controls += 1;
+                stats.web_pressable += usize::from(
+                    draft
+                        .semantic_actions
+                        .iter()
+                        .any(|action| action == "click"),
+                );
+            }
         }
         let index = visited.len();
         if let Some(parent) = parent {
@@ -262,6 +282,7 @@ pub(crate) fn walk(
             elements,
             truncated,
             timed_out,
+            web_gap: None,
         },
         handles,
         stats,

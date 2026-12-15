@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -302,7 +302,11 @@ def run_delivery(report: Results, suite: str, target: int, missing: set[str]) ->
 
 
 @contextmanager
-def engine_app(engine: str, page_name: str = "page.html") -> Iterator[int]:
+def engine_app(
+    engine: str,
+    page_name: str = "page.html",
+    loaded: Callable[[set[str]], bool] | None = None,
+) -> Iterator[int]:
     directory = CONTROL / engine
     directory.mkdir()
     flags = [
@@ -352,7 +356,7 @@ def engine_app(engine: str, page_name: str = "page.html") -> Iterator[int]:
                 for w in sample()["windows"]
                 if w["pid"] == pid and w["layer"] == 0 and w["alpha"] == 1
             }
-            return ready <= titles
+            return loaded(titles) if loaded else ready <= titles
 
         wait_for(visible, "both fixture windows must finish appearing", 25)
         save(engine + "-ready", sample())

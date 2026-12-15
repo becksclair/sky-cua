@@ -74,6 +74,16 @@ pub struct AxTree {
     pub truncated: bool,
     /// The deadline or an AX messaging timeout stopped the walk.
     pub timed_out: bool,
+    /// What a Chromium window's page withheld from an otherwise full read.
+    pub web_gap: Option<WebGap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebGap {
+    /// The window exposed its own controls but nothing of its page.
+    Content,
+    /// The page exposed buttons or links but no way to press any of them.
+    Actions,
 }
 
 /// How long an action may wait for its lane: it can queue behind a tree read
@@ -149,7 +159,7 @@ impl AxRuntime {
             generation,
         };
         let inner = Arc::clone(&self.inner);
-        let output = self
+        let mut output = self
             .inner
             .lanes
             .run(
@@ -158,6 +168,9 @@ impl AxRuntime {
                 move |context, guard| read_on_lane(context, guard, &request, &inner),
             )
             .await?;
+        if hosts_chromium_engine(window) {
+            output.tree.web_gap = chromium::web_gap(&output);
+        }
         tracing::debug!(
             pid,
             window_id = window.window_id,
@@ -377,6 +390,25 @@ struct TreeRequest {
     generation: u64,
 }
 
+/// Records one walk of a Chromium window, so a cold start can be judged from
+/// each read rather than only from the tree finally returned.
+fn trace_phase(pid: i32, phase: &str, walk: &WalkOutput, started: Instant) {
+    tracing::debug!(
+        pid,
+        phase,
+        elements = walk.tree.elements.len(),
+        web_areas = walk.stats.web_areas,
+        empty_web_areas = walk.stats.empty_web_areas,
+        web_elements = walk.stats.web_elements,
+        web_controls = walk.stats.web_controls,
+        web_pressable = walk.stats.web_pressable,
+        truncated = walk.tree.truncated,
+        timed_out = walk.tree.timed_out,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "Chromium accessibility phase"
+    );
+}
+
 fn read_on_lane(
     context: &LaneContext,
     guard: &JobGuard<'_>,
@@ -407,10 +439,8 @@ fn read_on_lane(
             request.budget,
         )
     };
+    let started = Instant::now();
     let first = walk(request.deadline)?;
-    if !chromium::should_activate(&first) {
-        return Ok(first);
-    }
     let Some(engine) = request
         .window
         .executable
@@ -419,6 +449,10 @@ fn read_on_lane(
     else {
         return Ok(first);
     };
+    trace_phase(context.pid, "initial", &first, started);
+    if !chromium::should_activate(&first) {
+        return Ok(first);
+    }
     let Some(process) = u32::try_from(context.pid)
         .ok()
         .and_then(sky_cua_platform::process::darwin::process_generation)
@@ -444,7 +478,15 @@ fn read_on_lane(
     if !first_attempt {
         return Ok(first);
     }
+    let started = Instant::now();
     let accepted = chromium::activate(&context.app, guard);
+    tracing::debug!(
+        pid = context.pid,
+        phase = "activation",
+        ?accepted,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "Chromium accessibility phase"
+    );
     if let Ok(mut attempted) = inner.activation_attempted.lock() {
         attempted.settle(&process, &accepted);
     }
@@ -453,9 +495,11 @@ fn read_on_lane(
         return Ok(first);
     }
     std::thread::sleep(ACTIVATION_SETTLE);
+    let started = Instant::now();
     let Ok(second) = walk(request.deadline) else {
         return Ok(first);
     };
+    trace_phase(context.pid, "reread", &second, started);
     tracing::debug!(
         pid = context.pid,
         ?engine,

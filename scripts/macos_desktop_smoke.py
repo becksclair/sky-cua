@@ -52,6 +52,7 @@ def main() -> None:
             "electron",
             "overlay",
             "menu",
+            "cold",
             "scroll",
             "shortcuts",
             "launch",
@@ -194,6 +195,10 @@ def main() -> None:
             report.check("shortcuts", run_shortcuts, ", ".join(sorted(missing)))
         elif suite == "menu":
             report.check("menu", run_menu)
+        elif suite == "cold":
+            from macos_qa.cold import run_cold
+
+            run_cold(report, missing)
         elif suite == "overlay":
             report.check("overlay_stacking", stacking)
         elif suite != "observation":

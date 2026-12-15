@@ -127,6 +127,19 @@ async fn macos_observe_cap_without_mapping_keeps_points_and_reports_omission() {
 }
 
 #[tokio::test]
+async fn macos_observe_keeps_browser_controls_when_the_page_is_withheld() {
+    for code in [
+        "AccessibilityWebContentMissing",
+        "AccessibilityWebActionsMissing",
+    ] {
+        let result = observe(code, false, Some(0.75)).await;
+        assert_eq!(result["ax_text"], "Known control");
+        assert_eq!(result["ax_status"], "available");
+        assert_eq!(result["appshot"]["coverage"]["semantics_complete"], false);
+    }
+}
+
+#[tokio::test]
 async fn macos_observe_fallback_title_is_not_ax_text() {
     for code in [
         "AccessibilityCoverageLimited",
