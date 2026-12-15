@@ -1,92 +1,101 @@
 # Codex CUA tool-use gate and performance judge
 
-## Status
+**Live acceptance was deferred at the user’s request.** It still requires a
+fresh installed session on the integrated revision. Offline checks exercise
+the MCP client and the gate with synthetic data. They cannot establish that
+a live host delivered images to a model or that a user interface changed.
 
-Shipped (code + harness). Last verified: local Python gate (ruff/basedpyright/
-pytest) on the consolidation change set; live VM run is the standing acceptance
-gate (KDE Wayland `testing-vm`).
+## What counts as a pass
 
-## Summary
+The `codex-cua` profile runs one Codex actor in the disposable KDE Wayland VM
+and a separate Codex judge on the Linux host. Both must request
+`gpt-6.1-terra` and independently verify that effective model with the OpenAI
+provider. The [live test model policy](inference-policy.md) rejects conflicting
+overrides. Missing usage evidence or rerouting blocks acceptance. A model
+name in a prompt, CLI argument or response is insufficient.
 
-One `codex exec` run exercises the full sky-cua computer-use **and** browser-use
-tool surface against live fixtures, a deterministic gate proves from the
-transcript that the right tools were called with no errors, and a host-side
-configured `performance_judge` profile scores the agent's tool-use quality and emits an actionable triage
-list. This replaced four redundant agent dialog-dismiss runs and the scattered
-single-purpose codex smokes.
+| Check | Evidence |
+| --- | --- |
+| Installed client | Fresh isolated Codex home, plugin surface, build stamp and SHA-256 of the installed runtime matching the verified host client. No symlink install or forced image support. |
+| Tool coverage | All required tools, operations and surfaces in `scripts/_cua_coverage.py`. A later successful retry of the same operation can recover an error. Incomplete calls, unrecovered failures and non-CUA tools fail the gate. |
+| Desktop | Inline image plus the GTK fixture's own click, secondary click, drag, scroll, slider (at least 40), drop, toggle, expansion and exact entry state. The actor must also report the exact entry. |
+| Browser | New owned tab on the paired profile. The page reports the submitted marker and viewport scroll to the loopback server. The actor must return the expected field and marker. |
+| Image delivery | After navigation and scroll on the fixture tab, a successful browser capture must contain a decodable inline PNG, JPEG or WebP with the matching MIME type. A file path alone fails. |
+| Visual readback | The captured image must contain this run's bordered canvas and the actor must return the exact case-sensitive random token. The server draws the text into pixels before serving the page. A scaled raster comparison checks the canvas without OCR. The actor home disables the shell and `view_image`. The gate rejects other tools and navigation outside the fixture. |
+| Performance | A separate isolated judge evaluates the condensed tool trace, final response and coverage report. Four dimensions score up to 25 each. The joined gate requires at least 70/100 and respects a higher `SKY_CUA_JUDGE_THRESHOLD`. |
 
-## Contract surface
+The host generates a run ID and checks it against both the guest's
+`artifacts/codex-e2e/codex-cua/latest.json` and `coverage-summary.json`.
+It verifies the ordered names and SHA-256 digests of the transcript, summary
+and final message before judging. An absent, stale or incomplete receipt skips
+the judge and fails the run. With valid inputs the judge still runs after a
+deterministic failure for triage. Neither result can override the other.
+The `all` profile alone cannot satisfy this two-part gate.
 
-- Profile `codex-cua` in `scripts/run_gui_testing_vm_smoke.py` (dispatch
-  `codex-cua-judge`). `--profile codex-cua` runs the VM smoke and the host judge;
-  `--profile all` runs only the deterministic VM gate (no host auth in the VM).
-- Deterministic gate result: `coverage-summary.json` next to the codex transcript
-  (`tools_seen`, `operations_seen`, `surfaces_seen`, `missing_*`, `errors`,
-  `ground_truth`, `ok`). Stable pointer at
-  `artifacts/codex-e2e/codex-cua/latest.json`.
-- Judge verdict schema: `scripts/schemas/agent_perf_judge_verdict.json`
-  (`score` 0-100, `subscores` four 0-25 dimensions, `pass`, `summary`, `triage`).
-  CLI always writes `judge-verdict.json` and `judge-triage.json`.
-- Smoke result schema: `scripts/schemas/cua_full_smoke_result.json`.
-- Tunables: `SKY_CUA_JUDGE_THRESHOLD` / `--threshold` (default 70);
-  `SKY_CUA_SMOKE_OPENCODE_MODEL` / `SKY_CUA_SMOKE_PI_MODEL` for the wiring-check
-  model; `--model` / `--reasoning-effort`
-  on the smoke and judge.
-- Harness model and reasoning defaults: `scripts/model_profiles.yaml`.
+## Repeat without new grants on the integrated revision
 
-## Behavior
+For a future authorized run, use one coordinator. Start from a clean Linux
+checkout with the same architecture as the guest and the development bundle
+inputs available. Use a disposable VM with a trusted SSH route, a fresh
+desktop service, working input helper and previously authorized capture and
+input. Check GTK, Pillow, a real Wayland session and an already paired
+[OpenCode Browse](opencode-browse.md) test profile with the browser running.
+Both machines need an existing authorized Codex CLI capable of emitting
+verifiable model usage. Leave `SKY_CUA_MODEL_SUPPORTS_IMAGES` unset.
 
-1. Configure [OpenCode Browse](opencode-browse.md) with a disposable paired
-   profile in the VM. The `codex-cua` profile starts the GTK pointer fixture
-   and a loopback HTML page. The agent checks status and uses its own new
-   tab. It never needs a loan to drive a tab it just created.
-2. One `codex exec` drives desktop and browser actions through the Computer
-   Use plugin. The output records the plugin surface. Browser evidence includes
-   an independent form marker, scrolling and a pixels-only canvas token.
-3. The deterministic gate (`scripts/_cua_coverage.py`) parses
-   `transcript_mcp_tool_calls`, merges started/completed items, and fails on any
-   missing required tool/operation/surface, any tool error, or any fixture
-   ground-truth mismatch. It always writes `coverage-summary.json`.
-4. The runner pulls the transcript + summary + last-message to the host and runs
-   `scripts/live_agent_perf_judge.py`. The judge condenses the transcript
-   (image/result payloads stripped, head/tail elision, char budget), runs in an
-   isolated tool-free Codex home with host auth, scores against the rubric
-   with the coverage matrix as ground truth, hard-fails below the threshold, and
-   always emits triage. It runs even when the deterministic gate failed.
-5. Overall success = deterministic gate passed AND judge passed.
+If any prerequisite is missing, record the blocked route. Do not change
+personal settings, grant permissions, sync credentials or substitute another
+model. The isolated actor and judge homes contain private auth material and
+must stay local. Calling the judged profile directly skips the general VM
+runner’s portal setup. It requires existing grants and copies no host settings
+to the guest. Use a designated disposable guest checkout because sync
+deletes unmatched files there. Set the SSH target, port and known-hosts
+file for the existing test VM.
 
-## Source paths
+```sh
+git rev-parse HEAD
+PYTHONPATH=scripts uv run python - <<'PY'
+from pathlib import Path
+import run_gui_testing_vm_smoke as vm
+from build_plugin import stage_bundle
 
-- `scripts/live_codex_cua_smoke.py` — the single-run smoke + deterministic gate orchestration.
-- `scripts/_cua_coverage.py` — required tool/operation/surface sets + coverage/no-error analysis.
-- `scripts/_agent_perf_judge.py`, `scripts/live_agent_perf_judge.py` — host judge.
-- `scripts/schemas/cua_full_smoke_result.json`, `scripts/schemas/agent_perf_judge_verdict.json`.
-- `scripts/testing-vm/profiles/codex-cua.sh`, `run-profile.sh`, `all.sh` — VM dispatch.
-- `scripts/run_gui_testing_vm_smoke.py` — `codex-cua` descriptor + `run_codex_cua_judge_profile`.
-- `scripts/gtk_pointer_smoke_fixture.py` — fixture (check button + combo box added).
-- `scripts/live_agent_mcp_smoke.py` — `--mode wiring` for the opencode/pi checks.
+target = ("skycua@127.0.0.1", 22222,
+          ["UserKnownHostsFile=artifacts/testing-vm/known_hosts"], Path("/workspace"))
+vm.build_host_runtime_artifacts()
+vm.verify_host_runtime_artifacts()
+stage_bundle(vm.REPO_ROOT / "target/codex-cua-plugin")
+vm.sync_checkout(*target)
+vm.verify_checkout(*target)
+raise SystemExit(vm.run_codex_cua_judge_profile(
+    *target, headed=False, wayland_display="wayland-0",
+    desktop_env="KDE", sync_codex_settings=False,
+))
+PY
+```
 
-## Verification
+Inspect the newest **matching run ID** under
+`artifacts/codex-cua-judge/<timestamp>/`. Read `host-summary.json` for the
+gate and judge exit codes, `coverage-summary.json` for the installed build,
+actor identity, coverage and ground truth, and `judge/judge-verdict.json` for
+the judge identity and score. Keep the triage, raw transcripts, captures,
+answer, paths, account details and test homes private.
 
-- Host (no VM): `uv run ruff format --check scripts && uv run ruff check scripts &&
-  uv run basedpyright && uv run pytest`. Unit tests cover `_cua_coverage`
-  (coverage/no-error/merge) and `_agent_perf_judge` (condenser + threshold) in
-  `scripts/test_live_smoke_helpers.py`.
-- Live (VM, KDE Wayland): re-sync host codex auth first (see the
-  `testing-vm-codex-auth` memory), then `--profile codex-cua --sync-codex-settings`.
-  Confirm the Browse profile is connected, `coverage-summary.json.ok` is
-  true, and `judge-verdict.json` scores >= threshold.
+Share one sanitized receipt across #164, #167 and #168. Record the revision,
+installed client digest, platform, plugin surface, actor and judge requested
+and effective models, verification flags, automatic inline image delivery,
+canvas match, exact readback, observed desktop and browser effects, coverage
+failures, both exits, score and threshold. Label missing evidence as blocked.
+The VM gate does not establish phone hardware support or the independent
+Linux AT-SPI readback in #128.
 
-## Known limitations
+## Offline checks
 
-- The VM needs a configured Browse pairing and live browser.
-- Exact operation/tool spellings and model-profile defaults
-  are validated on the first live VM run; the required set is tuned honestly if a
-  fixture cannot prove a tool.
-- The judge is an LLM and is non-deterministic near the threshold; it is layered
-  on top of the deterministic gate, not a replacement for it.
+Run `just verify-rust` and the following checks from the repository root.
+The staged MCP tests use a fake service. The Python fixtures simulate the
+actor and judge and cover stale receipts, missing images, wrong pixels,
+incorrect identity and the score boundary without live inference.
 
-## Related
-
-- `docs/operations/gui-desktop-test-harness.md` — operator runbook.
-- ROADMAP "Diagnostics and operator UX".
+```sh
+uv run pytest -q scripts/test_live_codex_cua_smoke.py scripts/test_live_smoke_helpers.py \
+  scripts/test_gui_testing_vm.py scripts/test_model_profiles.py scripts/test_codex_inference.py
+```
