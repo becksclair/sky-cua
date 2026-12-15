@@ -4,12 +4,56 @@ import WebKit
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let args = CommandLine.arguments
-if args[1] == "protection" {
+// A covered WKWebView can expose focus in its document even when the
+// application's AXFocusedUIElement has no value. Follow only the fixture's
+// exact visible window and single text area, without reading editor text.
+func webEditor(_ owner: AXUIElement, _ pid: Int32, _ number: Int) -> AXUIElement {
+    func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef {
+        var object: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &object)
+        guard status == .success, let object else {
+            FileHandle.standardError.write(Data("Reading \(attribute) failed: \(status.rawValue)\n".utf8))
+            exit(6)
+        }
+        return object
+    }
+    let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                         kCGNullWindowID) as! [[String: Any]]
+    guard let row = rows.first(where: { $0["kCGWindowNumber"] as? Int == number }),
+          row["kCGWindowOwnerPID"] as? Int32 == pid, row["kCGWindowLayer"] as? Int == 0,
+          let alpha = row["kCGWindowAlpha"] as? Double, alpha > 0,
+          let title = row["kCGWindowName"] as? String, title.hasPrefix("Editor "),
+          let windows = read(owner, "AXWindows") as? [AXUIElement], windows.count == 2 else { exit(7) }
+    let matches = windows.filter { read($0, "AXTitle") as? String == title }
+    guard matches.count == 1 else { exit(8) }
+    var parent = matches[0]
+    for role in ["AXGroup", "AXScrollArea", "AXWebArea", "AXTextArea"] {
+        guard let children = read(parent, "AXChildren") as? [AXUIElement],
+              (1...16).contains(children.count) else { exit(9) }
+        let nodes = children.filter { read($0, "AXRole") as? String == role }
+        guard nodes.count == 1 else {
+            FileHandle.standardError.write(Data("Expected one \(role), found \(nodes.count)\n".utf8))
+            exit(10)
+        }
+        parent = nodes[0]
+    }
+    guard read(parent, "AXFocused") as? Bool == true,
+          read(parent, "AXEnabled") as? Bool == true else { exit(11) }
+    return parent
+}
+
+if args[1] == "protection" || args[1] == "web-protection" {
     // Read the same synthetic editor from outside its process. Never request its text.
-    let owner = AXUIElementCreateApplication(Int32(args[2])!)
-    var focused: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &focused) == .success else { exit(3) }
-    let field = focused as! AXUIElement
+    let pid = Int32(args[2])!
+    let owner = AXUIElementCreateApplication(pid)
+    let field: AXUIElement
+    if args[1] == "web-protection" {
+        field = webEditor(owner, pid, Int(args[3])!)
+    } else {
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &focused) == .success else { exit(3) }
+        field = focused as! AXUIElement
+    }
     var role: CFTypeRef?
     var subrole: CFTypeRef?
     var flag: CFTypeRef?
@@ -216,6 +260,12 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
             <script>
               test.focus()
               test.setSelectionRange(2, 2)
+              window.visibleEditor = () => {
+                const r = test.getBoundingClientRect()
+                return document.querySelectorAll("textarea").length === 1 && !window.frames.length &&
+                  test.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) &&
+                  document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === test
+              }
               window.changed = false
               document.onselectionchange = () => {
                 if (test.selectionStart !== 2 || test.selectionEnd !== 2) window.changed = true
@@ -223,7 +273,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
             </script>
         """, baseURL: nil)
     case "web-check":
-        web!.evaluateJavaScript("document.activeElement === test && test.selectionStart === 2 && test.selectionEnd === 2 && !window.changed") { result, _ in
+        web!.evaluateJavaScript("window.visibleEditor() && document.activeElement === test && test.selectionStart === 2 && test.selectionEnd === 2 && !window.changed") { result, _ in
             if result as? Bool == true {
                 try! Data().write(to: control.appendingPathComponent("web-unchanged"), options: .atomic)
             }

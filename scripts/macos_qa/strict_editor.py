@@ -212,7 +212,11 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             if caller == "mcp":
                 control(shot, "text", "Web editor")
             # A missing value must not stand in for the native-only refusal.
-            flag = editor_protection(pid)
+            flag = json.loads(
+                subprocess.check_output(
+                    [BUILD / "Shortcuts", "web-protection", str(pid), str(target)], timeout=4
+                )
+            )
             save(label + "-flag", flag)
             assert flag["state"] in ("unsupported", "unprotected")
             record = session.action(
