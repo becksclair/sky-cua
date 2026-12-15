@@ -287,7 +287,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             // Surfaces that stay unable to take a frame (covered, as under
             // the lock screen) cannot prove an arrival. Say so promptly
             // instead of holding input for the whole deadline.
-            if self.presentation.wait_exhausted() {
+            if self.presentation.wait_exhausted() || self.platform.waiting_for_target() {
                 // The service sends its input on this answer, so a gesture
                 // still waiting to play has missed its moment.
                 self.abandon_gestures();
@@ -497,11 +497,12 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     /// no surface can take a frame yet, the motion driver is not advanced and
     /// this waits for the first frame that lands, until the surfaces have
     /// been away for `PRESENT_WAIT`. Once that wait has run out it is not
-    /// repeated until a frame lands.
+    /// repeated until a frame lands. A missing target skips the wait.
     fn render_for_reply(&mut self) -> Result<()> {
         loop {
             if self.render_current()? != FrameOutcome::AwaitingSurfaces
                 || self.presentation.wait_exhausted()
+                || self.platform.waiting_for_target()
             {
                 return Ok(());
             }

@@ -1,12 +1,12 @@
 //! The macOS panel platform for the overlay surface host.
 //!
 //! One borderless, non-activating `NSPanel` per screen: transparent,
-//! click-through (`ignoresMouseEvents`), non-shareable (left out of screen
-//! captures), above every normal window, present on every Space and beside
-//! full-screen applications. Each panel's content view
-//! carries the Metal layer wgpu renders into. This module owns the
-//! application object, the panels, the per-screen geometry snapshot, and the
-//! capture barrier. The protocol, motion, scene mapping, and rendering live in
+//! click-through (`ignoresMouseEvents`), non-shareable where capture exclusion
+//! is supported, and stacked above the target or at screen-saver level when
+//! unscoped. Panels join all Spaces, including full-screen applications.
+//! Each panel's content view carries the Metal layer wgpu renders into.
+//! This module owns the application object, panels, per-screen geometry
+//! snapshot and capture barrier. Protocol, motion, scene mapping and rendering live in
 //! [`crate::surface_host`].
 //!
 //! AppKit is main-thread only, so the platform exists only on the main thread
@@ -239,33 +239,36 @@ impl MacosPanelPlatform {
         }
     }
 
-    /// Re-orders the panels when something came between them and the
-    /// stacking target, such as the target being raised in its application.
-    /// Checked at most every [`STACKING_CHECK_INTERVAL`].
-    fn keep_stacked(&mut self) {
+    /// AppKit can put a panel above unrelated windows when asked to order it
+    /// above an absent target. Check before the first order and on a target
+    /// change, then periodically even while covered or waiting for the target.
+    fn sync_stacking(&mut self) -> bool {
         let Some(target) = self.stacking_target else {
-            return;
+            return true;
         };
-        // Ordered-out panels stay out; they are ordered in at their place by
-        // the next show. Panels still ordering in are repaired too: a target
-        // raised over them before their first frame can cover them entirely,
-        // and covered panels never leave `OrderingIn` on their own.
-        if self.presence == PanelPresence::OrderedOut {
-            return;
-        }
+        let ordered_out = self.presence == PanelPresence::OrderedOut;
         if self
             .stacking_checked
             .is_some_and(|checked| checked.elapsed() < STACKING_CHECK_INTERVAL)
         {
-            return;
+            return !ordered_out;
         }
+
+        let Some(placement) = display::placement_above(target, &self.window_ids()) else {
+            if !ordered_out {
+                // No transparent frame was presented. Retire the old image
+                // so it can't flash when another target becomes available.
+                self.order_out();
+                self.panels_need_rebuild.set(true);
+            }
+            self.stacking_checked = Some(Instant::now());
+            return false;
+        };
         self.stacking_checked = Some(Instant::now());
-        // A target that is not on screen (minimized, closed, on another
-        // Space) has no place to stack above; the panels stay where they are.
-        let placement = display::placement_above(target, &self.window_ids());
-        if self.stacking_repair.needs_order(placement) {
+        if !ordered_out && self.stacking_repair.needs_order(placement) {
             self.order_in();
         }
+        true
     }
 
     fn order_out(&mut self) {
@@ -273,6 +276,7 @@ impl MacosPanelPlatform {
             entry.panel.orderOut(None);
         }
         self.presence = PanelPresence::OrderedOut;
+        self.stacking_checked = None;
         self.stacking_repair.reset();
     }
 
@@ -394,6 +398,10 @@ impl SurfacePlatform for MacosPanelPlatform {
             return false;
         }
 
+        if visible && !self.sync_stacking() {
+            return false;
+        }
+
         let (presence, start) = self.presence.begin_frame(
             visible,
             // The renderer skips a window AppKit reports as occluded (wgpu's
@@ -418,15 +426,8 @@ impl SurfacePlatform for MacosPanelPlatform {
         );
         self.presence = presence;
         match start {
-            FrameStart::Draw => {
-                self.keep_stacked();
-                true
-            }
-            FrameStart::Skip => {
-                // Covered panels may only be below a raised target.
-                self.keep_stacked();
-                false
-            }
+            FrameStart::Draw => true,
+            FrameStart::Skip => false,
             FrameStart::OrderIn => {
                 self.order_in();
                 false
@@ -440,14 +441,21 @@ impl SurfacePlatform for MacosPanelPlatform {
             return;
         }
         self.stacking_target = target;
+        self.stacking_checked = None;
         self.stacking_repair.reset();
         let level = self.panel_level();
         for entry in &self.panels {
             entry.panel.setLevel(level);
         }
-        if self.presence != PanelPresence::OrderedOut {
+        if target.is_none() && self.presence != PanelPresence::OrderedOut {
             self.order_in();
         }
+    }
+
+    fn waiting_for_target(&self) -> bool {
+        self.stacking_target.is_some()
+            && self.presence == PanelPresence::OrderedOut
+            && self.stacking_checked.is_some()
     }
 
     fn release_replaced_surfaces(&mut self) {

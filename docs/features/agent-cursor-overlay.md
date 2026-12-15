@@ -415,14 +415,23 @@ of it also cover the cursor while the agent works in a window behind them.
 The target stays where it is in the window order. Raising the target in its
 own application puts it in front of the panels; while the overlay is on
 screen the host checks every 100 ms that its panels are still directly above
-the target and orders them back otherwise. A target that is not on screen
-(minimized, closed, on another Space) leaves the panels where they are.
+the target and orders them back otherwise. The host checks the same window
+list before showing a scoped cursor and whenever its target changes. If the
+target is absent (minimized, closed or on another Space) or the list is
+unavailable, the panels stay hidden. A visible cursor goes off screen and
+its last image is discarded. While the cursor is still requested, the host
+checks again on the first tick at least 100 ms after the last check and
+automatically orders the panels in when the target returns. At idle this
+can take about 200 ms. Changing targets starts a fresh check immediately.
 The window server keeps a target's sheets and attached child windows between
 it and the panels, so the panels end up above them (observed on macOS 26.6).
 Windows still between the target and the panels after a re-order made for
 them stay there, and the host stops re-ordering until that set changes. The
 `overlay` suite of `just verify-macos-smokes` checks this with a sheet, a
-child window, a sibling and an unrelated cover.
+child window, a sibling and an unrelated cover. It also checks stale window
+IDs, restoration, full-screen Spaces and a menu opened by an MCP click.
+A separate debug host sets `SKY_CUA_OVERLAY_CAPTURE_EXCLUSION=off` for the
+pixel check. Its screenshots cannot establish normal capture exclusion.
 
 **Coordinates.** The scene is in `desktop_logical`: global points with a
 top-left origin, as `CGDisplayBounds`, Accessibility, and CGEvent report them.
@@ -483,7 +492,8 @@ drawables are all held blocks the next frame. AppKit commits ordering on a
 later run loop turn, so a request that makes the overlay visible runs the run
 loop and waits for the first frame a panel actually takes before it replies:
 typically 10 to 20 ms, about 250 ms for the first show of a freshly started
-host, and at most 1 s. The motion driver is not advanced
+host, and at most 1 s. If the stacking target is missing, the host skips
+this wait and reports arrival as `unavailable`. The motion driver is not advanced
 for frames nobody can see, and while no surface has taken the latest frame
 the motion echo reports neither a settled pose nor started feedback, so the
 service never releases physical input on a cursor that is not on screen. If
@@ -791,6 +801,23 @@ macOS verification:
     level, then the TextEdit window.
   - Raising the TextEdit window through Accessibility put it in front of the
     panel; 450 ms later the panel was directly above it again.
+- Window stacking in a macOS 26.6.2 guest, 2026-12-15, one 1440 × 900
+  display, debug builds. An independent window list and an AppKit order
+  trace covered 25 phases. No ordering calls continued after settling.
+  - Before the fix, showing a cursor for a minimized or closed window
+    put the panel ahead of unrelated windows. Switching a visible cursor
+    to a window on another Space put it over the full-screen application.
+    The fixed host kept those panels off screen. Restoring the window
+    or returning to its Space brought the panel back without another show.
+    A target in the foreground full-screen Space had its panel above it.
+  - A background MCP button click changed the target title and opened a
+    layer-101 menu over the action point, above the normal-level panel.
+    The cover application kept focus, although the target window moved
+    ahead of the cover. The physical pointer stayed at its original point.
+  - With capture exclusion explicitly off, an opaque cover clipped the
+    cursor at its edge. Moving the cover aside exposed the whole glyph.
+    The default host on this guest reported no capture exclusion and
+    confirmed a sequence-bearing hide. Multiple displays remain untested.
 - Live proof of frame acquisition off the main thread, 2026-12-01, macOS
   27.2.1, one built-in display, screen capture paused, host alone. Each
   cover was an opaque window above the screen-saver level, checked by a

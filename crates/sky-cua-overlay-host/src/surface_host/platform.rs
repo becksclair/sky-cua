@@ -129,6 +129,11 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// stack its surfaces with application windows ignores it.
     fn set_stacking_target(&mut self, _window_handle: Option<&str>) {}
 
+    /// A known missing target prevents presentation until a later tick.
+    fn waiting_for_target(&self) -> bool {
+        false
+    }
+
     /// Whether the host acquires frames on a thread of its own. A platform
     /// whose windowing system can hold a frame acquire for a long time opts
     /// in, so the host's thread keeps serving requests meanwhile; a frame
