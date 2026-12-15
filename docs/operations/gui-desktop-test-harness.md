@@ -133,74 +133,53 @@ smokes in the same session world. The provisioner also disables the KDE
 screen locker and masks PowerDevil for the test image; visual framebuffer
 proofs are not useful if the guest has dimmed or locked itself.
 
-## OpenCode Harness Prep
+## OpenCode and Pi harness prep
 
-OpenCode is installed by the VM provisioner, but user config and auth are
-deliberately synced from the host as a separate operator step because they
-contain live credentials. The sync copies `~/.config/opencode` into
-`~/.agents/opencode` on the VM, recreates `~/.config/opencode` as a symlink,
-copies only `~/.local/share/opencode/auth.json` from OpenCode's data directory,
-and then updates OpenCode to the latest version via npm. It does not copy
-the host OpenCode database, logs, snapshots, or tool-output history.
+Both lanes follow the [live test model policy](../features/inference-policy.md#opencode-and-pi-routes).
+Nothing is copied from the host. Each disposable guest keeps its own OpenAI
+account login, separate from any personal installation. API keys are neither
+forwarded nor accepted.
 
-This prepares the VM for the non-Codex harness lane. The runner can then
-install sky-cua as an MCP server and exercise it through OpenCode:
+1. Update the CLIs. These scripts change only the installed packages:
 
-```bash
-# Sync config and update to latest
-scripts/testing-vm/sync-opencode-to-vm.sh
+   ```bash
+   scripts/testing-vm/sync-opencode-to-vm.sh
+   scripts/testing-vm/sync-pi-to-vm.sh
+   ```
 
-# Run OpenCode MCP smoke tests
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile opencode-mcp \
-  --sync-opencode-settings
-```
+2. In the guest, log each CLI in to the `openai` provider with an account. A Pi
+   login under `openai-codex` belongs to a different provider and is blocked.
+3. In the guest, check the routes without inference:
 
-The `opencode-mcp` profile installs sky-cua as an MCP server for OpenCode,
-deploys the `computer-use` skill, and runs a single **wiring check** through
-OpenCode's tool-calling loop: the agent must see the sky-cua tool schema and
-call one read-only tool (`doctor`/`observe`) without error. It runs on the free
-model from the `opencode_mcp` profile (override with
-`SKY_CUA_SMOKE_OPENCODE_MODEL`). Substantive tool-use coverage is the
-`codex-cua` profile, not this lane.
+   ```bash
+   python3 /workspace/scripts/live_agent_mcp_smoke.py --agent opencode --mode route
+   python3 /workspace/scripts/live_agent_mcp_smoke.py --agent pi --mode route
+   ```
 
-Verify OpenCode is functional before the smoke:
+4. Run a profile from the host:
 
-```bash
-ssh -p 22222 \
-  -o StrictHostKeyChecking=no \
-  -o UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  skycua@127.0.0.1 'opencode --version && opencode models openai | head'
-```
+   ```bash
+   uv run python scripts/run_gui_testing_vm_smoke.py \
+     --host 127.0.0.1 --port 22222 --user skycua \
+     --ssh-option StrictHostKeyChecking=no \
+     --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
+     --profile opencode-mcp
+   ```
 
-## Pi Harness Prep
+   Use `--profile pi-mcp` for Pi.
 
-Pi (`pi.dev`) is supported through the `pi-mcp-adapter` extension. The sync
-copies the host's `~/.pi` directory into the VM, excluding runtime state
-(sessions, cache, memory), then updates Pi and `pi-mcp-adapter` to latest via npm.
+Each profile resets the guest's model settings, repeats the route check, then
+installs sky-cua. `opencode-mcp` replaces `~/.config/opencode`. `pi-mcp` drops an
+`openai` override from `~/.pi/agent/models.json`, sets the default model and keeps
+other settings. Neither touches stored logins, so a repeat run starts from the
+same route as a fresh guest.
 
-```bash
-# Sync config and update to latest
-scripts/testing-vm/sync-pi-to-vm.sh
+The profile then runs one **wiring check**: the agent must call one read-only
+tool (`doctor` or `observe`) successfully. Substantive tool-use coverage is the
+`codex-cua` profile, not these lanes.
 
-# Run Pi MCP smoke tests
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile pi-mcp \
-  --sync-pi-settings
-```
-
-The `pi-mcp` profile installs sky-cua as an MCP server for Pi, merges the
-`sky_cua` entry into Pi's `~/.pi/agent/mcp.json`, deploys the `computer-use`
-and `browser-use` skills to the shared `~/.agents/skills/` root imported by Pi,
-and runs the same single **wiring check** through Pi's tool-calling loop (schema
-visible + one read-only tool call, no error) on the configured `pi_mcp` profile
-(override with `SKY_CUA_SMOKE_PI_MODEL`).
+Guests prepared by an earlier sync may still hold copied host logins and
+configuration. Use a fresh guest for acceptance.
 
 ## Codex CUA full tool-use profile and the performance judge
 

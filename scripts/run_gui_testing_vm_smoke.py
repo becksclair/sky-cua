@@ -189,13 +189,9 @@ CURATED_PROFILE_NAMES = tuple(
 )
 
 PROFILES = tuple(VM_PROFILE_DESCRIPTORS)
-AGENT_AUTH_PROFILES = {"all", "opencode-mcp", "pi-mcp"}
-AGENT_AUTH_ENV_KEYS = (
-    "FIREWORKS_API_KEY",
-    "OPENAI_API_KEY",
-    "OPENCODE_API_KEY",
-    "MOONSHOT_API_KEY",
-    "CONTEXT7_API_KEY",
+AGENT_PROFILES = {"all", "opencode-mcp", "pi-mcp"}
+# The guest agents use their own account logins. Never forward host credentials.
+AGENT_ENV_KEYS = (
     "SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG",
     "SKY_CUA_SMOKE_OPENCODE_MODEL",
     "SKY_CUA_SMOKE_PI_MODEL",
@@ -204,25 +200,6 @@ MCP_LAUNCH_POLICY_ENV_KEYS = (
     "SKY_CUA_BROWSER_EVAL",
     "SKY_CUA_MODEL_SUPPORTS_IMAGES",
 )
-# OpenCode stores its zen API key here, keyed by provider. The pi smoke config
-# authenticates its `opencode` provider via `$OPENCODE_API_KEY`, so we source the
-# key from OpenCode's own store when the caller did not export it, instead of
-# requiring a manual `OPENCODE_API_KEY=...` on every pi/all run.
-OPENCODE_AUTH_JSON = Path.home() / ".local" / "share" / "opencode" / "auth.json"
-
-
-def resolve_opencode_api_key() -> str | None:
-    """Return OpenCode's stored `opencode` (zen) API key, or None if absent."""
-    try:
-        data = json.loads(OPENCODE_AUTH_JSON.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    entry = data.get("opencode") if isinstance(data, dict) else None
-    if isinstance(entry, dict):
-        key = entry.get("key")
-        if isinstance(key, str) and key:
-            return key
-    return None
 
 
 @dataclass(frozen=True)
@@ -445,12 +422,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--sync-opencode-settings",
         action="store_true",
-        help="Copy host ~/.config/opencode settings into the VM for OpenCode smokes.",
+        help="Update OpenCode in the VM first. Copies no host config or credentials.",
     )
     parser.add_argument(
         "--sync-pi-settings",
         action="store_true",
-        help="Copy host ~/.pi settings into the VM for Pi smokes.",
+        help="Update Pi in the VM first. Copies no host config or credentials.",
     )
     parser.add_argument(
         "--headed",
@@ -1515,18 +1492,11 @@ def run_remote_profile(
         f"SKY_CUA_COSMIC_HELPER={remote_root}/target/release/sky-cua-cosmic-helper",
         f"PATH={remote_root}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     ]
-    if profile in AGENT_AUTH_PROFILES:
-        agent_env = dict(os.environ)
-        # pi's `opencode` provider authenticates via $OPENCODE_API_KEY; source it
-        # from OpenCode's own credential store so the pi/all smokes work without a
-        # manual export.
-        if not agent_env.get("OPENCODE_API_KEY"):
-            opencode_key = resolve_opencode_api_key()
-            if opencode_key:
-                agent_env["OPENCODE_API_KEY"] = opencode_key
-        for key in (*AGENT_AUTH_ENV_KEYS, *MCP_LAUNCH_POLICY_ENV_KEYS):
-            value = agent_env.get(key)
-            if value:
+    if profile in AGENT_PROFILES:
+        for key in (*AGENT_ENV_KEYS, *MCP_LAUNCH_POLICY_ENV_KEYS):
+            value = os.environ.get(key)
+            # An empty model override must reach the guest, where the policy blocks it.
+            if value or (value is not None and key in AGENT_ENV_KEYS):
                 profile_command.append(f"{key}={value}")
     profile_command.extend(
         [

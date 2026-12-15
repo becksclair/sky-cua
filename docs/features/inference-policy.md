@@ -29,9 +29,56 @@ the actual invocation. Verify every host independently before claiming a pass.
 OpenCode and Pi require the exact provider route `openai/gpt-6.1-terra`,
 a verified host configuration and fresh model evidence. The ID in the
 profile alone grants no permission to send a request. Claude has no approved
-route. Preflight must not submit candidate prompts. Retire callers that still
-expect a prompt-based selection. Keep direct MCP checks and synthetic
+route. Preflight must not submit candidate prompts. Keep direct MCP checks and synthetic
 compatibility tests free of inference.
+
+## OpenCode and Pi routes
+
+`live_agent_mcp_smoke.py --agent <host> --mode route` checks a route without
+inference. Every agent smoke repeats that check before it opens a fixture or
+touches a device. A refused route writes the reason to `result.json` or the
+phone smoke's `FAIL` line and sends no prompt.
+
+| Host | Offline result | Live result |
+| --- | --- | --- |
+| OpenCode 2.5.1 | Command, configuration and evidence verified | Not run |
+| Pi 1.7.0 | Command, configuration and evidence verified | Not run |
+| Claude Code | Blocked, no approved route | None |
+
+Offline means fake executables in `test_agent_route.py`, plus the real CLIs
+against a local mock provider with dummy credentials. Live acceptance needs a
+disposable guest and stays open in
+[#167](https://github.com/becksclair/sky-cua/issues/167).
+
+A route needs all of the following:
+
+- The exact `openai/gpt-6.1-terra` entry in the host's own model list.
+- An account login under the `openai` provider. API keys are refused and never
+  forwarded, so a run cannot fall back to paid key usage.
+- No configuration that overrides the `openai` provider.
+- For Pi, `images yes` in the model list. OpenCode's list does not report image
+  support, so its route check proves nothing about image input.
+
+The model flag alone does not keep a host on Terra. The runner also closes these
+paths:
+
+| Host | Other way to reach a model | How the runner closes it |
+| --- | --- | --- |
+| OpenCode | A separate small model writes session titles | Title agent disabled |
+| OpenCode | User agents, plugins and other providers | Per-run configuration pins built-in agents and denies the rest |
+| OpenCode | Code-mode scripts choose their own output | The runner disables code mode for Sky CUA and denies `execute` |
+| Pi | User extensions | Only the built-in MCP client loads |
+| Pi | Scripts that can call models | sky-cua tools are exposed directly and no others are declared |
+
+After the run, identity comes from every assistant message the host recorded.
+Pi reports it in its event stream. OpenCode leaves it out, so the runner reads
+the exported session. A missing or different provider or model on any message
+fails the run. Each accepted tool call needs a direct host record, a successful
+status and a returned result without a declared error. OpenCode script output
+cannot prove what a nested call returned. The fallback check reads the
+direct observe result in a temporary directory and saves only the verdict.
+
+Pi offers Terra under both `openai` and `openai-codex`. Only `openai` is approved.
 
 ## Verify the installed run
 

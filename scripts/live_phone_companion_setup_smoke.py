@@ -11,16 +11,10 @@ Two drivers exercise the same workflow:
 
 * ``--driver agent`` (default): an external agent CLI is told to set the
   companion up via the `phone_*` MCP tools — the "validate with an agent" path.
-  The default agent is ``claude`` because Claude Code reliably surfaces the
-  sky-cua phone MCP tools; it proves out by GROUND TRUTH (below). NOTE on agents:
-  ``opencode`` does NOT currently expose the phone MCP tools to the agent (it
-  sees the phone-use *skill* and falls back to repo exploration / bash), so it is
-  unreliable here; the ground-truth gate still catches that honestly. Tool-call
-  evidence is parsed from the transcript when the agent emits structured tool
-  events (JSON-mode agents such as ``pi``); ``claude`` runs in plain-text mode so
-  its tool-evidence is a soft skip (matching the desktop agent smokes), and the
-  ground truth is the proof. Use ``--require-tool-evidence`` to additionally
-  demand `phone_connect` + `phone_install_companion` in the transcript.
+  The host's model route is checked without inference before anything on the
+  device changes. The run then needs the host's own record of a successful
+  connect and companion install through sky-cua MCP, as well as the ground truth
+  below, so a shell workaround or a written claim cannot pass.
 * ``--driver direct``: the harness drives the `phone_*` MCP tools itself
   (deterministic; no agent CLI required).
 
@@ -34,10 +28,11 @@ Either way, the proof is GROUND TRUTH independent of the driver's own claims:
    sets anything up itself.
 
 The harness is hardware-dependent: when a prerequisite is missing (no adb, no
-device, no companion APK, no agent CLI) the run SKIPS with an explicit reason
-rather than failing. It is destructive by design on the sky-cua companion only
+device, no companion APK) the run SKIPS with an explicit reason rather than
+failing. A missing agent CLI or any other blocked model route FAILS. It is destructive by design on the sky-cua companion only
 (it uninstalls the companion and removes the companion's own service entries);
-it never clobbers a user's other accessibility/notification services.
+it never clobbers a user's other accessibility/notification services. It runs on
+an emulator unless ``--allow-physical-device`` is given.
 
 No screenshots, RPC tokens, notification bodies, or accessibility dumps are
 persisted; only bounded sanitized metadata.
@@ -46,19 +41,18 @@ persisted; only bounded sanitized metadata.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import json
 import os
-import shutil
 import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from _agent_mcp_smoke import make_artifact_dir, run_agent, tool_base_name
+from _agent_mcp_smoke import AgentRun, make_artifact_dir, prepare_route, run_agent
+from _agent_route import AgentRoute, SkyToolCall
 from _companion import build_and_stage_companion
 from _mcp_stdio import McpClient
+from _model_profiles import ModelPolicyError
 
 # Reuse the existing phone smoke's typed driver + outcome model + helpers so the
 # two harnesses stay in lockstep on conventions (sanitization, step formatting,
@@ -97,21 +91,22 @@ DRIVER_AGENT = "agent"
 DRIVER_DIRECT = "direct"
 DRIVER_CHOICES = (DRIVER_AGENT, DRIVER_DIRECT)
 
-AGENT_CHOICES = ("claude", "opencode", "pi")
-# Claude Code reliably surfaces the sky-cua phone MCP tools; opencode does not
-# (it sees the phone-use skill and falls back to bash/exploration), so it is not
-# the default. The ground-truth gate validates either way.
-DEFAULT_AGENT = "claude"
+# Claude stays selectable so that asking for it reports a blocked route. Pi is the
+# default because its run can be limited to the sky-cua tools alone.
+AGENT_CHOICES = ("pi", "opencode", "claude")
+DEFAULT_AGENT = "pi"
 
 COLD_RESET_FULL = "full"
 COLD_RESET_SERVICES = "services"
 COLD_RESET_NONE = "none"
 COLD_RESET_CHOICES = (COLD_RESET_FULL, COLD_RESET_SERVICES, COLD_RESET_NONE)
 
-# The two phone tools the agent MUST drive for an honest "set it up with an
-# agent" claim. Ground truth proves the device ended up set up; tool-evidence
-# proves the agent visibly used the MCP tools to get there.
-REQUIRED_AGENT_TOOLS = ("phone_connect", "phone_install_companion")
+# The calls that must succeed for an honest "set it up with an agent" claim.
+# Ground truth proves the device ended up set up; these prove how it got there.
+REQUIRED_AGENT_CALLS = (
+    ("phone_connection", "connect"),
+    ("phone_setup", "install_companion"),
+)
 SMOKE_NAME = "phone_companion_setup_smoke"
 # Profile token for artifact dir naming; make_artifact_dir appends "-smoke".
 ARTIFACT_PROFILE = "phone_companion_setup"
@@ -125,12 +120,13 @@ ARTIFACT_PROFILE = "phone_companion_setup"
 def agent_setup_prompt(serial: str) -> str:
     """The single-shot task prompt handed to the agent CLI."""
     return (
-        "You have the sky-cua phone MCP tools (phone_status, phone_list_devices, "
-        "phone_connect, phone_install_companion, phone_companion_status, phone_observe). "
+        "You have the sky-cua MCP tools (status, list_resources, phone_connection, phone_setup, "
+        "observe). "
         f"Set up the phone-use companion on the connected Android device with serial {serial} so "
         "phone-use is ready: the companion must be installed and reachable with its accessibility "
-        "and notification-listener services enabled. Steps: (1) phone_connect(serial="
-        f"'{serial}'); (2) phone_install_companion; (3) confirm with phone_companion_status that "
+        "and notification-listener services enabled. Steps: (1) phone_connection with "
+        f"operation='connect' and serial='{serial}'; (2) phone_setup with "
+        "operation='install_companion'; (3) confirm with status(component='phone_companion') that "
         "rpc_reachable is true and accessibility_enabled and notification_listener_enabled are "
         "true. Use only the sky-cua phone MCP tools — do not shell out to adb. Report the final "
         "companion status as a JSON object with keys rpc_reachable, accessibility_enabled, "
@@ -138,56 +134,36 @@ def agent_setup_prompt(serial: str) -> str:
     )
 
 
-def _tool_names_in_json(value: Any) -> set[str]:
-    """Recursively collect tool-name-like strings from a parsed JSON value.
-
-    Agent transcripts vary by engine, so this is deliberately permissive: any
-    string under a tool-identity key (``toolName``/``tool``/``name``/...) whose
-    base name is a phone tool counts. Prefixes such as ``mcp__sky-cua__`` or
-    ``sky_cua_`` are stripped to the bare phone tool name.
-    """
-    names: set[str] = set()
-    if isinstance(value, dict):
-        for key, item in value.items():
-            normalized_key = str(key).lower().replace("-", "_")
-            if normalized_key in {"toolname", "tool_name", "tool", "name"} and isinstance(
-                item, str
-            ):
-                base = _phone_tool_base_name(item)
-                if base is not None:
-                    names.add(base)
-            names |= _tool_names_in_json(item)
-    elif isinstance(value, list):
-        for item in value:
-            names |= _tool_names_in_json(item)
-    return names
+def describe_calls(calls: Iterable[SkyToolCall]) -> str:
+    """Bounded summary of the sky-cua calls a host recorded."""
+    names = [
+        f"{call.tool}{f'.{call.operation}' if call.operation else ''}"
+        f"{'' if call.succeeded else '(failed)'}"
+        for call in calls
+    ]
+    return f"calls={','.join(dict.fromkeys(names)) or 'none'}"
 
 
-def _phone_tool_base_name(value: str) -> str | None:
-    """Strip any MCP/server namespace prefix and return the bare ``phone_*`` tool name."""
-    base = tool_base_name(value)
-    return base if base.startswith("phone_") else None
+def missing_agent_calls(calls: Iterable[SkyToolCall]) -> tuple[str, ...]:
+    """Required setup calls the host did not record as successful."""
+    succeeded = {(call.tool, call.operation) for call in calls if call.succeeded}
+    return tuple(
+        f"{tool}.{operation}"
+        for tool, operation in REQUIRED_AGENT_CALLS
+        if (tool, operation) not in succeeded
+    )
 
 
-def phone_tools_invoked(transcript: str) -> set[str]:
-    """Return the set of ``phone_*`` tool names the agent transcript shows invoked.
-
-    Scans the transcript line-by-line (agent JSON/JSONL output) plus a whole-text
-    parse fallback, collecting tool-identity fields. Pure over the transcript
-    text so it is unit-testable without a live agent.
-    """
-    invoked: set[str] = set()
-    for line in transcript.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            invoked |= _tool_names_in_json(json.loads(stripped))
-        except json.JSONDecodeError:
-            continue
-    with contextlib.suppress(json.JSONDecodeError):
-        invoked |= _tool_names_in_json(json.loads(transcript))
-    return invoked
+def agent_run_steps(agent: str, proc: AgentRun, *, prefix: str = "") -> list[StepResult]:
+    """Process and model-identity outcomes shared by both agentic phone smokes."""
+    run = f"{agent} rc={proc.returncode}"
+    identity = " ".join(f"{key}={proc.identity[key]}" for key in ("host", "provider"))
+    return [
+        (step_pass if proc.returncode == 0 else step_fail)(f"{prefix}agent_run", run),
+        step_pass(f"{prefix}model_identity", f"{identity} model={proc.identity['effective_model']}")
+        if proc.identity["verified"] is True
+        else step_fail(f"{prefix}model_identity", f"{identity} reason={proc.identity['reason']}"),
+    ]
 
 
 def proc_net_has_listening_port(proc_net_text: str, port_hex: str) -> bool:
@@ -310,7 +286,7 @@ class SetupSmokeOptions:
     cold_reset: str = COLD_RESET_FULL
     installed: bool = False
     build_companion: bool = True
-    require_tool_evidence: bool = False
+    allow_physical_device: bool = False
     artifacts_dir: Path | None = None
     agent_timeout: float = 300.0
 
@@ -356,6 +332,14 @@ def resolve_serial(options: SetupSmokeOptions, adb: str) -> str:
             f"({', '.join(sanitize_serial(s) for s in serials)})"
         )
     return serials[0]
+
+
+def require_allowed_device(adb: str, serial: str, *, allow_physical: bool) -> None:
+    """Keep these smokes on an emulator unless the operator opted in."""
+    if allow_physical:
+        return
+    if _run_adb(adb, serial, ["shell", "getprop", "ro.boot.qemu"]).strip() != "1":
+        raise SetupFailure("blocked: not an emulator; pass --allow-physical-device to opt in")
 
 
 def cold_reset(adb: str, serial: str, mode: str) -> list[str]:
@@ -599,12 +583,9 @@ def drive_direct(adb: str, serial: str, options: SetupSmokeOptions) -> list[Step
 
 
 def drive_agent(
-    adb: str, serial: str, options: SetupSmokeOptions, artifact_dir: Path
+    adb: str, serial: str, options: SetupSmokeOptions, artifact_dir: Path, route: AgentRoute
 ) -> list[StepResult]:
-    """Drive the setup through an agent CLI; record tool-evidence."""
-    if shutil.which(options.agent) is None and options.agent != "claude":
-        raise SetupSkip(f"agent CLI '{options.agent}' not found on PATH")
-
+    """Drive the setup through an agent CLI and require its recorded MCP calls."""
     # Surface phone runtime config to the agent's MCP server via the allowlisted
     # env (the agent forwards inherited env to its MCP child). The absolute APK
     # path is the robust override regardless of the agent's configured repo root.
@@ -615,41 +596,17 @@ def drive_agent(
     prompt = agent_setup_prompt(serial)
     (artifact_dir / "prompt.txt").write_text(prompt + "\n", encoding="utf-8")
     proc = run_agent(
-        options.agent,
-        prompt,
-        artifact_dir,
-        timeout=options.agent_timeout,
-        model=options.model,
+        options.agent, prompt, artifact_dir, timeout=options.agent_timeout, route=route
     )
 
-    stdout_path = artifact_dir / f"{options.agent}.stdout.log"
-    transcript = stdout_path.read_text(encoding="utf-8") if stdout_path.exists() else ""
-    invoked = phone_tools_invoked(transcript)
-    missing_tools = [tool for tool in REQUIRED_AGENT_TOOLS if tool not in invoked]
-
-    steps: list[StepResult] = []
-    if proc.returncode != 0:
-        steps.append(
-            step_fail(
-                "agent_run", f"{options.agent} exited rc={proc.returncode}; see {stdout_path.name}"
-            )
-        )
-    else:
-        steps.append(step_pass("agent_run", f"{options.agent} rc=0"))
-
-    evidence_detail = f"invoked={','.join(sorted(invoked)) or 'none'}"
-    if not missing_tools:
-        steps.append(step_pass("agent_tool_evidence", evidence_detail))
-    elif options.require_tool_evidence:
-        steps.append(
-            step_fail("agent_tool_evidence", f"{evidence_detail} missing={','.join(missing_tools)}")
-        )
-    else:
-        # Ground truth is the real gate; missing native tool-evidence is a soft
-        # signal (the agent may have used a workaround). Record it as a skip.
-        steps.append(
-            step_skip("agent_tool_evidence", f"{evidence_detail} missing={','.join(missing_tools)}")
-        )
+    steps = agent_run_steps(options.agent, proc)
+    missing = missing_agent_calls(proc.tool_calls)
+    detail = describe_calls(proc.tool_calls)
+    steps.append(
+        step_fail("agent_tool_evidence", f"{detail} missing={','.join(missing)}")
+        if missing
+        else step_pass("agent_tool_evidence", detail)
+    )
     return steps
 
 
@@ -688,10 +645,14 @@ def run_setup_smoke(
         )
 
     try:
+        route = (
+            prepare_route(options.agent, options.model) if options.driver == DRIVER_AGENT else None
+        )
         adb = adb_binary()
         if adb is None:
             raise SetupSkip("adb not found on PATH or via SKY_CUA_ADB")
         serial = resolve_serial(options, adb)
+        require_allowed_device(adb, serial, allow_physical=options.allow_physical_device)
         record(step_pass("device", f"serial={sanitize_serial(serial)}"))
 
         record(step_pass("companion_apk", ensure_companion_apk(options)))
@@ -699,11 +660,11 @@ def run_setup_smoke(
         reset_notes = cold_reset(adb, serial, options.cold_reset)
         record(step_pass("cold_reset", bounded_metadata("; ".join(reset_notes), max_len=160)))
 
-        if options.driver == DRIVER_AGENT:
+        if route is not None:
             artifact_dir = options.artifacts_dir or make_artifact_dir(
                 options.agent, ARTIFACT_PROFILE
             )
-            for result in drive_agent(adb, serial, options, artifact_dir):
+            for result in drive_agent(adb, serial, options, artifact_dir, route):
                 record(result)
         else:
             for result in drive_direct(adb, serial, options):
@@ -727,7 +688,7 @@ def run_setup_smoke(
 
     except SetupSkip as skip:
         record(step_skip(SMOKE_NAME, str(skip)))
-    except SetupFailure as failure:
+    except (ModelPolicyError, SetupFailure) as failure:
         record(step_fail(SMOKE_NAME, str(failure)))
     except Exception as error:
         # Never crash the run: any unexpected error becomes a FAIL line.
@@ -758,7 +719,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_AGENT,
         help="Agent CLI to drive setup (only used with --driver agent).",
     )
-    parser.add_argument("--model", default=None, help="Agent model override.")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Accepted only when it names the approved model for this host.",
+    )
     parser.add_argument("--serial", default=None, help="Device serial; auto-detected when single.")
     parser.add_argument(
         "--cold-reset",
@@ -777,9 +742,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not build the companion APK; require it already staged.",
     )
     parser.add_argument(
-        "--require-tool-evidence",
+        "--allow-physical-device",
         action="store_true",
-        help="Fail if the agent transcript lacks phone_connect + phone_install_companion.",
+        help="Run on a device that is not an emulator. The full cold reset uninstalls its companion.",
     )
     parser.add_argument(
         "--agent-timeout",
@@ -799,7 +764,7 @@ def options_from_args(args: argparse.Namespace) -> SetupSmokeOptions:
         cold_reset=args.cold_reset,
         installed=bool(args.installed),
         build_companion=not bool(args.no_build),
-        require_tool_evidence=bool(args.require_tool_evidence),
+        allow_physical_device=bool(args.allow_physical_device),
         agent_timeout=float(args.agent_timeout),
     )
 

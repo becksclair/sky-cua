@@ -5,6 +5,8 @@ fresh installed session on the integrated revision. Offline checks exercise
 the MCP client and the gate with synthetic data. They cannot establish that
 a live host delivered images to a model or that a user interface changed.
 
+For OpenCode and Pi wiring checks, see the [approved routes](inference-policy.md#opencode-and-pi-routes).
+
 ## What counts as a pass
 
 The `codex-cua` profile runs one Codex actor in the disposable KDE Wayland VM

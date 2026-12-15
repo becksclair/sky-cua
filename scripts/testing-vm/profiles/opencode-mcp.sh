@@ -18,9 +18,14 @@ if [[ -n "${SKY_CUA_MODEL_SUPPORTS_IMAGES:-}" ]]; then
 	install_policy_args+=(--model-supports-images "${SKY_CUA_MODEL_SUPPORTS_IMAGES}")
 fi
 
-# Forward API keys from host if available
-export FIREWORKS_API_KEY="${FIREWORKS_API_KEY:-}"
-export OPENAI_API_KEY="${OPENAI_API_KEY:-}"
+# Start from an empty guest config, so an earlier provider override or plugin
+# cannot change the model route. Credentials live elsewhere and stay untouched.
+opencode_config="${HOME}/.config/opencode"
+rm -rf "${opencode_config}"
+mkdir -p "${opencode_config}"
+
+# Stop before installing anything if the guest has no approved model route.
+python3 "${remote_root}/scripts/live_agent_mcp_smoke.py" --agent opencode --mode route
 
 # Install sky-cua MCP server for OpenCode
 python3 "${remote_root}/scripts/install_mcp_server.py" \
@@ -29,9 +34,8 @@ python3 "${remote_root}/scripts/install_mcp_server.py" \
 	--restart-runtime \
 	"${install_policy_args[@]}"
 
-# Place the generated opencode.json in the workspace so OpenCode discovers it
-# (OpenCode reads opencode.json from the current directory)
-cp "${target_dir}/opencode.json" "${remote_root}/opencode.json"
+# The smoke runs OpenCode from a neutral directory, so register sky-cua globally.
+cp "${target_dir}/opencode.json" "${opencode_config}/opencode.json"
 
 # Ensure skills are discoverable by OpenCode
 # The plugin install already bundles them; verify path exists
@@ -46,5 +50,5 @@ if [[ ! -d "${plugin_skills}" ]]; then
 fi
 
 # Minimal wiring check: prove OpenCode sees the sky-cua schema and one read-only
-# tool call succeeds (free model). Substantive tool-use coverage is the codex-cua profile.
+# tool call succeeds. Substantive tool-use coverage is the codex-cua profile.
 python3 "${remote_root}/scripts/live_agent_mcp_smoke.py" --agent opencode --mode wiring || exit 1
