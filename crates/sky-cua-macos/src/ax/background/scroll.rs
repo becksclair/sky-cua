@@ -38,15 +38,13 @@ fn read<T>(result: Result<T, AxErr>) -> Result<T, BackendError> {
     })
 }
 
+const DOCUMENT_LIMIT: usize = 64;
+
 // An image point is ambiguous if the observation omitted an inner pane.
 // Check the live subtree as well, without changing ordinary AX tree pruning.
 fn exclude_nested_pane(document: &AxElement, guard: &JobGuard<'_>) -> Result<(), BackendError> {
-    let mut pending = vec![document.clone()];
-    for _ in 0..64 {
+    inspect_document(document.clone(), |node| {
         guard.ensure_wanted()?;
-        let Some(node) = pending.pop() else {
-            return Ok(());
-        };
         let role = read(node.copy_attribute(&cf_string("AXRole")))?;
         if as_string(&role).is_none_or(|role| role == "AXScrollArea") {
             return Err(background_unavailable(
@@ -54,18 +52,30 @@ fn exclude_nested_pane(document: &AxElement, guard: &JobGuard<'_>) -> Result<(),
             ));
         }
         let children = match node.copy_attribute(&cf_string("AXChildren")) {
-            Err(e) if e.is_unsupported() => continue,
+            Err(e) if e.is_unsupported() => return Ok((vec![], false)),
             result => read(result)?,
         };
-        let (children, dropped) = as_elements_capped(&children, 64);
-        if dropped || pending.len() + children.len() > 64 {
-            break;
+        Ok(as_elements_capped(&children, DOCUMENT_LIMIT))
+    })
+}
+
+fn inspect_document<T>(
+    root: T,
+    mut inspect: impl FnMut(T) -> Result<(Vec<T>, bool), BackendError>,
+) -> Result<(), BackendError> {
+    let mut pending = vec![root];
+    let mut inspected = 0;
+    while let Some(node) = pending.pop() {
+        let (children, dropped) = inspect(node)?;
+        inspected += 1;
+        if dropped || inspected + pending.len() + children.len() > DOCUMENT_LIMIT {
+            return Err(background_unavailable(
+                "Cannot rule out nested panes within the inspection limit",
+            ));
         }
         pending.extend(children);
     }
-    Err(background_unavailable(
-        "Cannot rule out nested panes within the inspection limit",
-    ))
+    Ok(())
 }
 
 #[derive(PartialEq)]
@@ -241,6 +251,16 @@ impl AxRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_complete_walk_at_the_document_limit_is_allowed() {
+        let walk = |count: usize| inspect_document(count - 1, |n| Ok((vec![0; n], false)));
+        assert!(walk(DOCUMENT_LIMIT - 1).is_ok());
+        assert!(walk(DOCUMENT_LIMIT).is_ok());
+        assert!(walk(DOCUMENT_LIMIT + 1).is_err());
+        assert!(inspect_document((), |_| Ok((vec![], true))).is_err());
+    }
+
     #[test]
     fn only_a_confirmed_vertical_edge_is_a_no_op() {
         assert_eq!(plan(Direction::Up, 30., 100., 0.).unwrap(), None);
