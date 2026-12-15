@@ -233,7 +233,7 @@ fn schema_rejection_hint(name: &str, arguments: &Value) -> Option<&'static str> 
              no `snapshot_id` (raw screen coordinates — only when you have no \
              snapshot). Drag uses top-level `x`/`y`/`to_x`/`to_y` or \
              `from_x`/`from_y`/`to_x`/`to_y`, plus an optional `duration_ms` \
-             that paces the interpolated drag motion.",
+             on backends with adjustable timing. macOS uses fixed pacing.",
         ),
         "desktop_scroll" => Some(
             "`desktop_scroll` expects top-level `direction` plus a snapshot-resolved \

@@ -15,7 +15,8 @@ use super::focus::{self, FocusNeed};
 use super::window_order::WindowOrder;
 use crate::ax::{self, AxRuntime};
 use crate::input::window_events::{self, Activation, GestureTarget, WindowAddress};
-use crate::types::MacWindow;
+use crate::types::{MacWindow, MouseButton};
+use crate::windows::ForegroundGesture;
 
 /// The input was posted directly to the target process.
 pub(super) const PROCESS_TARGETED_INPUT: &str = "ProcessTargetedInput";
@@ -28,6 +29,8 @@ pub(super) const PROCESS_TARGETED_INPUT_UNAVAILABLE: &str = "ProcessTargetedInpu
 pub(super) enum DeliveryRoute {
     /// The HID tap: whatever is under the pointer or holds key focus.
     Hid,
+    /// Physical pointer input scoped to the observed foreground surface.
+    HidGesture(ForegroundGesture),
     /// Key events to the process with this pid.
     ProcessKeys(i32),
     WindowGesture(GestureTarget),
@@ -45,7 +48,7 @@ impl DeliveryRoute {
         match self {
             Self::WindowClick { .. } | Self::WindowGesture(_) => true,
             Self::ProcessKeys(pid) => key_pid == Some(pid),
-            Self::Hid => key_pid.is_some() && key_pid == front,
+            Self::Hid | Self::HidGesture(_) => key_pid.is_some() && key_pid == front,
         }
     }
 }
@@ -89,7 +92,7 @@ pub(super) async fn prepare(
         focus::captured_window_frame(request).filter(|_| point.is_some()),
     )? {
         FocusNeed::AlreadyFocused(window) => {
-            return foreground(ax, window, &inventory, point, Vec::new()).await;
+            return foreground(ax, window, &inventory, input, Vec::new()).await;
         }
         FocusNeed::Activate(window) => window,
     };
@@ -185,7 +188,7 @@ pub(super) async fn prepare(
     let attempt = focus::focus_window(ax, order, window, windows_front_to_back).await;
     let diagnostics = focus::physical_input_focus_result(window_id, attempt)
         .map_err(|error| with_process_route_reason(error, &unavailable))?;
-    let mut delivery = foreground(ax, window, &inventory, point, diagnostics)
+    let mut delivery = foreground(ax, window, &inventory, input, diagnostics)
         .await
         .map_err(|error| with_process_route_reason(error, &unavailable))?;
     delivery.diagnostics.insert(0, unavailable);
@@ -198,10 +201,11 @@ async fn foreground(
     ax: &AxRuntime,
     window: &MacWindow,
     inventory: &ax::Inventory,
-    point: Option<(f64, f64)>,
+    input: &PhysicalInput,
     diagnostics: Vec<DiagnosticEntry>,
 ) -> Result<Delivery, BackendError> {
-    if let Some(point) = point {
+    let mut route = DeliveryRoute::Hid;
+    if let Some(point) = input.snapshot_point() {
         let refreshed;
         let current = if window.focused {
             inventory
@@ -220,11 +224,24 @@ async fn foreground(
                 ),
             ));
         }
+        if matches!(
+            input,
+            PhysicalInput::Move { .. }
+                | PhysicalInput::Drag { .. }
+                | PhysicalInput::Click {
+                    button: MouseButton::Right,
+                    ..
+                }
+        ) {
+            let attached = current
+                .scopes
+                .get(&window.window_id)
+                .and_then(|scope| scope.attached.as_ref())
+                .map(|child| &child.surface);
+            route = DeliveryRoute::HidGesture(ForegroundGesture::new(window, attached)?);
+        }
     }
-    Ok(Delivery {
-        route: DeliveryRoute::Hid,
-        diagnostics,
-    })
+    Ok(Delivery { route, diagnostics })
 }
 
 /// Fallback for inputs without a process-targeted implementation.

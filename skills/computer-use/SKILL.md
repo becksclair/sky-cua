@@ -90,8 +90,9 @@ first and use `const {sky} = await import('@heliasar/sky-cua')` with a fresh
 - If a semantic op is not advertised and returns `ActionRequiresPhysicalInput`, use pointer input.
 - Use physical click/drag/scroll for sliders without a value interface, canvases, splitters, drag-and-drop, custom-painted widgets, and anything visible but unclear in the tree.
 - A drag starts only when its start coordinate lands on the draggable handle itself: slider thumb, scrollbar grip, or drag source, not the surrounding track.
-- Use `duration_ms` around 400-800 for sliders and drag-and-drop so paced motion tracks reliably.
-- Read back the result after a drag.
+- macOS uses fixed drag pacing and ignores `duration_ms`. On backends with adjustable timing, try 400-800 ms for sliders and drag-and-drop.
+- macOS may raise a covered window and move the physical pointer for hover, secondary clicks or drags. Only a verified target in an inactive Chromium or Electron document supports background secondary clicks and drags.
+- Observe the result after a gesture. A posted event cannot confirm a hover, menu or drop. Never replay a gesture with an unknown outcome.
 - Use semantic value setting for text fields only with a proven semantic write path and readback.
 - Otherwise click to focus, select all with `Cmd+A` or `Ctrl+A` as appropriate, type, and verify with a fresh snapshot.
 - In a native file chooser, use focus/select for a file entry and activate Open/Choose separately. If only activate is available and it commits/closes the chooser, treat that activation as the commit and proceed directly to fresh closure/page verification rather than attempting a second commit.

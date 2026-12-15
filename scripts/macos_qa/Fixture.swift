@@ -172,8 +172,11 @@ let main = makeWindow(role, frame: role == "Cover" ? cover : frame)
 windows.append(main)
 // The cover's run loop keeps sampling while the MCP call blocks the driver.
 // Limit the trace to the two fixture processes and normal-layer windows.
-if role == "Cover", args.count == 5, let target = Int32(args[4]) {
+if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
     let owner = ProcessInfo.processInfo.processIdentifier
+    let gestures = args.dropFirst(5).first == "gestures"
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.1)
     _ = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                 object: app, queue: nil) { _ in
         emit(["resigned": true, "time": Date().timeIntervalSince1970])
@@ -185,8 +188,24 @@ if role == "Cover", args.count == 5, let target = Int32(args[4]) {
             return row["kCGWindowNumber"] as? Int
         }
         let point = CGEvent(source: nil)!.location
-        emit(["order": order, "active": app.isActive, "buttons": NSEvent.pressedMouseButtons, "pointer": [point.x, point.y],
-              "time": Date().timeIntervalSince1970])
+        var tick: [String: Any] = [
+            "order": order, "active": app.isActive, "buttons": NSEvent.pressedMouseButtons,
+            "pointer": [point.x, point.y], "time": Date().timeIntervalSince1970
+        ]
+        if gestures,
+           let data = try? Data(contentsOf: control.appendingPathComponent("gesture-points")),
+           let points = try? JSONDecoder().decode([[Float]].self, from: data) {
+            tick["front"] = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+            tick["hits"] = points.map { p -> Int32 in
+                var hit: AXUIElement?
+                var pid: pid_t = 0
+                if AXUIElementCopyElementAtPosition(system, p[0], p[1], &hit) == .success, let hit {
+                    AXUIElementGetPid(hit, &pid)
+                }
+                return pid
+            }
+        }
+        emit(tick)
     }
 }
 app.activate()

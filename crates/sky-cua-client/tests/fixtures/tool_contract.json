@@ -6648,7 +6648,7 @@
             ]
           },
           "duration_ms": {
-            "description": "Drag only. Paces the injected pointer path over this many milliseconds of wall-clock time; the drag is always interpolated, but a larger value (~400-800) makes sliders and drag-and-drop gestures track more reliably.",
+            "description": "Drag only. macOS ignores this field and uses fixed pacing based on distance. On backends with adjustable timing, try 400-800 ms for sliders and drag-and-drop.",
             "minimum": 0,
             "type": "integer"
           },
@@ -7186,7 +7186,7 @@
                     ]
                   },
                   "duration_ms": {
-                    "description": "Drag only. Paces the injected pointer path over this many milliseconds of wall-clock time; the drag is always interpolated, but a larger value (~400-800) makes sliders and drag-and-drop gestures track more reliably.",
+                    "description": "Drag only. macOS ignores this field and uses fixed pacing based on distance. On backends with adjustable timing, try 400-800 ms for sliders and drag-and-drop.",
                     "minimum": 0,
                     "type": "integer"
                   },
@@ -7297,7 +7297,7 @@
             ]
           },
           "duration_ms": {
-            "description": "Drag only. Paces the injected pointer path over this many milliseconds of wall-clock time; the drag is always interpolated, but a larger value (~400-800) makes sliders and drag-and-drop gestures track more reliably.",
+            "description": "Drag only. macOS ignores this field and uses fixed pacing based on distance. On backends with adjustable timing, try 400-800 ms for sliders and drag-and-drop.",
             "minimum": 0,
             "type": "integer"
           },

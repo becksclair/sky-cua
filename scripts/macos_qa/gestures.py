@@ -2,6 +2,9 @@
 
 import json
 import time
+from collections.abc import Callable
+from functools import partial
+from itertools import pairwise
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.delivery import (
@@ -12,10 +15,10 @@ from macos_qa.delivery import (
     fixture_order,
     save,
     verify_click,
-    verify_trace,
     window_state,
 )
-from macos_qa.probes import EVIDENCE, Results, bring_forward, probe, sample, wait_for
+from macos_qa.overlay import lines
+from macos_qa.probes import CONTROL, EVIDENCE, Results, bring_forward, probe, sample, wait_for
 
 
 def verify_drop(track: Payload, token: Payload) -> None:
@@ -32,7 +35,107 @@ def verify_peers(before: Payload, after: Payload, sibling: int, cover: int) -> N
     ]
 
 
-def covered_gestures(
+Point = tuple[float, float]
+
+
+def track_input(
+    desktop: Desktop, window: int, operation: str, *, drag_start: float = 0.125
+) -> tuple[Payload, list[Point], Payload]:
+    shot = desktop.observe(window)
+    track = control(shot, "group", "Gesture track")
+    offset = {"drag": drag_start, "secondary_click": 0.25, "move": 0.5}[operation]
+    point, source = desktop.point(shot, track, offset=(offset, 0.5))
+    if operation != "drag":
+        return shot, [point], source
+    end, dest = desktop.point(shot, track, offset=(0.875, 0.5))
+    return (
+        shot,
+        [point, end],
+        {
+            "from_x": source["x"],
+            "from_y": source["y"],
+            "to_x": dest["x"],
+            "to_y": dest["y"],
+        },
+    )
+
+
+def covered_stack(
+    before: Payload, points: list[Point], cover: int, sibling: int, window: int
+) -> list[int]:
+    stack = fixture_order(before, cover, sibling, window)
+    assert before["front"] == before["hit"] == cover
+    peer = window_state(before, sibling)["bounds"]
+    for x, y in points:
+        assert sample(x, y)["hit"] == cover, "unrelated panel over the gesture path"
+        assert peer["X"] <= x < peer["X"] + peer["Width"]
+        assert peer["Y"] <= y < peer["Y"] + peer["Height"]
+    return stack
+
+
+def measure(
+    label: str,
+    points: list[Point],
+    before: Payload,
+    action: Callable[[], Payload],
+) -> tuple[Payload, Payload, list[Payload]]:
+    """One dispatch. The independent cover samples both AX hits during a drag."""
+    save(label + "-before", before)
+    watch = CONTROL / "gesture-points"
+    watch.write_text(json.dumps(points))
+    start = time.time()
+    try:
+        result = action()
+    finally:
+        returned = time.time()
+        time.sleep(0.5)
+        after = sample(*points[0])
+        watch.unlink()
+        save(label + "-after", after)
+        trace = lines(EVIDENCE / "Cover.log")
+        assert not any("down" in tick for tick in trace), "input reached the cover"
+        during = [t for t in trace if "hits" in t and t["time"] >= start]
+        save(label + "-during", during)
+    verify_sampling(during, start, returned)
+    assert before["buttons"] == after["buttons"] == 0
+    if before["front"] == after["front"]:
+        # A resign and reactivation can both fall between timer ticks.
+        assert not any(t.get("resigned") and t["time"] >= start for t in trace)
+    save(
+        label + "-outcome",
+        {
+            "start": start,
+            "returned": returned,
+            "result": result,
+            "focus_changed": before["front"] != after["front"],
+            "pointer_moved": before["pointer"] != after["pointer"],
+            "stack_changed": during[0]["order"] != during[-1]["order"],
+        },
+    )
+    return result, after, during
+
+
+def verify_sampling(ticks: list[Payload], start: float, returned: float) -> None:
+    assert ticks and ticks[0]["time"] <= returned, "missing in-call samples"
+    assert ticks[-1]["time"] >= returned + 0.4, "incomplete settlement"
+    times = [start, *(t["time"] for t in ticks)]
+    assert all(0 <= b - a < 0.2 for a, b in pairwise(times)), "gap during gesture"
+
+
+def verify_covered(
+    during: list[Payload],
+    stack: list[int],
+    pointer: list[float],
+    cover: int,
+    endpoints: int,
+) -> None:
+    for tick in during:
+        assert tick["active"] and tick["front"] == cover and tick["order"] == stack, tick
+        assert tick["hits"] == [cover] * endpoints, tick
+        assert tick["buttons"] == 0 and tick["pointer"] == pointer, tick
+
+
+def document_gestures(
     report: Results, desktop: Desktop, engine: str, window: int, sibling: int, cover: int
 ) -> None:
     # A Chromium PID alone does not establish a safe renderer destination.
@@ -61,56 +164,35 @@ def covered_gestures(
     )
     report.record(engine + "-cross-document", "REFUSED")
 
-    for operation, offset, change in (
-        ("drag", 0.125, "drop 1 left=180 up=210"),
-        ("secondary_click", 0.25, "menu 1 at 60"),
+    for operation, change in (
+        ("drag", "drop 1 left=180 up=210"),
+        ("secondary_click", "menu 1 at 60"),
     ):
         label = f"{engine}-{operation}"
-        shot = desktop.observe(window)
-        track = control(shot, "group", "Gesture track")
-        point, pixels = desktop.point(shot, track, offset=(offset, 0.5))
-        before = sample(*point)
-        save(label + "-before", before)
+        shot, points, args = track_input(desktop, window, operation)
+        before = sample(*points[0])
         previous = window_state(before, window)["title"]
         expected = "SkyTarget " + change
-        stack = fixture_order(before, cover, sibling, window)
-        assert before["front"] == before["hit"] == cover
-        peer = window_state(before, sibling)["bounds"]
-        assert peer["X"] <= point[0] < peer["X"] + peer["Width"]
-        assert peer["Y"] <= point[1] < peer["Y"] + peer["Height"]
-        args: Payload = pixels
-        if operation == "drag":
-            _, dest = desktop.point(shot, track, offset=(0.875, 0.5))
-            args = {
-                "from_x": pixels["x"],
-                "from_y": pixels["y"],
-                "to_x": dest["x"],
-                "to_y": dest["y"],
-            }
-        start = time.time()
-        try:
-            result = desktop.call(
-                "desktop_pointer", operation=operation, **appshot_action_fences(shot), **args
-            )
-            assert "Effect unverified" in result["message"]
-            codes = {entry["code"] for entry in result["diagnostics"]}
-            assert "ProcessTargetedInput" in codes and not codes & {
-                "ProcessTargetedInputUnavailable",
-                "WindowOrderChanged",
-            }, result
-        finally:
-            returned = time.time()
-            time.sleep(0.5)
-            after = sample(*point)
-            save(label + "-after", after)
-        log = (EVIDENCE / "Cover.log").read_text()
-        assert '"down"' not in log
-        trace = [json.loads(line) for line in log.splitlines() if '"order"' in line]
-        during = [tick for tick in trace if tick["time"] >= start]
-        save(label + "-during", during)
-        verify_trace(during, stack, before["pointer"], returned=returned, settling=returned)
-        assert all(tick["buttons"] == 0 for tick in during)
-        assert before["buttons"] == after["buttons"] == 0
+        stack = covered_stack(before, points, cover, sibling, window)
+        result, after, during = measure(
+            label,
+            points,
+            before,
+            partial(
+                desktop.call,
+                "desktop_pointer",
+                operation=operation,
+                **appshot_action_fences(shot),
+                **args,
+            ),
+        )
+        assert "Effect unverified" in result["message"]
+        codes = {entry["code"] for entry in result["diagnostics"]}
+        assert "ProcessTargetedInput" in codes and not codes & {
+            "ProcessTargetedInputUnavailable",
+            "WindowOrderChanged",
+        }, result
+        verify_covered(during, stack, before["pointer"], cover, len(points))
         verify_click(before, after, window, sibling, cover, previous, expected)
         report.record(label, "BACKGROUND")
 
@@ -123,8 +205,14 @@ def covered_gestures(
     desktop.point(shown, track)
     token = control(shown, "image", "Drag token")
     verify_drop(track["bounds"], token["bounds"])
-    assert any(e.get("name") == "Inspect token" and e.get("bounds") for e in shown["elements"])
+    control(shown, "menu_item", "Inspect token")
     bring_forward("Cover", cover, "full")
+
+
+def covered_gestures(
+    report: Results, desktop: Desktop, engine: str, window: int, sibling: int, cover: int
+) -> None:
+    document_gestures(report, desktop, engine, window, sibling, cover)
     if engine == "chromium":
         report.check("hover_fallback", lambda: hover_fallback(desktop, window, sibling, cover))
     if engine == "electron":
@@ -154,10 +242,7 @@ def covered_key(desktop: Desktop, target: int, cover: int) -> None:
 
 def interrupted_drags(desktop: Desktop, window: int, sibling: int, cover: int) -> None:
     for kind, offset in (("cancel", 0.25), ("move", 0.375), ("close", 0.1875)):
-        shot = desktop.observe(window)
-        track = control(shot, "group", "Gesture track")
-        point, start = desktop.point(shot, track, offset=(offset, 0.5))
-        end, dest = desktop.point(shot, track, offset=(0.875, 0.5))
+        shot, (point, end), args = track_input(desktop, window, "drag", drag_start=offset)
         before = sample(*point)
         save(kind + "-before", before)
         assert before["front"] == before["hit"] == cover
@@ -174,10 +259,7 @@ def interrupted_drags(desktop: Desktop, window: int, sibling: int, cover: int) -
                 "desktop_pointer",
                 operation="drag",
                 **appshot_action_fences(shot),
-                from_x=start["x"],
-                from_y=start["y"],
-                to_x=dest["x"],
-                to_y=dest["y"],
+                **args,
                 expected_error="CuaActionOutcomeUnknown",
             )
         time.sleep(0.5)

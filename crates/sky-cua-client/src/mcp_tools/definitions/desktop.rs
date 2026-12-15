@@ -223,7 +223,7 @@ pub(super) fn desktop_pointer_properties() -> Value {
             "to_x": {"type": "number"},
             "to_y": {"type": "number"},
             "to_element_index": {"type": "integer", "minimum": 0},
-            "duration_ms": {"type": "integer", "minimum": 0, "description": "Drag only. Paces the injected pointer path over this many milliseconds of wall-clock time; the drag is always interpolated, but a larger value (~400-800) makes sliders and drag-and-drop gestures track more reliably."}
+            "duration_ms": {"type": "integer", "minimum": 0, "description": "Drag only. macOS ignores this field and uses fixed pacing based on distance. On backends with adjustable timing, try 400-800 ms for sliders and drag-and-drop."}
         }),
         semantic_selector_properties(),
     ))

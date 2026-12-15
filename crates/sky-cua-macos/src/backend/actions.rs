@@ -223,6 +223,17 @@ pub(super) fn perform(
             "input cancelled before dispatch",
         ));
     }
+    let check_target = |points: &[_], travel| {
+        if let DeliveryRoute::HidGesture(target) = route
+            && !target.current(points, travel)
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "the macOS gesture path is obstructed or its target changed, observe again",
+            ));
+        }
+        Ok(())
+    };
     let keys = match route {
         DeliveryRoute::WindowGesture(target) => {
             target.post(cancelled, sent)?;
@@ -231,12 +242,18 @@ pub(super) fn perform(
             ));
         }
         DeliveryRoute::ProcessKeys(pid) => Route::Process(pid),
-        DeliveryRoute::Hid | DeliveryRoute::WindowClick { .. } => Route::HidTap,
+        DeliveryRoute::Hid | DeliveryRoute::HidGesture(_) | DeliveryRoute::WindowClick { .. } => {
+            Route::HidTap
+        }
     };
+    let interrupted = |at| check_target(&[at], (0., 0.)).is_err() || cancelled();
     match input {
         PhysicalInput::Move { at: (x, y) } => {
-            input::move_pointer(x, y)?;
-            Ok(success("CGEvent pointer move completed"))
+            check_target(&[(x, y)], (0., 0.))?;
+            input::move_pointer(x, y, || interrupted((x, y)))?;
+            Ok(success(
+                "Physical pointer move posted. Hover unverified. Observe before further input.",
+            ))
         }
         PhysicalInput::Click {
             at,
@@ -255,10 +272,13 @@ pub(super) fn perform(
             button,
             count,
         } => {
-            input::click(x, y, button, count, &cancelled)?;
+            check_target(&[(x, y)], (0., 0.))?;
+            input::click(x, y, button, count, &|| interrupted((x, y)))?;
             Ok(success(match button {
                 MouseButton::Left => "CGEvent click completed",
-                MouseButton::Right => "CGEvent secondary click completed",
+                MouseButton::Right => {
+                    "Physical secondary click posted. Menu unverified. Observe before further input."
+                }
             }))
         }
         PhysicalInput::Scroll {
@@ -270,8 +290,10 @@ pub(super) fn perform(
             Ok(success("CGEvent scroll completed"))
         }
         PhysicalInput::Drag { from, to } => {
-            input::drag(from, to, &cancelled)?;
-            Ok(success("CGEvent drag completed"))
+            input::drag(from, to, check_target, &cancelled)?;
+            Ok(success(
+                "Physical drag posted. Drop unverified. Observe before further input.",
+            ))
         }
         PhysicalInput::TypeText(text) => {
             input::type_text(keys, &text, &cancelled, recheck_text)?;

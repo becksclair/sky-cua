@@ -293,15 +293,35 @@ A single secondary click or drag can also use an inactive Chromium or
 Electron window. Both endpoints must lie in one document measured by
 Accessibility. A drag from page content onto native controls is refused
 before mouse-down. The [gesture probes](../research/2026-12-macos-gestures.md)
-verified a page context menu and a token that tracks a press until release.
-Native menu tracking and controls that poll physical buttons remain unverified.
+verified a covered page menu and an in-document token drag. The AppKit
+fixture required foreground input for its context menu and native drag.
+Hover required foreground input in all three apps. Activating a covered
+window can raise it and change hover under the old pointer even before the
+physical move arrives.
 
-A background drag checks the window ID, frame, process generation and
-inactive state throughout the hold. Dropping the macOS backend future stops
-further movement. The backend attempts one release at the last posted point
-if the original process still exists. An interruption after mouse-down has
-an unknown outcome. Observe before further input. Both macOS drag paths
-use fixed pacing and ignore `duration_ms`.
+For a window-scoped drag, both routes check the window ID, frame, process
+generation and foreground application during the hold. Background delivery
+requires the target app to stay inactive. Physical input requires it to
+stay in front. Sky checks every planned point inside the window before
+moving the pointer and again before pressing. A covering panel blocks the
+drag. An attached dialog confines the whole path to that dialog.
+
+During the hold, Sky checks the next point against the current window
+list. On an ordinary window, each edge may follow the distance already
+dragged in that direction, allowing title-bar moves and edge resizes.
+If a window snaps to a new size or preserves its aspect ratio by moving
+an edge farther, Sky stops the drag and releases the button early.
+Attached surfaces and their parent frames must stay fixed. These checks
+cannot distinguish a matching external movement from an intentional one,
+verify a drop handler or establish the destination of a cross-window drag.
+
+A changed target or cancellation stops further movement. Physical input
+posts one release at the last posted point. Background delivery attempts
+one release there if the original process still exists. After mouse-down,
+an interruption returns `CuaActionOutcomeUnknown`. A successful post also
+requires observation to confirm the effect. Never retry an uncertain gesture.
+Both drag routes use [fixed pacing](../research/2026-12-macos-gestures.md#pacing-and-interruption)
+and ignore `duration_ms`.
 
 For ordinary desktop MCP input, `notifications/cancelled` withdraws only
 the matching call on that connection. Killing the MCP client or closing its
@@ -544,6 +564,10 @@ it would mark every replacement daemon stale as well. The daemon exits after
   pointer stayed put. The fixture also verifies exact activation,
   frontmost capture, wheel delivery and text entry.
   Release the guest after the batch. Keep captures outside the checkout.
+- [`just verify-macos-smokes gestures`](../research/2026-12-macos-gestures.md#reproduce)
+  compares foreground and fully covered AppKit, Brave and Electron windows
+  through the installed launcher and JavaScript client. It checks callbacks,
+  menu dismissal, changed frames, cancellation and button release.
 - `just verify-macos-smokes cua-cancellation` runs the installed client and
   service under the guest fixture's permissions. It checks interruption of
   a drag, multi-part typing and a queued key by notification, client exit
