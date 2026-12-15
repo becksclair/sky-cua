@@ -193,6 +193,23 @@ final class Handler: NSObject {
             owner.contentView!.addSubview(group)
             return
         }
+        if value == "large" {
+            // Exceed one node's child limit across several ordinary groups.
+            for window in [owner, sibling] {
+                for column in 0..<2 {
+                    let group = NSView(frame: NSRect(x: 270 + column * 100, y: 30, width: 90, height: 360))
+                    group.setAccessibilityElement(true)
+                    group.setAccessibilityRole(.group)
+                    window.contentView!.addSubview(group)
+                    for row in 0..<150 {
+                        let label = NSTextField(labelWithString: "Row \(column)-\(row)")
+                        label.frame = NSRect(x: 0, y: row * 2, width: 90, height: 2)
+                        group.addSubview(label)
+                    }
+                }
+            }
+            return
+        }
         if value == "deep" {
             var view = owner.contentView!
             for _ in 0..<34 {

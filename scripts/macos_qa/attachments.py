@@ -186,7 +186,8 @@ def ambiguous(desktop: Desktop) -> None:
 
 
 def nested(desktop: Desktop) -> None:
-    with tracked(desktop, "nested") as (pid, owner, _):
+    with tracked(desktop, "nested") as (pid, owner, sibling):
+        show("large")
         show("sheet")
         pending = desktop.observe(owner)
         show("nested")
@@ -199,6 +200,9 @@ def nested(desktop: Desktop) -> None:
         click(desktop, shot, "sheet", "ActionRequiresPhysicalInput")
         click(desktop, shot, "nested")
         assert readback()["presses"] == ["nested"]
+        for _ in range(3):
+            click(desktop, desktop.observe(sibling), "Sibling")
+        assert readback()["presses"] == ["nested", "Sibling", "Sibling", "Sibling"]
 
 
 def panels(desktop: Desktop) -> None:
