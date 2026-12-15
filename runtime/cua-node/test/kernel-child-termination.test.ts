@@ -1,8 +1,10 @@
 import { strict as assert } from "node:assert";
-import { EventEmitter } from "node:events";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { test } from "bun:test";
 import { KernelChild } from "../src/host/kernel-child.ts";
 import { RuntimeManager } from "../src/host/runtime-manager.ts";
+import { KERNEL_SOURCE } from "../src/kernel/kernel.ts";
 import { TEST_NODE_PATH } from "./test-node-path.ts";
 
 const FINAL_EXIT_ERROR = /node_repl kernel did not exit within 250ms after SIGKILL/u;
@@ -156,4 +158,27 @@ test("runtime close propagates teardown failure within the final deadline", asyn
   await assert.rejects(settlesWithin(manager.close()), FINAL_EXIT_ERROR);
   assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
   assert.equal(child.listenerCount("exit"), 0);
+});
+
+test("an orphaned kernel exits even with a pending operation", async () => {
+  // A service socket can keep an evaluation alive after the REPL host dies.
+  const child = spawn(
+    TEST_NODE_PATH,
+    [
+      "--experimental-vm-modules",
+      "--input-type=module",
+      "--eval",
+      KERNEL_SOURCE + "\nsetInterval(() => {}, 60_000);",
+    ],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+  );
+  try {
+    const [ready] = await settlesWithin(once(child, "message"));
+    assert.equal(ready.type, "privileged_bridge_handshake");
+    const exited = once(child, "exit");
+    child.disconnect();
+    assert.deepEqual(await settlesWithin(exited), [0, null]);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
 });

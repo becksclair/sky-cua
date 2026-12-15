@@ -24,6 +24,10 @@ function receiveBridge(message) {
 }
 
 async function main() {
+  // A pending operation may hold a service socket open. If the host dies,
+  // close the kernel with it so the service can stop the remaining input.
+  const hostLost = () => process.exit(0);
+  process.once('disconnect', hostLost);
   send({ type: 'privileged_bridge_handshake', token: bridgeToken });
   process.on('message', (message) => {
     if (!message || typeof message !== 'object' || Array.isArray(message)) { send({ type: 'protocol_error', error: 'kernel control message must be an object' }); return; }
@@ -39,7 +43,11 @@ async function main() {
       send({ type: 'module_dir_result', id: message.id, added });
     }
     else if (message.type === 'bridge_response' || message.type === 'native_pipe_data' || message.type === 'native_pipe_closed') receiveBridge(message);
-    else if (message.type === 'shutdown') { process.exitCode = 0; if (process.connected) process.disconnect(); }
+    else if (message.type === 'shutdown') {
+      process.off('disconnect', hostLost);
+      process.exitCode = 0;
+      if (process.connected) process.disconnect();
+    }
   });
 }
 
