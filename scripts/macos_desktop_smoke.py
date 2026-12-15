@@ -299,11 +299,11 @@ def main() -> None:
         if suite in ("ax-revisions", "dialogs"):
             with fixture("Revisions", binary="Revisions") as pid:
                 report.check("recycled-row", lambda: recycled_row(pid), ", ".join(sorted(missing)))
-                report.check(
-                    "ax-revisions",
-                    lambda: probe("ax_revisions", REVISION_PID=str(pid), REVISION_DIR=str(CONTROL)),
-                    ", ".join(sorted(missing)),
-                )
+                env = {"REVISION_PID": str(pid), "REVISION_DIR": str(CONTROL)}
+                for name in ("ax_revisions", "ax_surfaces"):
+                    report.check(
+                        name, lambda name=name: probe(name, **env), ", ".join(sorted(missing))
+                    )
         if suite in ("observation", "all"):
             report.check("observation", observation, ", ".join(sorted(missing)))
     finally:

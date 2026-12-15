@@ -26,13 +26,12 @@ impl Stamp {
         }
     }
 
+    // AppKit also wraps ordinary NSButtons in AXUnknown. Only propagate
+    // evidence of virtualization or ambiguous lineage through descendants.
     pub(super) fn reusable(&self) -> bool {
         !self.virtualized_parent
             && self.subrole.as_deref() != Some("AXCollectionList")
-            && !matches!(
-                self.role.as_deref(),
-                None | Some("AXRow" | "AXCell" | "AXUnknown")
-            )
+            && !matches!(self.role.as_deref(), None | Some("AXRow" | "AXCell"))
     }
 
     pub(super) fn verify(&self, element: &AxElement) -> Result<(), BackendError> {

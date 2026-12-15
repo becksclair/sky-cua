@@ -208,3 +208,35 @@ fn destruction_cannot_reuse_a_token_or_its_nested_child_but_keeps_other_keys() {
         assert_ne!(before.view.nodes[i].id, after.view.nodes[i].id);
     }
 }
+
+#[test]
+fn appkit_button_below_unknown_wrapper_survives_reorder() {
+    // AppKit 26 exposes AXUnknown "7" > AXButton "7", both at the same bounds.
+    fn keypad(keys: [(i32, &str); 2]) -> WalkOutput {
+        let [(a, first), (b, next)] = keys;
+        let mut output = walk(&[
+            (1, 0, "window"),
+            (a, 0, first),
+            (a + 1, 1, first),
+            (b, 0, next),
+            (b + 1, 3, next),
+        ]);
+        for i in [1, 3] {
+            output.stamps[i] = Stamp::from_attrs(&vocab::RawAttrs {
+                role: Some("AXUnknown".into()),
+                title: output.tree.elements[i].name.clone(),
+                ..Default::default()
+            });
+        }
+        output
+    }
+    let (a, _) = Baseline::from_walk(keypad([(2, "7"), (4, "%")]), None);
+    let (b, _) = Baseline::from_walk(keypad([(4, "%"), (2, "7")]), Some(&a));
+    let key = b
+        .view
+        .lookup(b.view.revision().unwrap(), a.view.nodes[2].id)
+        .unwrap();
+    assert_eq!(key.data.element_index, 4);
+    assert_eq!(key.data.name.as_deref(), Some("7"));
+    assert_eq!(b.view.nodes[2].data.name.as_deref(), Some("%"));
+}

@@ -87,19 +87,25 @@ def click(
 
 
 def recycled_row(pid: int) -> None:
+    def details(shot: Payload, folder: str) -> Payload:
+        button = control(shot, "button", "Details")
+        parent = shot["elements"][button["parent_index"]]
+        if parent["role"] == "custom":
+            parent = shot["elements"][parent["parent_index"]]
+        assert parent["role"] == "list_item" and parent["name"] == folder
+        return button
+
     with daemon() as desktop:
         sibling = desktop.window(pid, "Revision sibling")
         before = desktop.observe(sibling)
-        button = control(before, "button", "Details")
-        assert control(before, "list_item", "Folder A")["element_index"] == button["parent_index"]
+        button = details(before, "Folder A")
         command = CONTROL / "command"
         command.write_text("recycle-row")
         wait_for(lambda: not command.exists(), "row model replaced")
         click(desktop, before, "Details", "SnapshotStale")
         after = desktop.observe(sibling)
-        same = control(after, "button", "Details")
+        same = details(after, "Folder B")
         assert same["bounds"] == button["bounds"]
-        assert control(after, "list_item", "Folder B")["element_index"] == same["parent_index"]
         assert not (CONTROL / "ledger").exists()
 
 

@@ -33,10 +33,11 @@ async fn capture(ax: &AxRuntime, window: &MacWindow, name: &str) -> ActionReques
         .read_window_tree(window, &rows, TreeBudget::default(), Some(&inventory))
         .await
         .unwrap();
+    let role = if name == "Notes" { "text" } else { "button" };
     let mut controls = tree
         .elements
         .into_iter()
-        .filter(|e| e.name.as_deref() == Some(name));
+        .filter(|e| e.role == role && e.name.as_deref() == Some(name));
     let control = controls
         .next()
         .unwrap_or_else(|| panic!("fixture control missing: {name}"));
@@ -209,7 +210,7 @@ async fn live_ax_revisions() {
     let nested = view
         .nodes()
         .iter()
-        .find(|row| row.data.name.as_deref() == Some("Details"))
+        .find(|row| row.data.role == "button" && row.data.name.as_deref() == Some("Details"))
         .unwrap();
     let nested_id = nested.id;
     assert_ne!(nested.parent, Some(view.nodes()[0].id));
@@ -258,6 +259,34 @@ async fn live_ax_revisions() {
     assert!(view.lookup(recovered.next, key).is_none());
     let missed = read(Some(first.next), None).await.unwrap();
     assert!(missed.base.is_none() && view.apply(&missed));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("ledger")).unwrap(),
+        "seven"
+    );
+    eprintln!(
+        "ledger=seven. Folder, identical nested replacement and reused control refused. Reset and recovery verified"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Sky Box Revisions fixture only"]
+async fn live_ax_surfaces() {
+    assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let pid = std::env::var("REVISION_PID").unwrap().parse().unwrap();
+    let dir = std::path::PathBuf::from(std::env::var("REVISION_DIR").unwrap());
+    let window = windows::candidates()
+        .into_iter()
+        .find(|w| w.pid == pid && w.title.as_deref() == Some("Revision keypad"))
+        .unwrap();
+    let id = window.window_id;
+    let ax = AxRuntime::new();
+    let budget = TreeBudget::default();
+    let read = |base, target| ax.changes(pid, id, base, target, budget);
+    let mut view = Projection::default();
+    assert!(view.apply(&read(None, None).await.unwrap()));
+    let key = view.nodes()[0].id;
+    let ledger = || std::fs::read_to_string(dir.join("ledger")).unwrap_or_default();
+    let before = ledger();
     let sibling = windows::candidates()
         .into_iter()
         .find(|w| w.pid == pid && w.title.as_deref() == Some("Revision sibling"))
@@ -297,10 +326,7 @@ async fn live_ax_revisions() {
         "{}",
         physical.message
     );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("ledger")).unwrap(),
-        "seven"
-    );
+    assert_eq!(ledger(), before);
     eprintln!("Recycled same-handle Details refused on semantic and physical routes");
     let mut editor = capture(&ax, &sibling, "Notes").await;
     editor.action = ActionName::SetValue;
@@ -329,19 +355,14 @@ async fn live_ax_revisions() {
     let replaced = read(view.revision(), None).await.unwrap();
     assert!(replaced.base.is_none());
     assert!(ax.try_semantic_action(&sheet).await.is_err());
-    assert_eq!(
-        std::fs::read_to_string(dir.join("ledger")).unwrap(),
-        "seven"
-    );
+    assert_eq!(ledger(), before);
     ax.reset().await;
     let end = Instant::now() + Duration::from_secs(3);
     while super::refresh::SLOTS.available_permits() != crate::ax::refs::READS_TOTAL {
         assert!(Instant::now() < end);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    eprintln!(
-        "ledger=seven. Folder, identical nested replacement, reused control and replaced sheet refused. Observer slots released"
-    );
+    eprintln!("Editor verified. Replaced sheet refused. Observer slots released");
 }
 
 #[tokio::test]
