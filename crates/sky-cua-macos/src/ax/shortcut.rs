@@ -20,9 +20,7 @@ use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Scope, native_editor_path, optional_element};
 use super::target::stale;
 use super::tree::ax_error;
-use super::{
-    AxRuntime, hosts_chromium_engine, protected_content_attribute, unprotected_content, vocab,
-};
+use super::{AxRuntime, hosts_chromium_engine, unprotected_element, vocab};
 use crate::keymap::{self, KeyTarget, Modifiers, vk};
 use crate::types::MacWindow;
 use crate::{input, permissions, windows};
@@ -322,13 +320,9 @@ fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
 }
 
 fn check_protection(focus: &AxElement) -> Result<(), BackendError> {
-    // A single read distinguishes an unsupported attribute from an empty
-    // slot in a batched response. Ordinary text views can opt in at any time.
-    let flag = focus.copy_attribute(&cf_string(protected_content_attribute()));
-    if !unprotected_content(flag.as_deref().map_err(|error| *error))? {
-        return Err(unsupported());
-    }
-    Ok(())
+    unprotected_element(focus)?
+        .then_some(())
+        .ok_or_else(unsupported)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -600,6 +594,7 @@ mod tests {
     #[test]
     fn protected_content_requires_a_real_boolean_or_an_unsupported_attribute() {
         use crate::ax::element::cf_number;
+        use crate::ax::{protected_content_attribute, unprotected_content};
         use objc2_core_foundation::CFBoolean;
 
         assert_eq!(protected_content_attribute(), "AXContainsProtectedContent");

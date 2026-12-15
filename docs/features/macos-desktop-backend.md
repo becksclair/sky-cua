@@ -271,6 +271,12 @@ Missing or ambiguous bindings, protected editors and cases needing activation
 refuse before input. Changed observations remain stale. After a possible
 write, an interrupted or unverified selection has an unknown outcome.
 
+An ordinary AppKit text view can mark its content as protected without
+changing its role. The shortcut path checks `AXContainsProtectedContent`
+when identifying the editor and again after reading its selection. A
+true, empty or malformed flag blocks the shortcut. A false flag or an
+explicitly unsupported attribute permits the remaining checks.
+
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
 disabled, duplicate or unrecognized bindings and incomplete AX reads.

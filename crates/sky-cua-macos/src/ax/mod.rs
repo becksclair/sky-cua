@@ -70,6 +70,12 @@ pub(crate) fn unprotected_content(
     }
 }
 
+/// A single read distinguishes unsupported attributes from empty batch slots.
+pub(crate) fn unprotected_element(element: &AxElement) -> Result<bool, BackendError> {
+    let flag = element.copy_attribute(&element::cf_string(protected_content_attribute()));
+    unprotected_content(flag.as_deref().map_err(|error| *error))
+}
+
 /// Limits for one tree read.
 #[derive(Debug, Clone, Copy)]
 pub struct TreeBudget {
