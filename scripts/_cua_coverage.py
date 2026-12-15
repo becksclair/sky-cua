@@ -8,7 +8,7 @@ and prove, without an LLM, that:
 - every required grouped tool was called at least once,
 - the grouped tools that take an ``operation``/``surface`` were called with each
   required value (e.g. ``desktop_pointer`` with click/secondary_click/drag), and
-- no tool call returned an error.
+- no tool error remained unrecovered.
 
 This is the objective gate that runs in the VM before the qualitative host
 judge. Tool names are matched on their bare grouped name, tolerating the
@@ -17,10 +17,28 @@ judge. Tool names are matched on their bare grouped name, tolerating the
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+from PIL import Image, ImageChops
+
+from _artifact_helpers import sha256_file
+
+JUDGE_INPUTS = ("codex-output.jsonl", "coverage-summary.json", "last-message.json")
+
+
+def judge_input_digests(directory: Path) -> list[dict[str, str]]:
+    return [
+        {"name": name, "sha256": sha256_file(directory / name)}
+        for name in JUDGE_INPUTS
+        if (directory / name).is_file()
+    ]
+
 
 # Bare grouped tool names every codex CUA run must exercise. Desktop names come
 # from the computer-use surface; browser names from the browser-use surface.
@@ -192,10 +210,11 @@ def call_failed(item: Mapping[str, Any]) -> bool:
 
 def _error_excerpt(item: Mapping[str, Any], limit: int = 300) -> str:
     error = item.get("error")
+    if isinstance(error, dict):
+        error = error.get("message")
     if isinstance(error, str) and error.strip():
         return error.strip()[:limit]
-    text = json.dumps(item, default=str)
-    return text[:limit]
+    return "tool call failed"
 
 
 @dataclass
@@ -209,6 +228,9 @@ class CoverageReport:
     missing_surfaces: list[str] = field(default_factory=list)
 
     transcript_violations: list[str] = field(default_factory=list)
+    desktop_image: bool = False
+    browser_image_after_scroll: bool = False
+    canvas_matches: bool = False
 
     @property
     def unrecovered_errors(self) -> list[dict[str, Any]]:
@@ -319,12 +341,59 @@ def analyze_coverage(calls: Iterable[Mapping[str, Any]]) -> CoverageReport:
     return report
 
 
-def analyze_cua_transcript(lines: Iterable[str]) -> CoverageReport:
+def _image(item: Mapping[str, Any]) -> Image.Image | None:
+    """Only decodable MCP image content counts, never paths or structured metadata."""
+    result = item.get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list):
+        return None
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "image":
+            continue
+        data = block.get("data")
+        if not isinstance(data, str) or not data:
+            continue
+        try:
+            with Image.open(
+                io.BytesIO(base64.b64decode(data, validate=True)), formats=("PNG", "JPEG", "WEBP")
+            ) as image:
+                image.load()
+                if image.get_format_mimetype() == block.get("mimeType"):
+                    frame = image.convert("RGB")
+                    if frame.getcolors(maxcolors=1) is None:
+                        return frame
+        except (ValueError, OSError, Image.DecompressionBombError):
+            continue
+    return None
+
+
+def _matches_canvas(frame: Image.Image, canvas: Image.Image) -> bool:
+    """Compare the known raster inside its magenta frame, without reading any text."""
+    red, green, blue = frame.split()
+    magenta = ImageChops.subtract(ImageChops.darker(red, blue), green)
+    box = magenta.point([0 if n <= 140 else 255 for n in range(256)]).getbbox()
+    if not box or box == (0, 0, *frame.size):
+        return False
+
+    # Normalize display scale and discard the border. A half-range luminance
+    # difference tolerates JPEG/WebP edges but rejects a changed character.
+    def interior(image: Image.Image) -> Image.Image:
+        return image.convert("L").resize((160, 40)).crop((5, 5, 155, 35))
+
+    delta = ImageChops.difference(interior(frame.crop(box)), interior(canvas))
+    return max(delta.tobytes()) < 128
+
+
+def analyze_cua_transcript(
+    lines: Iterable[str], *, fixture_url: str | None = None, canvas: Image.Image | None = None
+) -> CoverageReport:
     """Only completed computer-use calls can prove the tool-only VM exercise."""
     pending: dict[str, dict[str, Any]] = {}
     completed: set[str] = set()
     calls: list[dict[str, Any]] = []
     violations: set[str] = set()
+    fixture_tab = None
+    scrolled = desktop_image = browser_image = canvas_matches = False
     for line in lines:
         if not line.strip():
             continue
@@ -346,9 +415,22 @@ def analyze_cua_transcript(lines: Iterable[str]) -> CoverageReport:
         if not isinstance(kind, str):
             violations.add("invalid item type")
             continue
-        if kind in {"command_execution", "file_change", "web_search", "collab_tool_call"}:
-            violations.add(str(kind))
         if kind != "mcp_tool_call":
+            # Code Mode wraps the MCP items in exec/wait. Only the nested
+            # MCP calls count. Codex also emits transport warnings as errors.
+            if kind == "tool_call" and item.get("tool") in ("exec", "wait"):
+                continue
+            if kind not in {"agent_message", "reasoning", "todo_list", "error"}:
+                violations.add(kind)
+            continue
+        tool = _tool_name_of(item)
+        if tool not in REQUIRED_TOOLS and tool not in {
+            "status",
+            "doctor",
+            "list_resources",
+            "desktop_toggle",
+        }:
+            violations.add("unexpected MCP tool")
             continue
         if item.get("server") != "computer-use":
             violations.add("unexpected MCP server")
@@ -363,7 +445,7 @@ def analyze_cua_transcript(lines: Iterable[str]) -> CoverageReport:
             else:
                 pending[call_id] = item
             continue
-        if item.get("status") in ("in_progress", "pending", "running"):
+        if item.get("status") != "completed" and not call_failed(item):
             violations.add("incomplete MCP call")
             continue
         if call_id:
@@ -375,8 +457,42 @@ def analyze_cua_transcript(lines: Iterable[str]) -> CoverageReport:
                 continue
             calls.append(started)
         calls.append(item)
+        if item.get("status") != "completed" or call_failed(item):
+            continue
+        args = _arguments_of(started or {}) | _arguments_of(item)
+        tab = args.get("tab_id")
+        if (
+            fixture_url
+            and tool == "browser_open"
+            and args.get("url") not in (None, "", "about:blank", fixture_url)
+        ):
+            violations.add("unexpected browser URL")
+        if fixture_url and tool == "browser_navigate":
+            if args.get("url") == fixture_url and isinstance(tab, str) and tab:
+                fixture_tab, scrolled = tab, False
+            else:
+                violations.add("unexpected browser navigation")
+        elif tool == "browser_scroll" and fixture_tab and tab == fixture_tab:
+            scrolled = True
+        elif (
+            tool == "capture_screen"
+            and args.get("surface") == "browser"
+            and fixture_tab
+            and tab == fixture_tab
+            and scrolled
+            and not canvas_matches
+        ):
+            frame = _image(item)
+            if frame is not None:
+                browser_image = True
+                canvas_matches = canvas is not None and _matches_canvas(frame, canvas)
+        elif tool == "capture_desktop" or (tool == "observe" and args.get("surface") == "desktop"):
+            desktop_image = desktop_image or _image(item) is not None
     if pending:
         violations.add("incomplete MCP call")
     report = analyze_coverage(calls)
     report.transcript_violations = sorted(violations)
+    report.desktop_image = desktop_image
+    report.browser_image_after_scroll = browser_image
+    report.canvas_matches = canvas_matches
     return report

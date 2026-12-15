@@ -5,7 +5,7 @@ This is the substantive codex-CLI gate. In one ``codex exec`` run the agent must
 drive the full sky-cua tool surface against live fixtures:
 
 - desktop (GTK pointer fixture): click, secondary-click, drag, scroll, type,
-  editable readback, a checkbox toggle, a combo-box semantic select, window
+  editable readback, a checkbox toggle, an expander, window
   activation, and desktop observation/screenshots; and
 - browser (a new tab on the VM's paired Browse profile): open and navigate a tab,
   click, type, press a key, scroll, observe the page, and
@@ -23,7 +23,9 @@ runs separately on the host over the artifacts this smoke writes.
 from __future__ import annotations
 
 import argparse
+import base64
 import http.server
+import io
 import json
 import os
 import secrets
@@ -35,26 +37,32 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, cast
 
+from PIL import Image, ImageDraw, ImageFont
+
+from _artifact_helpers import sha256_file, write_json_durably
 from _codex_exec import (
     DESKTOP_E2E_EXEC_ARGS,
     make_artifact_dir,
     plugin_mention,
     prepare_chatgpt_plugin_test_home,
     read_last_message,
-    require_computer_use_tool_call,
     run_codex_exec,
-    with_plugin_mention,
 )
-from _cua_coverage import analyze_cua_transcript
-from _model_profiles import model_profile, required_reasoning_effort
-from _plugin_bundle import REPO_ROOT
+from _cua_coverage import analyze_cua_transcript, judge_input_digests
+from _model_profiles import TERRA_MODEL, ModelPolicyError, required_reasoning_effort, resolve_model
+from _plugin_bundle import (
+    REPO_ROOT,
+    current_runtime_platform,
+    installed_plugin_root,
+    runtime_binary_path,
+    upsert_toml_key,
+)
+from deploy_freshness import read_build_stamp
 from live_desktop_smoke import load_state, run_pointer_fixture, wait_for_stable_pointer_fixture
 
 RESULT_SCHEMA = REPO_ROOT / "scripts" / "schemas" / "cua_full_smoke_result.json"
 # This profile remains separately named even when it matches codex_exec, so the
 # YAML states which model each harness owns.
-_CODEX_CUA_PROFILE = model_profile("codex_cua")
-DEFAULT_CUA_MODEL = _CODEX_CUA_PROFILE.model
 DEFAULT_CUA_REASONING_EFFORT = required_reasoning_effort("codex_cua")
 
 
@@ -120,11 +128,19 @@ def require_real_wayland_session() -> None:
         raise SystemExit(f"Wayland session socket not found: {socket_path}")
 
 
-def browser_fixture_html(token: str) -> bytes:
-    # #field/#submit/#marker exercise browser_input type/click/press_key; the page
-    # exercises browser_scroll; the <canvas> renders the token as pixels only (not in
-    # the DOM text / accessibility tree) so the agent must read it from the screenshot.
-    token_js = json.dumps(token)
+def token_canvas(token: str) -> Image.Image:
+    # Render server-side so even page source contains no textual answer.
+    pixels = Image.new("RGB", (640, 160), "white")
+    draw = ImageDraw.Draw(pixels)
+    draw.rectangle((0, 0, 639, 159), outline="magenta", width=10)
+    draw.text((25, 32), token, fill="black", font=ImageFont.load_default(size=76))
+    return pixels
+
+
+def browser_fixture_html(pixels: Image.Image) -> bytes:
+    buffer = io.BytesIO()
+    pixels.save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     return (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<title>sky-cua browser fixture</title></head>"
@@ -146,9 +162,8 @@ def browser_fixture_html(token: str) -> bytes:
         "document.getElementById('field').addEventListener('keydown',function(e){"
         "if(e.key==='Enter'){submit();}});"
         "var ctx=document.getElementById('token').getContext('2d');"
-        "ctx.fillStyle='#ffffff';ctx.fillRect(0,0,640,160);"
-        "ctx.fillStyle='#000000';ctx.font='bold 72px monospace';"
-        f"ctx.fillText({token_js},20,104);"
+        "const image=new Image();image.onload=()=>ctx.drawImage(image,0,0);"
+        f"image.src='data:image/png;base64,{encoded}';"
         "</script></body></html>"
     ).encode()
 
@@ -168,7 +183,7 @@ B1. Check status(component="browser") for the configured Browse profile. Use bro
 B2. List browser tabs to verify the new tab is present. It is already owned. Do not claim it or touch other tabs.
 B3. `observe(surface="browser", tab_id=...)` and `capture_screen(surface="browser", tab_id=...)` on that tab.
 B4. `browser_input(operation="click")` the text input, `browser_input(operation="type_text")` exactly `{browser_sentinel}`, and `browser_input(operation="press_key")` Enter so the page copies your text into the marker.
-B5. Use `browser_scroll` with delta_y and no coordinates to scroll the viewport until the canvas is visible. Capture a fresh screenshot.
+B5. Use `browser_scroll` with delta_y and no coordinates to scroll the viewport until the full magenta-bordered canvas is visible. Use capture_screen(surface="browser", tab_id=...) again on the same tab after scrolling.
 B6. Read the high-contrast token rendered on the page <canvas> (format `CUA-XXXXXX`) from the browser screenshot image — it is pixels only and is NOT in the page text or DOM.
 
 Phase C — desktop tools (the GTK window titled "{window_title}"):
@@ -186,7 +201,7 @@ C11. Drag the horizontal slider's thumb to the right with a physical `desktop_po
 C12. Drag-and-drop the "DnD source" chip onto the "Drop zone": a physical `desktop_pointer` drag from the chip to the drop zone (pass `duration_ms` ~600). Re-observe/capture to confirm the drop registered.
 
 Rules:
-- Use only sky-cua MCP tools. Do not use shell commands, OCR utilities, xdotool/wmctrl, file reads, or page-source inspection to obtain values; read the entry/marker via tool readback and the canvas token from the screenshot image.
+- Use only sky-cua MCP tools. Use only inline images. Do not use shell commands, OCR utilities, xdotool/wmctrl, file reads, view_image, script evaluation, or page-source inspection to obtain values; read the entry/marker via tool readback and the canvas token from the screenshot image.
 - Desktop and browser coordinate spaces are unrelated; never reuse coordinates across them.
 
 Return the schema result:
@@ -206,9 +221,9 @@ def _ground_truth(
     token: str,
     entry_sentinel: str,
     browser_sentinel: str,
-) -> tuple[dict[str, Any], list[str]]:
-    entry_text = str(state.get("entry_text", "")) + str(state.get("submitted_text", ""))
+) -> dict[str, bool]:
     checks = {
+        "completed": message.get("status") == "completed",
         "clicked": bool(state.get("clicked")),
         "secondary_clicked": bool(state.get("secondary_clicked")),
         "drag_completed": bool(state.get("drag_completed")),
@@ -220,14 +235,15 @@ def _ground_truth(
         "scrolled": int(state.get("scroll_events", 0) or 0) > 0,
         "checkbox_toggled": bool(state.get("checkbox_toggled")),
         "expander_expanded": bool(state.get("expander_expanded")),
-        "entry_sentinel_present": entry_sentinel in entry_text,
+        "entry_sentinel_present": state.get("entry_text") == entry_sentinel
+        and message.get("desktop_entry_text") == entry_sentinel,
+        "browser_input_matches": message.get("browser_input_text") == browser_sentinel,
         "browser_marker_matches": browser_evidence.get("/marker") == browser_sentinel
         and message.get("browser_marker_text") == browser_sentinel,
         "browser_scrolled": browser_evidence.get("/scroll") == "yes",
-        "vision_token_matches": str(message.get("vision_token", "")).strip().upper() == token,
+        "vision_token_matches": message.get("vision_token") == token,
     }
-    failures = [name for name, ok in checks.items() if not ok]
-    return checks, failures
+    return checks
 
 
 def main() -> int:
@@ -239,17 +255,26 @@ def main() -> int:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"Override the codex model (default {DEFAULT_CUA_MODEL}).",
+        help=f"Require the configured Codex model ({TERRA_MODEL}).",
     )
     parser.add_argument("--reasoning-effort", default=None, help="Override codex reasoning effort.")
+    parser.add_argument("--run-id", help="Host correlation ID for this judged run.")
     args = parser.parse_args()
 
+    try:
+        model = resolve_model("codex", args.model)
+    except ModelPolicyError as exc:
+        parser.error(str(exc))
+    if "SKY_CUA_MODEL_SUPPORTS_IMAGES" in os.environ:
+        parser.error("automatic vision proof requires SKY_CUA_MODEL_SUPPORTS_IMAGES unset")
     require_real_wayland_session()
 
     token = "CUA-" + secrets.token_hex(3).upper()
     entry_sentinel = "cua-entry-" + secrets.token_hex(2)
     browser_sentinel = "cua-browser-" + secrets.token_hex(2)
     artifact_dir = make_artifact_dir("codex-cua")
+    if any(artifact_dir.iterdir()):
+        raise SystemExit("codex CUA smoke requires a fresh artifact directory")
 
     coverage_summary: dict[str, Any] = {"ok": False, "stage": "setup"}
     result_exit = 1
@@ -263,31 +288,41 @@ def main() -> int:
             window_title = str(fixture_state.get("title") or "sky-cua live pointer smoke")
 
             browser_evidence: dict[str, str] = {}
+            canvas = token_canvas(token)
             fixture_url = stack.enter_context(
-                serve_html_fixture(browser_fixture_html(token), browser_evidence)
+                serve_html_fixture(browser_fixture_html(canvas), browser_evidence)
             )
             codex_home = prepare_chatgpt_plugin_test_home(
                 artifact_dir=artifact_dir, symlink=args.symlink, plugin_bundle=args.plugin_bundle
             )
-            # Record which plugin surface resolved: the production compat
-            # `computer-use@openai-bundled` (when its marketplace was staged) or the
-            # `sky-cua@local` dev fallback. Proves which surface the run exercised.
+            # Older CLI traces can omit file-based image reads. Disable
+            # both shortcuts in this run's disposable home before launch.
+            config = codex_home / "config.toml"
+            settings = upsert_toml_key(config.read_text(), "features", "shell_tool", "false")
+            config.write_text(upsert_toml_key(settings, "features", "view_image", "false"))
+            client = installed_plugin_root(codex_home) / runtime_binary_path(
+                current_runtime_platform(), "sky-cua-client"
+            )
+            stamp = read_build_stamp(client) or {}
+            installed = {
+                "git_sha": stamp.get("git_sha"),
+                "source_fingerprint": stamp.get("source_fingerprint"),
+                "client_sha256": sha256_file(client),
+                "symlink": args.symlink,
+            }
             plugin_surface = plugin_mention(codex_home)
             print(f"codex CUA smoke plugin surface: {plugin_surface}", flush=True)
-            prompt = with_plugin_mention(
-                build_prompt(
-                    window_title=window_title,
-                    fixture_url=fixture_url,
-                    entry_sentinel=entry_sentinel,
-                    browser_sentinel=browser_sentinel,
-                ),
-                codex_home,
+            prompt = f"Use {plugin_surface} and its bundled computer-use skill.\n" + build_prompt(
+                window_title=window_title,
+                fixture_url=fixture_url,
+                entry_sentinel=entry_sentinel,
+                browser_sentinel=browser_sentinel,
             )
             result = run_codex_exec(
                 prompt=prompt,
                 artifact_dir=artifact_dir,
                 output_schema=RESULT_SCHEMA,
-                model=args.model or DEFAULT_CUA_MODEL,
+                model=model,
                 reasoning_effort=args.reasoning_effort or DEFAULT_CUA_REASONING_EFFORT,
                 extra_env={"CODEX_HOME": str(codex_home), "SKY_CUA_BROWSER_CONTROL_MODE": "browse"},
                 extra_args=DESKTOP_E2E_EXEC_ARGS,
@@ -297,23 +332,31 @@ def main() -> int:
             # Deterministic gate: coverage + no unrecovered tool errors, from the
             # transcript (recovered retries stay informational, not fatal).
             with result.transcript_path.open() as transcript:
-                report = analyze_cua_transcript(transcript)
+                report = analyze_cua_transcript(transcript, fixture_url=fixture_url, canvas=canvas)
             final_state = load_state(state_path) or {}
-            message = (
-                read_last_message(result.last_message_path)
-                if result.last_message_path.exists()
-                else {}
-            )
-            ground_checks, ground_failures = _ground_truth(
+            try:
+                message = read_last_message(result.last_message_path)
+            except (OSError, ValueError):
+                message = {}
+            ground_checks = _ground_truth(
                 browser_evidence=browser_evidence,
                 state=final_state,
-                message=message,
+                message=message if isinstance(message, dict) else {},
                 token=token,
                 entry_sentinel=entry_sentinel,
                 browser_sentinel=browser_sentinel,
             )
+            ground_checks.update(
+                actor_model_verified=result.model_identity["verified"] is True,
+                desktop_image=report.desktop_image,
+                browser_image_after_scroll=report.browser_image_after_scroll,
+                canvas_matches=report.canvas_matches,
+            )
+            ground_failures = [name for name, ok in ground_checks.items() if not ok]
             coverage_summary = report.to_summary()
+            coverage_summary["model_identity"] = result.model_identity
             coverage_summary["exit_code"] = result.exit_code
+            coverage_summary["installed"] = installed
             coverage_summary["plugin_surface"] = plugin_surface
             coverage_summary["ground_truth"] = ground_checks
             coverage_summary["ground_truth_failures"] = ground_failures
@@ -323,47 +366,25 @@ def main() -> int:
     finally:
         # Always write the coverage summary + ready marker so the host judge can run
         # and triage even when this deterministic gate failed.
+        coverage_summary["run_id"] = args.run_id
         (artifact_dir / "coverage-summary.json").write_text(
             json.dumps(coverage_summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-        (artifact_dir / "codex-cua-ready.json").write_text(
-            json.dumps({"artifact_dir": str(artifact_dir), "exit_code": result_exit}) + "\n",
-            encoding="utf-8",
-        )
-        # Stable pointer at a known path so the host judge dispatch can locate the
-        # timestamped artifact dir without scanning.
-        (artifact_dir.parent / "latest.json").write_text(
-            json.dumps({"artifact_dir": str(artifact_dir), "exit_code": result_exit}) + "\n",
-            encoding="utf-8",
-        )
+        receipt = {
+            "artifact_dir": str(artifact_dir),
+            "exit_code": result_exit,
+            "run_id": args.run_id,
+            "inputs": judge_input_digests(artifact_dir),
+        }
+        for marker in (artifact_dir / "codex-cua-ready.json", artifact_dir.parent / "latest.json"):
+            write_json_durably(marker, receipt)
 
-    problems: list[str] = []
-    if result_exit != 0:
-        problems.append(f"codex exec exited with {result_exit}")
-    else:
-        try:
-            require_computer_use_tool_call(
-                artifact_dir / "codex-output.jsonl", artifact_dir=artifact_dir
-            )
-        except RuntimeError as exc:
-            problems.append(str(exc))
-    if not coverage_summary.get("ok"):
-        for key in (
-            "transcript_violations",
-            "missing_tools",
-            "missing_operations",
-            "missing_surfaces",
-            "ground_truth_failures",
-        ):
-            values = coverage_summary.get(key)
-            if values:
-                problems.append(f"{key}: {', '.join(values)}")
-        if coverage_summary.get("unrecovered_errors"):
-            problems.append(
-                f"unrecovered tool errors: {len(coverage_summary['unrecovered_errors'])}"
-            )
-
-    if problems:
+    if not coverage_summary["ok"]:
+        problems = report.problems()
+        if result_exit != 0:
+            problems.append(f"codex exec exited with {result_exit}")
+        if ground_failures:
+            problems.append(f"ground truth: {', '.join(ground_failures)}")
         print(
             "codex CUA smoke FAILED:\n  " + "\n  ".join(problems) + f"\nartifacts: {artifact_dir}",
             flush=True,

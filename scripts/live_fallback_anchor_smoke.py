@@ -25,7 +25,7 @@ Fixture flow:
    vision-anchor snapshot; the gate below confirms the `vision_anchor`
    element actually appeared in the agent's observe result.
 3. Deterministically prove fallback-only mode from the *raw* (unredacted)
-   agent transcript: at least one observe response must carry a
+   agent transcript: at least one recorded observe result must carry a
    `vision_anchor` state flag and must not carry any richer AT-SPI role,
    which is the harness-side ground truth independent of what the agent
    claims to have done.
@@ -33,17 +33,13 @@ Fixture flow:
    distinctive `--title` value, not just the `mpv` binary name, so an
    unrelated mpv instance is left alone) and let the window close.
 
-This fixture requires the raw (unredacted) agent stdout log to inspect tool
-result payloads for `vision_anchor` evidence, since
-`_agent_mcp_smoke.redact_pi_json_stdout` strips tool result content by
-default to avoid persisting screenshot/observe payloads to disk. It sets
-`SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG=1` for the duration of its own agent run
-(restoring the previous value afterward) rather than weakening redaction
-for every fixture.
+The fixture checks the direct observe result in a temporary directory.
+The retained receipt contains the verdict without screenshot or window data.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -51,17 +47,15 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from _agent_mcp_smoke import make_artifact_dir, run_agent, write_result
-from _model_preflight import (
-    DEFAULT_FALLBACK_ANCHOR_MODELS,
-    format_probe_table,
-    select_working_model,
-)
-from live_agent_mcp_smoke import PI_MCP_WRAPPER_GUIDANCE
+from _agent_mcp_smoke import make_artifact_dir, prepare_route, run_agent, write_result
+from _agent_route import sky_tool_results
+from _model_profiles import ModelPolicyError
+from live_agent_mcp_smoke import PI_MCP_GUIDANCE, report_blocked
 
 MPV_BIN = "mpv"
 FIXTURE_WINDOW_TITLE = "sky-cua-fallback-anchor-target"
@@ -112,7 +106,7 @@ def build_fallback_anchor_prompt(agent: str) -> str:
         "sky-cua MCP tools. "
     )
     if agent == "pi":
-        prompt += PI_MCP_WRAPPER_GUIDANCE + " "
+        prompt += PI_MCP_GUIDANCE + " "
     prompt += (
         "After a successful sky-cua action, return immediately without extra verification "
         "loops. Return a JSON object with keys: window_found (boolean), "
@@ -188,57 +182,37 @@ def text_proves_fallback(stdout_text: str) -> bool:
     return False
 
 
-def stdout_proves_fallback(stdout_path: Path) -> bool:
-    """Scan a raw agent stdout JSONL log for at least one observe response
-    that proves fallback-only mode.
+def observe_results_prove_fallback(agent: str, stdout_path: Path) -> bool:
+    """Whether a successful observe call returned fallback-only evidence.
 
-    Tool-result payloads land in the agent CLI's own event stream as nested
-    JSON, sometimes double-encoded as a string inside a text content block,
-    so this walks every JSON-shaped value reachable from each line (parsing
-    embedded JSON strings too) looking for an `elements` list that satisfies
-    `observe_payload_proves_fallback`. Some agent CLIs instead log sky-cua's
-    observe result as a TEXT-summary content block with no structured JSON
-    at all, so this also falls back to `text_proves_fallback` against the
-    raw file text.
+    Only results the host recorded for `observe` count, so the agent's prose cannot
+    pass the gate. A result can be structured JSON, JSON encoded in a text block, or
+    sky-cua's text summary.
     """
-    if not stdout_path.exists():
-        return False
-    stdout_text = stdout_path.read_text(encoding="utf-8")
-    for raw_line in stdout_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if any(observe_payload_proves_fallback(candidate) for candidate in _iter_json_like(event)):
-            return True
-    return text_proves_fallback(stdout_text)
+    return any(
+        _recorded_observation(result) for result in sky_tool_results(agent, stdout_path, "observe")
+    )
 
 
-def _iter_json_like(value: object) -> list[object]:
-    found: list[object] = []
-    _collect_json_like(value, found)
-    return found
-
-
-def _collect_json_like(value: object, found: list[object]) -> None:
-    if isinstance(value, dict):
-        found.append(value)
-        for item in value.values():
-            _collect_json_like(item, found)
-    elif isinstance(value, list):
-        for item in value:
-            _collect_json_like(item, found)
-    elif isinstance(value, str):
-        stripped = value.strip()
-        if stripped[:1] in "{[":
+def _recorded_observation(value: object) -> bool:
+    """Prefer structured observations. A nested title or input is not a result."""
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
             try:
-                parsed = json.loads(stripped)
+                return _recorded_observation(json.loads(value))
             except json.JSONDecodeError:
-                return
-            _collect_json_like(parsed, found)
+                return False
+        return text_proves_fallback(value)
+    if isinstance(value, list):
+        return any(_recorded_observation(block) for block in value)
+    if not isinstance(value, dict):
+        return False
+    if "elements" in value:
+        return observe_payload_proves_fallback(value)
+    for key in ("structuredContent", "structured_content", "result", "content"):
+        if key in value:
+            return _recorded_observation(value[key])
+    return value.get("type") == "text" and _recorded_observation(value.get("text"))
 
 
 def kill_fallback_anchor_mpv() -> None:
@@ -278,40 +252,24 @@ def run_fallback_anchor_smoke(*, agent: str, model: str | None = None) -> int:
             f"(opencode or pi), got {agent!r}"
         )
 
-    # Model pre-flight: the DEFAULT_FALLBACK_ANCHOR_MODELS candidates are
-    # opencode/opencode-go model ids, so pre-flight only applies to the
-    # opencode agent path. Pi selects its own model (defaulting to
-    # DEFAULT_PI_SMOKE_MODEL inside run_agent) and is left untouched here —
-    # extending pre-flight to pi's provider-specific model ids is future
-    # work, not needed for this fixture today.
-    if agent == "opencode" and model is None:
-        selected_model, probe_results = select_working_model(DEFAULT_FALLBACK_ANCHOR_MODELS)
-        print("model pre-flight results:", file=sys.stderr)
-        print(format_probe_table(probe_results), file=sys.stderr)
-        if selected_model is None:
-            print(
-                "model pre-flight FAILED: no candidate model was reachable; "
-                "refusing to fall through to a hardcoded model that would hang.",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"model pre-flight selected: {selected_model}", file=sys.stderr)
-        model = selected_model
-
     artifact_dir = make_artifact_dir(agent, "fallback-anchor")
+    try:
+        route = prepare_route(agent, model)
+    except ModelPolicyError as exc:
+        return report_blocked(artifact_dir, agent, exc)
+
     launch_argv = build_launch_argv()
     launch_proc = subprocess.Popen(launch_argv)
 
-    previous_keep_raw_log = os.environ.get("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG")
-    os.environ["SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG"] = "1"
     try:
         time.sleep(WINDOW_WAIT_SECONDS)
 
         prompt = build_fallback_anchor_prompt(agent)
-        proc = run_agent(agent, prompt, artifact_dir, model=model)
-
-        stdout_path = artifact_dir / f"{agent}.stdout.log"
-        fallback_proved = stdout_proves_fallback(stdout_path)
+        with tempfile.TemporaryDirectory(prefix="sky-cua-observe-") as work:
+            proc = run_agent(agent, prompt, Path(work), route=route, keep_raw_log=True)
+            fallback_proved = observe_results_prove_fallback(
+                agent, Path(work) / f"{agent}.stdout.log"
+            )
         ok = proc.returncode == 0 and fallback_proved
 
         result = write_result(
@@ -322,11 +280,13 @@ def run_fallback_anchor_smoke(*, agent: str, model: str | None = None) -> int:
             extra={
                 "fixture": "fallback-anchor",
                 "fallback_proved": fallback_proved,
+                "stdout": None,
+                "stderr": None,
                 "ok": ok,
             },
         )
 
-        if not ok:
+        if not result["ok"]:
             print(f"{agent} fallback-anchor smoke FAILED: {artifact_dir}", file=sys.stderr)
             print(json.dumps(result, indent=2), file=sys.stderr)
             return 1
@@ -335,14 +295,22 @@ def run_fallback_anchor_smoke(*, agent: str, model: str | None = None) -> int:
         print(json.dumps(result, indent=2))
         return 0
     finally:
-        if previous_keep_raw_log is None:
-            os.environ.pop("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG", None)
-        else:
-            os.environ["SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG"] = previous_keep_raw_log
         if launch_proc.poll() is None:
             launch_proc.terminate()
         kill_fallback_anchor_mpv()
 
 
+def main() -> int:
+    parser = argparse.ArgumentParser(description="mpv fallback-anchor smoke.")
+    parser.add_argument("--agent", choices=("opencode", "pi"), default="pi")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Accepted only when it names the approved model for this host.",
+    )
+    args = parser.parse_args()
+    return run_fallback_anchor_smoke(agent=args.agent, model=args.model)
+
+
 if __name__ == "__main__":
-    raise SystemExit(run_fallback_anchor_smoke(agent="pi"))
+    raise SystemExit(main())

@@ -40,9 +40,12 @@ def decision_harness(
     monkeypatch.setattr(
         pilot,
         "run_codex_exec",
-        Mock(side_effect=AssertionError("Offline test attempted a live Luna request")),
+        Mock(side_effect=AssertionError("Offline test attempted a live Terra request")),
     )
     manifest = {
+        "terra_model": pilot.DEFAULT_JUDGE_MODEL,
+        "terra_effort": pilot.DEFAULT_JUDGE_REASONING_EFFORT,
+        "jev_model": "jev-1.13",
         "cases": [
             {
                 "id": "editor-01",
@@ -55,9 +58,9 @@ def decision_harness(
         "threshold": 0.7,
     }
     decisions = pilot.Decisions(tmp_path, manifest)
-    luna = Mock(return_value={"choice": "observed-2", "elapsed_ms": 30.0, "usage": []})
-    monkeypatch.setattr(decisions, "luna", luna)
-    yield decisions, client, luna
+    terra = Mock(return_value={"choice": "observed-2", "elapsed_ms": 30.0, "usage": []})
+    monkeypatch.setattr(decisions, "terra", terra)
+    yield decisions, client, terra
     decisions.close()
 
 
@@ -102,30 +105,30 @@ def test_case_without_exact_name_does_not_match_by_intent() -> None:
 def test_exact_match_skips_both_models(
     decision_harness: tuple[pilot.Decisions, Mock, Mock], route: str
 ) -> None:
-    decisions, client, luna = decision_harness
+    decisions, client, terra = decision_harness
     result = decisions.decide(request(route, exact_match=True))
     assert result["status"] == "ok"
     assert result["source"] == "rules"
     assert result["choice"] == "observed-1"
-    assert result["jev"] is None and result["luna"] is None
+    assert result["jev"] is None and result["terra"] is None
     client.call.assert_not_called()
-    luna.assert_not_called()
+    terra.assert_not_called()
 
 
-def test_baseline_without_rule_match_goes_directly_to_luna(
+def test_baseline_without_rule_match_goes_directly_to_terra(
     decision_harness: tuple[pilot.Decisions, Mock, Mock],
 ) -> None:
-    decisions, client, luna = decision_harness
+    decisions, client, terra = decision_harness
     incoming = request("baseline")
     result = decisions.decide(incoming)
     assert result["status"] == "ok"
-    assert result["source"] == "luna"
+    assert result["source"] == "terra"
     assert result["choice"] == "observed-2"
     assert result["jev"] is None
     client.call.assert_not_called()
-    luna.assert_called_once_with(
+    terra.assert_called_once_with(
         pilot.payload_for("Save the document", incoming["observation"]),
-        decisions.out / "decisions/editor-01-baseline/luna",
+        decisions.out / "decisions/editor-01-baseline/terra",
     )
 
 
@@ -133,7 +136,7 @@ def test_baseline_without_rule_match_goes_directly_to_luna(
 def test_hybrid_accepts_observed_non_abstain_at_or_above_threshold(
     decision_harness: tuple[pilot.Decisions, Mock, Mock], probability: float
 ) -> None:
-    decisions, client, luna = decision_harness
+    decisions, client, terra = decision_harness
     response = {
         "answers": {
             "target": {"choice": "observed-1", "probabilities": {"observed-1": probability}}
@@ -145,36 +148,36 @@ def test_hybrid_accepts_observed_non_abstain_at_or_above_threshold(
     assert result["source"] == "jev"
     assert result["choice"] == "observed-1"
     assert result["jev"] == {"response": response, "elapsed_ms": 12.0}
-    assert result["luna"] is None
+    assert result["terra"] is None
     client.call.assert_called_once()
-    luna.assert_not_called()
+    terra.assert_not_called()
 
 
 @pytest.mark.parametrize(
     ("choice", "probability"),
     [("observed-1", 0.699999), ("abstain", 0.99), ("invented-target", 0.99)],
 )
-def test_hybrid_rejected_choice_falls_back_to_luna(
+def test_hybrid_rejected_choice_falls_back_to_terra(
     decision_harness: tuple[pilot.Decisions, Mock, Mock], choice: str, probability: float
 ) -> None:
-    decisions, client, luna = decision_harness
+    decisions, client, terra = decision_harness
     response = {"answers": {"target": {"choice": choice, "probabilities": {choice: probability}}}}
     client.call.return_value = response
     result = decisions.decide(request())
     assert result["status"] == "ok"
-    assert result["source"] == "luna"
+    assert result["source"] == "terra"
     assert result["choice"] == "observed-2"
     assert result["jev"]["response"] == response
-    assert result["luna"] == luna.return_value
+    assert result["terra"] == terra.return_value
     client.call.assert_called_once()
-    luna.assert_called_once()
-    assert luna.call_args.args[0] == client.call.call_args.args[0]
+    terra.assert_called_once()
+    assert terra.call_args.args[0] == client.call.call_args.args[0]
 
 
 def test_saved_and_submitted_request_exclude_case_private_ground_truth(
     decision_harness: tuple[pilot.Decisions, Mock, Mock],
 ) -> None:
-    decisions, client, luna = decision_harness
+    decisions, client, terra = decision_harness
     client.call.return_value = {
         "answers": {"target": {"choice": "abstain", "probabilities": {"abstain": 1.0}}}
     }
@@ -195,13 +198,13 @@ def test_saved_and_submitted_request_exclude_case_private_ground_truth(
     for private in ('"expected_key"', "private-oracle-key", '"controls"', "private-control-key"):
         assert private not in raw
     assert client.call.call_args.args[0] == saved
-    assert luna.call_args.args[0] == saved
+    assert terra.call_args.args[0] == saved
 
 
 def test_duplicate_inference_is_rejected_before_any_more_model_calls(
     decision_harness: tuple[pilot.Decisions, Mock, Mock],
 ) -> None:
-    decisions, client, luna = decision_harness
+    decisions, client, terra = decision_harness
     incoming = request("baseline")
     decisions.decide(incoming)
     folder = decisions.out / "decisions/editor-01-baseline"
@@ -210,4 +213,4 @@ def test_duplicate_inference_is_rejected_before_any_more_model_calls(
         decisions.decide(incoming)
     assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
     client.call.assert_not_called()
-    luna.assert_called_once()
+    terra.assert_called_once()

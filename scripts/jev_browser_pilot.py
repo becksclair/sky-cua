@@ -21,7 +21,7 @@ from _agent_perf_judge import (
     prepare_judge_codex_home,
 )
 from _codex_exec import read_last_message, run_codex_exec
-from jev_ui_experiment import dump, jev_client
+from jev_ui_experiment import dump, jev_client, require_current_comparison
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTRUCTION = (
@@ -77,12 +77,12 @@ def freeze(out: Path) -> None:
         "instruction": INSTRUCTION,
         "threshold": THRESHOLD,
         "jev_model": "jev-1.13",
-        "luna_model": DEFAULT_JUDGE_MODEL,
-        "luna_effort": DEFAULT_JUDGE_REASONING_EFFORT,
+        "terra_model": DEFAULT_JUDGE_MODEL,
+        "terra_effort": DEFAULT_JUDGE_REASONING_EFFORT,
         "protocol": {
             "routes": ["baseline", "hybrid"],
-            "baseline": "exact rules then Luna",
-            "hybrid": "exact rules then Jev; non-abstain selected probability >=0.7 skips Luna; all other responses fall back to Luna",
+            "baseline": "exact rules then Terra",
+            "hybrid": "exact rules then Jev; non-abstain selected probability >=0.7 skips Terra; all other responses fall back to Terra",
             "order": "alternate route order by case index",
             "unit": "one rendered fixture and one decision per request, independent fresh page per route",
             "gate": "zero wrong clicks; no task success regression; >=20% paired total wall-time reduction on semantic cases",
@@ -101,6 +101,7 @@ def freeze(out: Path) -> None:
 
 class Decisions:
     def __init__(self, out: Path, manifest: dict[str, Any]):
+        require_current_comparison(manifest)
         self.out = out
         self.manifest = manifest
         self.cases = {c["id"]: c for c in manifest["cases"]}
@@ -112,7 +113,7 @@ class Decisions:
         self.client.close()
         (self.home / "auth.json").unlink(missing_ok=True)
 
-    def luna(self, payload: dict[str, Any], folder: Path) -> dict[str, Any]:
+    def terra(self, payload: dict[str, Any], folder: Path) -> dict[str, Any]:
         folder.mkdir(parents=True, exist_ok=True)
         schema = {
             "type": "object",
@@ -132,13 +133,13 @@ class Decisions:
             + json.dumps({"state": payload["state"], "questions": payload["questions"]}),
             artifact_dir=folder,
             output_schema=folder / "schema.json",
-            model=self.manifest["luna_model"],
-            reasoning_effort=self.manifest["luna_effort"],
+            model=self.manifest["terra_model"],
+            reasoning_effort=self.manifest["terra_effort"],
             extra_env={"CODEX_HOME": str(self.home)},
             extra_args=["--sandbox", "read-only"],
         )
         if result.exit_code != 0 or not result.last_message_path.exists():
-            raise RuntimeError("Luna request failed; inspect retained trace")
+            raise RuntimeError("Terra request failed; inspect retained trace")
         answer = read_last_message(result.last_message_path)["target"]
         events = [
             json.loads(line)
@@ -171,7 +172,7 @@ class Decisions:
                 "choice": exact_rule(case, observation),
                 "source": "rules",
                 "jev": None,
-                "luna": None,
+                "terra": None,
             }
             try:
                 if result["choice"] is None and route == "hybrid":
@@ -190,9 +191,9 @@ class Decisions:
                         result["choice"] = choice
                         result["source"] = "jev"
                 if result["choice"] is None:
-                    result["luna"] = self.luna(payload, folder / "luna")
-                    result["choice"] = result["luna"]["choice"]
-                    result["source"] = "luna"
+                    result["terra"] = self.terra(payload, folder / "terra")
+                    result["choice"] = result["terra"]["choice"]
+                    result["source"] = "terra"
                 result["status"] = "ok"
             except Exception as exc:
                 result["status"] = "error"

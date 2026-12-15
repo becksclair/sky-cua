@@ -10,7 +10,7 @@ through the `phone_*` MCP tools — into a wired, repeatable smoke:
 * ``browser`` — open Chrome, dismiss any first-run interstitial, and search the
   web for a fixed query.
 
-Both are *agentic*: an external agent CLI (``claude`` by default) is told to
+Both are *agentic*: an external agent CLI (``pi`` by default) is told to
 accomplish the task using ONLY the sky-cua phone MCP tools, then the harness
 proves the outcome by GROUND TRUTH that is independent of the agent's own
 claims — the device's resumed activity, read straight from adb. The settings
@@ -19,11 +19,11 @@ workflow must land on ``com.android.chrome``. The browser ground truth proves th
 agent reached the browser, not that a specific search executed: web-page text is
 not in the accessibility tree (and is GPU-garbled on this emulator), so the
 agent's prose answer is a soft signal only (it may even reflect the model's prior
-knowledge, since it cannot read the result page here), never the gate. Use
-``--require-tool-evidence`` with a JSON-mode agent to additionally gate that the
-agent drove the device with a real phone action tool (any of the workflow's
-evidence tools — efficient agents may reach Settings via ``phone_open_settings``
-rather than tapping).
+knowledge, since it cannot read the result page here), never the gate.
+
+A workflow passes only when the host confirms the approved model, the host recorded
+a successful sky-cua call that drives the phone, and the device moved from the
+home screen to the target. The model route is checked without inference first.
 
 Every run also probes the phone-native agent pointer overlay through a pure MCP
 probe: the companion must advertise the native overlay plane, a screenshot must
@@ -32,8 +32,8 @@ report it live, and a benign device-space tap + swipe must route
 swipe-trail). This is the "pointer overlay works throughout" assertion.
 
 The harness is hardware-dependent: when a prerequisite is missing (no adb, no
-device, no companion, no agent CLI) the affected step SKIPS with an explicit
-reason rather than failing. It is non-destructive — it navigates UI and runs a
+device, no companion) the affected step SKIPS with an explicit reason rather than
+failing. A missing agent CLI or any other blocked model route FAILS. It is non-destructive — it navigates UI and runs a
 web search; it installs nothing and never shells out to adb on the agent's
 behalf.
 
@@ -46,26 +46,32 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import shutil
 import subprocess
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax import saxutils
 
-from _agent_mcp_smoke import make_artifact_dir, run_agent
+from _agent_mcp_smoke import make_artifact_dir, prepare_route, run_agent
+from _agent_route import AgentRoute, SkyToolCall
 from _mcp_stdio import McpClient
+from _model_profiles import ModelPolicyError
 from deploy_freshness import deployed_client_path
 
 # Reuse the existing phone smokes' typed driver, outcome model, sanitization, and
 # MCP-result inspection so all three phone harnesses stay in lockstep.
 from live_phone_companion_setup_smoke import (
+    AGENT_CHOICES,
+    DEFAULT_AGENT,
     REPO_ROOT,
     SetupFailure,
     SetupSkip,
     SetupSmokeOptions,
     _run_adb,
-    phone_tools_invoked,
+    agent_run_steps,
+    describe_calls,
+    require_allowed_device,
     resolve_serial,
 )
 from live_phone_use_smoke import (
@@ -90,13 +96,6 @@ from live_phone_use_smoke import (
 
 SMOKE_NAME = "phone_workflow_smoke"
 
-# Agents that can drive the workflow. Claude Code reliably surfaces the sky-cua
-# phone MCP tools; opencode does not currently expose them to the agent (it sees
-# the phone-use skill and falls back to bash/exploration), so it is not the
-# default. The adb ground-truth gate validates whichever agent is used.
-AGENT_CHOICES = ("claude", "opencode", "pi")
-DEFAULT_AGENT = "claude"
-
 # The fixed search query and the answer keyword the browser workflow expects to
 # surface. The keyword is a soft signal only (web text is not in the a11y tree).
 BROWSER_QUERY = "tallest mountain in the world"
@@ -110,24 +109,20 @@ SETTINGS_PACKAGE = "com.android.settings"
 # title via uiautomator (``screen_title_visible``), so either nav path passes.
 SETTINGS_SCREEN_SUBSTRING = "Accessibility"
 CHROME_PACKAGE = "com.android.chrome"
+HOME_SETTLE_SECONDS = 1.0
 
-# phone_* tools that ACTUATE the device — navigation, input, and app/intent
-# control — as opposed to observation tools (connect/screenshot/accessibility_tree/
-# app_current/...). Invoking any one proves the agent drove the device through
-# phone-use rather than faking it via the shell. Enumerating per-workflow "must use
-# X" lists is brittle: an efficient agent legitimately reaches a screen via
-# phone_open_settings or phone_app_launch instead of tapping, so the evidence gate
-# accepts any actuation tool and lets the per-workflow ground truth prove the
-# outcome.
-PHONE_DRIVE_TOOLS: tuple[str, ...] = (
-    "phone_tap",
-    "phone_swipe",
-    "phone_type_text",
-    "phone_press_key",
-    "phone_app_launch",
-    "phone_app_open_intent",
-    "phone_open_settings",
-)
+# Calls that ACTUATE the device, as opposed to connecting or observing. Any one
+# proves the agent drove the phone through sky-cua. A list of required steps would
+# be brittle: an efficient agent can reach a screen with open_settings or an app
+# launch instead of tapping, and the ground truth proves the outcome.
+PHONE_DRIVE_TOOLS = ("phone_pointer", "phone_keyboard", "phone_app_action")
+
+
+def call_drives_phone(call: SkyToolCall) -> bool:
+    return call.succeeded and (
+        call.tool in PHONE_DRIVE_TOOLS
+        or (call.tool, call.operation) == ("phone_setup", "open_settings")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -145,11 +140,6 @@ class Workflow:
     #: Optional substring the resumed-activity component must contain (the finer
     #: screen check). ``None`` means reaching the package is the whole gate.
     screen_substring: str | None
-    #: ``phone_*`` actuation tools that count as the agent having driven the device
-    #: for this workflow — ANY one is sufficient. Defaults to ``PHONE_DRIVE_TOOLS``
-    #: (every navigation/input/app-control tool) so efficient paths still pass. Soft
-    #: evidence unless ``--require-tool-evidence``.
-    evidence_tools: tuple[str, ...]
     #: Soft answer keyword expected in the agent transcript, or ``None``.
     answer_keyword: str | None
     #: Builds the single-shot task prompt for a given device serial.
@@ -162,8 +152,8 @@ class Workflow:
 def _settings_prompt(serial: str) -> str:
     return (
         "You are driving a ready Android device through the sky-cua phone MCP tools "
-        "(phone_connect, phone_screenshot, phone_accessibility_tree, phone_tap, phone_swipe, "
-        "phone_type_text, phone_press_key, phone_app_launch, phone_open_settings). The device is "
+        "(phone_connection, capture_screen, phone_accessibility_tree, phone_pointer, "
+        "phone_keyboard, phone_app_action, phone_setup). The device is "
         "already set up (companion installed, permissions granted): do NOT install anything and do "
         "NOT shell out to adb — use ONLY the sky-cua phone MCP tools. "
         f"Task: connect to the device with serial {serial}, open the Settings app, and navigate "
@@ -177,8 +167,8 @@ def _settings_prompt(serial: str) -> str:
 def _browser_prompt(serial: str) -> str:
     return (
         "You are driving a ready Android device through the sky-cua phone MCP tools "
-        "(phone_connect, phone_screenshot, phone_accessibility_tree, phone_tap, phone_swipe, "
-        "phone_type_text, phone_press_key, phone_app_launch). The device is already set up "
+        "(phone_connection, capture_screen, phone_accessibility_tree, phone_pointer, "
+        "phone_keyboard, phone_app_action). The device is already set up "
         "(companion installed, permissions granted): do NOT install anything and do NOT shell out "
         "to adb — use ONLY the sky-cua phone MCP tools. Prefer the accessibility tree for native UI "
         "coordinates; the web page pixels may render poorly, so rely on the native Chrome UI. "
@@ -195,7 +185,6 @@ WORKFLOWS: dict[str, Workflow] = {
         name="settings",
         target_package=SETTINGS_PACKAGE,
         screen_substring=SETTINGS_SCREEN_SUBSTRING,
-        evidence_tools=PHONE_DRIVE_TOOLS,
         answer_keyword=None,
         prompt_builder=_settings_prompt,
     ),
@@ -203,7 +192,6 @@ WORKFLOWS: dict[str, Workflow] = {
         name="browser",
         target_package=CHROME_PACKAGE,
         screen_substring=None,
-        evidence_tools=PHONE_DRIVE_TOOLS,
         answer_keyword=BROWSER_ANSWER_KEYWORD,
         prompt_builder=_browser_prompt,
     ),
@@ -368,7 +356,7 @@ class WorkflowSmokeOptions:
     model: str | None = None
     serial: str | None = None
     installed: bool = False
-    require_tool_evidence: bool = False
+    allow_physical_device: bool = False
     agent_timeout: float = 300.0
     skip_overlay_probe: bool = False
 
@@ -533,10 +521,17 @@ def drive_workflow(
     serial: str,
     options: WorkflowSmokeOptions,
     artifact_dir: Path,
+    route: AgentRoute,
 ) -> list[StepResult]:
     """Run one workflow through the agent CLI and prove it by adb ground truth."""
-    if options.agent != "claude" and shutil.which(options.agent) is None:
-        return [step_skip(workflow.name, f"agent CLI '{options.agent}' not found on PATH")]
+    # A target app already in front would satisfy the ground truth on its own.
+    _run_adb(adb, serial, ["shell", "input", "keyevent", "KEYCODE_HOME"])
+    time.sleep(HOME_SETTLE_SECONDS)
+    start = capture_resumed_activity(adb, serial)
+    if start is None or start.package == workflow.target_package:
+        return [
+            step_fail(f"{workflow.name}.precondition", "device did not return to its home screen")
+        ]
 
     # Surface phone runtime config to the agent's MCP child via the allowlisted
     # env (the agent forwards inherited env to its MCP server).
@@ -547,27 +542,14 @@ def drive_workflow(
     prompt = workflow.prompt(serial)
     (artifact_dir / "prompt.txt").write_text(prompt + "\n", encoding="utf-8")
     proc = run_agent(
-        options.agent,
-        prompt,
-        artifact_dir,
-        timeout=options.agent_timeout,
-        model=options.model,
+        options.agent, prompt, artifact_dir, timeout=options.agent_timeout, route=route
     )
 
     stdout_path = artifact_dir / f"{options.agent}.stdout.log"
     transcript = stdout_path.read_text(encoding="utf-8") if stdout_path.exists() else ""
 
-    steps: list[StepResult] = []
     name = workflow.name
-    if proc.returncode != 0:
-        steps.append(
-            step_fail(
-                f"{name}.agent_run",
-                f"{options.agent} exited rc={proc.returncode}; see {stdout_path.name}",
-            )
-        )
-    else:
-        steps.append(step_pass(f"{name}.agent_run", f"{options.agent} rc=0"))
+    steps = agent_run_steps(options.agent, proc, prefix=f"{name}.")
 
     # Ground truth: the device's resumed activity, independent of any agent claim.
     # When the activity name alone fails to confirm the screen but the agent is in
@@ -590,25 +572,12 @@ def drive_workflow(
     else:
         steps.append(step_fail(f"{name}.ground_truth", foreground.detail))
 
-    # Tool evidence: confirm the agent drove the device with a real phone action
-    # tool. ANY of the workflow's evidence tools suffices, so an efficient agent
-    # that jumps to Settings via phone_open_settings (instead of tapping) still
-    # passes. Soft unless --require-tool-evidence (claude runs plain-text, emitting
-    # no structured tool events, so a hard gate there would be a false negative).
-    invoked = phone_tools_invoked(transcript)
-    evidence_hits = sorted(invoked.intersection(workflow.evidence_tools))
-    evidence_detail = f"invoked={','.join(sorted(invoked)) or 'none'}"
-    if evidence_hits:
-        steps.append(
-            step_pass(f"{name}.tool_evidence", f"{evidence_detail} via={','.join(evidence_hits)}")
+    drove = any(call_drives_phone(call) for call in proc.tool_calls)
+    steps.append(
+        (step_pass if drove else step_fail)(
+            f"{name}.tool_evidence", describe_calls(proc.tool_calls)
         )
-    else:
-        accepted = ",".join(workflow.evidence_tools)
-        detail = f"{evidence_detail} none of [{accepted}]"
-        if options.require_tool_evidence:
-            steps.append(step_fail(f"{name}.tool_evidence", detail))
-        else:
-            steps.append(step_skip(f"{name}.tool_evidence", detail))
+    )
 
     # Soft answer signal: a PASS means the agent *produced* the expected answer in
     # its transcript — not proof it read it off the page (web text is not in the
@@ -654,19 +623,27 @@ def run_workflow_smoke(
         )
 
     try:
+        route = prepare_route(options.agent, options.model)
         adb = adb_binary()
         if adb is None:
             raise SetupSkip("adb not found on PATH or via SKY_CUA_ADB")
         # resolve_serial only reads ``.serial``; reuse the canonical resolver via a
         # SetupSmokeOptions carrying our serial selection.
         serial = resolve_serial(SetupSmokeOptions(serial=options.serial), adb)
+        require_allowed_device(adb, serial, allow_physical=options.allow_physical_device)
         record(step_pass("device", f"serial={sanitize_serial(serial)}"))
 
         for workflow_name in workflows_for(options.selection):
             workflow = WORKFLOWS[workflow_name]
             artifact_dir = make_artifact_dir(options.agent, f"phone_workflow_{workflow_name}")
-            for result in drive_workflow(workflow, adb, serial, options, artifact_dir):
+            results = drive_workflow(workflow, adb, serial, options, artifact_dir, route)
+            for result in results:
                 record(result)
+            if any(
+                result.failed and result.name == f"{workflow_name}.model_identity"
+                for result in results
+            ):
+                raise SetupFailure("stopped: the host did not confirm the approved model")
 
         if options.skip_overlay_probe:
             record(step_skip("overlay_probe", "overlay probe disabled (--no-overlay-probe)"))
@@ -675,7 +652,7 @@ def run_workflow_smoke(
 
     except SetupSkip as skip:
         record(step_skip(SMOKE_NAME, str(skip)))
-    except SetupFailure as failure:
+    except (ModelPolicyError, SetupFailure) as failure:
         record(step_fail(SMOKE_NAME, str(failure)))
     except Exception as error:  # never crash the run: surface as a FAIL line
         record(step_fail(SMOKE_NAME, bounded_metadata(f"unexpected error: {error}", max_len=180)))
@@ -705,7 +682,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_AGENT,
         help="Agent CLI that drives the workflow via the phone MCP tools.",
     )
-    parser.add_argument("--model", default=None, help="Agent model override.")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Accepted only when it names the approved model for this host.",
+    )
     parser.add_argument("--serial", default=None, help="Device serial; auto-detected when single.")
     parser.add_argument(
         "--installed",
@@ -713,9 +694,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Drive the staged bundle client for the overlay probe instead of the deployed runtime.",
     )
     parser.add_argument(
-        "--require-tool-evidence",
+        "--allow-physical-device",
         action="store_true",
-        help="Fail a workflow when its required phone_* action tools are absent from the transcript.",
+        help="Run on a device that is not an emulator.",
     )
     parser.add_argument(
         "--agent-timeout",
@@ -738,7 +719,7 @@ def options_from_args(args: argparse.Namespace) -> WorkflowSmokeOptions:
         model=args.model,
         serial=args.serial,
         installed=bool(args.installed),
-        require_tool_evidence=bool(args.require_tool_evidence),
+        allow_physical_device=bool(args.allow_physical_device),
         agent_timeout=float(args.agent_timeout),
         skip_overlay_probe=bool(args.no_overlay_probe),
     )

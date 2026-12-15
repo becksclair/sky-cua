@@ -18,6 +18,8 @@ from _codex_exec import (
     plugin_mention,
     prepare_chatgpt_plugin_test_home,
 )
+from _codex_inference import ModelIdentity, codex_policy_args, validate_codex_route, write_identity
+from _model_profiles import ModelPolicyError, model_identity, resolve_model
 from _plugin_bundle import REPO_ROOT
 
 _READ_POLL_SECONDS = 0.25
@@ -72,6 +74,7 @@ class AppServerTurnResult:
     request_log_path: Path
     timing_path: Path
     timing_summary_path: Path
+    model_identity: ModelIdentity
 
 
 def choose_user_input_answers(params: dict[str, Any]) -> dict[str, Any]:
@@ -408,6 +411,7 @@ def run_rich_app_server_turn(
     policy: AppServerHarnessPolicy | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> AppServerTurnResult:
+    model = resolve_model("codex", model)
     policy = policy or AppServerHarnessPolicy()
     codex_home = prepare_chatgpt_plugin_test_home(artifact_dir=artifact_dir)
     # Tasks with their own tool instructions still need the prepared plugin id.
@@ -432,19 +436,22 @@ def run_rich_app_server_turn(
     request_log_path.write_text("")
     timing_path.write_text("")
 
-    command = ["codex", "app-server"]
+    command = ["codex", "app-server", *codex_policy_args()]
     env = dict(os.environ)
-    env["CODEX_HOME"] = str(codex_home)
     env["SKY_CUA_SERVICE_SOCKET_PATH"] = str(service_socket_path)
     env.setdefault("RUST_LOG", "error")
     if extra_env:
         env.update(extra_env)
 
+    # Session-env callers may supply a copy of the parent environment.
+    env["CODEX_HOME"] = str(codex_home)
+    model = validate_codex_route(model, reasoning_effort, env)
+    identity = model_identity("codex", None)
     rpc = CodexAppServerClient(command, env=env, cwd=REPO_ROOT)
     transcript_lines: list[str] = []
     request_lines: list[str] = []
     timing_events: list[dict[str, Any]] = []
-    last_agent_message: dict[str, Any] | None = None
+    final_answer: tuple[str, str, str] | None = None
     thread_id = ""
     turn_id = ""
     start_monotonic = time.monotonic()
@@ -467,6 +474,15 @@ def run_rich_app_server_turn(
             handle.write(json.dumps(entry) + "\n")
 
     def record(message: dict[str, Any]) -> None:
+        nonlocal identity, final_answer
+        if message.get("method") == "model/rerouted":
+            identity = model_identity("codex", None) | {"reason": "model_rerouted"}
+            raise ModelPolicyError("blocked: Codex rerouted the turn")
+        if message.get("method") == "item/completed":
+            text = extract_agent_message(message)
+            if text is not None:
+                params = message["params"]
+                final_answer = (params.get("threadId"), params.get("turnId"), text)
         encoded = json.dumps(message)
         transcript_lines.append(encoded)
         with transcript_path.open("a") as handle:
@@ -570,7 +586,6 @@ def run_rich_app_server_turn(
         )
 
     def read_until_response(target_id: int) -> dict[str, Any]:
-        nonlocal last_agent_message
         while True:
             message = read_message(f"response {target_id}")
             record(message)
@@ -582,31 +597,14 @@ def run_rich_app_server_turn(
             if "id" in message and message.get("method"):
                 handle_server_request(message)
                 continue
-            if message.get("method") == "item/completed":
-                agent_text = extract_agent_message(message)
-                if agent_text is not None:
-                    try:
-                        last_agent_message = json.loads(agent_text)
-                    except json.JSONDecodeError:
-                        last_agent_message = {"raw_text": agent_text}
-                    last_message_path.write_text(json.dumps(last_agent_message, indent=2))
 
     def read_until_turn_completed() -> dict[str, Any]:
-        nonlocal last_agent_message
         while True:
             message = read_message("turn completion")
             record(message)
             if "id" in message and message.get("method"):
                 handle_server_request(message)
                 continue
-            if message.get("method") == "item/completed":
-                agent_text = extract_agent_message(message)
-                if agent_text is not None:
-                    try:
-                        last_agent_message = json.loads(agent_text)
-                    except json.JSONDecodeError:
-                        last_agent_message = {"raw_text": agent_text}
-                    last_message_path.write_text(json.dumps(last_agent_message, indent=2))
             if message.get("method") == "turn/completed":
                 return message
 
@@ -638,13 +636,24 @@ def run_rich_app_server_turn(
             "thread/start",
             {
                 "model": model,
+                "modelProvider": "openai",
+                "allowProviderModelFallback": False,
+                "config": {"model_reasoning_effort": reasoning_effort},
                 "serviceTier": FAST_SERVICE_TIER,
                 "cwd": str(REPO_ROOT),
             },
         )
         thread_start_response = read_until_response(thread_start_id)
         thread_start_path.write_text(json.dumps(thread_start_response, indent=2))
-        thread_id = thread_start_response["result"]["thread"]["id"]
+        resolved = thread_start_response.get("result") or {}
+        thread_identity = model_identity(
+            "codex", resolved.get("model"), provider=resolved.get("modelProvider")
+        )
+        if not thread_identity["verified"]:
+            identity = thread_identity
+            raise ModelPolicyError("blocked: unverified Codex thread model or provider")
+        identity["reason"] = "turn_incomplete"
+        thread_id = resolved["thread"]["id"]
 
         turn_start_id = send_request(
             "turn/start",
@@ -653,7 +662,7 @@ def run_rich_app_server_turn(
                 "input": [{"type": "text", "text": prompt, "textElements": []}],
                 "model": model,
                 "serviceTier": FAST_SERVICE_TIER,
-                "reasoning_effort": reasoning_effort,
+                "effort": reasoning_effort,
                 "outputSchema": json.loads(output_schema.read_text()),
             },
         )
@@ -663,19 +672,31 @@ def run_rich_app_server_turn(
 
         turn_completed = read_until_turn_completed()
         turn_completed_path.write_text(json.dumps(turn_completed, indent=2))
+        params = turn_completed["params"]
+        turn = params["turn"]
+        if (
+            params["threadId"] != thread_id
+            or turn["id"] != turn_id
+            or turn["status"] != "completed"
+        ):
+            raise RuntimeError("Codex did not complete the expected turn")
+        if final_answer is None or final_answer[:2] != (thread_id, turn_id):
+            raise RuntimeError(
+                f"no final agent message for the expected turn; inspect {artifact_dir}"
+            )
+        try:
+            answer = json.loads(final_answer[2])
+        except json.JSONDecodeError:
+            answer = {"raw_text": final_answer[2]}
+        last_message_path.write_text(json.dumps(answer, indent=2))
+        identity = thread_identity
     finally:
+        write_identity(artifact_dir, identity)
         timing_summary_path.write_text(
             json.dumps(summarize_timing(timing_events, transcript_lines), indent=2)
         )
         rpc.close()
         stderr_path.write_text(rpc.stderr_text())
-        if last_agent_message is not None and not last_message_path.exists():
-            last_message_path.write_text(json.dumps(last_agent_message, indent=2))
-
-    if not last_message_path.exists():
-        raise RuntimeError(
-            f"rich app-server turn did not emit a final agent message; inspect {artifact_dir}"
-        )
 
     return AppServerTurnResult(
         artifact_dir=artifact_dir,
@@ -694,4 +715,5 @@ def run_rich_app_server_turn(
         request_log_path=request_log_path,
         timing_path=timing_path,
         timing_summary_path=timing_summary_path,
+        model_identity=identity,
     )

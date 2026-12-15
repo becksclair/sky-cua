@@ -15,6 +15,8 @@ import pytest
 import _codex_exec
 import run_gui_testing_vm_smoke
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def load_screenshot_preauth_module() -> Any:
     script_path = (
@@ -170,8 +172,7 @@ def test_testing_vm_pi_sync_has_user_writable_latest_fallback() -> None:
     assert 'export PATH="${HOME}/.local/bin:${PATH}"' in sync_script
     assert "sudo -n npm install -g @earendil-works/pi-coding-agent@latest" in sync_script
     assert "npm install -g --prefix ~/.local @earendil-works/pi-coding-agent@latest" in sync_script
-    assert "sudo -n npm install -g pi-mcp-adapter@latest" in sync_script
-    assert "npm install -g --prefix ~/.local pi-mcp-adapter@latest" in sync_script
+    assert "pi-mcp-adapter" not in sync_script
 
 
 def test_gui_test_profiles_use_host_built_rust_artifacts() -> None:
@@ -249,8 +250,9 @@ def test_testing_vm_runner_runs_remote_arch_profile(
     assert "computer-use" in run_gui_testing_vm_smoke.PROFILES
 
 
-def test_testing_vm_runner_forwards_auth_only_to_agent_profiles(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("profile", ["opencode-mcp", "pi-mcp", "all"])
+def test_testing_vm_runner_never_forwards_provider_keys(
+    monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
     commands: list[list[str]] = []
 
@@ -266,8 +268,8 @@ def test_testing_vm_runner_forwards_auth_only_to_agent_profiles(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
-    monkeypatch.setenv("OPENCODE_API_KEY", "opencode-secret")
-    monkeypatch.setenv("CONTEXT7_API_KEY", "context-secret")
+    for key in ("OPENAI_API_KEY", "OPENCODE_API_KEY", "CONTEXT7_API_KEY"):
+        monkeypatch.setenv(key, "dummy-secret")
     monkeypatch.setenv("SKY_CUA_SMOKE_OPENCODE_MODEL", "opencode/nemotron-3-ultra-free")
     monkeypatch.setenv("SKY_CUA_MCP_TOOL_PROFILE", "compact")
     monkeypatch.setenv("SKY_CUA_BROWSER_EVAL", "on")
@@ -279,56 +281,18 @@ def test_testing_vm_runner_forwards_auth_only_to_agent_profiles(
             2222,
             [],
             Path("/workspace"),
-            "opencode-mcp",
+            profile,
         )
         == 0
     )
 
     command_text = " ".join(commands[0])
-    assert "OPENCODE_API_KEY=opencode-secret" in command_text
-    assert "CONTEXT7_API_KEY=context-secret" in command_text
+    assert "_API_KEY" not in command_text
+    assert "dummy-secret" not in command_text
     assert "SKY_CUA_SMOKE_OPENCODE_MODEL=opencode/nemotron-3-ultra-free" in command_text
     assert "SKY_CUA_MCP_TOOL_PROFILE" not in command_text
     assert "SKY_CUA_BROWSER_EVAL=on" in command_text
     assert "SKY_CUA_MODEL_SUPPORTS_IMAGES=false" in command_text
-
-
-def test_testing_vm_runner_forwards_auth_to_all_profile(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is False
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
-    monkeypatch.setenv("OPENCODE_API_KEY", "opencode-secret")
-    monkeypatch.setenv("CONTEXT7_API_KEY", "context-secret")
-    monkeypatch.setenv("SKY_CUA_SMOKE_OPENCODE_MODEL", "opencode/nemotron-3-ultra-free")
-
-    assert (
-        run_gui_testing_vm_smoke.run_remote_profile(
-            "skycua@testing-vm",
-            2222,
-            [],
-            Path("/workspace"),
-            "all",
-        )
-        == 0
-    )
-
-    command_text = " ".join(commands[0])
-    assert "OPENCODE_API_KEY=opencode-secret" in command_text
-    assert "CONTEXT7_API_KEY=context-secret" in command_text
-    assert "SKY_CUA_SMOKE_OPENCODE_MODEL=opencode/nemotron-3-ultra-free" in command_text
 
 
 def test_testing_vm_runner_remote_profile_opts_into_codex_settings(
@@ -1212,9 +1176,18 @@ def test_testing_vm_syncs_checkout_with_excludes(
     assert "skycua@testing-vm:/workspace/" in command_text
 
 
+@pytest.mark.parametrize("custom_target", [False, True])
 def test_testing_vm_runner_builds_runtimes_on_host(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    custom_target: bool,
 ) -> None:
+    target = run_gui_testing_vm_smoke.REPO_ROOT / "target"
+    if custom_target:
+        target = tmp_path / "custom"
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    else:
+        monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     commands: list[list[str]] = []
     stamps: list[Path] = []
 
@@ -1233,7 +1206,7 @@ def test_testing_vm_runner_builds_runtimes_on_host(
 
     run_gui_testing_vm_smoke.build_host_runtime_artifacts()
 
-    assert stamps == [run_gui_testing_vm_smoke.REPO_ROOT / "target" / "release" / "sky-cua-client"]
+    assert stamps == [target / "release" / "sky-cua-client"]
     assert commands == [
         [
             "cargo",
@@ -1340,49 +1313,97 @@ def test_codex_cua_profile_requires_browse() -> None:
     assert "command -v browse" in profile
     assert "--plugin-bundle" in profile
     assert "target/codex-cua-plugin" in profile
-    args = run_gui_testing_vm_smoke.checkout_rsync("test", 22, [], Path("/workspace"), verify=False)
+    args = run_gui_testing_vm_smoke.checkout_transfers(
+        "test", 22, [], Path("/workspace"), verify=False
+    )[0]
     assert args.index("--include=/target/codex-cua-plugin/***") < args.index("dist/")
 
 
-def test_pi_provider_bootstrap_reconciles_centralized_model_into_existing_provider(
-    tmp_path: Path,
-) -> None:
-    agent_dir = tmp_path / ".pi" / "agent"
-    agent_dir.mkdir(parents=True)
-    (agent_dir / "models.json").write_text(
-        json.dumps(
-            {
-                "providers": {
-                    "opencode": {
-                        "custom": "preserved",
-                        "models": [{"id": "old-model", "name": "Old"}],
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    script = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "testing-vm"
-        / "ensure-pi-opencode-provider.py"
-    )
-    env = os.environ.copy()
-    env["HOME"] = str(tmp_path)
+@pytest.mark.parametrize("script", ["sync-opencode-to-vm.sh", "sync-pi-to-vm.sh"])
+def test_agent_cli_sync_copies_nothing_from_the_host(script: str) -> None:
+    text = (REPO_ROOT / "scripts" / "testing-vm" / script).read_text(encoding="utf-8")
+    commands = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    for word in ("rsync", "scp", "auth.json", "${HOME}/.config", "tar "):
+        assert not [line for line in commands if word in line], word
 
+
+@pytest.mark.parametrize("agent", ["opencode", "pi"])
+def test_agent_profile_checks_the_route_before_it_installs(agent: str) -> None:
+    profile = REPO_ROOT / "scripts" / "testing-vm" / "profiles" / f"{agent}-mcp.sh"
+    text = profile.read_text(encoding="utf-8")
+    assert text.index(f"--agent {agent} --mode route") < text.index("install_mcp_server.py")
+    assert "API_KEY" not in text
+    assert "free" not in text.lower()
+
+
+def _reset_pi_route(home: Path) -> None:
     subprocess.run(
-        [sys.executable, str(script), "opencode", "new-model"],
-        env=env,
+        [sys.executable, str(REPO_ROOT / "scripts" / "testing-vm" / "reset-pi-model-route.py")],
+        env={**os.environ, "HOME": str(home)},
         check=True,
         capture_output=True,
         text=True,
     )
 
-    models = json.loads((agent_dir / "models.json").read_text(encoding="utf-8"))
-    provider = models["providers"]["opencode"]
-    assert provider["custom"] == "preserved"
-    assert [model["id"] for model in provider["models"]] == ["new-model", "old-model"]
+
+def test_pi_route_reset_is_the_same_fresh_and_repeated(tmp_path: Path) -> None:
+    agent_dir = tmp_path / ".pi" / "agent"
+
+    _reset_pi_route(tmp_path)
+    fresh = {path.name: path.read_bytes() for path in agent_dir.iterdir()}
+    _reset_pi_route(tmp_path)
+
+    assert {path.name: path.read_bytes() for path in agent_dir.iterdir()} == fresh
+    settings = json.loads(fresh["settings.json"])
+    assert settings["defaultProvider"] == "openai"
+    assert settings["defaultModel"] == "gpt-6.1-terra"
+    assert settings["enabledModels"] == ["openai/gpt-6.1-terra"]
+    assert "models.json" not in fresh
+
+
+def test_pi_route_reset_drops_stale_route_and_keeps_the_rest(tmp_path: Path) -> None:
+    agent_dir = tmp_path / ".pi" / "agent"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "auth.json").write_text("untouched", encoding="utf-8")
+    (agent_dir / "settings.json").write_text(
+        json.dumps({"theme": "dark", "defaultProvider": "opencode", "defaultModel": "old"}),
+        encoding="utf-8",
+    )
+    (agent_dir / "models.json").write_text(
+        json.dumps({"providers": {"openai": {"baseUrl": "http://stale"}, "local": {"id": 1}}}),
+        encoding="utf-8",
+    )
+
+    _reset_pi_route(tmp_path)
+
     settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8"))
-    assert settings["defaultProvider"] == "opencode"
-    assert settings["defaultModel"] == "new-model"
+    assert settings["theme"] == "dark"
+    assert (settings["defaultProvider"], settings["defaultModel"]) == ("openai", "gpt-6.1-terra")
+    assert json.loads((agent_dir / "models.json").read_text(encoding="utf-8")) == {
+        "providers": {"local": {"id": 1}}
+    }
+    assert (agent_dir / "auth.json").read_text(encoding="utf-8") == "untouched"
+
+
+@pytest.mark.parametrize(
+    ("profile", "key"),
+    [
+        ("opencode-mcp", "SKY_CUA_SMOKE_OPENCODE_MODEL"),
+        ("pi-mcp", "SKY_CUA_SMOKE_PI_MODEL"),
+    ],
+)
+def test_empty_model_override_reaches_the_guest_to_be_blocked(
+    monkeypatch: pytest.MonkeyPatch, profile: str, key: str
+) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    monkeypatch.setenv(key, "")
+    run_gui_testing_vm_smoke.run_remote_profile(
+        "skycua@testing-vm", 2222, [], Path("/workspace"), profile
+    )
+    assert f"{key}= " in " ".join(commands[0])

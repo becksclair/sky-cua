@@ -7,7 +7,14 @@ round-trip — all without a device, agent CLI, or MCP server.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 import live_phone_workflow_smoke as wf
+from _agent_mcp_smoke import AgentRun
+from _agent_route import AgentRoute, SkyToolCall
+from _model_profiles import TERRA_MODEL, model_identity
 
 # Real ``dumpsys activity activities`` resumed-activity lines (API 36 emulator).
 LAUNCHER_DUMP = (
@@ -202,7 +209,7 @@ def test_settings_prompt_names_serial_and_constraints() -> None:
     assert "emulator-5554" in prompt
     assert "Accessibility" in prompt
     assert "do NOT shell out to adb" in prompt
-    assert "phone_tap" in prompt
+    assert "phone_pointer" in prompt
 
 
 def test_browser_prompt_names_query_and_constraints() -> None:
@@ -210,7 +217,7 @@ def test_browser_prompt_names_query_and_constraints() -> None:
     assert "emulator-5554" in prompt
     assert wf.BROWSER_QUERY in prompt
     assert "do NOT shell out to adb" in prompt
-    assert "phone_type_text" in prompt
+    assert "phone_keyboard" in prompt
 
 
 def test_transcript_mentions_keyword_case_insensitive() -> None:
@@ -245,7 +252,6 @@ def test_options_from_args_round_trip() -> None:
             "pi",
             "--serial",
             "emulator-5554",
-            "--require-tool-evidence",
             "--no-overlay-probe",
             "--agent-timeout",
             "120",
@@ -255,7 +261,6 @@ def test_options_from_args_round_trip() -> None:
     assert options.selection == "browser"
     assert options.agent == "pi"
     assert options.serial == "emulator-5554"
-    assert options.require_tool_evidence is True
     assert options.skip_overlay_probe is True
     assert options.agent_timeout == 120.0
 
@@ -263,41 +268,117 @@ def test_options_from_args_round_trip() -> None:
 def test_default_options() -> None:
     options = wf.options_from_args(wf.build_parser().parse_args([]))
     assert options.selection == wf.WORKFLOW_FULL
-    assert options.agent == "claude"
+    assert options.agent == "pi"
     assert options.installed is False
-    assert options.require_tool_evidence is False
+    assert options.allow_physical_device is False
     assert options.skip_overlay_probe is False
-
-
-def test_evidence_tools_are_real_phone_tools() -> None:
-    # Guard against typos: every evidence tool must be a phone_* action tool, and
-    # each workflow accepts at least one (any-of semantics).
-    for workflow in wf.WORKFLOWS.values():
-        assert workflow.evidence_tools, workflow.name
-        for tool in workflow.evidence_tools:
-            assert tool.startswith("phone_"), tool
-
-
-def test_evidence_accepts_efficient_actuation_paths() -> None:
-    # Efficient agents reach a screen via phone_open_settings or phone_app_launch
-    # (with an intent) instead of tapping — both must count as driving evidence,
-    # for every workflow.
-    for workflow in wf.WORKFLOWS.values():
-        assert "phone_open_settings" in workflow.evidence_tools
-        assert "phone_app_launch" in workflow.evidence_tools
-        assert "phone_tap" in workflow.evidence_tools
-
-
-def test_evidence_tools_exclude_observation_only_tools() -> None:
-    # Pure observation tools must not satisfy the "agent drove the device" gate.
-    for observation in ("phone_connect", "phone_screenshot", "phone_accessibility_tree"):
-        assert observation not in wf.PHONE_DRIVE_TOOLS
 
 
 def test_run_workflow_smoke_skips_without_adb(monkeypatch) -> None:
     # No adb on PATH collapses the whole run to one SKIP line plus the RESULT line.
+    monkeypatch.setattr(wf, "prepare_route", lambda *_: AgentRoute("pi", TERRA_MODEL))
     monkeypatch.setattr(wf, "adb_binary", lambda: None)
     emitted: list[str] = []
     results = wf.run_workflow_smoke(wf.WorkflowSmokeOptions(), emit=emitted.append)
     assert any(r.skipped and r.name == wf.SMOKE_NAME for r in results)
     assert emitted[-1] == "RESULT phone_workflow_smoke passed=0 skipped=1 failed=0"
+
+
+@pytest.mark.parametrize(
+    ("tool", "operation", "succeeded", "drives"),
+    [
+        ("phone_pointer", "tap", True, True),
+        ("phone_app_action", "launch", True, True),
+        ("phone_setup", "open_settings", True, True),
+        ("phone_pointer", "tap", False, False),
+        ("phone_setup", "install_companion", True, False),
+        ("phone_connection", "connect", True, False),
+        ("capture_screen", None, True, False),
+        ("phone_accessibility_tree", None, True, False),
+    ],
+)
+def test_call_drives_phone(tool: str, operation: str | None, succeeded: bool, drives: bool) -> None:
+    assert wf.call_drives_phone(SkyToolCall(tool, operation, succeeded)) is drives
+
+
+def _drive_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, before: str, confirmed: bool = True
+) -> tuple[list[wf.StepResult], list[str]]:
+    dumps = iter((before, SETTINGS_ACCESSIBILITY_DUMP))
+    prompts: list[str] = []
+
+    def fake_adb(_adb: str, _serial: str, args: list[str], **_kwargs: object) -> str:
+        return next(dumps) if "activity" in args else ""
+
+    def fake_run_agent(agent: str, prompt: str, *_args: object, **_kwargs: object) -> AgentRun:
+        prompts.append(prompt)
+        identity = model_identity(agent, TERRA_MODEL if confirmed else None, provider="openai")
+        calls = (SkyToolCall("phone_setup", "open_settings", True),)
+        return AgentRun([agent], 0, identity=identity, tool_calls=calls)
+
+    for key in ("SKY_CUA_REPO_ROOT", *wf._phone_runtime_env("adb")):
+        monkeypatch.setenv(key, "0")
+    monkeypatch.setattr(wf, "_run_adb", fake_adb)
+    monkeypatch.setattr(wf, "run_agent", fake_run_agent)
+    monkeypatch.setattr(wf.time, "sleep", lambda _: None)
+    steps = wf.drive_workflow(
+        wf.WORKFLOWS["settings"],
+        "adb",
+        "emulator-5554",
+        wf.WorkflowSmokeOptions(),
+        tmp_path,
+        AgentRoute("pi", TERRA_MODEL),
+    )
+    return steps, prompts
+
+
+def test_workflow_passes_from_the_home_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps, prompts = _drive_settings(tmp_path, monkeypatch, before=LAUNCHER_DUMP)
+    assert all(step.passed for step in steps)
+    assert len(prompts) == 1
+
+
+def test_workflow_fails_when_the_model_is_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps, _ = _drive_settings(tmp_path, monkeypatch, before=LAUNCHER_DUMP, confirmed=False)
+    assert [step.name for step in steps if step.failed] == ["settings.model_identity"]
+
+
+@pytest.mark.parametrize("before", [SETTINGS_ACCESSIBILITY_DUMP, ""])
+def test_workflow_sends_no_prompt_without_a_home_screen_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str
+) -> None:
+    steps, prompts = _drive_settings(tmp_path, monkeypatch, before=before)
+    assert [(step.name, step.failed) for step in steps] == [("settings.precondition", True)]
+    assert prompts == []
+
+
+def test_unconfirmed_model_stops_the_remaining_workflows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driven: list[str] = []
+
+    def fake_drive(workflow: wf.Workflow, *_args: object) -> list[wf.StepResult]:
+        driven.append(workflow.name)
+        return [wf.step_fail(f"{workflow.name}.model_identity", "reason=model_mismatch")]
+
+    def forbid(*_args: object) -> None:
+        raise AssertionError("touched the device after an unconfirmed model")
+
+    monkeypatch.setattr(wf, "prepare_route", lambda *_: AgentRoute("pi", TERRA_MODEL))
+    monkeypatch.setattr(wf, "adb_binary", lambda: "adb")
+    monkeypatch.setattr(wf, "require_allowed_device", lambda *_, **__: None)
+    monkeypatch.setattr(wf, "make_artifact_dir", lambda *_: tmp_path)
+    monkeypatch.setattr(wf, "drive_workflow", fake_drive)
+    monkeypatch.setattr(wf, "overlay_probe", forbid)
+
+    results = wf.run_workflow_smoke(
+        wf.WorkflowSmokeOptions(serial="emulator-5554"), emit=lambda _: None
+    )
+
+    assert driven == ["settings"]
+    assert "stopped" in results[-1].detail
+    assert results[-1].failed

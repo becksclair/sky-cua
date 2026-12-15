@@ -7,31 +7,19 @@ agent CLI, or MCP server.
 
 from __future__ import annotations
 
-import json
+import pytest
 
 import live_phone_companion_setup_smoke as setup
+from _agent_route import SkyToolCall
 
 
 def test_agent_setup_prompt_names_serial_and_required_tools() -> None:
     prompt = setup.agent_setup_prompt("emulator-5554")
     assert "emulator-5554" in prompt
-    for tool in setup.REQUIRED_AGENT_TOOLS:
+    for tool, operation in setup.REQUIRED_AGENT_CALLS:
         assert tool in prompt
+        assert operation in prompt
     assert "do not shell out to adb" in prompt
-
-
-def test_phone_tool_base_name_strips_namespaces() -> None:
-    assert setup._phone_tool_base_name("phone_connect") == "phone_connect"
-    assert setup._phone_tool_base_name("mcp__sky-cua__phone_connect") == "phone_connect"
-    assert setup._phone_tool_base_name("mcp__sky_cua__phone_install_companion") == (
-        "phone_install_companion"
-    )
-    assert setup._phone_tool_base_name("sky_cua_phone_observe") == "phone_observe"
-    # opencode names MCP tools with the server's own spelling (hyphen possible).
-    assert setup._phone_tool_base_name("sky-cua_phone_connect") == "phone_connect"
-    assert setup._phone_tool_base_name("computer-use_phone_status") == "phone_status"
-    assert setup._phone_tool_base_name("click") is None
-    assert setup._phone_tool_base_name("mcp__sky-cua__click") is None
 
 
 def test_redaction_keeps_phone_tool_names() -> None:
@@ -48,31 +36,6 @@ def test_redaction_keeps_phone_tool_names() -> None:
         assert _agent_mcp_smoke.safe_tool_identity_field("tool", name), name
     assert not _agent_mcp_smoke.safe_tool_identity_field("tool", "bash")
     assert not _agent_mcp_smoke.safe_tool_identity_field("tool", "read")
-
-
-def test_phone_tools_invoked_parses_jsonl_events() -> None:
-    transcript = "\n".join(
-        [
-            json.dumps({"type": "tool_use_start", "toolName": "mcp__sky-cua__phone_connect"}),
-            "not json at all",
-            json.dumps({"type": "tool", "tool": {"name": "phone_install_companion"}}),
-            json.dumps({"type": "agentMessage", "name": "phone_status"}),
-        ]
-    )
-    invoked = setup.phone_tools_invoked(transcript)
-    assert invoked == {"phone_connect", "phone_install_companion", "phone_status"}
-
-
-def test_phone_tools_invoked_parses_whole_document_json() -> None:
-    transcript = json.dumps(
-        {"events": [{"toolName": "phone_connect"}, {"tool_name": "phone_install_companion"}]}
-    )
-    assert setup.phone_tools_invoked(transcript) == {"phone_connect", "phone_install_companion"}
-
-
-def test_phone_tools_invoked_empty_when_no_phone_tools() -> None:
-    transcript = json.dumps({"type": "tool", "name": "click"}) + "\nplain text\n"
-    assert setup.phone_tools_invoked(transcript) == set()
 
 
 def test_proc_net_has_listening_port_matches_rpc_port() -> None:
@@ -196,8 +159,6 @@ def test_resolve_serial_skips_when_none_or_ambiguous(monkeypatch) -> None:
         return type("P", (), {"stdout": "List of devices attached\n"})()
 
     monkeypatch.setattr(setup.subprocess, "run", none_run)
-    import pytest
-
     with pytest.raises(setup.SetupSkip, match="no authorized adb device"):
         setup.resolve_serial(setup.SetupSmokeOptions(), "adb")
 
@@ -229,6 +190,66 @@ def test_options_from_args_round_trip() -> None:
 def test_default_options() -> None:
     options = setup.options_from_args(setup.build_parser().parse_args([]))
     assert options.driver == setup.DRIVER_AGENT
-    assert options.agent == "claude"
+    assert options.agent == "pi"
+    assert options.allow_physical_device is False
     assert options.cold_reset == setup.COLD_RESET_FULL
     assert options.build_companion is True
+
+
+def test_required_calls_need_the_right_operation_and_success() -> None:
+    connect = SkyToolCall("phone_connection", "connect", True)
+    install = SkyToolCall("phone_setup", "install_companion", True)
+    assert setup.missing_agent_calls([connect, install]) == ()
+    assert setup.missing_agent_calls([]) == (
+        "phone_connection.connect",
+        "phone_setup.install_companion",
+    )
+    assert setup.missing_agent_calls(
+        [connect, SkyToolCall("phone_setup", "install_companion", False)]
+    ) == ("phone_setup.install_companion",)
+    assert setup.missing_agent_calls(
+        [connect, SkyToolCall("phone_setup", "open_settings", True)]
+    ) == ("phone_setup.install_companion",)
+
+
+@pytest.mark.parametrize("driver", [setup.DRIVER_AGENT, setup.DRIVER_DIRECT])
+@pytest.mark.parametrize("qemu", ["", "0"])
+def test_physical_device_is_refused_before_any_change(
+    monkeypatch: pytest.MonkeyPatch, driver: str, qemu: str
+) -> None:
+    commands: list[list[str]] = []
+
+    def fake_adb(_adb: str, _serial: str, args: list[str], **_kwargs: object) -> str:
+        commands.append(args)
+        return qemu
+
+    monkeypatch.setattr(setup, "prepare_route", lambda *_: object())
+    monkeypatch.setattr(setup, "adb_binary", lambda: "adb")
+    monkeypatch.setattr(setup, "_run_adb", fake_adb)
+
+    results = setup.run_setup_smoke(
+        setup.SetupSmokeOptions(driver=driver, serial="device"), emit=lambda _: None
+    )
+
+    assert [result.failed for result in results] == [True]
+    assert "--allow-physical-device" in results[0].detail
+    assert commands == [["shell", "getprop", "ro.boot.qemu"]]
+
+
+def test_emulator_or_opt_in_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(setup, "_run_adb", lambda *_: "1\n")
+    setup.require_allowed_device("adb", "emulator-5554", allow_physical=False)
+    monkeypatch.setattr(setup, "_run_adb", lambda *_: "")
+    setup.require_allowed_device("adb", "device", allow_physical=True)
+
+
+def test_direct_driver_needs_no_model_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_route(*_args: object) -> None:
+        raise AssertionError("direct mode must not check a model route")
+
+    monkeypatch.setattr(setup, "prepare_route", no_route)
+    monkeypatch.setattr(setup, "adb_binary", lambda: None)
+    results = setup.run_setup_smoke(
+        setup.SetupSmokeOptions(driver=setup.DRIVER_DIRECT), emit=lambda _: None
+    )
+    assert [result.skipped for result in results] == [True]
