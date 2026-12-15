@@ -412,6 +412,27 @@ impl Snapshot {
     }
 }
 
+// AX getters can run app code and redirect the next event to another
+// responder or another window, even while the target remains inactive.
+fn check_recipient(
+    context: &LaneContext,
+    guard: &JobGuard<'_>,
+    root: &AxElement,
+    focus: &AxElement,
+    process: ProcessGeneration,
+    front: i32,
+) -> Result<(), BackendError> {
+    guard.ensure_wanted()?;
+    if optional_element(&context.app, "AXFocusedWindow")?.as_ref() != Some(root)
+        || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
+        || process_generation(process.pid) != Some(process)
+        || windows::front_process_pid() != Some(front)
+    {
+        return Err(stale("editor or key window changed"));
+    }
+    Ok(())
+}
+
 pub(super) fn is_candidate(keys: &[String]) -> Result<bool, BackendError> {
     Ok(shortcut(keys)?.is_some())
 }
@@ -505,7 +526,12 @@ impl AxRuntime {
                     || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
                     || !eligible(focus)?
                     || selection(focus)? != *before
-                    || windows::front_process_pid() != Some(front)
+                {
+                    return Err(stale("shortcut recipient or selection changed"));
+                }
+                if strict {
+                    check_recipient(context, guard, &observed.scope.root, focus, process, front)?;
+                } else if windows::front_process_pid() != Some(front)
                     || process_generation(process.pid) != Some(process)
                 {
                     return Err(stale("shortcut recipient or selection changed"));
