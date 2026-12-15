@@ -59,6 +59,42 @@ def test_one_live_panel_per_screen_after_detach_and_reconnect() -> None:
     assert panels_match({"screens": [PRIMARY, EXTERNAL], "panels": [e, p]})
 
 
+@pytest.mark.parametrize("event,settled", [(320, 172), (330, 320)])
+def test_click_records_delivery_before_rejecting_pointer_mismatch(
+    monkeypatch: pytest.MonkeyPatch, event: int, settled: int
+) -> None:
+    run = Mock(count=4, pid=11, ids=iter([10]))
+    run.observe.return_value = ({}, (320, 592))
+    before = {"frame": [100, 440, 360, 232], "pointer": [172, 509], "ax_hit": {"pid": 42}}
+    run.target.hit.side_effect = [
+        before,
+        {
+            **before,
+            "pointer": [settled, 592],
+            "down": {"event": [event, 592], "pointer": [320, 592]},
+            "order": ["Target"],
+        },
+    ]
+    run.target.read.return_value = {"presses": 5, "panels": [], "screens": []}
+    run.client.tools_call.return_value = {}
+    monkeypatch.setattr(display_recovery, "service_pid", lambda _: 11)
+    monkeypatch.setattr(display_recovery, "time", Mock())
+    monkeypatch.setattr(
+        display_recovery,
+        "grouped_structured_result",
+        lambda _: {"success": True, "agent_cursor": {"visible": True}},
+    )
+    with pytest.raises(AssertionError, match="click position"):
+        display_recovery.Run.click(run, PRIMARY)
+    run.client.tools_call.assert_called_once()
+    run.record.assert_called_once()
+    assert run.record.call_args.args == ("click-mismatch",)
+    fields = run.record.call_args.kwargs
+    assert (fields["target"], fields["decoy"]) == (5, 0)
+    assert fields["down"] == {"event": [event, 592], "pointer": [320, 592]}
+    assert fields["pointer"] == [settled, 592]
+
+
 def test_reconnect_waits_for_saved_arrangement(tmp_path: Path) -> None:
     def state(*screens: dict[str, Any]) -> dict[str, Any]:
         return {"screens": screens, "panels": [s["frame"] for s in screens], "overlay_pid": 9}
