@@ -29,6 +29,7 @@ func webEditor(_ owner: AXUIElement, _ pid: Int32, _ number: Int) -> AXUIElement
     // The projected tree can omit raw WebKit containers. Search the
     // complete window, counting documents separately from native editors.
     var visited = 0, documents = 0
+    var incomplete = false
     var editors: [AXUIElement] = []
     func visit(_ node: AXUIElement, _ depth: Int, inPage: Bool) {
         visited += 1
@@ -38,17 +39,28 @@ func webEditor(_ owner: AXUIElement, _ pid: Int32, _ number: Int) -> AXUIElement
         if document { documents += 1 }
         if inPage && role == "AXTextArea" { editors.append(node) }
         var object: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(node, "AXChildren" as CFString, &object)
+        let key = kAXChildrenAttribute as CFString
+        let status = AXUIElementCopyAttributeValue(node, key, &object)
         if status == .attributeUnsupported { return }
         guard status == .success, let children = object as? [AXUIElement],
               children.count <= 64 - visited else {
-            FileHandle.standardError.write(Data("Incomplete WebKit children at depth \(depth), status \(status.rawValue)\n".utf8))
-            exit(9)
+            // Some AppKit leaves report no value instead of an empty array.
+            // Confirm an empty child list independently. This never applies
+            // to the protected-content flag.
+            var count: CFIndex = -1
+            let result = AXUIElementGetAttributeValueCount(node, key, &count)
+            if status == .noValue && result == .success && count == 0 { return }
+            let known = ["AXWebArea", "AXTextArea", "AXGroup", "AXScrollArea", "AXButton", "AXStaticText"]
+            let kind = known.contains(role) ? role : "other"
+            let failure = "Incomplete \(kind) at depth \(depth), children \(status.rawValue), count \(count) (\(result.rawValue))\n"
+            FileHandle.standardError.write(Data(failure.utf8))
+            incomplete = true
+            return
         }
         for child in children { visit(child, depth + 1, inPage: inPage || document) }
     }
     visit(matches[0], 0, inPage: false)
-    guard documents == 1, editors.count == 1 else {
+    guard !incomplete, documents == 1, editors.count == 1 else {
         FileHandle.standardError.write(Data("Found \(documents) documents and \(editors.count) text areas in \(visited) nodes\n".utf8))
         exit(10)
     }
