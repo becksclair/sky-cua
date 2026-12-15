@@ -141,7 +141,10 @@ class Stage:
 
 
 def settled(endpoint: Path) -> bool:
-    reply = request(endpoint, {"kind": "ping"})
+    try:
+        reply = request(endpoint, {"kind": "ping"})
+    except (FileNotFoundError, ConnectionRefusedError):
+        return False  # Input can finish before the overlay has started.
     motion = reply.get("motion")
     return bool(
         motion
@@ -194,7 +197,7 @@ def exclusion() -> None:
             element_index=anchor["element_index"],
         )
         assert result["agent_cursor"]["visible"], result["agent_cursor"]
-        assert any("pressed" in row for row in lines(stage_log))
+        wait_for(lambda: any("pressed" in row for row in lines(stage_log)), "anchor press")
         endpoint = RUNTIME / "agent-cursor.sock"
         wait_for(lambda: settled(endpoint), "the cursor settled on the stage")
         hello = request(endpoint, {"kind": "ping"})

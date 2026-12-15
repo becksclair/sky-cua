@@ -193,9 +193,11 @@ def stacking() -> None:
                 show(sock, window, positions[window], kind)
                 reply_ms = round((time.monotonic() - sent) * 1000)
                 assert reply_ms < (500 if expected == "absent" else 2000), (name, reply_ms)
+                if expected != "absent":
+                    assert arrived(), (name, "first frame missed destination")
                 if expected == "absent" or name == "valid-sibling":
                     # A long absence must not exhaust the first valid target's
-                    # wait. Allow the same glide time as the arrival check below.
+                    # wait. An explicit show reports its first drawable pose.
                     wait = {"sequence": 1, "condition": "motion_settled", "timeout_ms": 3000}
                     reply = request(sock, {"kind": "wait_for_arrival", "arrival_wait": wait})
                     if expected == "absent":
@@ -206,10 +208,8 @@ def stacking() -> None:
             # Include AppKit's own animation in the transition budget.
             settle = 1.5 if action in {"minimize", "restore", "fullscreen"} else SETTLE_S
             time.sleep(settle + PHASE_S)
-            # Glide duration depends on distance. Its separate deadline must
-            # never extend the window ordering budget.
             if expected != "absent":
-                wait_for(arrived, f"cursor arrival in {name}", seconds=3)
+                assert arrived(), (name, "cursor missed destination")
             ended = time.time()
             names = {v: k for k, v in created.items()}
             for event in lines(target_log):

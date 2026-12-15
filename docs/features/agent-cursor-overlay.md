@@ -77,7 +77,7 @@ spec, and never replays one-shot events after restart.
 
 Every reply from a visible-overlay backend (including `ping`) carries an
 optional structured `motion` field — `{ x, y, heading_deg, speed, settled,
-pending_gesture_feedback }` — echoing where the vehicle-steered glyph
+pending_gesture_feedback }` — echoing where the glyph
 actually is, in the mover's coordinate space. `state` remains the target;
 `motion` is the drawn pose. Protocol v3 adds one sequence-aware
 `wait_for_arrival` request with `arrived`, `deadline_elapsed`, `superseded`, or
@@ -198,7 +198,31 @@ macOS the barrier then orders the panels out and waits until the window
 server's window list no longer has them on screen. The synthetic screenshot
 cursor is composited regardless.
 
-The visible overlay is the input-dispatch clock for coordinate pointer actions.
+On macOS, ordinary desktop actions publish the validated destination into
+a replaceable slot. The service dispatches input immediately, even during
+host startup or a stalled renderer. A worker delivers the latest state with
+a call ID in the top-level `set_cursor.sequence`. The host draws the newest
+hotspot directly on its next available frame. A successful click adds a
+pulse and a completed drag shows its trail at the endpoint. A newer target
+replaces obsolete feedback. Refused or cancelled actions withdraw their
+preliminary target. Physical drag events and button timing remain independent.
+Strict background actions and `SKY_CUA_AGENT_CURSOR=off` bypass visual work.
+
+The action reply describes the requested position. It does not confirm
+presentation or the effect in the app. Check `agent_cursor_status` for
+`AgentCursorUpdatesDropped` (service) and `OverlayFramesDropped` (host).
+With `SKY_CUA_EFFECT_TRACE` set to a private per-daemon path, `dispatch`
+marks intent to route input, `cursor_publish` marks the target and `present`
+marks the first submission on the display containing the hotspot. Measure
+the app callback and independent display pixels separately.
+
+Explicit cursor controls and status queries wait for their own replies on
+the visual worker. The queue holds at most one explicit request and the
+latest action on either side of it. Capture barriers drain prior visual work
+before hiding the panels. The service keeps the synthetic screenshot
+position even when the host cannot start.
+
+Other desktop backends retain arrival gating for coordinate pointer actions.
 When an action is accepted, the service sends both its target and gesture before
 dispatch (`prepare_action_visual`). The host's CPU motion driver sails the glyph
 toward the gesture start with vehicle-steering physics. The service opens one
@@ -246,7 +270,7 @@ pins the desktop output against the canonical samples, including off-quarter
 phases that distinguish the curves, and the GPU conformance test asserts them
 on a real adapter.
 
-#### Cursor motion (vehicle steering)
+#### Cursor motion on Wayland (vehicle steering)
 
 The drawn cursor position is owned by a CPU-side motion driver
 (`src/cursor_motion.rs` around the pure math in `src/motion.rs`), an op-for-op
@@ -613,19 +637,10 @@ costs no rendering and no compositing. Showing orders the panels in and skips
 frames until the window server lists them on screen, because a drawable
 presented to a window that is not being composited is held, and a layer whose
 drawables are all held blocks the next frame. AppKit commits ordering on a
-later run loop turn, so a request that makes the overlay visible runs the run
-loop and waits for the first frame a panel actually takes before it replies:
-typically 10 to 20 ms, about 250 ms for the first show of a freshly started
-host, and at most 1 s. If the stacking target is missing, the host idles
-and reports arrival as `unavailable`. Time spent waiting for that window
-does not count toward the first frame's timeout when the window returns
-or the cursor switches to a visible target. The motion driver is not advanced
-for frames nobody can see, and while no surface has taken the latest frame
-the motion echo reports neither a settled pose nor started feedback, so the
-service never releases physical input on a cursor that is not on screen. If
-the surfaces stay unable to take a frame, the wait runs out once, the arrival
-wait ends as `unavailable`, and input proceeds with that diagnostic; later
-requests do not wait again until a frame lands.
+later run loop turn. Explicit show commands can wait up to one second for
+a drawable. Ordinary action updates return immediately and the frame timer
+drives the first draw. A missing target idles until the window returns or
+the target changes. A pending point is never reported as settled.
 
 A hide attempts to present a transparent frame, then orders the panels out.
 If an on-screen hide presents nothing, the host orders the panels out and
@@ -639,27 +654,11 @@ panels from the on-screen list.
 opaque window covers every one of them, as the lock screen does. The host
 checks for that before each visible frame, on the same AppKit occlusion state
 the renderer skips on, and does not advance the motion driver while it holds:
-the cursor stays at the last pose that was shown, and none of the covered
-time is integrated when frames resume. Requests in between behave as
-described above, with the 1 s counted from the last frame that landed, so a
-request that arrives later into the cover waits less, and not at all after
-the first second.
-
-Once the panels have gone 1 s without taking a frame, the host stops treating
-the overlay as something a person is watching. It abandons its gesture
-pipeline, both a gesture still gliding to its point and feedback already
-playing: the service has by then stopped waiting and sent the input the
-gesture stood for, and feedback played when the panels return would show an
-action that is over, on a UI that has moved on. It also drops its frame timer
-to the 100 ms idle interval. When a panel is uncovered, frames resume within
-one idle interval and the cursor glides to its latest target with no
-feedback.
-
-The same holds whenever an arrival wait ends as `unavailable` because no
-surface is taking frames, including a show that follows an earlier stall and
-does not wait again: the service sends its input on that answer, so the
-gesture is abandoned at once. A later arrival wait for an abandoned gesture
-also ends as `unavailable`, never as an arrival.
+the last drawn pose stays put. After one second without a drawable, the
+host abandons feedback and checks for recovery every 100 ms. When a panel
+can take a frame again the cursor snaps to the latest target. A pending
+display replacement keeps ticking even with a resting cursor and incomplete
+coverage. Old panels stay alive until their Metal surfaces are released.
 
 A sleeping display is different: it does not occlude the panels, frames keep
 landing, and motion keeps advancing.
@@ -1176,12 +1175,12 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
 - **No-no input interception and sound are follow-on work.** The WGPU renderer
   can draw the no-no render effect, but click interception and audio feedback
   are not part of this shipped contract.
-- **Motion constants are strict phone parity.** Glide speed is 950 logical
+- **Wayland motion constants follow the phone.** Glide speed is 950 logical
   px/s, so a corner-to-corner traverse on a large desktop takes seconds and
   the arrival-gated ripple fires visibly after the (already-dispatched)
   click. If that reads badly in practice, the tuning valve is a
   `[desktop.motion]` spec override, not divergent hardcoded constants.
-- **Pointer telemetry now glides.** Physical/compositor pointer movement
+- **Wayland pointer telemetry glides.** Physical/compositor pointer movement
   retargets the mover instead of teleporting the glyph, so the agent glyph
   trails a fast human-driven flick with momentum curvature. Deliberate
   (everything sails); judge with the harness's `fast_flick` scenario.

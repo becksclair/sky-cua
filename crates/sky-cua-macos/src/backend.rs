@@ -74,6 +74,30 @@ impl MacosDesktopBackend {
         }
     }
 
+    /// Reuse native point conversion, including clipping partially visible
+    /// controls, without probing windows or sending any events.
+    #[must_use]
+    pub fn cursor_destination(request: &ActionRequest) -> Option<(f64, f64)> {
+        use sky_cua_platform::model::ActionName;
+        if !matches!(
+            request.action,
+            ActionName::Click
+                | ActionName::PerformSecondaryAction
+                | ActionName::Move
+                | ActionName::Drag
+                | ActionName::Scroll
+        ) {
+            return None;
+        }
+        let ActionPlan::Physical(input) = actions::plan_action(request).ok()? else {
+            return None;
+        };
+        match input {
+            actions::PhysicalInput::Drag { to, .. } => Some(to),
+            other => other.snapshot_point(),
+        }
+    }
+
     /// Watches `input`'s window after background input and says so when it
     /// may still come forward.
     fn follow_order(

@@ -19,6 +19,20 @@ const ACTION_VISUAL_REPLY_GRACE: Duration = Duration::from_millis(50);
 const ACTION_VISUAL_REPLY_GRACE: Duration = Duration::from_millis(25);
 
 impl ServiceDaemon {
+    async fn cursor_command(
+        &self,
+        kind: AgentCursorResponseKind,
+        operation: impl FnOnce(&mut OverlayController) -> AgentCursorStatus + Send + Sync + 'static,
+    ) -> ServiceResponse {
+        let status = if self.backend.supports_mac_cua() {
+            self.overlay.command(&self.desktop_lane, operation).await
+        } else {
+            let _lane = self.desktop_lane.lock().await;
+            operation(&mut *self.overlay.lock().await)
+        };
+        agent_cursor_status_response(status, kind)
+    }
+
     pub(super) async fn handle_desktop_request(
         &self,
         request: ServiceRequest,
@@ -27,6 +41,29 @@ impl ServiceDaemon {
         // A launch checks its policy first, then takes the lane with a bounded wait.
         if let ServiceRequest::LaunchInstalledApplication { bundle_id } = request {
             return self.handle_launch_installed_application(bundle_id).await;
+        }
+        match request {
+            ServiceRequest::AgentCursorStatus => {
+                return self
+                    .cursor_command(AgentCursorResponseKind::Status, OverlayController::status)
+                    .await;
+            }
+            ServiceRequest::SetAgentCursor { state } => {
+                return self
+                    .cursor_command(AgentCursorResponseKind::Set, move |c| c.set_state(state))
+                    .await;
+            }
+            ServiceRequest::HideAgentCursor { reason } => {
+                return self
+                    .cursor_command(AgentCursorResponseKind::Hide, move |c| c.hide(reason))
+                    .await;
+            }
+            ServiceRequest::ShowAgentCursor => {
+                return self
+                    .cursor_command(AgentCursorResponseKind::Show, OverlayController::show)
+                    .await;
+            }
+            _ => {}
         }
         let desktop_lane = match &peer {
             Some(cancel) => {
@@ -448,21 +485,11 @@ impl ServiceDaemon {
                 }
                 response
             }
-            ServiceRequest::AgentCursorStatus => {
-                let status = self.overlay.lock().await.status();
-                agent_cursor_status_response(status, AgentCursorResponseKind::Status)
-            }
-            ServiceRequest::SetAgentCursor { state } => {
-                let status = self.overlay.lock().await.set_state(state);
-                agent_cursor_status_response(status, AgentCursorResponseKind::Set)
-            }
-            ServiceRequest::HideAgentCursor { reason } => {
-                let status = self.overlay.lock().await.hide(reason);
-                agent_cursor_status_response(status, AgentCursorResponseKind::Hide)
-            }
-            ServiceRequest::ShowAgentCursor => {
-                let status = self.overlay.lock().await.show();
-                agent_cursor_status_response(status, AgentCursorResponseKind::Show)
+            ServiceRequest::AgentCursorStatus
+            | ServiceRequest::SetAgentCursor { .. }
+            | ServiceRequest::HideAgentCursor { .. }
+            | ServiceRequest::ShowAgentCursor => {
+                unreachable!("handled before taking the desktop lane")
             }
             ServiceRequest::ResetPortalTokens => {
                 debug!("handling reset_portal_tokens request");
@@ -524,10 +551,15 @@ impl ServiceDaemon {
                 // needs the verified AppShot identity to recheck its window.
                 let dispatch = request.clone();
                 request.snapshot_id = visual_snapshot;
-                // Publish the target and gesture first, then hold physical
-                // input until the host confirms that arrival-gated feedback
-                // has begun. This keeps the real click/drag from overtaking
-                // the visible agent cursor.
+                if self.backend.supports_mac_cua() {
+                    let visual = self.overlay.begin(&request);
+                    let mut outcome =
+                        route_action(self.backend.as_ref(), dispatch, peer.clone()).await;
+                    visual.finish(&request, &mut outcome, peer.as_ref());
+                    return ServiceResponse::ExecuteAction { outcome };
+                }
+
+                // Other desktop backends retain their arrival contract.
                 let preparation = {
                     let mut overlay = self.overlay.lock().await;
                     overlay.prepare_action_visual(&request)
@@ -594,7 +626,6 @@ impl ServiceDaemon {
                         }
                     }
                 }
-                record(0, Mark::Dispatch);
                 let mut outcome = route_action(self.backend.as_ref(), dispatch, peer).await;
                 outcome.diagnostics.extend(pre_dispatch_diagnostics);
                 let cursor_diagnostics = self

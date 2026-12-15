@@ -481,6 +481,10 @@ impl SurfacePlatform for MacosPanelPlatform {
                 .is_some_and(|id| self.panels[index].window_id == Some(id))
     }
 
+    fn awaiting_order_in(&self) -> bool {
+        self.presence != PanelPresence::OnScreen && !self.waiting_for_target()
+    }
+
     fn waiting_for_target(&self) -> bool {
         self.stacking_target.is_some()
             && self.presence == PanelPresence::OrderedOut

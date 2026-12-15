@@ -118,3 +118,60 @@ async fn mcp_cancellation_withdraws_only_the_queued_request_and_drains_cleanup()
     );
     assert_eq!(backend.execute_calls.load(Ordering::SeqCst), 2);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mac_actions_never_wait_for_overlay_capacity_or_feedback() {
+    let backend = ArrivalCheckingBackend {
+        mac: true,
+        snapshot: snapshot(None, Vec::new()),
+        arrival_marker: PathBuf::new(),
+        dispatched_after_arrival: Arc::default(),
+    };
+    let daemon = daemon_with_backend(Box::new(backend));
+    let mut click =
+        authorized_action_request(&daemon, ActionName::Click, json!({"x": 42.0, "y": 24.0})).await;
+    let locked = daemon.overlay.lock().await;
+    let mut hide = std::pin::pin!(daemon.handle(ServiceRequest::HideAgentCursor { reason: None }));
+    tokio::select! {
+        biased;
+        _ = &mut hide => panic!("hide must acknowledge the renderer"),
+        () = tokio::task::yield_now() => {}
+    }
+    tokio::time::timeout(Duration::from_secs(1), async {
+        for x in 1..=64 {
+            click.arguments["x"] = x.into();
+            let response = daemon
+                .handle(ServiceRequest::ExecuteAction {
+                    request: Box::new(click.clone()),
+                })
+                .await;
+            assert!(
+                matches!(response, ServiceResponse::ExecuteAction { outcome } if outcome.success)
+            );
+        }
+    })
+    .await
+    .expect("native input and its reply must beat renderer release");
+    drop(locked);
+    assert!(matches!(
+        hide.await,
+        ServiceResponse::HideAgentCursor { .. }
+    ));
+    let status = daemon.handle(ServiceRequest::AgentCursorStatus).await;
+    let ServiceResponse::AgentCursorStatus {
+        state: Some(state),
+        diagnostics,
+        ..
+    } = status
+    else {
+        panic!("{status:?}")
+    };
+    assert!(state.visible, "an older hide must not overtake input");
+    assert_eq!(state.native_point.or(state.model_point).unwrap().x, 64.0);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|entry| entry.code == "AgentCursorUpdatesDropped")
+    );
+}
