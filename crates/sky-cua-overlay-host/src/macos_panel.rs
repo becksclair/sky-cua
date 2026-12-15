@@ -254,7 +254,12 @@ impl MacosPanelPlatform {
             return !ordered_out;
         }
 
-        let Some(placement) = display::placement_above(target, &self.window_ids()) else {
+        let panels: Vec<_> = self
+            .panels
+            .iter()
+            .filter_map(|entry| Some((entry.window_id?, entry.geometry)))
+            .collect();
+        let Some(placement) = display::placement_above(target, &panels) else {
             if !ordered_out {
                 // No transparent frame was presented. Retire the old image
                 // so it can't flash when another target becomes available.

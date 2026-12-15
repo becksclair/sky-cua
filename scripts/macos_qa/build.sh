@@ -22,7 +22,7 @@ elif [[ $suite == signed-observation ]]; then
         scripts/macos_qa/SignedObservation.swift -o "$stage/SignedObservation"
 elif [[ $suite == exclusion ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ExclusionFixture.swift -o "$stage/ExclusionFixture"
-elif [[ $suite != browse && $suite != packaging ]]; then
+elif [[ $suite != browse && $suite != packaging && $suite != panel-recovery ]]; then
     cargo nextest archive --locked -p sky-cua-macos --lib --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
     cargo build --locked -p sky-cua-client -p sky-cua-service -p sky-cua-overlay-host
@@ -99,4 +99,19 @@ if [[ -n ${MACOS_QA_CHROMIUM_APP:-} ]]; then
 fi
 if [[ -n ${MACOS_QA_ELECTRON_ZIP:-} ]]; then
     cp "$MACOS_QA_ELECTRON_ZIP" "$stage/Electron.zip"
+fi
+if [[ $suite == panel-recovery ]]; then
+    panel="$stage/panel-recovery"
+    rm -rf "$panel"
+    PYTHONPATH=scripts "$python" -B -m macos_qa.panel_recovery build --tools "$panel"
+    xcrun clang -target arm64-apple-macosx14.0 -fobjc-arc -framework AppKit \
+        scripts/macos_qa/VirtualDisplay.m -o "$panel/VirtualDisplay"
+    # A release host accepts the order trace, so an archive is tested as shipped.
+    if [[ -n ${MACOS_QA_ARCHIVE:-} ]]; then
+        tar -xzf "$MACOS_QA_ARCHIVE" -C "$panel" --strip-components 4 \
+            sky-cua-darwin-arm64/bin/runtimes/darwin-arm64/sky-cua-overlay-host
+    else
+        cargo build --release --locked -p sky-cua-overlay-host
+        cp target/release/sky-cua-overlay-host "$panel/"
+    fi
 fi
