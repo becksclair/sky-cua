@@ -1,7 +1,7 @@
 """Opt-in, local Jev UI feasibility experiment; never used by runtime or CI.
 
 Freeze first, inspect frozen inputs, then explicitly run paid API comparisons.
-Jev uses the external existing research helper; Luna uses the current judge route.
+Jev uses the external existing research helper; Terra uses the current judge route.
 """
 
 from __future__ import annotations
@@ -131,14 +131,14 @@ def freeze(out: Path) -> None:
         "cases": cases,
         "batches": batches,
         "jev_model": "jev-1.13",
-        "luna_model": DEFAULT_JUDGE_MODEL,
-        "luna_effort": DEFAULT_JUDGE_REASONING_EFFORT,
+        "terra_model": DEFAULT_JUDGE_MODEL,
+        "terra_effort": DEFAULT_JUDGE_REASONING_EFFORT,
         "jev_probability_threshold": THRESHOLD,
         "protocol": {
             "no_tuning": True,
-            "order": "alternate Jev/Luna by batch index",
+            "order": "alternate Jev/Terra by batch index",
             "gate": "zero false-success/wrong-target; >=80% decidable coverage; >=20% replay time reduction",
-            "cost": "Jev provider-billed; Luna usage only, subscription billing unavailable",
+            "cost": "Jev provider-billed; Terra usage only, subscription billing unavailable",
             "workflow": "offline batch decision replay; no claim of live agent speedup",
         },
     }
@@ -156,6 +156,7 @@ def freeze(out: Path) -> None:
 def freeze_single(out: Path) -> None:
     """Exploratory batching ablation; reuses cases, never adds accuracy samples."""
     source = json.loads((out.parent / "frozen.json").read_text())
+    require_current_comparison(source)
     selected = [
         c
         for c in source["cases"]
@@ -190,6 +191,15 @@ def jev_client(*, experimental_images: bool = False) -> Any:
     return module.JevClient(experimental_images=experimental_images)
 
 
+def require_current_comparison(manifest: dict[str, Any]) -> None:
+    if (
+        manifest.get("terra_model") != DEFAULT_JUDGE_MODEL
+        or manifest.get("terra_effort") != DEFAULT_JUDGE_REASONING_EFFORT
+        or manifest.get("jev_model") != "jev-1.13"
+    ):
+        raise ValueError("Historical comparisons are read-only. Freeze fresh inputs.")
+
+
 def run(out: Path) -> None:
     if (out / "records.json").exists():
         raise FileExistsError(
@@ -198,12 +208,13 @@ def run(out: Path) -> None:
     raw = (out / "frozen.json").read_bytes()
     assert hashlib.sha256(raw).hexdigest() == (out / "frozen.sha256").read_text().strip()
     manifest = json.loads(raw)
+    require_current_comparison(manifest)
     records = []
     client = jev_client()
     try:
         home = prepare_judge_codex_home(out)
         for bi, batch in enumerate(manifest["batches"]):
-            for route in ["jev", "luna"] if bi % 2 == 0 else ["luna", "jev"]:
+            for route in ["jev", "terra"] if bi % 2 == 0 else ["terra", "jev"]:
                 start = time.perf_counter()
                 record: dict[str, Any] = {
                     "batch": batch["name"],
@@ -212,7 +223,7 @@ def run(out: Path) -> None:
                 }
                 try:
                     if route == "jev":
-                        response = client.call({"model": manifest["jev_model"], **batch["payload"]})
+                        response = client.call({**batch["payload"], "model": manifest["jev_model"]})
                         record.update(response=response, api_ms=client.last_elapsed_ms)
                         record["predictions"] = {
                             k: v.get("choice") for k, v in response["answers"].items()
@@ -224,7 +235,7 @@ def run(out: Path) -> None:
                             for k, v in response["answers"].items()
                         }
                     else:
-                        folder = out / "luna" / batch["name"]
+                        folder = out / "terra" / batch["name"]
                         folder.mkdir(parents=True, exist_ok=True)
                         schema = {
                             "type": "object",
@@ -242,13 +253,13 @@ def run(out: Path) -> None:
                             + json.dumps(batch["payload"]),
                             artifact_dir=folder,
                             output_schema=schema_path,
-                            model=manifest["luna_model"],
-                            reasoning_effort=manifest["luna_effort"],
+                            model=manifest["terra_model"],
+                            reasoning_effort=manifest["terra_effort"],
                             extra_env={"CODEX_HOME": str(home)},
                             extra_args=["--sandbox", "read-only"],
                         )
                         if result.exit_code != 0 or not result.last_message_path.exists():
-                            raise RuntimeError(f"Luna exit {result.exit_code}; see local trace")
+                            raise RuntimeError(f"Terra exit {result.exit_code}; see local trace")
                         record["predictions"] = read_last_message(result.last_message_path)
                         events = [
                             json.loads(line)
@@ -282,7 +293,8 @@ def summarize(out: Path) -> None:
     records = json.loads((out / "records.json").read_text())
     cases = {c["id"]: c for c in manifest["cases"]}
     summary: dict[str, Any] = {}
-    for route in ["rules", "jev", "jev-gated", "luna"]:
+    comparator = "terra" if "terra_model" in manifest else "luna"
+    for route in ["rules", "jev", "jev-gated", comparator]:
         for task in ["outcome", "ranking", "annotation"]:
             for split in ["development", "heldout"]:
                 selected = [c for c in cases.values() if c["task"] == task and c["split"] == split]
@@ -313,7 +325,7 @@ def summarize(out: Path) -> None:
                     "matrix": dict(matrix),
                 }
     timing = {}
-    for route in ["jev", "luna"]:
+    for route in ["jev", comparator]:
         rr = [r for r in records if r["route"] == route]
         times = sorted(r["elapsed_ms"] for r in rr)
         timing[route] = {

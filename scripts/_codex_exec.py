@@ -9,7 +9,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from _codex_inference import (
+    ModelIdentity,
+    codex_policy_args,
+    exec_identity,
+    validate_codex_home,
+    validate_codex_route,
+    write_identity,
+)
 from _install_shared import enabled_skill_names as durable_enabled_skill_names
+from _model_profiles import ModelPolicyError
 from _plugin_bundle import (
     DEFAULT_CODEX_HOME,
     DIST_PLUGIN_ROOT,
@@ -37,11 +46,6 @@ HOST_HARNESS_TOOL_NAMES = {
     "tool_search.tool_search_tool",
     "multi_tool_use.parallel",
 }
-NESTED_CODEX_ENV_VARS = (
-    "CODEX_CI",
-    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-    "CODEX_THREAD_ID",
-)
 
 
 def plugin_mention(codex_home: Path) -> str:
@@ -83,10 +87,6 @@ def build_codex_exec_env() -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("CODEX_HOME", str(DEFAULT_CODEX_HOME))
     env.setdefault("RUST_LOG", "error")
-    for key in NESTED_CODEX_ENV_VARS:
-        env.pop(key, None)
-    if not env.get("OPENAI_API_KEY"):
-        env.pop("OPENAI_API_KEY", None)
     return env
 
 
@@ -99,6 +99,7 @@ class CodexExecResult:
     transcript_path: Path
     stderr_path: Path
     last_message_path: Path
+    model_identity: ModelIdentity
 
 
 def ensure_plugin_ready(artifact_dir: Path, install: bool, symlink: bool = False) -> None:
@@ -125,6 +126,7 @@ def prepare_chatgpt_plugin_test_home(
     *, artifact_dir: Path, symlink: bool = False, plugin_bundle: Path | None = None
 ) -> Path:
     codex_home = (artifact_dir / "codex-home").resolve()
+    validate_codex_home(codex_home, DEFAULT_MODEL, DEFAULT_REASONING_EFFORT)
     auth_src = DEFAULT_CODEX_HOME / "auth.json"
     if not auth_src.exists():
         raise FileNotFoundError(
@@ -180,6 +182,23 @@ def run_codex_exec(
     extra_args: Iterable[str] = (),
     extra_env: dict[str, str] | None = None,
 ) -> CodexExecResult:
+    env = build_codex_exec_env()
+    if extra_env:
+        env.update(extra_env)
+    codex_home = Path(env["CODEX_HOME"]).resolve()
+    if codex_home == DEFAULT_CODEX_HOME.resolve():
+        raise ModelPolicyError("blocked: Codex acceptance requires an isolated home")
+    model = validate_codex_route(model, reasoning_effort, env)
+    extra_args = list(extra_args)
+    # Do not let an extra -c, profile, provider or second --model undo validation.
+    match extra_args:
+        case [] | ["--dangerously-bypass-approvals-and-sandbox"] | ["--sandbox", "read-only"]:
+            pass
+        case ["--sandbox", "read-only", "--image", image, "--"] if Path(image).is_absolute():
+            pass
+        case _:
+            raise ModelPolicyError("blocked: unsupported Codex exec arguments")
+
     workdir = (workdir or artifact_dir / "workdir").resolve()
     workdir.mkdir(parents=True, exist_ok=True)
 
@@ -193,18 +212,20 @@ def run_codex_exec(
         "codex",
         "exec",
         "--json",
-        "--ephemeral",
         "--skip-git-repo-check",
         "--color",
         "never",
         "--model",
         model,
         "-c",
+        'model_provider="openai"',
+        "-c",
         f'model_reasoning_effort="{reasoning_effort}"',
         "-c",
         "features.fast_mode=true",
         "-c",
         f'service_tier="{FAST_SERVICE_TIER}"',
+        *codex_policy_args(),
         "--output-schema",
         str(output_schema),
         "--output-last-message",
@@ -212,14 +233,14 @@ def run_codex_exec(
         "--cd",
         str(workdir),
         *extra_args,
+        *([] if extra_args[-1:] == ["--"] else ["--"]),
         prompt,
     ]
 
-    env = build_codex_exec_env()
-    if extra_env:
-        env.update(extra_env)
-    codex_home = Path(env["CODEX_HOME"]).resolve()
-
+    # Only the isolated test home may persist a rollout. The CLI's --json
+    # stream identifies the thread but need not report its resolved model.
+    sessions = codex_home / "sessions"
+    existing = set(sessions.rglob("rollout-*.jsonl"))
     completed = subprocess.run(
         command,
         cwd=REPO_ROOT,
@@ -229,10 +250,14 @@ def run_codex_exec(
     )
     transcript_path.write_text(completed.stdout)
     stderr_path.write_text(completed.stderr)
+    identity = exec_identity(completed.stdout, sessions, existing)
+    write_identity(artifact_dir, identity)
+    exit_code = completed.returncode or (0 if identity["verified"] else 1)
     metadata = {
-        "command": command,
+        "model_identity": identity,
         "codex_home": str(codex_home),
-        "exit_code": completed.returncode,
+        "exit_code": exit_code,
+        "process_exit_code": completed.returncode,
         "transcript_path": str(transcript_path),
         "stderr_path": str(stderr_path),
         "last_message_path": str(last_message_path),
@@ -243,7 +268,8 @@ def run_codex_exec(
         artifact_dir=artifact_dir,
         command=command,
         codex_home=codex_home,
-        exit_code=completed.returncode,
+        exit_code=exit_code,
+        model_identity=identity,
         transcript_path=transcript_path,
         stderr_path=stderr_path,
         last_message_path=last_message_path,
@@ -282,6 +308,7 @@ def probe_visible_tool_names(
         prompt=prompt,
         artifact_dir=probe_artifact_dir,
         output_schema=TOOL_VISIBILITY_SCHEMA,
+        extra_env={"CODEX_HOME": str(artifact_dir / "codex-home")},
         model=model,
     )
     if result.exit_code != 0 or not result.last_message_path.exists():

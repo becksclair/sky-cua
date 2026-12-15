@@ -15,14 +15,16 @@ that contains only auth, and the rubric demands JSON-only output.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from _codex_exec import read_last_message, run_codex_exec, transcript_mcp_tool_calls
+from _codex_inference import validate_codex_home
 from _cua_coverage import bare_tool_name, call_failed
-from _model_profiles import model_profile, required_reasoning_effort
+from _model_profiles import model_profile, required_reasoning_effort, resolve_model
 from _plugin_bundle import DEFAULT_CODEX_HOME, REPO_ROOT
 
 AGENT_PERF_JUDGE_VERDICT_SCHEMA = (
@@ -40,6 +42,7 @@ _ERROR_EXCERPT_LIMIT = 300
 def prepare_judge_codex_home(artifact_dir: Path) -> Path:
     """Isolated codex home for the judge: host auth only, no plugin, no tools."""
     judge_home = (artifact_dir / "judge-codex-home").resolve()
+    validate_codex_home(judge_home, DEFAULT_JUDGE_MODEL, DEFAULT_JUDGE_REASONING_EFFORT)
     judge_home.mkdir(parents=True, exist_ok=True)
     auth_src = DEFAULT_CODEX_HOME / "auth.json"
     if not auth_src.exists():
@@ -50,7 +53,9 @@ def prepare_judge_codex_home(artifact_dir: Path) -> Path:
     # Disable the apps/plugin surface so the judge run never loads sky-cua tools.
     (judge_home / "config.toml").write_text(
         f'model_reasoning_effort = "{DEFAULT_JUDGE_REASONING_EFFORT}"\n\n'
-        "[features]\napps = false\n",
+        "project_doc_max_bytes = 0\n"
+        "[features]\napps = false\nplugins = false\nshell_tool = false\n"
+        "[skills]\ninclude_instructions = false\n",
         encoding="utf-8",
     )
     return judge_home
@@ -197,6 +202,7 @@ def judge_transcript(
     reasoning_effort: str = DEFAULT_JUDGE_REASONING_EFFORT,
 ) -> dict[str, Any]:
     """Run the host judge and return the verdict with an authoritative `pass`."""
+    model = resolve_model("codex", model, os.environ.get("SKY_CUA_JUDGE_MODEL"))
     artifact_dir.mkdir(parents=True, exist_ok=True)
     judge_home = prepare_judge_codex_home(artifact_dir)
     condensed = condense_transcript(transcript_path)
@@ -214,6 +220,14 @@ def judge_transcript(
         reasoning_effort=reasoning_effort,
         extra_env={"CODEX_HOME": str(judge_home)},
     )
+    if not result.model_identity["verified"]:
+        return {
+            "pass": False,
+            "score": 0,
+            "threshold": threshold,
+            "triage": [],
+            "model_identity": result.model_identity,
+        }
     if result.exit_code != 0 or not result.last_message_path.exists():
         raise RuntimeError(
             f"judge codex exec failed (exit {result.exit_code}); inspect {result.artifact_dir}"
@@ -227,6 +241,7 @@ def judge_transcript(
     # the returned dict is intentionally a superset of that generation schema (it
     # also carries `threshold`); do not re-validate the persisted verdict against
     # the generation schema.
+    verdict["model_identity"] = result.model_identity
     verdict["score"] = score_int
     verdict["pass"] = score_int >= threshold
     verdict["threshold"] = threshold

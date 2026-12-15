@@ -106,7 +106,7 @@ def _load_harnesses() -> dict[str, dict[str, object]]:
                 expected = {"model": terra}
             else:
                 expected = {"model": terra, "reasoning_effort": "medium"}
-            if profile != expected:
+            if profile != expected or profile != harnesses.get(name):
                 raise ModelPolicyError(f"inconsistent Terra profile: {name}")
     return validated
 
@@ -179,16 +179,14 @@ def model_identity(
     elif effective_model not in (TERRA_MODEL, expected):
         reason = "model_mismatch"
     elif provider != "openai" and not (
-        provider is None and (host == "codex" or effective_model == expected)
+        provider is None and host != "codex" and effective_model == expected
     ):
         reason = "unverified_provider"
     else:
         reason = None
     return {
         "host": host if host in (*_HOST_MODELS, "claude") else "unknown",
-        "provider": "openai"
-        if provider == "openai" or (reason is None and host != "codex")
-        else None,
+        "provider": "openai" if provider == "openai" or reason is None else None,
         "requested_model": TERRA_MODEL,
         "effective_model": TERRA_MODEL if reason is None else None,
         "verified": reason is None,

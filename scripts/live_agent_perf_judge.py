@@ -80,6 +80,9 @@ def main() -> int:
     )
     print(json.dumps(verdict, indent=2, sort_keys=True))
 
+    if not verdict["model_identity"]["verified"]:
+        print(f"agent performance judge BLOCKED ({verdict['model_identity']['reason']})")
+        return 1
     if not verdict.get("pass"):
         print(
             f"agent performance judge FAILED: score {verdict.get('score')} < {args.threshold}; "
