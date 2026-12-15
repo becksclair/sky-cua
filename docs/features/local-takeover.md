@@ -47,6 +47,10 @@ needs a disposable Sky Box guest with existing permissions. It never grants
 them. The guest runs an archived native probe and a separate AppKit fixture.
 Two uninterrupted characters exercise normal release. Sixty trials alternate
 direct stop and untagged synthetic scroll during key, button and Shift holds.
+If listening access is absent, the test first requires public arming to fail.
+It then feeds scroll directly to the classifier in a test-only controller.
+The receipt distinguishes `injected_classifier` from `synthetic_tap`. Both
+exercise real foreground posts and cleanup. Only the latter tests the tap.
 The fixture checks text length, every transition and the release count. The
 checker must also reject inserted text, duplicate ups and an omitted up.
 

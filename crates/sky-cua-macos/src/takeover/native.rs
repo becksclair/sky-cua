@@ -26,7 +26,7 @@ use std::sync::mpsc;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
-    fn IsSecureEventInputEnabled() -> u8;
+    pub(super) fn IsSecureEventInputEnabled() -> u8;
 }
 
 const TYPES: &[Kind] = &[
@@ -81,24 +81,27 @@ fn idle_input() -> Result<(), Refusal> {
     Ok(())
 }
 
-fn active_session() -> bool {
+pub(super) fn active_session() -> bool {
     let Some(dict) = CGSessionCopyCurrentDictionary() else {
         return false;
     };
     // SAFETY: CGSession returns immutable string keys and CF property list values.
     let dict: CFRetained<CFDictionary<CFString, CFType>> =
         unsafe { CFRetained::cast_unchecked(dict) };
-    let flag = |name| {
+    console_ready(|name| {
         dict.get(&CFString::from_str(name))
             .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
-    };
+    }) && NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|id| id.to_string() != "com.apple.loginwindow")
+}
+
+fn console_ready(flag: impl Fn(&str) -> Option<bool>) -> bool {
     flag("kCGSSessionOnConsoleKey") == Some(true)
-        && flag("kCGSSessionLoginDoneKey") == Some(true)
+        // CGSession.h spells LoginDone with one S, unlike OnConsole.
+        && flag("kCGSessionLoginDoneKey") == Some(true)
         && flag("CGSSessionScreenIsLocked") != Some(true)
-        && NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .and_then(|app| app.bundleIdentifier())
-            .is_some_and(|id| id.to_string() != "com.apple.loginwindow")
 }
 
 pub(super) fn check_resume(control: &Control) -> Result<(), Refusal> {
@@ -243,7 +246,7 @@ unsafe extern "C-unwind" fn tap(
     event.as_ptr()
 }
 
-fn activity(control: &Control, kind: Kind, event: &CGEvent) {
+pub(super) fn activity(control: &Control, kind: Kind, event: &CGEvent) {
     if field(event, Field::EventSourceUnixProcessID) == i64::from(std::process::id())
         && control
             .0
@@ -387,6 +390,22 @@ impl Epoch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_logged_in_unlocked_console_can_arm() {
+        let ready = |console, login, locked| {
+            console_ready(|name| match name {
+                "kCGSSessionOnConsoleKey" => console,
+                "kCGSessionLoginDoneKey" => login,
+                "CGSSessionScreenIsLocked" => locked,
+                _ => None,
+            })
+        };
+        assert!(ready(Some(true), Some(true), None));
+        assert!(!ready(Some(true), Some(true), Some(true)));
+        assert!(!ready(Some(false), Some(true), None));
+        assert!(!ready(Some(true), None, None));
+    }
 
     #[test]
     fn denied_or_suspended_input_is_unavailable() {

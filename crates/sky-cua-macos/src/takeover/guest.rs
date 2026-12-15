@@ -48,9 +48,30 @@ fn live_takeover() {
         .enable_time()
         .build()
         .unwrap();
+    let listen = objc2_core_graphics::CGPreflightListenEventAccess();
+    let post = objc2_core_graphics::CGPreflightPostEventAccess();
+    // SAFETY: Carbon status query, no arguments or side effects.
+    let secure = unsafe { native::IsSecureEventInputEnabled() } != 0;
+    eprintln!(
+        "listen={listen} post={post} secure={secure} active={}",
+        native::active_session()
+    );
+    assert!(post && !secure && native::active_session());
+    if !listen {
+        // A denied guest exercises the classifier and real posts separately.
+        // Only this test can construct a controller without a native monitor.
+        assert!(matches!(
+            Session::arm_interactive(),
+            Err(Refusal::MonitoringUnavailable)
+        ));
+    }
     for trial in 0..60 {
         assert_eq!(windows::front_process_pid(), Some(pid));
-        let session = Session::arm_interactive().expect("requires existing listen and post access");
+        let session = if listen {
+            Session::arm_interactive().unwrap()
+        } else {
+            Session::start().unwrap()
+        };
         let control = session.control();
         let epoch = session.epoch().unwrap();
         let signal = epoch.cancellation();
@@ -81,7 +102,9 @@ fn live_takeover() {
             CGEvent::new_scroll_wheel_event2(Some(&source), CGScrollEventUnit::Line, 1, 1, 0, 0)
                 .unwrap();
         let start = Instant::now();
-        if synthetic {
+        if synthetic && !listen {
+            native::activity(&control, Kind::ScrollWheel, &wheel);
+        } else if synthetic {
             // Same PID and overlapping our held input, but no matching post.
             CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&wheel));
         } else {
@@ -116,7 +139,7 @@ fn live_takeover() {
         let ns = |time: Instant| time.duration_since(start).as_nanos() as u64;
         println!(
             "takeover {}",
-            serde_json::json!({"trial":trial,"synthetic":synthetic,
+            serde_json::json!({"trial":trial,"synthetic":synthetic,"listen":listen,
             "detect":ns(detected),"hold":ns(hold),"release":ns(released),"host":ns(ack)})
         );
     }
