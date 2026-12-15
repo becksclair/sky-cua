@@ -198,7 +198,8 @@ The image lifetime does not extend the validity of an action snapshot.
 Darwin JavaScript action to require `mac.background_only.v1` on the dispatch
 connection. Only an observed writable numeric slider in an inactive app can
 use this route. Other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
-before input. Sky verifies the AX value, but an app can react independently.
+before input. Background-only actions neither request nor extend automatic
+sleep prevention. Sky verifies the AX value, but an app can react independently.
 The [JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)
 describes the readback and window-order limits.
 

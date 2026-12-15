@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from live_desktop_smoke import appshot_action_fences
+from macos_qa import presence
 from macos_qa.app_launch import (
     INSTALL,
     LAUNCHER,
@@ -157,6 +158,11 @@ class Scene:
             }[operation]
             return self.desktop.call(tool, expected_error=expected, **fields, **policy)
 
+        # Observing the target itself acquires a hold. Drop it to measure
+        # only what the following action asks the power service to do.
+        peer = service_pid()
+        self.desktop.call("session_presence", operation="release")
+        presence.record(label + "-before", peer, [])
         initial = values()
         before = sample(*point)
         save(label + "-setup", {"before": before, "point": point, "shield": self.shield})
@@ -168,6 +174,7 @@ class Scene:
         time.sleep(2.2)
         after = sample(*point)
         state = values()
+        presence.record(label, peer, [] if strict else [presence.DISPLAY, presence.SYSTEM])
         # A refusal can return between two ticks. Bracket it with the last
         # pre-dispatch sample and continuous key/input callbacks in both apps.
         shield = lines(EVIDENCE / "Shield.log")
@@ -252,6 +259,7 @@ def run_background_only() -> None:
     install()
     restart_service()
     env = environment()
+    env["SKY_CUA_PRESENCE_ENABLED"] = "1"
     with process("daemon", [str(SERVICE), "daemon"], env=env, cwd=RUNTIME) as peer:
         wait_for((RUNTIME / "service.sock").is_socket, "installed service")
         assert start_service("cua") == peer

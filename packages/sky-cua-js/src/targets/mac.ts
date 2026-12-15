@@ -212,7 +212,8 @@ export function createMacClient(config: SkyConfig): MacClient {
     move: action("move"),
     async perform_secondary_action(input, options) {
       assertKeys(recordInput(input, "perform_secondary_action"), ["observation", "background_only", "x", "y"], "perform_secondary_action");
-      return click({ ...input, mouse_button: "right" }, options);
+      const { observation, background_only, x, y } = input;
+      return click({ observation, background_only, x, y, mouse_button: "right" }, options);
     },
     press_key: action("press_key"),
     scroll: action("scroll"),

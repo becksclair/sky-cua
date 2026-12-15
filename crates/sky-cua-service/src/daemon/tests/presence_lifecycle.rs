@@ -140,6 +140,50 @@ async fn desktop_work(daemon: &ServiceDaemon) {
 }
 
 #[tokio::test]
+async fn background_only_actions_do_not_acquire_or_extend_a_presence_hold() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, true);
+    let click =
+        authorized_action_request(&daemon, ActionName::Click, json!({"x": 1, "y": 2})).await;
+    for frame in [
+        ServiceRequest::ActivateWindow {
+            target: WindowTarget {
+                window_id: Some("34".into()),
+                ..Default::default()
+            },
+            context: None,
+            background_only: true,
+        },
+        ServiceRequest::McpAction {
+            request: Box::new(click.clone()),
+            background_only: true,
+        },
+        serde_json::from_value(json!({
+            "type": "mac_action", "window": {"window_id": "34", "pid": 42},
+            "context": {"session_id": "ours", "turn_id": "act", "appshot_id": "expired"},
+            "snapshot_id": "snap", "operation": {"kind": "activate_window"},
+            "background_only": true
+        }))
+        .unwrap(),
+    ] {
+        assert!(matches!(
+            daemon.handle(frame.clone()).await,
+            ServiceResponse::Error { .. }
+        ));
+        assert!(backend.ensures().is_empty(), "{frame:?} requested a hold");
+        assert!(daemon.track_session_presence_activity(&frame).is_none());
+    }
+
+    daemon
+        .handle(ServiceRequest::McpAction {
+            request: Box::new(click),
+            background_only: false,
+        })
+        .await;
+    assert_eq!(backend.ensures().len(), 1);
+}
+
+#[tokio::test]
 async fn read_only_polls_do_not_pin_an_idle_hold() {
     let backend = PresenceLifecycleBackend::default();
     let daemon = presence_daemon(&backend, false);

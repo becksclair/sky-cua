@@ -283,6 +283,9 @@ test("strict actions require support on the dispatch socket and never silently d
   await closed;
   await new Promise(resolve => setTimeout(resolve, 10));
   await rejects(client.move({ ...strict, x: 1, y: 1 }), "SKY_CUA_CAPABILITY_MISSING");
+  // A non-enumerable policy is still a property of the caller's input.
+  const secondary = Object.defineProperty({ observation, x: 1, y: 1 }, "background_only", { value: true });
+  await rejects(client.perform_secondary_action(secondary), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.activate_window({ observation, background_only: "true" as never }), "SKY_CUA_INVALID_ARGUMENT");
   expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action", "mac_action", "mac_action", "health"]);
   await client.activate_window({ observation, background_only: false });
