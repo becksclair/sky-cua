@@ -497,6 +497,13 @@ impl AxRuntime {
                 let post = (key == Shortcut::ControlA)
                     .then(|| input::control_a(pid))
                     .transpose()?;
+                // A menu scan may take longer than a focus check. Validate the
+                // live responder, window and dialog scope after the final scan.
+                if strict {
+                    observed
+                        .shortcut
+                        .recheck(context, guard, &observed.scope.root)?;
+                }
                 check_permissions(permissions::status())?;
                 if observed.validate(context, guard, Some(focus), None)? != Some(pid)
                     || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
@@ -510,13 +517,7 @@ impl AxRuntime {
                 ax.observation(&request)?
                     .ok_or_else(|| stale("shortcut observation expired"))?;
                 if strict {
-                    observed
-                        .shortcut
-                        .recheck(context, guard, &observed.scope.root)?;
                     check_permissions(permissions::status())?;
-                    if windows::front_process_pid() != Some(front) {
-                        return Err(stale("foreground changed before shortcut"));
-                    }
                 }
                 if before.range == destination {
                     return Ok(Some(verified(

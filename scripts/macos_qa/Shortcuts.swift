@@ -40,16 +40,21 @@ final class Editor: NSTextView {
         record("menu")
     }
 
-    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+    func delaySelection() {
         if FileManager.default.fileExists(atPath: control.appendingPathComponent("delay").path) {
             try! Data().write(to: control.appendingPathComponent("selection-started"), options: .atomic)
             Thread.sleep(forTimeInterval: 1.6)
         }
+    }
+
+    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        delaySelection()
         super.setAccessibilitySelectedTextRange(range)
         record("select")
     }
 
     override func doCommand(by selector: Selector) {
+        delaySelection()
         super.doCommand(by: selector)
         record(NSStringFromSelector(selector))
     }
@@ -126,6 +131,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         try! FileManager.default.removeItem(at: request)
         Thread.sleep(forTimeInterval: 2)
         return
+    case "select-missing": edit.removeItem(select)
     case "disable": select.isEnabled = false
     case "duplicate": edit.addItem(withTitle: "Other", action: select.action, keyEquivalent: "a")
     case "custom":
@@ -182,6 +188,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         start.action = #selector(NSResponder.moveToBeginningOfDocument(_:))
         start.keyEquivalentModifierMask = .command
         for item in edit.items where item !== select && item !== end && item !== start { edit.removeItem(item) }
+        if select.menu == nil { edit.addItem(select) }
         if start.menu == nil { edit.addItem(start) }
         editors[2].setAccessibilitySubrole(nil)
         editors[2].string = "sky🌙text"

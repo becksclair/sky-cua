@@ -2,7 +2,7 @@
 
 import time
 
-from macos_qa.delivery import Desktop
+from macos_qa.delivery import Desktop, Payload
 from macos_qa.packaging import Cell
 from macos_qa.probes import CONTROL, Results, bring_forward, fixture
 from macos_qa.shortcuts import configure, editor_effects
@@ -61,17 +61,14 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                     assert event["front"] == (pid if foreground else shield)
                     assert event["pointer"] == record["before"]["pointer"]
                     if not foreground:
-                        order = record["ticks"][0]["order"]
-                        assert [i for i in event["order"] if i in order] == order
-                        assert event["shieldKey"]
-                        assert event["buttons"] == event["modifiers"] == 0
+                        check_callback(session, record, event)
                         if caller == "mcp":
                             assert any(
                                 d["code"] == "ShortcutEffectVerified"
                                 for d in record["result"]["diagnostics"]
                             )
                     report.record(label, "ONE VERIFIED SELECTION")
-            for key in ("cmd+a", "cmd+down", "cmd+up"):
+            for key in ("cmd+a", "cmd+down", "cmd+up", "ctrl+a"):
                 configure("reset")
                 label = f"{caller}-cancel-{key}"
                 shot = session.observe(caller, label)
@@ -96,10 +93,16 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                     delay.unlink()
                 events = [e for e in editor_effects() if e["time"] >= record["start"]]
                 assert len(events) == 1 and events[0]["shieldKey"] and events[0]["window"] == target
-                assert events[0]["action"] == "select" and events[0]["editor"] == "Editor"
+                assert events[0]["editor"] == "Editor"
+                if key != "ctrl+a":
+                    assert events[0]["action"] == "select"
+                else:
+                    assert events[0]["range"] == [0, 0]
+                check_callback(session, record, events[0])
                 report.record(label, "ONE SELECTION, NO REPLAY")
             for key, change, after in (
                 ("cmd+a", "disable", False),
+                ("cmd+a", "select-missing", False),
                 ("cmd+a", "duplicate", False),
                 ("cmd+down", "end-custom", False),
                 ("cmd+down", "selected", False),
@@ -132,3 +135,40 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                 )
                 assert not [e for e in editor_effects() if e["time"] >= record["start"]]
                 report.record(label, "REFUSED, NO CALLBACK")
+
+            for key, case in (
+                ("cmd+a", "select-missing"),
+                ("cmd+down", "selected"),
+                ("cmd+up", "start-missing"),
+                ("ctrl+a", "selected"),
+            ):
+                configure("reset")
+                configure(case)
+                bring_forward("Shield", shield)
+                time.sleep(0.35)
+                label = f"{caller}-fallback-{key}"
+                shot = session.observe(caller, label)
+                record = session.action(
+                    caller,
+                    label,
+                    shot,
+                    "desktop_keyboard",
+                    "press_key",
+                    strict=False,
+                    mcp={"operation": "press_key", "key": key},
+                    js={"key": key},
+                )
+                assert record["before"]["front"] == shield and record["after"]["front"] == pid
+                events = [e for e in editor_effects() if e["time"] >= record["start"]]
+                assert events and all(e["window"] == target and e["front"] == pid for e in events)
+                report.record(label, "ORDINARY FOREGROUND FALLBACK")
+
+
+def check_callback(session: Session, record: Payload, event: Payload) -> None:
+    order = record["ticks"][0]["order"]
+    assert [i for i in event["order"] if i in order] == order
+    assert event["shieldKey"] and event["front"] == session.shield
+    assert (
+        event["buttons"] == event["modifiers"] == 0
+        and event["pointer"] == record["before"]["pointer"]
+    )

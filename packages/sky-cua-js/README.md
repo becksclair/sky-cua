@@ -67,7 +67,15 @@ unchanged.
 Use `scroll` with `direction: "up"` or `"down"` at pixels inside one unambiguous
 AppKit scroll pane. The pane needs a writable vertical bar and one measurable
 document. Sky checks movement of both and sends nothing at a confirmed edge.
-Other routes, including web scrolling, activation, shortcuts and text writes,
+
+Use `press_key` in the existing focused, unprotected AppKit text area of
+the inactive app's key window. A unique enabled standard menu binding
+permits `Cmd+A`, `Cmd+Down` from a caret or `Cmd+Up`. These set and verify
+the selection directly. `Ctrl+A` posts a process key pair only from a
+first-line caret with no matching menu binding. Both installed callers
+matched the foreground selection for each chord in the AppKit fixture.
+
+Other routes, including web scrolling, activation and text writes,
 are refused before input with
 `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
 observation errors still apply. Never retry a refusal without the policy.
