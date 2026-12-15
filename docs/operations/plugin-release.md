@@ -253,7 +253,9 @@ done
 
 The public root may link to the XDG installation. The check compares every
 shipped file with the archive, including executable access, and rejects
-links and extra files within package-owned directories. Use `-B` to keep
+links and extra files within package-owned directories. The one exception
+is a regular, non-executable `.DS_Store` created by Finder after installation.
+The archive itself has no such exception. Use `-B` to keep
 Python bytecode out of the copied installer. Other skills and unrelated
 top-level user files are outside the comparison. A matching receipt binds
 the archive identity only. Check the guest suite's result separately.

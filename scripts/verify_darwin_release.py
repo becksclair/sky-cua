@@ -10,6 +10,7 @@ import json
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -337,7 +338,12 @@ def _installed(root: Path, installed: Path, files: set[str]) -> None:
     for directory in sorted(directories):
         for entry in (installed / directory).rglob("*"):
             path = str(entry.relative_to(installed))
-            if entry.is_symlink() or (not entry.is_dir() and path not in files):
+            mode = entry.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            # Selecting the service in the privacy picker can leave Finder metadata.
+            finder_metadata = entry.name == ".DS_Store" and not mode & 0o111
+            if not stat.S_ISREG(mode) or (path not in files and not finder_metadata):
                 raise Mismatch(f"installed unexpected file: {path}")
 
 

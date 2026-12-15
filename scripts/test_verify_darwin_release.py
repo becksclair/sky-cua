@@ -196,6 +196,18 @@ def test_upgrade_reinstall_and_receipts(
         assert verify.main(args) == 1
         assert field in json.loads(capsys.readouterr().out)["first_mismatch"]
     _write(guest, report)
+    finder = installed / "bin/runtimes/darwin-arm64/.DS_Store"
+    _write(finder, "Finder metadata")
+    assert verify.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["installed_files"] == report["installed_files"]
+    finder.chmod(0o755)
+    assert verify.main(args) == 1
+    assert finder.name in json.loads(capsys.readouterr().out)["first_mismatch"]
+    finder.unlink()
+    finder.symlink_to(installed / "notes")
+    assert verify.main(args) == 1
+    assert finder.name in json.loads(capsys.readouterr().out)["first_mismatch"]
+    finder.unlink()
     for name in ("scripts/stale.py", "skills/browser-use/extra"):
         _write(installed / name, "unexpected")
         assert verify.main(args) == 1
@@ -223,6 +235,7 @@ def test_upgrade_reinstall_and_receipts(
         (JS, "component mismatch"),
         ("skills/browser-use/SKILL.md", "Git payload mismatch"),
         ("scripts/stale.py", "unexpected"),
+        ("bin/runtimes/darwin-arm64/.DS_Store", "unexpected"),
         ("missing", "resources/app-instructions/index.json"),
     ],
 )
