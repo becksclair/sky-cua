@@ -43,8 +43,8 @@ from macos_qa.probes import (
     sample,
     wait_for,
 )
-
-REFUSAL = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
+from macos_qa.strict_editor import editor_keys
+from macos_qa.strict_sessions import REFUSAL
 
 
 def values(command_name: str = "read") -> list[float]:
@@ -363,7 +363,7 @@ class Scene:
 report = Results()
 
 
-def run_background_only() -> None:
+def run_background_only(suite: str) -> None:
     install()
     restart_service()
     env = environment()
@@ -376,8 +376,6 @@ def run_background_only() -> None:
             installed_repl(
                 LAUNCHER.parent / "node_repl", INSTALL / "bin/node", RUNTIME, env
             ) as cell,
-            fixture("Background", binary="Background") as pid,
-            fixture("Shield", str(pid), binary="Background") as shield,
         ):
             desktop = Desktop(client, env)
             tools = {
@@ -396,52 +394,68 @@ def run_background_only() -> None:
                 "desktop_toggle",
                 "desktop_set_value",
             }, tools
-            target = desktop.window(pid, "Background")
-            scene = Scene(
-                desktop,
-                cell,
-                target,
-                desktop.window(pid, "Peer"),
-                desktop.window(shield, "Shield"),
-                pid,
-                shield,
-            )
             assert cell(
-                "Discover Mac actions",
-                f"""
-                const {{sky}} = await import('@heliasar/sky-cua');
-                const show = v=>nodeRepl.write(JSON.stringify(v)); let shot;
-                const target = {{pid:{pid},window_id:'{target}'}};
-                show((await sky.list_apps()).some(a=>a.pid===target.pid && a.windows.some(w=>w.window_id===target.window_id)))
+                "Initialize installed client",
+                """
+                const {sky} = await import('@heliasar/sky-cua');
+                const show = v=>nodeRepl.write(JSON.stringify(v)); let shot; show(true);
             """,
             )
-            scene.covered()
-            (CONTROL / "shield-pid").write_text(str(shield))
-            assert values() == [10, 10, 10]
-            for caller in ("mcp", "js"):
-                for case in ("rows-top", "rows-down", "rows-up", "rows-shift", "rows-overlay"):
-                    scene.exercise(caller, case)
-            for caller, level in (("mcp", 30), ("js", 50)):
-                scene.exercise(caller, "slider", level=level)
-                for case in (
-                    "click",
-                    "chord",
-                    "scroll",
-                    "activate",
-                    "stale",
-                    "hover" if caller == "js" else "focus",
-                ):
-                    scene.exercise(caller, case)
-                scene.exercise(caller, "normalized", level=80)
-                scene.exercise(caller, "slider", level=level + 5, strict=False)
-            scene.exercise("mcp", "click", strict=False)
-            scene.covered()
-            scene.exercise("js", "hover", strict=False)
-            for caller in ("mcp", "js"):
-                scene.covered()
-                scene.exercise(caller, "rows-cancel")
-                scene.exercise(caller, "rows-control", strict=False)
-                scene.exercise(caller, "rows-foreground", strict=False)
-                scene.covered()
-                scene.exercise(caller, "scroll", strict=False)
+            if suite == "background_editor":
+                editor_keys(desktop, cell, report)
+            else:
+                appkit(desktop, cell)
             assert service_pid() == peer
+
+
+def appkit(desktop: Desktop, cell: Cell) -> None:
+    with (
+        fixture("Background", binary="Background") as pid,
+        fixture("Shield", str(pid), binary="Background") as shield,
+    ):
+        target = desktop.window(pid, "Background")
+        scene = Scene(
+            desktop,
+            cell,
+            target,
+            desktop.window(pid, "Peer"),
+            desktop.window(shield, "Shield"),
+            pid,
+            shield,
+        )
+        assert cell(
+            "Discover Mac actions",
+            f"""
+            const target = {{pid:{pid},window_id:'{target}'}};
+            show((await sky.list_apps()).some(a=>a.pid===target.pid && a.windows.some(w=>w.window_id===target.window_id)))
+        """,
+        )
+        scene.covered()
+        (CONTROL / "shield-pid").write_text(str(shield))
+        assert values() == [10, 10, 10]
+        for caller in ("mcp", "js"):
+            for case in ("rows-top", "rows-down", "rows-up", "rows-shift", "rows-overlay"):
+                scene.exercise(caller, case)
+        for caller, level in (("mcp", 30), ("js", 50)):
+            scene.exercise(caller, "slider", level=level)
+            for case in (
+                "click",
+                "chord",
+                "scroll",
+                "activate",
+                "stale",
+                "hover" if caller == "js" else "focus",
+            ):
+                scene.exercise(caller, case)
+            scene.exercise(caller, "normalized", level=80)
+            scene.exercise(caller, "slider", level=level + 5, strict=False)
+        scene.exercise("mcp", "click", strict=False)
+        scene.covered()
+        scene.exercise("js", "hover", strict=False)
+        for caller in ("mcp", "js"):
+            scene.covered()
+            scene.exercise(caller, "rows-cancel")
+            scene.exercise(caller, "rows-control", strict=False)
+            scene.exercise(caller, "rows-foreground", strict=False)
+            scene.covered()
+            scene.exercise(caller, "scroll", strict=False)

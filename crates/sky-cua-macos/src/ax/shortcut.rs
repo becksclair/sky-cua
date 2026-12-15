@@ -17,7 +17,7 @@ use super::element::{
     AxElement, AxErr, as_bool, as_elements_capped, as_range, as_string, cf_string, cf_strings,
 };
 use super::lane::{JobGuard, LaneContext};
-use super::ownership::{Scope, optional_element};
+use super::ownership::{Scope, native_editor_path, optional_element};
 use super::target::stale;
 use super::tree::ax_error;
 use super::{AxRuntime, hosts_chromium_engine, vocab};
@@ -412,6 +412,27 @@ impl Snapshot {
     }
 }
 
+// AX getters can run app code and redirect the next event to another
+// responder or another window, even while the target remains inactive.
+fn check_recipient(
+    context: &LaneContext,
+    guard: &JobGuard<'_>,
+    root: &AxElement,
+    focus: &AxElement,
+    process: ProcessGeneration,
+    front: i32,
+) -> Result<(), BackendError> {
+    guard.ensure_wanted()?;
+    if optional_element(&context.app, "AXFocusedWindow")?.as_ref() != Some(root)
+        || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
+        || process_generation(process.pid) != Some(process)
+        || windows::front_process_pid() != Some(front)
+    {
+        return Err(stale("editor or key window changed"));
+    }
+    Ok(())
+}
+
 pub(super) fn is_candidate(keys: &[String]) -> Result<bool, BackendError> {
     Ok(shortcut(keys)?.is_some())
 }
@@ -439,6 +460,7 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
         keys: &[String],
+        strict: bool,
     ) -> Result<Option<ActionOutcome>, BackendError> {
         let Some(key) = shortcut(keys)? else {
             return Ok(None);
@@ -496,12 +518,20 @@ impl AxRuntime {
                 let post = (key == Shortcut::ControlA)
                     .then(|| input::control_a(pid))
                     .transpose()?;
+                if strict && !native_editor_path(focus, &observed.scope.root, guard)? {
+                    return Ok(None);
+                }
                 check_permissions(permissions::status())?;
                 if observed.validate(context, guard, Some(focus), None)? != Some(pid)
                     || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
                     || !eligible(focus)?
                     || selection(focus)? != *before
-                    || windows::front_process_pid() != Some(front)
+                {
+                    return Err(stale("shortcut recipient or selection changed"));
+                }
+                if strict {
+                    check_recipient(context, guard, &observed.scope.root, focus, process, front)?;
+                } else if windows::front_process_pid() != Some(front)
                     || process_generation(process.pid) != Some(process)
                 {
                     return Err(stale("shortcut recipient or selection changed"));

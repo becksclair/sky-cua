@@ -45,6 +45,8 @@ stage = [
     "scripts/macos_qa/cross_drag.py",
     "scripts/macos_qa/installed_gestures.py",
     "scripts/macos_qa/background_only.py",
+    "scripts/macos_qa/strict_sessions.py",
+    "scripts/macos_qa/strict_editor.py",
     "scripts/macos_qa/scroll.html",
     "scripts/macos_qa/scroll.py",
     "scripts/macos_qa/shortcuts.py",

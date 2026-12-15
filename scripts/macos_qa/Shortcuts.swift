@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import WebKit
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let args = CommandLine.arguments
@@ -11,9 +13,33 @@ func log(_ object: [String: Any]) {
     fflush(stdout)
 }
 
+// Query the cover synchronously. A fast AX write can fit between its timer ticks.
+func shieldIsKey(_ pid: Int32) -> Bool {
+    var window: CFTypeRef?
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &window) == .success,
+          AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success else { return false }
+    return title as? String == "Shield"
+}
+
 final class Editor: NSTextView {
     var label = ""
     var effects = 0
+    var redirectOnLine = false
+    var lineReads = 0
+
+    override func accessibilityInsertionPointLineNumber() -> Int {
+        let saved = super.accessibilityInsertionPointLineNumber()
+        if redirectOnLine {
+            lineReads += 1
+            if lineReads == 2 {
+                redirectOnLine = false
+                precondition(window?.makeFirstResponder(editors[3]) == true)
+            }
+            log(["lineRead": lineReads, "time": Date().timeIntervalSince1970])
+        }
+        return saved
+    }
 
     override func moveToEndOfDocument(_ sender: Any?) {
         super.moveToEndOfDocument(sender)
@@ -30,15 +56,21 @@ final class Editor: NSTextView {
         record("menu")
     }
 
-    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
-        if FileManager.default.fileExists(atPath: control.appendingPathComponent("delay").path) {
-            Thread.sleep(forTimeInterval: 1.6)
+    func delaySelection() {
+        if let mode = try? String(contentsOf: control.appendingPathComponent("delay"), encoding: .utf8) {
+            try! Data().write(to: control.appendingPathComponent("selection-started"), options: .atomic)
+            Thread.sleep(forTimeInterval: mode == "interrupt" ? 0.5 : 1.6)
         }
+    }
+
+    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        delaySelection()
         super.setAccessibilitySelectedTextRange(range)
         record("select")
     }
 
     override func doCommand(by selector: Selector) {
+        delaySelection()
         super.doCommand(by: selector)
         record(NSStringFromSelector(selector))
     }
@@ -51,9 +83,13 @@ final class Editor: NSTextView {
         // A fast AX write can fit between two ticks of the cover's timer.
         let point = CGEvent(source: nil)!.location
         let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
-        log(["time": time, "action": action, "editor": label, "count": effects, "window": window!.windowNumber,
+        let shield = try? String(contentsOf: control.appendingPathComponent("shield-pid"), encoding: .utf8)
+        let shieldKey = shield.flatMap { Int32($0) }.map(shieldIsKey) ?? false
+        log(["shieldKey": shieldKey, "time": time, "action": action, "editor": label, "count": effects, "window": window!.windowNumber,
              "range": [range.location, range.length], "text": string,
              "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+             "buttons": NSEvent.pressedMouseButtons,
+             "modifiers": NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).rawValue,
              "pointer": [point.x, point.y], "order": rows.compactMap { $0["kCGWindowNumber"] as? Int }])
     }
 }
@@ -103,14 +139,43 @@ _ = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiv
     }
     log(["activated": change])
 }
+// Only the strict WebKit refusal control creates a web view.
+var web: WKWebView?
 let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     let request = control.appendingPathComponent("Shortcuts")
     guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
     switch command {
+    case "ctrl-getter":
+        editors[2].lineReads = 0
+        editors[2].redirectOnLine = true
+    case "web":
+        let host = windows[1].contentView!
+        let view = WKWebView(frame: host.bounds)
+        web = view
+        host.addSubview(view)
+        windows[1].makeFirstResponder(view)
+        view.loadHTMLString("""
+            <textarea id="test" aria-label="Web editor" autofocus>sample</textarea>
+            <script>
+              test.focus()
+              test.setSelectionRange(2, 2)
+              window.changed = false
+              document.onselectionchange = () => {
+                if (test.selectionStart !== 2 || test.selectionEnd !== 2) window.changed = true
+              }
+            </script>
+        """, baseURL: nil)
+    case "web-check":
+        web!.evaluateJavaScript("document.activeElement === test && test.selectionStart === 2 && test.selectionEnd === 2 && !window.changed") { result, _ in
+            if result as? Bool == true {
+                try! Data().write(to: control.appendingPathComponent("web-unchanged"), options: .atomic)
+            }
+        }
     case "read-timeout":
         try! FileManager.default.removeItem(at: request)
         Thread.sleep(forTimeInterval: 2)
         return
+    case "select-missing": edit.removeItem(select)
     case "disable": select.isEnabled = false
     case "duplicate": edit.addItem(withTitle: "Other", action: select.action, keyEquivalent: "a")
     case "custom":
@@ -167,8 +232,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         start.action = #selector(NSResponder.moveToBeginningOfDocument(_:))
         start.keyEquivalentModifierMask = .command
         for item in edit.items where item !== select && item !== end && item !== start { edit.removeItem(item) }
+        if select.menu == nil { edit.addItem(select) }
         if start.menu == nil { edit.addItem(start) }
         editors[2].setAccessibilitySubrole(nil)
+        editors[2].redirectOnLine = false
         editors[2].string = "sky🌙text"
         windows[1].makeFirstResponder(editors[2])
         editors[2].setSelectedRange(NSRange(location: 5, length: 0))

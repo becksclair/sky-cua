@@ -1,7 +1,10 @@
 """Headless checks for the live Mac delivery evidence."""
 
+from contextlib import nullcontext
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,6 +12,55 @@ import macos_desktop_smoke
 from macos_qa.delivery import coordinates, verify_click, verify_trace
 from macos_qa.gestures import verify_covered, verify_drop, verify_sampling
 from macos_qa.installed_gestures import verify_callbacks
+
+
+@pytest.mark.parametrize("loss", ["front", "hit", "buttons", "modifiers"])
+def test_editor_losing_focus_after_initial_capture_never_sends_input(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, loss: str
+) -> None:
+    from macos_qa import probes, strict_editor
+
+    desktop = Mock()
+    desktop.window.side_effect = [11, 12, 13]
+    monkeypatch.setattr(strict_editor, "CONTROL", tmp_path)
+    monkeypatch.setattr(
+        strict_editor,
+        "fixture",
+        lambda role, *args, **kw: nullcontext(1 if role == "Shortcuts" else 2),
+    )
+    monkeypatch.setattr(strict_editor, "configure", lambda _: None)
+    monkeypatch.setattr(strict_editor, "editor_effects", lambda: [])
+    monkeypatch.setattr(strict_editor, "bring_forward", lambda *_: None)
+    monkeypatch.setattr(strict_editor.time, "sleep", lambda _: None)
+
+    points: list[tuple[float, ...]] = []
+
+    def sample(*point: float) -> dict[str, Any]:
+        state = {
+            "windows": [{"id": 11, "bounds": {"X": 1, "Y": 1, "Height": 300, "Width": 500}}],
+            "front": 1,
+            "hit": 1,
+            "buttons": 0,
+            "modifiers": 0,
+        }
+        if point:
+            points.append(point)
+            if len(points) > 1:
+                state[loss] = 99
+        return state
+
+    monkeypatch.setattr(probes, "sample", sample)
+    monkeypatch.setattr(strict_editor, "sample", sample)
+    monkeypatch.setattr(
+        strict_editor.Session,
+        "action",
+        lambda *_args, **_kw: pytest.fail("keyboard dispatch after foreground loss"),
+    )
+    with pytest.raises(AssertionError):
+        strict_editor.editor_keys(desktop, Mock(), probes.Results())
+    assert points == [(251, 101)] * 2
+    desktop.observe.assert_called_once_with(11)
+    desktop.call.assert_called_once_with("session_presence", operation="release")
 
 
 def test_guest_checks_refuse_a_personal_desktop(monkeypatch: pytest.MonkeyPatch) -> None:

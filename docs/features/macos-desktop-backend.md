@@ -205,12 +205,15 @@ The image lifetime does not extend the validity of an action snapshot.
 **Background-only actions.** Pass `background_only: true` on a desktop MCP or
 Darwin JavaScript action to require `mac.background_only.v1` on the dispatch
 connection. For inactive AppKit windows the installed suite covers both
-callers on writable numeric sliders and vertical scroll panes. Use
+callers on writable numeric sliders, vertical scroll panes and the four
+editor shortcuts below. Use
 `desktop_scroll` with the pane's `element_index`, or JavaScript `scroll`
 with image coordinates in one unambiguous pane. A direct scroll requires
 one measurable document and a writable vertical AX scroll bar. Sky checks
 that both moved in the requested direction and sends nothing at a confirmed
-edge. Web scrolling and other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
+edge. Use `desktop_keyboard` with `operation: "press_key"` or JavaScript
+`press_key` to change the selection in the existing editor. Web scrolling,
+typing and other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
 before input. Background-only actions neither request nor extend automatic
 sleep prevention. Sky verifies the AX value, but an app can react independently.
 The [JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)
@@ -247,7 +250,7 @@ and permissions again before sending input.
 | Control+A | With a caret on the first line and no matching menu equivalent, post one A down/up pair with Control flags to the process. The AppKit fixture moved the caret to offset zero. |
 | Command+Up | With a unique enabled `moveToBeginningOfDocument:` menu equivalent, set `AXSelectedTextRange` to a caret at offset zero. A nonempty selection collapses there too, as in the foreground. This bypasses the menu handler. |
 | Command+Down | With a caret and a unique enabled `moveToEndOfDocument:` menu equivalent, set `AXSelectedTextRange` to a caret at the UTF-16 character count. This bypasses the menu handler. |
-| Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handles Command+J, Control+J, Command+Down and Command+Up as application bindings after activation. |
+| Other chords, Chromium and Electron | Ordinary actions retain foreground delivery. Background-only actions refuse before input. The Electron fixture handles Command+J, Control+J, Command+Down and Command+Up as application bindings after activation. |
 
 Command+Up requires the AppKit Up Arrow character (U+F700), virtual key
 126, glyph 104 and Command alone. Command+Down requires U+F701, key 125
@@ -258,9 +261,15 @@ Command+Down with a nonempty selection. The background effect covers
 the caret position only. It promises no scrolling or other responder
 side effects.
 
-Background-only actions refuse all four shortcuts before input. The
-covered suite checks this for Command+Up and then runs the ordinary
-chord on the same editor.
+With `background_only: true`, neither caller can take the foreground path.
+The installed `background_editor` suite checks each of the four chords
+against the foreground selection and an ordinary covered control in the
+same AppKit editor. Both desktop MCP and Darwin JavaScript matched those
+selections, including Command+Up from a multiline selection. Control+A
+uses a process key pair and requires the same inactive key editor throughout.
+Missing or ambiguous bindings, protected editors and cases needing activation
+refuse before input. Changed observations remain stale. After a possible
+write, an interrupted or unverified selection has an unknown outcome.
 
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses

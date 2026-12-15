@@ -128,8 +128,8 @@ def exercise(
                 '"resigned"' in line and json.loads(line)["time"] >= start for line in log
             )
             verify_trace(trace, order, before["pointer"], returned=returned, settling=returned)
-    if strict:
-        assert "No verified background-only keyboard route" in result["message"], result
+    if strict and error:
+        assert "verified selection route" in result["message"], result
     if not error:
         codes = {item["code"] for item in result["diagnostics"]}
         assert ("ProcessTargetedInputUnavailable" in codes) == foreground, result
@@ -190,11 +190,14 @@ def check_document_start(d: Desktop) -> None:
         for n, case in enumerate(("multiline", "multiline-caret"), 1):
             configure("reset")
             configure(case)
-            # The same editor refuses strict input, then accepts the ordinary chord.
+            # A missing menu binding still cannot authorize a strict shortcut.
+            configure("start-missing")
             effects = editor_effects()
             refusal = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
             check(f"start-strict-{case}", error=refusal, strict=True)
             assert editor_effects() == effects
+            configure("reset")
+            configure(case)
             check("start-" + case, f"Editor {n} 0:0")
         assert [(e["range"], e["text"]) for e in editor_effects()] == [
             (e["range"], e["text"]) for e in reference

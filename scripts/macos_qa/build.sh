@@ -7,9 +7,12 @@ suite=${MACOS_QA_SUITE:-}
 if [[ $suite == cross-drag ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/CrossDrag.swift -o "$stage/CrossDrag"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
-elif [[ $suite == background_only ]]; then
+elif [[ $suite == background_only || $suite == background_editor ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Background.swift -o "$stage/Background"
+    if [[ $suite == background_editor ]]; then
+        xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Shortcuts.swift -o "$stage/Shortcuts"
+    fi
 elif [[ $suite == upgrade* || $suite == cua* || $suite == gestures ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
     if [[ $suite == gestures ]]; then
@@ -86,7 +89,7 @@ fi
 if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:-} ) ]]; then
     cp "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" "$stage/node-only.tar.gz"
 fi
-if [[ $suite == background_only ]] ||
+if [[ $suite == background_only || $suite == background_editor ]] ||
    [[ $suite == shortcuts && -n ${MACOS_QA_ARCHIVE:-} ]] ||
    [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|cross-drag|display-recovery|signed-observation|exclusion|effects|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}

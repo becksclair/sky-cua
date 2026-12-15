@@ -8,7 +8,8 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use tokio::task::JoinSet;
 
 use super::element::{
-    AxElement, as_element, as_elements_capped, as_point, as_size, as_string, cf_string, cf_strings,
+    AxElement, AxErr, as_element, as_elements_capped, as_point, as_size, as_string, cf_string,
+    cf_strings,
 };
 use super::lane::{JobGuard, LaneContext};
 use super::tree::{MAX_CHILDREN_PER_NODE, Names, ax_error};
@@ -81,15 +82,19 @@ fn uncertain() -> BackendError {
     )
 }
 
+fn optional_attribute<T>(name: &str, value: Result<T, AxErr>) -> Result<Option<T>, BackendError> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_unsupported() => Ok(None),
+        Err(error) => Err(ax_error(error, name)),
+    }
+}
+
 pub(super) fn optional_element(
     element: &AxElement,
     name: &str,
 ) -> Result<Option<AxElement>, BackendError> {
-    match element.copy_attribute(&cf_string(name)) {
-        Ok(value) => Ok(as_element(value)),
-        Err(error) if error.is_unsupported() => Ok(None),
-        Err(error) => Err(ax_error(error, name)),
-    }
+    Ok(optional_attribute(name, element.copy_attribute(&cf_string(name)))?.and_then(as_element))
 }
 
 /// A sheet control's AXWindow can be the document underneath. Require a
@@ -99,18 +104,39 @@ pub(super) fn descends_from(
     root: &AxElement,
     guard: &JobGuard<'_>,
 ) -> Result<bool, BackendError> {
-    Ok(find_ancestor(element, guard, |node| (node == root).then_some(()))?.is_some())
+    Ok(find_ancestor(element, guard, |node| Ok((node == root).then_some(())))?.is_some())
+}
+
+/// WebKit text controls can report the same AX role and writable selection
+/// as an AppKit editor. Require a complete native path to this exact root.
+pub(super) fn native_editor_path(
+    editor: &AxElement,
+    root: &AxElement,
+    guard: &JobGuard<'_>,
+) -> Result<bool, BackendError> {
+    Ok(find_ancestor(editor, guard, |node| {
+        if node == root {
+            return Ok(Some(true));
+        }
+        let role = optional_attribute("AXRole", node.copy_attribute(&cf_string("AXRole")))?
+            .as_deref()
+            .and_then(as_string);
+        Ok(match role.as_deref() {
+            None | Some("AXWebArea" | "AXWindow" | "AXApplication") => Some(false),
+            Some(_) => None,
+        })
+    })? == Some(true))
 }
 
 fn find_ancestor<T>(
     element: &AxElement,
     guard: &JobGuard<'_>,
-    identify: impl Fn(&AxElement) -> Option<T>,
+    identify: impl Fn(&AxElement) -> Result<Option<T>, BackendError>,
 ) -> Result<Option<T>, BackendError> {
     let mut node = element.clone();
     for _ in 0..32 {
         guard.ensure_wanted()?;
-        if let Some(found) = identify(&node) {
+        if let Some(found) = identify(&node)? {
             return Ok(Some(found));
         }
         let Some(parent) = optional_element(&node, "AXParent")? else {
@@ -296,7 +322,7 @@ impl Scope {
                 .and_then(|focus| {
                     let Some(focus) = focus else { return Ok(None) };
                     find_ancestor(&focus, guard, |node| {
-                        self.inactive.iter().position(|a| a.element == *node)
+                        Ok(self.inactive.iter().position(|a| a.element == *node))
                     })
                 })
                 .unwrap_or(None);
@@ -456,6 +482,31 @@ impl AxRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_ancestry_preserves_ax_read_errors() {
+        for (error, code) in [
+            (
+                AxErr::CANNOT_COMPLETE,
+                BackendErrorCode::DesktopRequestDeadlineExceeded,
+            ),
+            (AxErr::INVALID_ELEMENT, BackendErrorCode::SnapshotStale),
+            (AxErr::FAILURE, BackendErrorCode::AccessibilityUnavailable),
+        ] {
+            let result = optional_attribute::<()>("AXRole", Err(error));
+            assert_eq!(result.unwrap_err().code, code.as_str());
+        }
+        for error in [AxErr::NO_VALUE, AxErr::ATTRIBUTE_UNSUPPORTED] {
+            assert_eq!(
+                optional_attribute::<()>("AXRole", Err(error)).unwrap(),
+                None
+            );
+        }
+        assert_eq!(
+            optional_attribute("AXRole", Ok("AXWebArea")).unwrap(),
+            Some("AXWebArea")
+        );
+    }
 
     #[test]
     fn frontmost_observation_distinguishes_denied_accessibility_from_no_focus() {

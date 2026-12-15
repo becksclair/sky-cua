@@ -580,7 +580,7 @@ fn wheel_units_to_lines(units: f64) -> i32 {
     lines.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
-fn parse_keys(request: &ActionRequest) -> Result<Vec<String>, BackendError> {
+pub(crate) fn parse_keys(request: &ActionRequest) -> Result<Vec<String>, BackendError> {
     let keys = if let Some(key) = request
         .arguments
         .get("key")

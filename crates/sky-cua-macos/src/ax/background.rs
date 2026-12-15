@@ -28,9 +28,11 @@ fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError
             Permission::Accessibility,
         ));
     }
-    if !matches!(action, ActionName::SetValue | ActionName::Scroll) {
+    if !matches!(
+        action,
+        ActionName::SetValue | ActionName::Scroll | ActionName::PressKey
+    ) {
         return Err(background_unavailable(match action {
-            ActionName::PressKey => "No verified background-only keyboard route",
             ActionName::TypeText => "Cannot verify the inactive editor for every text segment",
             _ => "This action has no verified inactive-window route",
         }));
@@ -80,6 +82,21 @@ impl AxRuntime {
             return Err(background_unavailable(
                 "An exact window without a dialog is required",
             ));
+        }
+        if request.action == ActionName::PressKey {
+            let keys = crate::backend::actions::parse_keys(request)?;
+            return match self.try_shortcut(request, &keys, true).await {
+                Ok(Some(outcome)) => Ok(outcome),
+                Ok(None) => Err(background_unavailable(
+                    "The inactive editor and shortcut have no verified selection route",
+                )),
+                Err(e) if e.code == BackendErrorCode::ActionUnsupportedForEnvironment.as_str() => {
+                    Err(background_unavailable(
+                        "Cannot verify a unique, enabled editor binding and an unprotected selection",
+                    ))
+                }
+                Err(e) => Err(e),
+            };
         }
         if request.action == ActionName::Scroll {
             return self.strict_scroll(request, observed).await;
@@ -217,7 +234,7 @@ mod tests {
                 eligible(false, &action).unwrap_err().code,
                 "PermissionRequired"
             );
-            if !matches!(action, SetValue | Scroll) {
+            if !matches!(action, SetValue | Scroll | PressKey) {
                 assert_eq!(
                     eligible(true, &action).unwrap_err().code,
                     "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
@@ -226,5 +243,6 @@ mod tests {
         }
         assert!(eligible(true, &SetValue).is_ok());
         assert!(eligible(true, &Scroll).is_ok());
+        assert!(eligible(true, &PressKey).is_ok());
     }
 }

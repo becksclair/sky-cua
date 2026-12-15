@@ -507,7 +507,7 @@ impl DesktopBackend for MacosDesktopBackend {
             .validate_action(&request, input.snapshot_point(), drag_end, None)
             .await?;
         let fallback_keys = if let actions::PhysicalInput::PressKeys(keys) = &input {
-            if let Some(outcome) = self.ax.try_shortcut(&request, keys).await? {
+            if let Some(outcome) = self.ax.try_shortcut(&request, keys, false).await? {
                 return Ok(self.report_raises(outcome));
             }
             Some(keys.as_slice())
