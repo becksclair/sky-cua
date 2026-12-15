@@ -69,8 +69,8 @@ them into the standalone tree, validates required files and writes the archive.
 
 Installation stages beside the destination for recoverable replacement, then replaces
 the one fixed root. It creates stable launchers under `~/.local/bin`,
-projects skills into detected agent skill roots, and configures detected Codex
-and OpenClaw consumers. Repeating install converges to the same layout and
+projects skills into detected agent skill roots, and configures supported
+hosts. Repeating install converges to the same layout and
 removes files that existed only in the previous installed payload.
 
 The artifact's `RELEASE.json` describes semantic paths and target identity. It
@@ -125,9 +125,7 @@ and detected consumer configuration.
 - The standalone target is currently Linux x86-64 glibc.
 - System package installation remains an operator prerequisite; this installer
   owns the sky-cua payload and user-level integration, not OS package managers.
-- Codex Desktop and OpenClaw live acceptance remain consumer-owned. The
-  producer installer owns stable OpenClaw integration projection, including
-  global `node_repl` and the no-prompt native Codex policy.
+- Codex Desktop owns live acceptance against the installed package.
 
 ## Related
 

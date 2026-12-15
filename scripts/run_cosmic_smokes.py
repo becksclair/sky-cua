@@ -3,7 +3,7 @@
 single pass/fail table with a root-cause line for each failure.
 
 The runner targets the live COSMIC Wayland session: smokes that need an
-external agent (Codex/Hermes/OpenClaw), an attached Android device, the Chrome
+external agent (Codex, Pi, Claude or OpenCode), an attached Android device, the Chrome
 extension, or a KDE-only compositor contract are excluded. Each smoke spawns
 its own isolated daemon, so results are independent of any long-lived system
 service.
@@ -72,9 +72,7 @@ EXCLUDED: tuple[tuple[str, str], ...] = (
     ("codex_exec_session_env", "needs the Codex CLI"),
     ("codex_exec_text_readback", "needs the Codex CLI"),
     ("fallback_anchor", "fixture for the agentic-loop smoke"),
-    ("hermes_mcp", "needs the Hermes agent"),
     ("kdialog", "compat wrapper — identical to live_desktop_smoke"),
-    ("openclaw_mcp", "needs the OpenClaw agent"),
     ("phone_companion_setup", "needs an attached Android device"),
     ("phone_use", "needs an attached Android device"),
     ("phone_workflow", "needs an attached Android device"),

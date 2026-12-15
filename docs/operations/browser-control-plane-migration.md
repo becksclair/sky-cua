@@ -55,7 +55,7 @@ clipboard access are unavailable through Browse.
 
 | Surface | Retained purpose |
 | --- | --- |
-| Direct MCP, OpenCode, Pi and OpenClaw | One installed `sky-cua-client` on PATH, shared service protocol, scheduler, lease and tab ownership. `LegacyUnknown` and `LegacyFallback` classify callers without recognized metadata. They never select a transport. |
+| Direct MCP, OpenCode and Pi | One installed `sky-cua-client` on PATH, shared service protocol, scheduler, lease and tab ownership. `LegacyUnknown` and `LegacyFallback` classify callers without recognized metadata. They never select a transport. |
 | JS, standalone REPL and Codex caller socket | The `extension` type is the external API category. `extension_tab_id` is a caller wire field. `opencode_browse` and provider `browse` identify the service. |
 | Browse CLI and its paired extension | User-managed external dependency. Sky ships the client and skill on both platforms. Neither installer registers a browser host. |
 | Codex Desktop and ChatGPT app references | The app owns the session-bound `host_provided_iab` endpoint, native Browser plugin and navigation helper integration. The disabled `browser-use@openai-bundled` entry prevents duplicate plugin activation on upgrade. |

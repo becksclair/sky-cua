@@ -4,7 +4,7 @@ Status: implementation design for the post-cutover complete CUA release.
 
 ## Outcome
 
-Sky-cua ships one immutable `documentation` component and one persistent Phone JavaScript export with the complete Linux x86-64 glibc generation. Codex Desktop, OpenClaw, and OpenCode consume the same installed bytes and route ordinary work between direct MCP and persistent `node_repl` without checkout paths. Compatibility projections contain routing references, never a copied implementation or second documentation tree.
+Sky-cua ships one immutable `documentation` component and one persistent Phone JavaScript export with the complete Linux x86-64 glibc generation. Codex Desktop and OpenCode consume the same installed bytes and route ordinary work between direct MCP and persistent `node_repl` without checkout paths. Compatibility projections contain routing references, never a copied implementation or second documentation tree.
 
 ## Package and runtime design
 
@@ -24,7 +24,7 @@ The JS surface maps every existing `PhoneRequest` and `PhoneResponse` variant. I
 
 ## Metadata and provenance
 
-The service envelope becomes backward-compatible `Phone { request, context? }`. The optional `PhoneRequestContext` carries normalized `session_id`, `turn_id`, explicit `caller_provenance` (`codex_desktop`, `openclaw`, `opencode`, or `direct_mcp`), `identity_synthetic`, and `client_info`. The node_repl facade reads current `nodeRepl.requestMeta` on every operation rather than caching it. Direct sky_cua MCP projects equivalent call context. The daemon records this context with Phone operations and sessions; old callers that omit it remain readable.
+The service envelope becomes backward-compatible `Phone { request, context? }`. The optional `PhoneRequestContext` carries normalized `session_id`, `turn_id`, explicit `caller_provenance` (`codex_desktop`, `opencode`, or `direct_mcp`), `identity_synthetic`, and `client_info`. The node_repl facade reads current `nodeRepl.requestMeta` on every operation rather than caching it. Direct sky_cua MCP projects equivalent call context. The daemon records this context with Phone operations and sessions; old callers that omit it remain readable.
 
 Supplied Codex metadata remains exact. Generic MCP callers use node_repl's existing stable synthetic process session and per-call turn identities. The Phone facade neither invents another identity nor obscures whether identity was synthetic.
 
@@ -62,7 +62,7 @@ Implementation acceptance is one matrix, not package-presence proof:
 - Phone unit/integration tests cover lazy lifecycle, exact bound session identity, capability refresh, screenshot inline/path/emit, local files, metadata/provenance, structured failures, disconnect invalidation, before-write failure, and ambiguous after-write failure without retry.
 - Release tests cover deterministic docs generation, link/routing progressive disclosure, stale versions and checkout paths, inventory coverage, component/profile dependencies, projection pointers, SBOM/provenance/licenses, and tamper of a docs/API/example byte.
 - Every example executes under bundled Node 24 from an installed generation and verifies its emitted or written output.
-- Ordinary models in Codex Desktop, OpenClaw, and OpenCode start from each main skill, discover the intended recipe, choose direct versus REPL correctly, and execute it.
+- Ordinary models in Codex Desktop and OpenCode start from each main skill, discover the intended recipe, choose direct versus REPL correctly, and execute it.
 - Full Phone acceptance covers discovery, connect, capability profile, observe/screenshot/emit, pointer, keyboard, app/notification/accessibility operations where supported, local files, disconnect, service loss, and direct-MCP/Phone-JS semantic parity.
 - Composed acceptance uses Browser, Computer, Phone, OCR/PDF/image/file work in one persistent session while preserving separate caller provenance and Browser tab groups.
 

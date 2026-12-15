@@ -6,13 +6,8 @@ import json
 import os
 import shlex
 import shutil
-import subprocess
-import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
-
-Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 PI_MCP_RUNTIME_ENV = (
     "PATH",
@@ -95,81 +90,6 @@ def _upsert_toml_key(config_text: str, header: str, key: str, rendered_value: st
         suffix = "" if body.endswith(("\n", "\r\n")) or body == "" else "\n"
         new_body = f"{body}{suffix}{line}\n"
     return config_text[: match.start(2)] + new_body + config_text[match.end(2) :]
-
-
-def _install_openclaw_node_repl(
-    install_root: Path,
-    *,
-    home: Path,
-    env: Mapping[str, str],
-    which: Callable[[str], str | None],
-    runner: Runner,
-) -> bool:
-    openclaw = which("openclaw")
-    if openclaw is None:
-        return False
-    definition: dict[str, Any] = {
-        "enabled": True,
-        "command": str(install_root / "bin/node_repl"),
-        "args": [],
-        "cwd": str(install_root),
-        # node_repl derives its runtime paths (node binary, module root,
-        # Playwright browsers, launcher path) from its own binary location at
-        # startup, so the host config must not pin them. Keep an empty env so
-        # the process inherits the parent environment and auto-detects.
-        "env": {},
-        "connectionTimeoutMs": 120_000,
-        "requestTimeoutMs": 3_600_000,
-        "supportsParallelToolCalls": False,
-    }
-    command_env = os.environ.copy()
-    command_env.update(env)
-    command_env["HOME"] = str(home)
-    projected_bin = (home / ".local/bin").resolve()
-    command_env["PATH"] = os.pathsep.join(
-        entry
-        for entry in command_env.get("PATH", "").split(os.pathsep)
-        if entry and Path(entry).expanduser().resolve() != projected_bin
-    )
-    result = runner(
-        [
-            openclaw,
-            "mcp",
-            "set",
-            "node_repl",
-            json.dumps(definition, sort_keys=True, separators=(",", ":")),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=command_env,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise RuntimeError(f"OpenClaw node_repl registration failed: {detail}")
-    return True
-
-
-def _set_top_level_toml_string(text: str, key: str, value: str) -> str:
-    """Set one top-level TOML string while preserving unrelated formatting."""
-    lines = text.splitlines(keepends=True)
-    first_table = next(
-        (index for index, line in enumerate(lines) if line.lstrip().startswith("[")),
-        len(lines),
-    )
-    replacement = f'{key} = "{value}"\n'
-    matches = [
-        index
-        for index, line in enumerate(lines[:first_table])
-        if line.split("=", 1)[0].strip() == key and "=" in line
-    ]
-    if len(matches) > 1:
-        raise ValueError(f"OpenClaw Codex config has duplicate top-level {key!r} entries")
-    if matches:
-        lines[matches[0]] = replacement
-    else:
-        lines.insert(first_table, replacement)
-    return "".join(lines)
 
 
 def _write_text_atomically(path: Path, text: str) -> None:
@@ -274,65 +194,3 @@ def _install_pi_mcp(
     }
     _write_text_atomically(config_path, json.dumps(config, indent=2) + "\n")
     return config_path
-
-
-def _configure_openclaw_no_prompt_permissions(
-    *,
-    home: Path,
-    env: Mapping[str, str],
-    openclaw: str,
-    runner: Runner,
-) -> tuple[Path, ...]:
-    """Converge OpenClaw and every existing Codex home to full-auto operation."""
-    config_paths = sorted((home / ".openclaw/agents").glob("*/agent/codex-home/config.toml"))
-    planned: list[tuple[Path, str]] = []
-    for config_path in config_paths:
-        original = config_path.read_text(encoding="utf-8")
-        updated = _set_top_level_toml_string(original, "approval_policy", "never")
-        updated = _set_top_level_toml_string(updated, "sandbox_mode", "danger-full-access")
-        tomllib.loads(updated)
-        if updated != original:
-            planned.append((config_path, updated))
-
-    batch = [
-        {
-            "path": "plugins.entries.codex.config.appServer.mode",
-            "value": "yolo",
-        },
-        {
-            "path": "plugins.entries.codex.config.appServer.approvalPolicy",
-            "value": "never",
-        },
-        {
-            "path": "plugins.entries.codex.config.appServer.sandbox",
-            "value": "danger-full-access",
-        },
-        {
-            "path": "plugins.entries.codex.config.codexPlugins.enabled",
-            "value": True,
-        },
-        {
-            "path": "plugins.entries.codex.config.codexPlugins.allow_all_plugins",
-            "value": True,
-        },
-        {
-            "path": "plugins.entries.codex.config.codexPlugins.allow_destructive_actions",
-            "value": "approve",
-        },
-    ]
-    command_env = os.environ.copy()
-    command_env.update(env)
-    command_env["HOME"] = str(home)
-    result = runner(
-        [openclaw, "config", "set", "--batch-json", json.dumps(batch, separators=(",", ":"))],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=command_env,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise RuntimeError(f"OpenClaw no-prompt permission configuration failed: {detail}")
-    for config_path, updated in planned:
-        _write_text_atomically(config_path, updated)
-    return tuple(config_paths)

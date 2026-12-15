@@ -174,7 +174,7 @@ Live coverage below is for a single display unless stated otherwise.
 ## Phase: Host portability
 
 - [x] Complete CUA stack ownership — one fixed-root native + persistent Node
-      standalone artifact, Codex/OpenClaw consumer projections, canonical model
+      standalone artifact, Codex consumer projections, canonical model
       documentation, and persistent Phone JS —
       [`docs/features/complete-cua-stack-ownership.md`](docs/features/complete-cua-stack-ownership.md)
   - [x] Linux x86-64 glibc producer emits one complete standalone archive and
@@ -186,9 +186,6 @@ Live coverage below is for a single display unless stated otherwise.
   - [x] Pinned Acorn and Acorn Walk `node_repl` loaders for generated/minified
         JavaScript inspection, with offline package-tree and installed-runtime
         acceptance
-  - [x] Hermes Agent deploy target with transactional two-server config
-        projection and real model-turn MCP acceptance —
-        [`docs/features/hermes-agent-integration.md`](docs/features/hermes-agent-integration.md)
 - [x] [Codex Desktop compatibility](docs/features/codex-desktop-compat.md) with one active Computer Use server and app-owned IAB
 - [x] Fixed-root ChatGPT/Claude/OpenCode installation and skill convergence,
       including native plugin cache refresh, legacy router migration, and live
@@ -220,7 +217,7 @@ Live coverage below is for a single display unless stated otherwise.
 - [ ] Future project, after AppShots: consumer registration and action broker.
       Persistent Sky CUA owns native keybindings/input, permissions,
       capture/action execution, routing, and lifecycle. Clients such as Codex
-      Desktop, OpenCode, and OpenClaw register their identity and subscribed
+      Desktop and OpenCode register their identity and subscribed
       actions, then receive scoped, authenticated events and artifacts over
       IPC.
 - [x] First-class browser MCP tools for `user_chrome` — [`docs/features/browser-mcp-tools.md`](docs/features/browser-mcp-tools.md)
@@ -252,8 +249,7 @@ Live coverage below is for a single display unless stated otherwise.
       [`docs/features/browser-mcp-tools.md`](docs/features/browser-mcp-tools.md)
 - [x] Standalone installer (`python3 install.py install`): replace the fixed
       `${XDG_DATA_HOME:-~/.local/share}/sky-cua` root, then project launchers,
-      skills, detected Codex/OpenClaw integration, and
-      no-prompt OpenClaw and Hermes policy -
+      skills, and integrations for detected hosts —
       [`docs/features/one-shot-installer.md`](docs/features/one-shot-installer.md)
 - [x] Standalone release (`python3 install.py build`): durable reusable build
       outputs plus one self-contained

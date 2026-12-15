@@ -18,7 +18,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import _claude_config
-import _hermes_config
 import _opencode_config
 import _plugin_bundle
 import _portal_desktop_entry
@@ -34,13 +33,7 @@ from _plugin_bundle import (
 )
 from _skill_projection import apply_skill_link_plan, plan_skill_links, validate_public_skill_payload
 from _standalone_hosts import (
-    _configure_openclaw_no_prompt_permissions as _configure_openclaw_no_prompt_permissions,
-)
-from _standalone_hosts import (
     _copy_tree as _copy_tree,
-)
-from _standalone_hosts import (
-    _install_openclaw_node_repl as _install_openclaw_node_repl,
 )
 from _standalone_hosts import (
     _install_pi_mcp as _install_pi_mcp,
@@ -49,16 +42,10 @@ from _standalone_hosts import (
     _remove_path as _remove_path,
 )
 from _standalone_hosts import (
-    _set_top_level_toml_string as _set_top_level_toml_string,
-)
-from _standalone_hosts import (
     _toml_string as _toml_string,
 )
 from _standalone_hosts import (
     _upsert_toml_key as _upsert_toml_key,
-)
-from _standalone_hosts import (
-    _write_text_atomically as _write_text_atomically,
 )
 from _standalone_release_command import (
     ReleaseError,
@@ -119,7 +106,6 @@ INSTALL_SCRIPTS = (
     "_standalone_codex.py",
     "_standalone_hosts.py",
     "_opencode_config.py",
-    "_hermes_config.py",
     "_claude_config.py",
     "_plugin_bundle.py",
     "_portal_desktop_entry.py",
@@ -660,15 +646,12 @@ def _skill_projection_roots(
     home: Path,
     *,
     env: Mapping[str, str],
-    configure_hosts: bool,
 ) -> tuple[Path, ...]:
     roots = [home / ".agents/skills"]
     if (home / ".codex").exists():
         roots.append(home / ".codex/skills")
     if (home / ".claude").exists():
         roots.append(home / ".claude/skills")
-    if (home / ".openclaw").exists():
-        roots.append(home / ".openclaw/skills")
     opencode_roots = [_opencode_config._opencode_global_config_dir(env, home)]
     custom_opencode = env.get("OPENCODE_CONFIG_DIR", "").strip()
     if custom_opencode:
@@ -676,9 +659,6 @@ def _skill_projection_roots(
     for config_root in opencode_roots:
         if config_root.is_dir():
             roots.append(config_root / "skills")
-    hermes_config = _hermes_config.hermes_home(home=home, env=env) / "config.yaml"
-    if configure_hosts and hermes_config.exists():
-        roots.append(hermes_config.parent / "skills")
     return tuple(dict.fromkeys(roots))
 
 
@@ -791,7 +771,6 @@ def install_payload(
     home: Path | None = None,
     env: Mapping[str, str] | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
     configure_hosts: bool = True,
 ) -> dict[str, object]:
     """Replace the fixed install tree and update only stable external projections."""
@@ -818,11 +797,7 @@ def install_payload(
     )
     skill_plan = plan_skill_links(
         public_root / "skills",
-        _skill_projection_roots(
-            install_home,
-            env=active_env,
-            configure_hosts=configure_hosts,
-        ),
+        _skill_projection_roots(install_home, env=active_env),
         skills_to_manage,
         tuple(name for name in durable_skill_names if name in skills_to_manage),
         managed_source_roots=managed_skill_roots,
@@ -871,32 +846,13 @@ def install_payload(
     opencode_report = _opencode_config.install_opencode_config(
         public_root, home=install_home, env=active_env
     )
-    hermes_report: dict[str, object] = {
-        "status": "skipped",
-        "config_path": None,
-        "backup_path": None,
-        "servers": [],
-    }
     claude_report: dict[str, object] = {"status": "skipped"}
     plugins: tuple[str, ...] = ()
     codex_report: dict[str, object] = {"mode": "skipped"}
-    openclaw = False
-    openclaw_permission_configs: tuple[Path, ...] = ()
     if configure_hosts:
         claude_report = dict(
             _claude_config.install_claude_config(public_root, home=install_home, env=active_env)
         )
-        hermes_config = _hermes_config.install_hermes_config(
-            public_root,
-            home=install_home,
-            env=active_env,
-        )
-        hermes_report = hermes_config.report()
-        if hermes_config.config_path is not None:
-            hermes_report["agents"] = _hermes_config.install_hermes_agents(
-                home=install_home,
-                env=active_env,
-            ).report()
         plugins = _install_codex_plugins(
             public_root,
             home=install_home,
@@ -905,21 +861,6 @@ def install_payload(
             enabled_skill_names=durable_skill_names,
             report=codex_report,
         )
-        openclaw_bin = which("openclaw")
-        if openclaw_bin is not None:
-            openclaw_permission_configs = _configure_openclaw_no_prompt_permissions(
-                home=install_home,
-                env=active_env,
-                openclaw=openclaw_bin,
-                runner=runner,
-            )
-            openclaw = _install_openclaw_node_repl(
-                public_root,
-                home=install_home,
-                env=active_env,
-                which=lambda name: openclaw_bin if name == "openclaw" else which(name),
-                runner=runner,
-            )
     return {
         "install_root": str(install_root),
         "public_root": str(public_root),
@@ -930,10 +871,7 @@ def install_payload(
         "pi_config": str(pi_config) if pi_config is not None else None,
         "codex_plugins": list(plugins),
         "codex_install": codex_report,
-        "openclaw_node_repl": openclaw,
-        "openclaw_permission_configs": [str(path) for path in openclaw_permission_configs],
         "opencode_config": opencode_report,
-        "hermes_config": hermes_report,
         "claude_config": claude_report,
     }
 

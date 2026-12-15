@@ -97,7 +97,7 @@ DRIVER_AGENT = "agent"
 DRIVER_DIRECT = "direct"
 DRIVER_CHOICES = (DRIVER_AGENT, DRIVER_DIRECT)
 
-AGENT_CHOICES = ("claude", "opencode", "pi", "openclaw")
+AGENT_CHOICES = ("claude", "opencode", "pi")
 # Claude Code reliably surfaces the sky-cua phone MCP tools; opencode does not
 # (it sees the phone-use skill and falls back to bash/exploration), so it is not
 # the default. The ground-truth gate validates either way.

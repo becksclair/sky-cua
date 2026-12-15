@@ -69,25 +69,19 @@ def test_standalone_durable_surface_policy_selects_skills(tmp_path: Path) -> Non
         standalone_release._durable_skill_names(home, {"HOME": str(home)})
 
 
-@pytest.mark.parametrize("configure_hosts", [False, True])
-def test_skill_projection_includes_existing_opencode_config_directories(
-    tmp_path: Path, configure_hosts: bool
-) -> None:
+def test_skill_projection_includes_existing_opencode_config_directories(tmp_path: Path) -> None:
     home = tmp_path / "home"
     default_config = home / ".config/opencode"
     xdg_config = tmp_path / "xdg-config"
     custom_config = tmp_path / "custom-opencode"
     for config in (default_config, xdg_config / "opencode", custom_config):
         config.mkdir(parents=True)
-    roots = standalone_release._skill_projection_roots(
-        home, env={}, configure_hosts=configure_hosts
-    )
+    roots = standalone_release._skill_projection_roots(home, env={})
     assert default_config / "skills" in roots
 
     roots = standalone_release._skill_projection_roots(
         home,
         env={"XDG_CONFIG_HOME": str(xdg_config), "OPENCODE_CONFIG_DIR": str(custom_config)},
-        configure_hosts=configure_hosts,
     )
     assert xdg_config / "opencode/skills" in roots
     assert custom_config / "skills" in roots
@@ -98,13 +92,13 @@ def test_skill_projection_includes_existing_opencode_config_directories(
 def test_skill_projection_skips_absent_and_deduplicates_opencode_roots(tmp_path: Path) -> None:
     absent = tmp_path / ".config/opencode"
     roots = standalone_release._skill_projection_roots(
-        tmp_path, env={"OPENCODE_CONFIG_DIR": str(absent)}, configure_hosts=False
+        tmp_path, env={"OPENCODE_CONFIG_DIR": str(absent)}
     )
     assert absent / "skills" not in roots
     assert not absent.exists()
     absent.mkdir(parents=True)
     roots = standalone_release._skill_projection_roots(
-        tmp_path, env={"OPENCODE_CONFIG_DIR": str(absent)}, configure_hosts=False
+        tmp_path, env={"OPENCODE_CONFIG_DIR": str(absent)}
     )
     assert roots.count(absent / "skills") == 1
 
@@ -162,7 +156,6 @@ def _fixture_repo(root: Path) -> tuple[Path, Path]:
         "scripts/_codex_app_server.py",
         "scripts/_standalone_codex.py",
         "scripts/_standalone_hosts.py",
-        "scripts/_hermes_config.py",
         "scripts/_claude_config.py",
         "scripts/_opencode_config.py",
         "scripts/_plugin_bundle.py",
@@ -667,50 +660,7 @@ def test_install_stops_fixed_root_runtime_before_replacing_tree(
     assert not (install_root / "stale-runtime-marker").exists()
 
 
-def test_install_projects_both_mcp_servers_into_existing_hermes_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    core, cua_node = _fixture_repo(repo)
-    monkeypatch.setattr(standalone_release, "REPO_ROOT", repo)
-    payload = tmp_path / "payload"
-    assemble_payload(payload, core_root=core, cua_node_root=cua_node)
-    home = tmp_path / "home"
-    hermes_config = home / ".hermes/config.yaml"
-    hermes_config.parent.mkdir(parents=True)
-    hermes_config.write_text("mcp_servers:\n  unrelated:\n    command: keep-me\n", encoding="utf-8")
-    env = {"HOME": str(home), "XDG_DATA_HOME": str(tmp_path / "xdg-data")}
-
-    report = install_payload(
-        payload,
-        home=home,
-        env=env,
-        which=lambda _name: None,
-    )
-
-    public_root = Path(str(report["public_root"]))
-    hermes_report = cast(dict[str, object], report["hermes_config"])
-    assert hermes_report["status"] == "updated"
-    assert hermes_report["servers"] == ["sky_cua", "node_repl"]
-    agents_report = cast(dict[str, object], hermes_report["agents"])
-    assert agents_report["status"] == "updated"
-    assert "mcp__node_repl__js" in (home / ".hermes/AGENTS.md").read_text(encoding="utf-8")
-    text = hermes_config.read_text(encoding="utf-8")
-    assert "  unrelated:\n    command: keep-me\n" in text
-    sky_line = next(line for line in text.splitlines() if line.startswith("  sky_cua: "))
-    node_line = next(line for line in text.splitlines() if line.startswith("  node_repl: "))
-    sky_cua = json.loads(sky_line.removeprefix("  sky_cua: "))
-    node_repl = json.loads(node_line.removeprefix("  node_repl: "))
-    assert sky_cua["command"] == str(public_root / "bin/sky-cua-client")
-    assert sky_cua["args"] == ["mcp"]
-    # Caller provenance is auto-detected from the MCP clientInfo; the standalone
-    # installer no longer pins SKY_CUA_MCP_CALLER_PROVENANCE.
-    assert "SKY_CUA_MCP_CALLER_PROVENANCE" not in sky_cua["env"]
-    assert sky_cua["env"]["SKY_CUA_PRESENCE_ENABLED"] == "1"
-    assert node_repl["command"] == str(public_root / "bin/node_repl")
-
-
-def test_extracted_payload_install_imports_hermes_adapter(
+def test_extracted_payload_install_loads_bundled_adapters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = tmp_path / "repo"
@@ -721,7 +671,6 @@ def test_extracted_payload_install_imports_hermes_adapter(
         "scripts/_codex_app_server.py",
         "scripts/_standalone_codex.py",
         "scripts/_standalone_hosts.py",
-        "scripts/_hermes_config.py",
         "scripts/_claude_config.py",
         "scripts/_opencode_config.py",
         "scripts/_plugin_bundle.py",
@@ -761,7 +710,7 @@ def test_extracted_payload_install_imports_hermes_adapter(
         return
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
-    assert report["hermes_config"]["status"] == "no_global_config"
+    assert Path(report["public_root"]) == home / ".local/share/sky-cua"
 
     release_result = subprocess.run(
         [sys.executable, "install.py", "release"],
@@ -858,7 +807,7 @@ def test_install_rejects_incomplete_payload_before_replacing_fixed_tree(
     assert (install_root / "old-marker").is_file()
 
 
-def test_detected_hosts_receive_native_plugins_and_hash_free_openclaw_definition(
+def test_detected_codex_receives_native_plugins_and_skills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = tmp_path / "repo"
@@ -868,14 +817,6 @@ def test_detected_hosts_receive_native_plugins_and_hash_free_openclaw_definition
     assemble_payload(payload, core_root=core, cua_node_root=cua_node)
     home = tmp_path / "home"
     (home / ".codex").mkdir(parents=True)
-    (home / ".openclaw").mkdir(parents=True)
-    main_codex_config = home / ".openclaw/agents/main/agent/codex-home/config.toml"
-    _write(
-        main_codex_config,
-        'model = "gpt-5.6-luna"\napproval_policy = "on-request"\n\n[plugins.example]\nenabled = true\n',
-    )
-    sky_codex_config = home / ".openclaw/agents/sky/agent/codex-home/config.toml"
-    _write(sky_codex_config, '[plugins."computer-use@openai-bundled"]\nenabled = true\n')
     env = {
         "HOME": str(home),
         "XDG_DATA_HOME": str(tmp_path / "xdg-data"),
@@ -894,136 +835,16 @@ def test_detected_hosts_receive_native_plugins_and_hash_free_openclaw_definition
         "_install_codex_plugins",
         fake_install_plugins,
     )
-    openclaw_calls: list[tuple[list[str], dict[str, Any]]] = []
 
-    def fake_which(name: str) -> str | None:
-        return f"/usr/bin/{name}" if name in {"codex", "openclaw"} else None
-
-    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        openclaw_calls.append((command, kwargs))
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    report = install_payload(
-        payload,
-        home=home,
-        env=env,
-        which=fake_which,
-        runner=fake_run,
-    )
+    report = install_payload(payload, home=home, env=env)
 
     assert plugin_calls == ["computer-use", "browser"]
     assert plugin_roots == [home / ".local/share/sky-cua"]
     assert report["codex_plugins"] == ["computer-use", "browser"]
-    assert report["openclaw_node_repl"] is True
-    permission_command, permission_kwargs = openclaw_calls[0]
-    assert permission_command[1:4] == ["config", "set", "--batch-json"]
-    permission_batch = json.loads(permission_command[4])
-    assert permission_batch == [
-        {"path": "plugins.entries.codex.config.appServer.mode", "value": "yolo"},
-        {
-            "path": "plugins.entries.codex.config.appServer.approvalPolicy",
-            "value": "never",
-        },
-        {
-            "path": "plugins.entries.codex.config.appServer.sandbox",
-            "value": "danger-full-access",
-        },
-        {
-            "path": "plugins.entries.codex.config.codexPlugins.enabled",
-            "value": True,
-        },
-        {
-            "path": "plugins.entries.codex.config.codexPlugins.allow_all_plugins",
-            "value": True,
-        },
-        {
-            "path": "plugins.entries.codex.config.codexPlugins.allow_destructive_actions",
-            "value": "approve",
-        },
-    ]
-    assert permission_kwargs["env"]["HOME"] == str(home)
-    for config_path in (main_codex_config, sky_codex_config):
-        config = config_path.read_text(encoding="utf-8")
-        assert config.count('approval_policy = "never"') == 1
-        assert config.count('sandbox_mode = "danger-full-access"') == 1
-    assert "[plugins.example]\nenabled = true" in main_codex_config.read_text(encoding="utf-8")
-    assert report["openclaw_permission_configs"] == [
-        str(main_codex_config),
-        str(sky_codex_config),
-    ]
-
-    openclaw_command, openclaw_kwargs = openclaw_calls[1]
-    definition = json.loads(openclaw_command[-1])
-    assert openclaw_command[1:4] == ["mcp", "set", "node_repl"]
-    assert openclaw_kwargs["env"]["PATH"] == "/usr/bin"
-    assert "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S" not in definition["env"]
-    # node_repl auto-detects its runtime paths from its own binary location, so
-    # the standalone installer must not pin them in the OpenClaw env block.
-    for key in (
-        "CODEX_NODE_REPL_PATH",
-        "NODE_REPL_NODE_PATH",
-        "NODE_REPL_NODE_MODULE_DIRS",
-        "PLAYWRIGHT_BROWSERS_PATH",
-    ):
-        assert key not in definition["env"]
-    assert definition["command"].endswith("/sky-cua/bin/node_repl")
-    for skill_root in (home / ".codex/skills", home / ".openclaw/skills"):
-        assert sorted(path.name for path in skill_root.iterdir()) == sorted(
-            standalone_release.SKILL_NAMES
-        )
-
-
-def test_openclaw_no_prompt_permissions_are_idempotent_and_preserve_agent_config(
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "home"
-    config_path = home / ".openclaw/agents/sky/agent/codex-home/config.toml"
-    _write(
-        config_path,
-        'model = "gpt-5.6-luna"\napproval_policy = "on-request"\n\n[plugins.example]\nenabled = true\n',
+    skill_root = home / ".codex/skills"
+    assert sorted(path.name for path in skill_root.iterdir()) == sorted(
+        standalone_release.SKILL_NAMES
     )
-    calls: list[list[str]] = []
-
-    def fake_run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    for _ in range(2):
-        inode_before = config_path.stat().st_ino
-        assert standalone_release._configure_openclaw_no_prompt_permissions(
-            home=home,
-            env={"HOME": str(home)},
-            openclaw="/usr/bin/openclaw",
-            runner=fake_run,
-        ) == (config_path,)
-        if _ == 1:
-            assert config_path.stat().st_ino == inode_before
-
-    config = config_path.read_text(encoding="utf-8")
-    assert config.count('approval_policy = "never"') == 1
-    assert config.count('sandbox_mode = "danger-full-access"') == 1
-    assert "[plugins.example]\nenabled = true" in config
-    assert len(calls) == 2
-
-
-def test_openclaw_permission_command_failure_preserves_agent_config(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    config_path = home / ".openclaw/agents/sky/agent/codex-home/config.toml"
-    original = 'approval_policy = "on-request"\n'
-    _write(config_path, original)
-
-    def fake_run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(command, 1, "", "invalid policy")
-
-    with pytest.raises(RuntimeError, match="invalid policy"):
-        standalone_release._configure_openclaw_no_prompt_permissions(
-            home=home,
-            env={"HOME": str(home)},
-            openclaw="/usr/bin/openclaw",
-            runner=fake_run,
-        )
-
-    assert config_path.read_text(encoding="utf-8") == original
 
 
 def _assemble_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
