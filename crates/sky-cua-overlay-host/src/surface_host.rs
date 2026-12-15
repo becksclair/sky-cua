@@ -70,7 +70,7 @@ const ACQUIRE_WAIT: Duration = Duration::from_millis(50);
 struct ActionFrames {
     sequence: u64,
     pending: Option<u64>,
-    presented: u64,
+    resolved: u64,
     needs_tick: bool,
     dropped: u64,
 }
@@ -81,15 +81,16 @@ impl ActionFrames {
             && Some(old) != call
         {
             record(old, Event::Lost);
+            self.resolved = old;
             self.dropped += 1;
         }
-        self.pending = call.filter(|id| *id > self.presented);
+        self.pending = call.filter(|id| *id > self.resolved);
     }
 
     fn presented(&mut self) {
         if let Some(call) = self.pending.take() {
             record(call, Event::Present);
-            self.presented = call;
+            self.resolved = call;
         }
     }
 }
@@ -263,7 +264,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         self.actions.needs_tick = !matches!(self.renderer, SelectedRenderer::Unsupported { .. });
         self.actions.sequence = state.sequence;
         if self.actions.pending != Some(call)
-            && self.actions.presented < call
+            && self.actions.resolved < call
             && cursor_point(&state).is_some()
         {
             record(call, Event::CursorReceive);
@@ -1019,12 +1020,16 @@ mod tests {
         frames.presented();
         frames.replace(Some(64)); // Completion feedback for the same action.
         assert_eq!(frames.pending, None);
-        assert_eq!(frames.presented, 64);
+        assert_eq!(frames.resolved, 64);
         frames.replace(Some(65));
         frames.replace(None); // A hide withdraws the pending target.
         frames.presented();
         assert_eq!(frames.dropped, 64);
-        assert_eq!(frames.presented, 64);
+        assert_eq!(frames.resolved, 65);
+        frames.replace(Some(65)); // Late feedback cannot undo the loss.
+        assert_eq!(frames.pending, None);
+        frames.replace(Some(0)); // An inherited point has no publication.
+        assert_eq!(frames.pending, None);
     }
 
     #[test]

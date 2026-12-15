@@ -13,7 +13,14 @@ use tokio::sync::{Mutex, MutexGuard, oneshot, watch};
 
 use super::*;
 
+enum Publication {
+    Target,
+    Feedback,
+    None,
+}
+
 struct Update {
+    publication: Publication,
     inherit_point: bool,
     call: u64,
     state: Option<AgentCursorState>,
@@ -98,6 +105,7 @@ impl ActionVisuals {
             if let Some(state) = visual.target.clone() {
                 record(call, Event::CursorPublish);
                 self.publish(Update {
+                    publication: Publication::Target,
                     inherit_point: false,
                     call,
                     state: Some(state),
@@ -136,7 +144,15 @@ impl ActionVisuals {
                 }
                 if old.call != new.call {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
-                    record(old.call, Event::Lost);
+                }
+                // Only an unsent target can be lost here. Once the worker
+                // takes it, the host owns its presentation outcome.
+                if matches!(old.publication, Publication::Target) {
+                    if old.call == new.call && new.state.is_some() {
+                        new.publication = Publication::Target;
+                    } else {
+                        record(old.call, Event::Lost);
+                    }
                 }
                 queue.pop_back();
             }
@@ -168,10 +184,10 @@ impl ActionVisuals {
                 match next.expect("a worker owns a nonempty queue") {
                     Work::Command(command) => command(&mut controller),
                     Work::Action(update) => {
-                        let call = update.call;
+                        // A missing reply cannot tell us whether the host
+                        // submitted a frame. Leave that publication unresolved.
                         if !controller.apply_visual(*update, ready) {
                             dropped.fetch_add(1, Ordering::Relaxed);
-                            record(call, Event::Lost);
                         }
                     }
                 }
@@ -203,6 +219,11 @@ impl PendingVisual<'_> {
             return;
         }
         let call = self.call;
+        let publication = if self.target.is_some() {
+            Publication::Feedback
+        } else {
+            Publication::None
+        };
         let mut state = outcome
             .agent_cursor
             .clone()
@@ -233,6 +254,7 @@ impl PendingVisual<'_> {
         });
         outcome.agent_cursor = Some(state.clone());
         self.owner.publish(Update {
+            publication,
             inherit_point: state.native_point.is_none() && state.model_point.is_none(),
             call,
             state: Some(state),
@@ -246,6 +268,7 @@ impl Drop for PendingVisual<'_> {
         // A refusal, cancellation or dropped request withdraws its point.
         if self.target.is_some() {
             self.owner.publish(Update {
+                publication: Publication::None,
                 inherit_point: false,
                 call: self.call,
                 state: None,
@@ -336,7 +359,11 @@ impl OverlayController {
             kind: OverlayHostMessageKind::SetCursor,
             state: Some(state),
             gesture,
-            sequence: Some(update.call),
+            // A key can retain the old hotspot without publishing a target.
+            sequence: Some(match update.publication {
+                Publication::None => 0,
+                _ => update.call,
+            }),
             reason: None,
             arrival_wait: None,
         };
@@ -510,6 +537,62 @@ mod tests {
                 .x,
             73.0
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn coalescing_feedback_does_not_report_a_second_target_outcome() {
+        let dir = super::super::tests::unique_temp_dir("cursor-trace");
+        let trace = dir.join("events");
+        // SAFETY: nextest runs each test in its own process. No worker has started.
+        unsafe { std::env::set_var("SKY_CUA_EFFECT_TRACE", &trace) };
+        let binary = dir.join("overlay");
+        test_support::write_fake_overlay_host(&binary);
+        let visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
+            binary,
+            dir.join("cursor.sock"),
+        ));
+        let request = click();
+        let sent = visuals.begin(&request);
+        let mut controller = visuals.lock().await;
+        assert!(controller.status().host_delivered);
+        // The host owns the first target. Hold delivery of its feedback,
+        // a second complete click, then a withdrawn third target.
+        sent.finish(&request, &mut success(), None);
+        visuals
+            .begin(&request)
+            .finish(&request, &mut success(), None);
+        drop(visuals.begin(&request));
+        let last = visuals.begin(&request);
+        let events = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let events: Vec<serde_json::Value> = std::fs::read_to_string(&trace)
+                    .unwrap_or_default()
+                    .lines()
+                    .map_while(|line| serde_json::from_str(line).ok())
+                    .collect();
+                if events
+                    .iter()
+                    .any(|e| e["call"] == 4 && e["event"] == "dispatch")
+                {
+                    break events;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(last);
+        drop(controller);
+        drop(visuals.lock().await);
+        drop(visuals);
+        std::fs::remove_dir_all(dir).unwrap();
+        let lost: Vec<_> = events
+            .iter()
+            .filter(|e| e["event"] == "lost")
+            .map(|e| e["call"].as_u64().unwrap())
+            .collect();
+        assert_eq!(lost, [2, 3]);
     }
 
     #[tokio::test]

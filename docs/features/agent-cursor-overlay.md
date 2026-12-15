@@ -218,6 +218,14 @@ the hotspot, `cursor_draw` marks the first drawable frame and `present`
 marks its submission. Measure the app callback and independent display
 pixels separately.
 
+Each `cursor_publish` has at most one terminal marker. The service records
+`lost` if a target is replaced or withdrawn before delivery starts. After
+that the host records `lost` only if a pending target is discarded before
+submission. A missing reply leaves the result unresolved unless the host
+recorded an outcome. Dropping a pulse increments the service update count
+without counting a missed target. A key that keeps the previous hotspot
+uses call ID zero on the visual socket and starts no new measurement.
+
 Explicit cursor controls and status queries wait for their own replies on
 the visual worker. The queue holds at most one explicit request and the
 latest action on either side of it. Capture barriers drain prior visual work
