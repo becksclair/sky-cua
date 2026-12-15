@@ -83,12 +83,12 @@ fn gap(_name: &'static str, normal: Duration) -> Duration {
     normal
 }
 
-/// Limit a text request to about 25 s of pacing at `KEY_EVENT_GAP` so
-/// posting can finish within the service deadline even without cancellation.
+/// Absolute ceiling, including JS turns with their own deadline. The
+/// key gaps alone account for about 25 s at this limit.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
-/// The same bound when the recipient is confirmed before each event. In the
-/// guest that took 20 to 33 ms an event, pacing included, as a field filled.
-const MAX_CHECKED_TEXT_KEY_EVENTS: usize = 1_000;
+/// Leave room for recipient checks within the ordinary 45 s budget. In
+/// the guest these took 20 to 33 ms an event, pacing included.
+const MAX_DESKTOP_TEXT_KEY_EVENTS: usize = 1_000;
 
 pub fn move_pointer(x: f64, y: f64, interrupted: impl Fn() -> bool) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
@@ -245,9 +245,9 @@ pub fn scroll(
 
 /// Fails when typing `text` would post more key events than one request
 /// may. Call before any input of the request is posted.
-pub fn ensure_text_fits(text: &str, checked: bool) -> Result<(), BackendError> {
-    let limit = if checked {
-        MAX_CHECKED_TEXT_KEY_EVENTS
+pub fn ensure_text_fits(text: &str, desktop_budget: bool) -> Result<(), BackendError> {
+    let limit = if desktop_budget {
+        MAX_DESKTOP_TEXT_KEY_EVENTS
     } else {
         MAX_TEXT_KEY_EVENTS
     };

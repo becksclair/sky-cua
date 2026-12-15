@@ -464,6 +464,34 @@ def navigation(d: Desktop, win: int) -> None:
     expect(first, ["key", "up", "key", "up", "key", "effect", "up"])
 
 
+def unscoped_limit(d: Desktop, win: int, pid: int) -> None:
+    mode("seed")
+    try:
+        shot = d.observe(win)
+        point, _ = d.point(shot, control(shot, "text", "Clear field"))
+        before = sample(*point)
+        assert before["front"] == before["hit"] == pid
+        mode("budget")
+        first = len(ledger())
+        probe("unscoped_typing_limit", TIMING_PID=str(pid), TIMING_FIELD=json.dumps(point))
+        expect(first, [])
+        mode("checkBudget")
+        expect(first, ["untouched"])
+        after = sample()
+        assert after["front"] == pid and after["pointer"] == before["pointer"]
+        save(
+            "unscoped-limit",
+            {
+                "front": [before["front"], after["front"]],
+                "hit": before["hit"],
+                "pointer": [before["pointer"], after["pointer"]],
+                "events": ledger()[first:],
+            },
+        )
+    finally:
+        mode("resetPeer")
+
+
 def clear_field(d: Desktop, win: int, *, french: bool = False, replaced: bool = False) -> None:
     mode("seed")
     try:
@@ -518,6 +546,7 @@ def native(d: Desktop, rows: list[Row], report: Results) -> None:
             report.check(f"replaced-field-{i}", partial(clear_field, d, win, replaced=True))
         report.check("French-clear", partial(clear_field, d, win, french=True))
         report.check("French-replaced", partial(clear_field, d, win, french=True, replaced=True))
+        report.check("unscoped-limit", partial(unscoped_limit, d, win, pid))
         report.check("foreground-chord", partial(service_chord, d, win, pid))
         bring_forward("Timing", pid)
         report.check(

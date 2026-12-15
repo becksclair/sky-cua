@@ -78,6 +78,10 @@ final class Pad: NSView, NSTextFieldDelegate {
         note(mode == "fallback" && peer.stringValue.isEmpty ? "cleared" : "wrong")
     }
     override var acceptsFirstResponder: Bool { true }
+    override func resignFirstResponder() -> Bool {
+        if mode == "budget" { note("lostFocus") }
+        return super.resignFirstResponder()
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseMoved(with event: NSEvent) {
         hoverAt = event.locationInWindow.x > 50 ? ns() : nil
@@ -239,6 +243,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         editor.removeFromSuperview()
     }
     if request == "seed" { peer.stringValue = "replace" }
+    if request == "budget" { precondition(window.firstResponder === pad) }
+    if request == "checkBudget" {
+        note(window.firstResponder === pad && peer.stringValue == "replace" ? "untouched" : "wrong")
+    }
     if request == "fallback" || request == "replacePeer" { peer.isEditable = false }
     if request == "replacePeer" { peer.setAccessibilityIdentifier("other") }
     if request == "unchangedPeer" {

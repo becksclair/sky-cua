@@ -187,7 +187,7 @@ focus click, one empty edit and a Backspace release. French select-all was
 refused before the click. Nested editors in Brave and Electron accepted two
 segments and then another 100 each. The 100-segment calls took 2.13 and 2.10 s
 including observation. These samples do not establish a worst-case duration
-at the 1,000-event limit for scoped requests.
+at the 1,000-event limit for ordinary requests with or without a named window.
 
 This follow-up run had a separate shortcut failure. AppKit recorded the
 expected select-all once, but the service could not verify the write and

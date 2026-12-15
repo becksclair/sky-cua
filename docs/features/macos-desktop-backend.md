@@ -509,10 +509,13 @@ shortcut can prevent dispatch. See the [native input measurements](../research/2
 
 Physical typing goes through the system text-input path, so application
 features such as automatic capitalisation and autocorrection apply to it.
-One request types at most 6250 key events (each line break, tab, and run of
-up to 20 characters is one, about 25 s of typing), or 1000 when an ordinary
-call names a window, because each part then needs a full window check. Longer text is an
-`InvalidRequest` before any input is posted.
+Ordinary `type_text` and physical `set_value` requests now allow at most
+1,000 key events even without a named window, down from 6,250 for that
+case. Each line break, tab or run of up to 20 UTF-16 units counts as one
+event. Split longer text into smaller requests. An oversized request returns
+`InvalidRequest` before the fallback can focus, click or type. Direct
+Accessibility value writes do not use this limit. JavaScript turns retain
+their own deadline and the 6,250-event ceiling.
 
 Keyboard dispatch checks secure input, held modifiers and the focused
 Accessibility element. Each later segment must still reach the initial

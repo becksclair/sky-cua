@@ -7,6 +7,36 @@ use sky_cua_platform::model::{
 
 #[tokio::test]
 #[ignore = "Sky Box synthetic fixtures only"]
+async fn live_unscoped_typing_limit() {
+    use sky_cua_platform::backend::DesktopBackend;
+
+    assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let pid = std::env::var("TIMING_PID").unwrap().parse().unwrap();
+    let (x, y): (f64, f64) = serde_json::from_str(&std::env::var("TIMING_FIELD").unwrap()).unwrap();
+    let backend = crate::backend::MacosDesktopBackend::new();
+    let text = "a".repeat(20_001);
+    for (action, args) in [
+        (ActionName::TypeText, serde_json::json!({"text": text})),
+        (
+            ActionName::SetValue,
+            serde_json::json!({"value": text, "x": x, "y": y}),
+        ),
+    ] {
+        assert_eq!(windows::front_process_pid(), Some(pid));
+        let mut request = action_request(action, args, None, None);
+        request.snapshot_id = None;
+        let error = backend
+            .execute_mcp_action(request, Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "InvalidRequest");
+        assert!(error.message.contains("1001 key events"));
+    }
+    assert_eq!(windows::front_process_pid(), Some(pid));
+}
+
+#[tokio::test]
+#[ignore = "Sky Box synthetic fixtures only"]
 async fn live_protected_recipient() {
     assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
     let pid = std::env::var("TIMING_PID").unwrap().parse().unwrap();
@@ -567,52 +597,60 @@ fn only_pointer_addressed_input_uses_a_snapshot_point() {
 }
 
 #[test]
-fn text_too_long_to_type_in_one_request_is_refused_before_any_input() {
-    // Every line break is its own key event, so this is 20,000 events.
-    let long = "a\n".repeat(10_000);
+fn desktop_typing_limit_applies_before_planning_input_with_or_without_a_window() {
+    // Each run takes one Unicode segment, followed by one physical Tab.
+    let at_limit = "a".repeat(20) + "\t";
+    let at_limit = at_limit.repeat(500);
     for (action, argument) in [
         (ActionName::TypeText, "text"),
         (ActionName::SetValue, "value"),
     ] {
-        let error = plan_action(&action_request(
-            action,
-            serde_json::json!({ argument: long }),
-            None,
-            None,
-        ))
-        .unwrap_err();
-        assert_eq!(error.code, BackendErrorCode::InvalidRequest.as_str());
-        assert!(error.message.contains("smaller parts"), "{}", error.message);
+        let mut request = action_request(action, serde_json::json!({}), None, None);
+        for window in [None, Some("30")] {
+            request.resolved_focused_app = window.map(|id| sky_cua_platform::model::FocusedApp {
+                app_id: "app".to_string(),
+                name: "App".to_string(),
+                pid: Some(7),
+                desktop_file_id: None,
+                app_user_model_id: None,
+                window_handle: Some(id.to_string()),
+                toolkit_guess: None,
+                window_title: None,
+                display: None,
+            });
+            request.arguments = serde_json::json!({ argument: at_limit });
+            assert!(plan_action(&request).is_ok());
+            request.arguments = serde_json::json!({ argument: format!("{at_limit}\r\n") });
+            let Err(error) = plan_action(&request) else {
+                panic!("{argument} accepted 1001 events with window {window:?}");
+            };
+            assert_eq!(error.code, BackendErrorCode::InvalidRequest.as_str());
+            assert!(error.message.contains("1001 key events"));
+            assert!(error.message.contains("smaller parts"));
+        }
     }
-    // 100,000 characters of prose is 5,000 events and fits.
-    let prose = "a".repeat(100_000);
-    let mut request = action_request(
-        ActionName::TypeText,
-        serde_json::json!({ "text": prose }),
-        None,
-        None,
-    );
-    assert!(plan_action(&request).is_ok());
-    // Checking the window before each event makes that too slow.
-    request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {
-        app_id: "app".to_string(),
-        name: "App".to_string(),
-        pid: Some(7),
-        desktop_file_id: None,
-        app_user_model_id: None,
-        window_handle: Some("30".to_string()),
-        toolkit_guess: None,
-        window_title: None,
-        display: None,
-    });
-    let mut fits = |events: usize| {
-        request.arguments = serde_json::json!({ "text": "\n".repeat(events) });
-        plan_action(&request)
-            .map(|_| ())
-            .map_err(|error| error.code)
-    };
-    assert_eq!(fits(1_000), Ok(()));
-    assert_eq!(fits(1_001), Err("InvalidRequest"));
+}
+
+#[tokio::test]
+async fn js_typing_limit_keeps_the_separate_turn_deadline() {
+    cua::Turn::run(Default::default(), async {
+        let request = |events| {
+            action_request(
+                ActionName::TypeText,
+                serde_json::json!({ "text": "\n".repeat(events) }),
+                None,
+                None,
+            )
+        };
+        assert!(plan_action(&request(6_250)).is_ok());
+        assert_eq!(
+            plan_action(&request(6_251)).unwrap_err().code,
+            "InvalidRequest"
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

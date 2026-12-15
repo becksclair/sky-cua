@@ -101,10 +101,14 @@ impl Turn {
 /// client's 60 s service read timeout.
 const TYPING_BUDGET: Duration = Duration::from_secs(45);
 
-/// Only a scoped call also walks the complete window and dialog inventory
-/// between segments. JS turns supply their own deadline and cancellation.
-pub(super) fn bounds_typing(request: &ActionRequest) -> bool {
-    focus::request_window_id(request).is_some() && !Turn::current().is_some_and(|turn| turn.js)
+/// Every ordinary call checks the recipient between segments, even when
+/// it follows the current focus. JS turns supply their own deadline.
+fn uses_typing_budget(turn: Option<&Turn>) -> bool {
+    !turn.is_some_and(|turn| turn.js)
+}
+
+pub(super) fn check_text_length(text: &str) -> Result<(), BackendError> {
+    crate::input::ensure_text_fits(text, uses_typing_budget(Turn::current().as_ref()))
 }
 
 /// Confirm typed text still goes to the observed window on the chosen route.
@@ -124,7 +128,7 @@ pub(super) fn recheck_text(
         None
     };
     let validate = ax.keyboard_recipient(request, chord.as_deref());
-    if !turn.is_some_and(|turn| turn.js) && elapsed >= TYPING_BUDGET {
+    if uses_typing_budget(turn) && elapsed >= TYPING_BUDGET {
         return Err(BackendError::new(
             BackendErrorCode::DesktopRequestDeadlineExceeded,
             "macOS typing took too long",
@@ -440,8 +444,6 @@ mod tests {
             resolved_focused_app: None,
             environment: None,
         };
-        // Unscoped typing keeps its event limit but shares the ordinary deadline.
-        assert!(!bounds_typing(&request));
         assert_eq!(
             recheck_text(None, &ax, &request, DeliveryRoute::Hid, TYPING_BUDGET)
                 .unwrap_err()
@@ -463,13 +465,10 @@ mod tests {
         let desktop = Turn::desktop(CuaCancellation::new(), false);
         runtime
             .block_on(desktop.clone().scope(async {
-                assert!(bounds_typing(&request));
-                Ok(())
-            }))
-            .unwrap();
-        runtime
-            .block_on(Turn::run(CuaCancellation::new(), async {
-                assert!(!bounds_typing(&request));
+                assert_eq!(
+                    check_text_length(&"\n".repeat(1_001)).unwrap_err().code,
+                    "InvalidRequest"
+                );
                 Ok(())
             }))
             .unwrap();
