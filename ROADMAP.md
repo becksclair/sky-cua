@@ -49,8 +49,13 @@ Live coverage below is for a single display unless stated otherwise.
         timer idles after a second, and the cursor glides to its latest
         target when a panel is uncovered; a sleeping display keeps taking
         frames (2026-11-14)
-  - [ ] Live proof on multiple displays, a real display hot-plug, the real
-        lock screen, other Spaces, and full-screen applications
+  - [x] [One-display stacking](docs/features/agent-cursor-overlay.md#macos-panel-host)
+        on macOS 26.6.2. The cursor stayed above a full-screen target and
+        below its app's menu. It hid for closed, minimized and off-Space
+        targets and returned on restore. Separate debug captures showed
+        a covering window clipping the cursor.
+  - [ ] [Stacking across multiple displays](https://github.com/becksclair/sky-cua/issues/41),
+        a real display hot-plug and the real lock screen
   - [x] Live-smoke the refactored Wayland layer-shell platform on KDE:
         glide, hide-for-capture, and visible-overlay smokes (2026-11-13)
   - [ ] Live-smoke the refactored layer-shell platform on Hyprland, and run
