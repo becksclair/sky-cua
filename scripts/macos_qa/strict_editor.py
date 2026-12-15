@@ -211,16 +211,25 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             shot = session.observe(caller, label)
             if caller == "mcp":
                 control(shot, "text", "Web editor")
-            # Prove a covered WebKit refusal and rule out an empty protection flag.
-            # The service may already have refused on missing application focus.
+            # This proves a covered refusal, not which guard stopped the request.
             flag = json.loads(
                 subprocess.check_output(
                     [BUILD / "Shortcuts", "web-protection", str(pid), str(target)], timeout=4
                 )
             )
-            save(label + "-focus", flag.pop("applicationFocus"))
+            focus = flag.pop("applicationFocus")
+            catalog = flag.pop("attributeCatalog")
+            save(label + "-focus", focus)
+            save(label + "-catalog", catalog)
             save(label + "-flag", flag)
-            assert flag["state"] in ("unsupported", "unprotected")
+            assert catalog["status"] == 0 and catalog["count"] > 0 and catalog["listsRole"]
+            if flag["state"] == "empty":
+                # Covered WebKit can omit both values. This is only a negative
+                # control. A missing flag never establishes safe input.
+                assert flag["status"] == -25212 and not catalog["listsProtection"]
+                assert focus == {"status": -25212, "sameEditor": False}
+            else:
+                assert flag["state"] in ("unsupported", "unprotected")
             record = session.action(
                 caller,
                 label,

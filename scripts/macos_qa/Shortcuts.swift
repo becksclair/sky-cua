@@ -107,6 +107,14 @@ if args[1] == "protection" || args[1] == "web-protection" {
         let result = AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &focused)
         let matches = result == .success && focused.map { CFEqual(field, $0) } == true
         report["applicationFocus"] = ["status": result.rawValue, "sameEditor": matches] as [String: Any]
+        var names: CFArray?
+        let listed = AXUIElementCopyAttributeNames(field, &names)
+        let attributes = names as? [String]
+        report["attributeCatalog"] = [
+            "status": listed.rawValue, "count": attributes?.count ?? 0,
+            "listsProtection": attributes?.contains(key) == true,
+            "listsRole": attributes?.contains(kAXRoleAttribute) == true
+        ] as [String: Any]
     }
     log(report)
     exit(0)
