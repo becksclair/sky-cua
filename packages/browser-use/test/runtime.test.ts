@@ -422,10 +422,10 @@ describe("canonical Browser runtime", () => {
     ]);
   });
 
-  test("OpenClaw requires the configured Browse endpoint and never scans unrelated sockets", async () => {
+  test("clients without a session need an explicit Browse endpoint and skip task sockets", async () => {
     const state = routingFixture({ entries: ["11111111-1111-4111-8111-111111111111.sock", "foreign.sock"], peers: new Map() });
     delete state.globals.nodeRepl!.env!.SKY_CUA_MCP_CALLER_PROVENANCE;
-    state.globals.nodeRepl!.requestMeta!.caller_provenance = "openclaw";
+    delete state.globals.nodeRepl!.requestMeta!.session_id;
     await setupBrowserRuntime({ globals: state.globals });
     await assert.rejects(() => (state.globals.agent as any).browsers.list(), /SKY_CUA_CODEX_BROWSER_SOCKET_PATH/u);
     assert.deepEqual(state.attempted, []);

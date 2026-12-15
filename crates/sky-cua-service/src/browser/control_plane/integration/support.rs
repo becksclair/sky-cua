@@ -112,7 +112,6 @@ pub(in crate::browser::control_plane) fn caller_name(caller: BrowserCallerKind) 
     match caller {
         BrowserCallerKind::CodexDesktop => "codex_desktop",
         BrowserCallerKind::CodexCli => "codex_cli",
-        BrowserCallerKind::OpenClaw => "openclaw",
         BrowserCallerKind::OpenCode => "opencode",
         BrowserCallerKind::Pi => "pi",
         BrowserCallerKind::DirectMcp => "direct_mcp",

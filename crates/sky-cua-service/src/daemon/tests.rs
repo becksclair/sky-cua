@@ -1133,14 +1133,14 @@ async fn phone_request_context_is_recorded_without_requiring_legacy_callers_to_s
     assert!(daemon.last_phone_request_context_for_tests().is_none());
 
     let context = PhoneRequestContext {
-        session_id: Some("session-openclaw".to_string()),
+        session_id: Some("session-opencode".to_string()),
         turn_id: Some("turn-7".to_string()),
-        caller_provenance: Some(PhoneCallerProvenance::OpenClaw),
+        caller_provenance: Some(PhoneCallerProvenance::OpenCode),
         identity_synthetic: Some(true),
         client_info: Some(PhoneMcpClientInfo {
-            name: "openclaw".to_string(),
+            name: "opencode".to_string(),
             version: "7.1".to_string(),
-            title: Some("OpenClaw".to_string()),
+            title: Some("OpenCode".to_string()),
         }),
     };
     daemon

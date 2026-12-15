@@ -27,7 +27,6 @@ pub struct BrowserSessionIdentity {
 pub enum BrowserCallerKind {
     CodexDesktop,
     CodexCli,
-    OpenClaw,
     OpenCode,
     Pi,
     DirectMcp,
@@ -49,7 +48,6 @@ impl BrowserCallerKind {
         match normalized.as_str() {
             "codexdesktop" | "chatgptdesktop" => Some(Self::CodexDesktop),
             "codex" | "codexcli" => Some(Self::CodexCli),
-            "openclaw" => Some(Self::OpenClaw),
             "opencode" => Some(Self::OpenCode),
             "pi" | "piagent" | "pimcpadapter" => Some(Self::Pi),
             "generic" | "genericmcp" | "direct" | "directmcp" => Some(Self::DirectMcp),

@@ -185,9 +185,9 @@ describe("ordinary public facade live-action contract", () => {
         session_id: "identity-session",
         turn_id: "identity-turn",
         deadline_ms: 1234,
-        caller_provenance: "openclaw",
+        caller_provenance: "opencode",
         identity_synthetic: true,
-        client_info: { name: "OpenClaw", version: "fixture" }
+        client_info: { name: "OpenCode", version: "fixture" }
       }
     };
     try {

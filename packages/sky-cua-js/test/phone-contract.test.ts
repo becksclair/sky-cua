@@ -81,9 +81,9 @@ function metadata(turn: string): void {
     requestMeta: {
       session_id: "model-session",
       turn_id: turn,
-      caller_provenance: "openclaw",
+      caller_provenance: "opencode",
       identity_synthetic: true,
-      client_info: { name: "OpenClaw", version: "2026.7.1", title: "OpenClaw host" }
+      client_info: { name: "OpenCode", version: "2026.7.1", title: "OpenCode host" }
     }
   };
 }
@@ -186,7 +186,7 @@ describe("@heliasar/sky-cua/phone", () => {
         { type: "disconnect", session_id: "phone-1", keep_wireless: true }
       ] satisfies PhoneRequest[]);
       expect(daemon.requests.every((item) => item.type === "phone")).toBe(true);
-      expect(daemon.requests.every((item) => JSON.stringify(item.context) === JSON.stringify({ session_id: "model-session", turn_id: "turn-0", caller_provenance: "openclaw", identity_synthetic: true, client_info: { name: "OpenClaw", version: "2026.7.1", title: "OpenClaw host" } }))).toBe(true);
+      expect(daemon.requests.every((item) => JSON.stringify(item.context) === JSON.stringify({ session_id: "model-session", turn_id: "turn-0", caller_provenance: "opencode", identity_synthetic: true, client_info: { name: "OpenCode", version: "2026.7.1", title: "OpenCode host" } }))).toBe(true);
       expect(responseMeta).toEqual({ "codex/toolSurface": { app: null, kind: "phoneUse" } });
       expect(daemon.connections).toBe(27);
     } finally {

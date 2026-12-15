@@ -534,7 +534,7 @@ async fn caller_lanes_with_the_same_session_own_distinct_groups_on_one_browser()
     let logical = "session:shared-session:thread:shared-thread";
     let callers = [
         BrowserCallerKind::CodexDesktop,
-        BrowserCallerKind::OpenClaw,
+        BrowserCallerKind::Pi,
         BrowserCallerKind::OpenCode,
         BrowserCallerKind::DirectMcp,
     ];
@@ -574,6 +574,6 @@ async fn caller_lanes_with_the_same_session_own_distinct_groups_on_one_browser()
     principals.dedup();
     groups.sort();
     groups.dedup();
-    assert_eq!(principals.len(), 4);
-    assert_eq!(groups.len(), 4);
+    assert_eq!(principals.len(), callers.len());
+    assert_eq!(groups.len(), callers.len());
 }

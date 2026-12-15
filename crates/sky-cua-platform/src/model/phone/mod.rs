@@ -80,8 +80,6 @@ pub use self::sms::{
 #[serde(rename_all = "snake_case")]
 pub enum PhoneCallerProvenance {
     CodexDesktop,
-    #[serde(rename = "openclaw")]
-    OpenClaw,
     #[serde(rename = "opencode")]
     OpenCode,
     DirectMcp,

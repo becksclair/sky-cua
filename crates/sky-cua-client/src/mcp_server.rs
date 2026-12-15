@@ -791,7 +791,6 @@ fn phone_call_context(body: &Value, provenance: &BrowserCallerProvenance) -> Pho
         turn_id: Some(turn_id),
         caller_provenance: Some(match provenance.caller {
             BrowserCallerKind::CodexDesktop => PhoneCallerProvenance::CodexDesktop,
-            BrowserCallerKind::OpenClaw => PhoneCallerProvenance::OpenClaw,
             BrowserCallerKind::OpenCode => PhoneCallerProvenance::OpenCode,
             _ => PhoneCallerProvenance::DirectMcp,
         }),
@@ -1449,19 +1448,19 @@ mod tests {
     fn phone_context_synthesizes_stable_session_and_unique_turns_for_generic_callers() {
         let initialize = json!({
             "params": {
-                "clientInfo": { "name": "openclaw", "version": "1.2.3" }
+                "clientInfo": { "name": "opencode", "version": "1.2.3" }
             }
         });
-        let openclaw =
-            browser_caller_provenance(&initialize, "connection-openclaw", Some("openclaw"));
-        let first = phone_call_context(&json!({"id": "first"}), &openclaw);
-        let second = phone_call_context(&json!({"id": "second"}), &openclaw);
-        assert_eq!(first.session_id.as_deref(), Some("connection-openclaw"));
+        let opencode =
+            browser_caller_provenance(&initialize, "connection-opencode", Some("opencode"));
+        let first = phone_call_context(&json!({"id": "first"}), &opencode);
+        let second = phone_call_context(&json!({"id": "second"}), &opencode);
+        assert_eq!(first.session_id.as_deref(), Some("connection-opencode"));
         assert_eq!(second.session_id, first.session_id);
         assert_ne!(second.turn_id, first.turn_id);
         assert_eq!(
             first.caller_provenance,
-            Some(PhoneCallerProvenance::OpenClaw)
+            Some(PhoneCallerProvenance::OpenCode)
         );
         assert_eq!(first.identity_synthetic, Some(true));
 
@@ -1590,7 +1589,6 @@ mod tests {
         for (declared, expected) in [
             ("codex_desktop", BrowserCallerKind::CodexDesktop),
             ("codex_cli", BrowserCallerKind::CodexCli),
-            ("OpenClaw", BrowserCallerKind::OpenClaw),
             ("OpenCode", BrowserCallerKind::OpenCode),
             ("pi-mcp-adapter", BrowserCallerKind::Pi),
             ("direct_mcp", BrowserCallerKind::DirectMcp),

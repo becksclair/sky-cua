@@ -242,10 +242,10 @@ async function withSession<T>(
 async function verifySyntheticIdentity(
   runtime: InstalledRuntime,
   tempRoot: string,
-  provenance: "openclaw" | "opencode",
+  provenance: "direct_mcp" | "opencode",
   clientInfo: JsonObject,
 ): Promise<string> {
-  return withSession(runtime, tempRoot, provenance, async (session) => {
+  return withSession(runtime, tempRoot, provenance === "direct_mcp" ? undefined : provenance, async (session) => {
     await initializeAndList(session, clientInfo);
     const readMeta = async (progressToken: number): Promise<JsonObject> => {
       const result = toolResult(
@@ -557,11 +557,11 @@ export async function runAcceptance(
   const tempRoot = mkdtempSync(join(tmpdir(), "cua-node-installed-transcript-"));
   try {
     const codexChecks = await verifyCodexTranscript(runtime, tempRoot);
-    const openclawSession = await verifySyntheticIdentity(
+    const directSession = await verifySyntheticIdentity(
       runtime,
       tempRoot,
-      "openclaw",
-      { name: "OpenClaw", version: "installed-acceptance" },
+      "direct_mcp",
+      { name: "Example MCP client", version: "installed-acceptance" },
     );
     const opencodeSession = await verifySyntheticIdentity(
       runtime,
@@ -569,7 +569,7 @@ export async function runAcceptance(
       "opencode",
       { name: "OpenCode", version: "installed-acceptance" },
     );
-    assert.notEqual(openclawSession, opencodeSession, "independent process sessions");
+    assert.notEqual(directSession, opencodeSession, "independent process sessions");
     return {
       schema: SCHEMA,
       schema_version: 1,
@@ -579,7 +579,7 @@ export async function runAcceptance(
         node_version: NODE_VERSION,
         tool_count: 3,
         initialize_client_info: true,
-        openclaw_synthetic_identity: true,
+        direct_mcp_synthetic_identity: true,
         opencode_synthetic_identity: true,
         independent_process_sessions: true,
         process_cleanup: true,
