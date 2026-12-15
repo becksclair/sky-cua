@@ -201,7 +201,7 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
         # A raise is reported once, by whichever response first could know.
         assert [*codes, *second, *later].count(RAISED) == (raised is not None), (codes, later)
         assert (RAISED in codes) or raised is None or raised > returned_ms - 60, (codes, raised)
-        assert ("has not come forward" in result["message"]) == (RAISED not in codes), result
+        assert ("Watching window order" in result["message"]) == (RAISED not in codes), result
         if route == "press" and what == "menu" and not then:
             cursor_under_menu(during, target, pid, result["agent_cursor"]["native_point"])
 

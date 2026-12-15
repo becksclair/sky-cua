@@ -476,6 +476,16 @@ fn write_error(error: AxErr, what: &str) -> BackendError {
             ),
         );
     }
+    // A generic failure after sending AXPress does not establish that the app
+    // ignored it. A physical fallback could press the same control twice.
+    if what == "AXPress" && error == AxErr::FAILURE {
+        return BackendError::new(
+            BackendErrorCode::CuaActionOutcomeUnknown,
+            format!(
+                "The application did not confirm AXPress ({error}). Check the result before retrying."
+            ),
+        );
+    }
     ax_error(error, &format!("macOS Accessibility {what} failed"))
 }
 
@@ -743,6 +753,20 @@ mod tests {
         ] {
             assert!(!action.requires_ax_success(), "{action:?}");
         }
+    }
+
+    #[test]
+    fn generic_press_failure_cannot_replay_a_click_physically() {
+        use crate::ax::must_surface;
+
+        let error = write_error(AxErr::FAILURE, "AXPress");
+        assert!(must_surface(&error), "{error:?}");
+        assert_eq!(error.code, "CuaActionOutcomeUnknown");
+
+        let read = read_error(AxErr::FAILURE, "action names");
+        let unsupported = write_error(AxErr::ACTION_UNSUPPORTED, "AXPress");
+        assert!(!must_surface(&read));
+        assert!(!must_surface(&unsupported));
     }
 
     #[test]

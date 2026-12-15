@@ -270,6 +270,11 @@ What else the click needs depends on the application:
   event would leave believing it is inactive. So does a click on a visible
   pop-up or menu button, whose menu that event would close.
 
+If the application returns a generic failure or times out after Sky sends
+`AXPress`, the result is `CuaActionOutcomeUnknown`. Observe again before
+retrying. Sky does not send a second, physical click. A control that lacks a
+press action can still use the coordinate path.
+
 An element press keeps an ordinary covered control in place. A control that
 opens a menu is different: AppKit raises the window that owns the menu while
 it tracks, with or without Sky CUA, and leaves it raised after the menu

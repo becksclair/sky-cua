@@ -84,7 +84,7 @@ impl MacosDesktopBackend {
             && self.order.follow(target, before)
         {
             outcome.message.push_str(
-                " The window has not come forward so far. If it does within 2 s, the next desktop action or window observation reports WindowOrderChanged.",
+                " Watching window order for 2 s. The next desktop action or window capture reports any detected raise as WindowOrderChanged.",
             );
         }
         self.report_raises(outcome)
