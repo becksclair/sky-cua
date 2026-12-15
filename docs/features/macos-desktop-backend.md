@@ -528,6 +528,16 @@ pointer position. For a window target, the backend samples the pointer once
 and checks that position against the window and any attached dialog before
 posting the wheel at the same point.
 
+For an observed editor, JavaScript and MCP refuse `set_value` when the
+editor is protected or protection cannot be verified. JavaScript requires
+the observation to offer the action. MCP can fall back to typing when a
+verified editor lacks a writable AXValue. A failed or timed-out protection
+check never triggers typing. After writing text, the service checks the
+same editor for the requested value. It repeats only the read while the old
+value remains visible. If protection changes after a focus request or the
+write cannot be confirmed, the service reports an unknown outcome. Observe
+again before deciding what to do.
+
 The physical `set_value` fallback clicks its target first, so the select-all and
 typing that follow replace that element's content and not the content of
 whatever control already held key focus. When the request names an element,

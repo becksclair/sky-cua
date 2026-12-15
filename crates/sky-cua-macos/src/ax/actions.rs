@@ -3,7 +3,9 @@
 pub(crate) mod indexed;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use objc2_core_foundation::CFString;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{ActionName, ActionOutcome, ActionRequest};
 
@@ -438,7 +440,7 @@ fn set_value(
         guard.ensure_wanted()?;
         let safe_subrole = match element.copy_attribute(&cf_string("AXSubrole")) {
             Ok(value) => as_string(&value).is_some_and(|s| !vocab::is_secure(Some(&s))),
-            Err(AxErr::ATTRIBUTE_UNSUPPORTED | AxErr::NO_VALUE) => true,
+            Err(error) if error.is_unsupported() => true,
             Err(error) => return Err(read_error(error, "AXSubrole")),
         };
         if !safe_subrole || !super::unprotected_element(element)? {
@@ -495,12 +497,60 @@ fn set_value(
     })?;
     // The focus write can itself wait out the messaging timeout.
     guard.ensure_wanted()?;
+    let expected = cf_string(value);
     element
-        .set_attribute(&attribute, &cf_string(value))
-        .map_err(|error| write_error(error, "AXValue"))?;
+        .set_attribute(&attribute, &expected)
+        .map_err(|error| value_write_error(error, text))?;
+    if text {
+        // AppKit can acknowledge a setter without calling it. Recheck the
+        // same editor and only wait while it still reports the old string.
+        let until = Instant::now() + super::scroll::SETTLE;
+        let previous = get(2).and_then(|v| v.downcast_ref::<CFString>());
+        let expired = || guard.is_abandoned() || Instant::now() >= until;
+        let verify_editor = || {
+            if expired() || check_text().is_err() || expired() {
+                return Err(unconfirmed_value());
+            }
+            Ok(())
+        };
+        loop {
+            verify_editor()?;
+            let current = element
+                .copy_attribute(&attribute)
+                .map_err(|_| unconfirmed_value())?;
+            verify_editor()?;
+            let current = current
+                .downcast_ref::<CFString>()
+                .ok_or_else(unconfirmed_value)?;
+            if current == &*expected {
+                break;
+            }
+            if Some(current) != previous {
+                return Err(unconfirmed_value());
+            }
+            std::thread::sleep(
+                Duration::from_millis(10).min(until.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
     Ok(Executed::Done(
         "Set the value through macOS Accessibility AXValue.".to_string(),
     ))
+}
+
+fn value_write_error(error: AxErr, text: bool) -> BackendError {
+    if !text {
+        return write_error(error, "AXValue");
+    }
+    // Even an unsupported reply does not prove a sent write had no effect.
+    unconfirmed_value()
+}
+
+fn unconfirmed_value() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::CuaActionOutcomeUnknown,
+        "The text write could not be verified. Observe again before acting.",
+    )
 }
 
 fn role_of(element: &AxElement) -> Result<(String, Option<String>), BackendError> {
@@ -855,6 +905,24 @@ mod tests {
         for error in [AxErr::CANNOT_COMPLETE, AxErr::FAILURE] {
             assert!(action.must_surface_error(&read_error(error, "protected content")));
         }
+    }
+
+    #[test]
+    fn a_rejected_text_write_may_already_have_taken_effect() {
+        for error in [
+            AxErr::ATTRIBUTE_UNSUPPORTED,
+            AxErr::FAILURE,
+            AxErr::CANNOT_COMPLETE,
+            AxErr::INVALID_ELEMENT,
+        ] {
+            let result = value_write_error(error, true);
+            assert_eq!(result.code, "CuaActionOutcomeUnknown");
+            assert!(crate::ax::must_surface(&result));
+        }
+        assert_eq!(
+            value_write_error(AxErr::ATTRIBUTE_UNSUPPORTED, false).code,
+            "AccessibilityUnavailable"
+        );
     }
 
     #[test]

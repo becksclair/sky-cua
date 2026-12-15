@@ -5,6 +5,11 @@ guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let directory = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
 // Report another AXFocusedWindow while the old first responder stays put.
 final class IndexedApp: NSApplication {
+    var deletes = 0
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyUp && event.keyCode == 51 { deletes += 1 }
+        super.sendEvent(event)
+    }
     var changedWindow: NSWindow?
     var changedReads = 0
     override func accessibilityFocusedWindow() -> Any? {
@@ -72,6 +77,24 @@ final class Adjust: NSButton {
     override func accessibilityPerformDecrement() -> Bool { emit("decrement", window!, tag); return true }
 }
 
+// A click-to-edit field keeps the same identity when its setter goes away.
+final class Field: NSTextField, NSTextFieldDelegate {
+    var clicks = 0
+    var clears = 0
+    override func accessibilityRole() -> NSAccessibility.Role? { .textField }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { nil }
+    override func accessibilityTitle() -> String? { nil }
+    override func accessibilityLabel() -> String? { "Clear field" }
+    override func mouseDown(with event: NSEvent) {
+        clicks += 1
+        isEditable = true
+        super.mouseDown(with: event)
+    }
+    func controlTextDidChange(_ notification: Notification) {
+        if stringValue.isEmpty { clears += 1 }
+    }
+}
+
 final class Editor: NSTextView {
     var identifierNumber = 0
     var drift = false
@@ -82,6 +105,8 @@ final class Editor: NSTextView {
     var switchOnPublish = false
     var protectOnFocus = false
     var delayProtection = false
+    var delayWrite = false
+    var publishLater = false
     var delayedReads = 0
     var clicks = 0
     var withdraw = false
@@ -102,7 +127,14 @@ final class Editor: NSTextView {
     }
     override func setAccessibilityValue(_ value: Any?) {
         valueWrites += 1
+        if publishLater, let replacement = value as? String {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+                self.string = replacement
+            }
+            return
+        }
         super.setAccessibilityValue(value)
+        if delayWrite { Thread.sleep(forTimeInterval: 1.6) }
     }
     var sensitive: Bool { super.isAccessibilityProtectedContent() }
     override func isAccessibilityProtectedContent() -> Bool {
@@ -188,6 +220,9 @@ var protected = [NSSecureTextField]()
 
 let peer = MainActor.assumeIsolated { surface("Sibling") }
 let owner = MainActor.assumeIsolated { surface("Keypad") }
+let clear = Field(frame: NSRect(x: 300, y: 70, width: 190, height: 24))
+clear.setAccessibilityIdentifier("original")
+clear.delegate = clear
 let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
 slider.setAccessibilityLabel("Level")
 slider.frame = NSRect(x: 15, y: 50, width: 160, height: 18)
@@ -209,7 +244,12 @@ let command = directory.appendingPathComponent("Indexed")
 Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     guard let op = try? String(contentsOf: command, encoding: .utf8) else { return }
     switch op {
-    case "empty", "seed":
+    case "empty", "seed", "field":
+        if op == "field" {
+            clear.stringValue = "replace"
+            owner.contentView!.addSubview(clear)
+            app.deletes = 0
+        }
         editors[2].string = op == "empty" ? "" : "test"
         editors[2].setAccessibilityLabel("Value test")
         owner.makeFirstResponder(editors[3])
@@ -222,10 +262,15 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     case "unguard-value": editors[2].setAccessibilityProtectedContent(false)
     case "guard-focus": editors[2].protectOnFocus = true
     case "timeout": editors[2].delayProtection = true
-    case "withdraw": editors[2].withdraw = true
+    case "delay-write": editors[2].delayWrite = true
+    case "publish-later": editors[2].publishLater = true
+    case "noop": editors[2].withdraw = true
+    case "withdraw": clear.isEditable = false
     case "value-state":
         let state: [String: Any] = [
             "delayed": editors[2].delayedReads, "clicks": editors[2].clicks,
+            "fieldClicks": clear.clicks, "clears": clear.clears, "deletes": app.deletes,
+            "fieldEmpty": clear.stringValue.isEmpty, "fieldSeeded": clear.stringValue == "replace",
             "focusWrites": editors[2].focusWrites, "writes": editors.map { $0.valueWrites },
             "empty": editors[2].string.isEmpty, "protected": editors[2].sensitive,
             "matched": editors[2].string == "test", "slider": slider.doubleValue == 75,
@@ -289,6 +334,9 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         sheet!.orderOut(nil)
         sheet = nil
     default:
+        clear.removeFromSuperview()
+        editors[2].publishLater = false
+        editors[2].delayWrite = false
         editors[2].withdraw = false
         editors[2].delayProtection = false
         editors[2].protectOnFocus = false

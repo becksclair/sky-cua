@@ -136,6 +136,10 @@ class Scene:
             command("guard-value")
         if case == "value-focus":
             command("guard-focus")
+        if case == "value-late":
+            command("delay-write")
+        if case == "value-deferred":
+            command("publish-later")
         before = state("value-state")
         result = self.js(
             case,
@@ -149,6 +153,10 @@ class Scene:
         assert before["protected"] == (case in {"value-protected", "value-changed"})
         if error:
             assert result["code"] == error and result["retry"] == "never", result
+            if case == "value-late":
+                assert after["matched"] and after["writes"] == [0, 0, 1, 0]
+                assert after["clicks"] == 0 and after["focusWrites"] == 1
+                return
             assert after["empty"] and not any(after["writes"])
             if case == "value-focus":
                 assert after["protected"] and after["focusWrites"] == 1
@@ -161,17 +169,22 @@ class Scene:
 
     def mcp_value(self, case: str) -> None:
         command("reset")
-        timeout = case == "timeout"
-        command("empty" if timeout else "seed")
+        setup, name, error = {
+            "timeout": ("empty", "Value test", "DesktopRequestDeadlineExceeded"),
+            "noop": ("seed", "Value test", "CuaActionOutcomeUnknown"),
+            "withdraw": ("field", "Clear field", None),
+        }[case]
+        command(setup)
         shot = self.desktop.observe(self.owner)
-        field = control(shot, "text", "Value test")
+        field = control(shot, "text", name)
         assert "set_value" in field["semantic_actions"]
         before = state("value-state")
-        assert before["empty"] == timeout and before["otherFocused"] and not before["protected"]
+        assert before["empty"] == (case == "timeout")
+        assert before["otherFocused"] and not before["protected"]
         command(case)
         result = self.desktop.call(
             "desktop_set_value",
-            expected_error="DesktopRequestDeadlineExceeded" if timeout else None,
+            expected_error=error,
             **appshot_action_fences(shot),
             element_index=field["element_index"],
             value="",
@@ -179,11 +192,19 @@ class Scene:
         time.sleep(1)
         after = state("value-state")
         save(f"mcp-value-{case}", {"before": before, "after": after, "outcome": result})
-        if timeout:
+        if case == "timeout":
             assert after == {**before, "delayed": 1}
+        elif case == "noop":
+            assert before["matched"] and after == {
+                **before,
+                "focusWrites": 1,
+                "otherFocused": False,
+            }
         else:
-            assert "CGEvent" in result["message"] and after["clicks"] == 1
-            assert before["matched"] and after["empty"] and not any(after["writes"])
+            assert "CGEvent" in result["message"] and after["fieldClicks"] == 1
+            assert after["clears"] == after["deletes"] == 1
+            assert before["fieldSeeded"] and after["fieldEmpty"]
+            assert not any(after["writes"]) and after["matched"] and not after["otherFocused"]
 
     def covered(self, pid: int) -> None:
         bring_forward("Indexed", pid, "peer")
@@ -491,6 +512,8 @@ def run_indexed() -> None:
                 ("value-unprotected", UNSUPPORTED),
                 ("value-changed", "SnapshotStale"),
                 ("value-focus", UNKNOWN),
+                ("value-late", UNKNOWN),
+                ("value-deferred", None),
                 ("value-plain", None),
                 ("value-slider", None),
             ):
@@ -535,7 +558,7 @@ def run_indexed() -> None:
             run("menu", "button", "menu", action="show_menu")
             command("reset")
             scene.report.check("mcp-menu", lambda: scene.mcp(True))
-            for case in ("timeout", "withdraw"):
+            for case in ("timeout", "noop", "withdraw"):
                 scene.report.check(f"mcp-value-{case}", lambda case=case: scene.mcp_value(case))
             command("reset")
             scene.interrupt(pid, disconnect=False)
