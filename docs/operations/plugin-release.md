@@ -11,6 +11,8 @@ and one release pipeline; there is no marketplace publish step:
 - `python3 install.py release` — guarded standalone version commit and tag push.
 - `scripts/release_pipeline.py validate|smoke-install` — check a built archive's
   safety and identity, then install it into an isolated temporary home.
+- `scripts/verify_darwin_release.py` — compare an Apple Silicon archive with
+  the producer revision, guest receipts and an optional installed tree.
 
 ## Core invariant
 
@@ -156,7 +158,7 @@ tar -xzf "dist/sky-cua-$target.tar.gz" -C "$work"
 (
   cd "$work/sky-cua-$target" &&
   env -i HOME="$work/home" XDG_DATA_HOME="$work/home/data" PATH=/usr/bin:/bin \
-    "$python" install.py install
+    "$python" -B install.py install
 )
 export SKY_CUA_RELEASE_ROOT="$work/home/data/sky-cua"
 (
@@ -184,9 +186,79 @@ socket peer is a fixture. The subsystem test uses real headless Chromium
 for local input and readback. Neither establishes connected Browser behavior.
 
 Check that every launcher and `RELEASE.json` path resolves under the install
-root. Reinstall after adding a marker there. The marker must disappear and
-launcher targets must stay stable. Run `unset SKY_CUA_RELEASE_ROOT` before
+root. Add a marker at the root and a stale file under `bin/`, then reinstall.
+Linux replaces the whole tree and removes both. Darwin removes the stale
+binary but preserves the root marker and unrelated skills. Launcher targets
+must stay stable on both platforms. Run `unset SKY_CUA_RELEASE_ROOT` before
 removing the disposable home so later tests do not target the deleted install.
+
+### Verify an Apple Silicon release
+
+Run this producer check on macOS from a trusted checkout with the expected
+commit and tag available locally. Use a stable `standalone-vX.Y.Z` tag or a
+full lowercase commit SHA. A tag must resolve to a commit whose
+`PRODUCT_VERSION` matches it. The installer itself does not need Git.
+
+```bash
+set -e
+archive=dist/sky-cua-darwin-arm64.tar.gz
+expected=standalone-v0.12.11  # substitute the release under test
+work="$(mktemp -d)"
+work="$(cd "$work" && pwd -P)"
+python="$(command -v python3.14)"
+verify_darwin_release() {
+  "$python" -B scripts/verify_darwin_release.py \
+    --archive "$archive" --expected "$expected" "$@"
+}
+verify_darwin_release > "$work/archive.json"
+```
+
+Stop on a nonzero exit. The JSON report gives the first mismatch, the
+resolved revision and archive SHA-256, with file counts as they become
+available. The verifier reads Git blobs without checking out or running the
+archive's Python code. It compares tracked sources, both Darwin locks,
+installer files, launchers, app instructions and shipped skills with Git.
+Generated source inventory entries are checked against the locked runtime.
+Generated licenses and the SBOM are checked against the Node manifest and
+the installed copies, with no independent Git pin.
+
+The desktop checks include the arm64 binaries and the service app's identity
+and signature. The ad hoc `.local` identity is valid. Darwin producers mark
+builds with dirty Rust or Node inputs ineligible for release. Local builds
+remain usable. The native binaries carry no producer revision. Their link to
+Git relies on the producer's clean-tree check, which older builds applied
+only to Node inputs. Verification does not rebuild the native binaries.
+
+Use the **same archive** in the guest and for installation. Set `guest` to
+the guest's `evidence/archive.json`. Repeat `--receipt` for additional runs.
+Each must match the archive's `sha256`, `producer_commit` and
+`release_eligible`. Keep reports outside the package. For an upgrade, seed
+the disposable home with a previously verified installation at the same
+data root before the loop. With an empty home this tests a clean install
+and reinstall.
+
+```bash
+verify_darwin_release --receipt "$guest" --receipt "$work/archive.json"
+tar -xzf "$archive" -C "$work"
+for pass in first reinstall; do
+  (
+    cd "$work/sky-cua-darwin-arm64"
+    env -i HOME="$work/home" XDG_DATA_HOME="$work/home/data" PATH=/usr/bin:/bin \
+      "$python" -B install.py install
+  )
+  verify_darwin_release --installed-root "$work/home/.local/share/sky-cua" \
+    --receipt "$guest" --receipt "$work/archive.json" > "$work/$pass.json"
+done
+```
+
+The public root may link to the XDG installation. The check compares every
+shipped file with the archive, including executable access, and rejects
+links and extra files within package-owned directories. The one exception
+is a regular, non-executable `.DS_Store` created by Finder after installation.
+The archive itself has no such exception. Use `-B` to keep
+Python bytecode out of the copied installer. Other skills and unrelated
+top-level user files are outside the comparison. A matching receipt binds
+the archive identity only. Check the guest suite's result separately.
 
 ### Consumer contract and local evidence
 
@@ -278,7 +350,8 @@ For standalone producer changes:
 uv run ruff format --check scripts
 uv run ruff check scripts
 uv run basedpyright
-uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py
+uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py \
+  scripts/test_verify_darwin_release.py scripts/test_release_pipeline.py
 python3 install.py build
 tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
 ```
