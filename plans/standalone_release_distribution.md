@@ -4,10 +4,6 @@ See the [producer runbook](../docs/operations/plugin-release.md).
 The original Codex Desktop rebuild target is retired. See
 [native plugin ownership](../docs/runtime/compat-plugin-contract.md).
 
-Historical results for the retired OpenClaw integration included 28 passing
-focused tests. The unavailable Crabbox/Testbox backend blocked the remote
-convergence build. Replacement across both original consumers was unverified.
-
 ## Validation and Acceptance
 
 The work is complete only when all of these are true:

@@ -1,8 +1,8 @@
 # Installed host checks
 
-These observations cover the Sky CUA 0.3.1 Darwin arm64 standalone build on
-macOS 27.2.1. The Hermes and OpenClaw results below are historical. The
-current distribution no longer provides those integrations.
+These checks ran on macOS 27.2.1 using a Darwin arm64 standalone build.
+The `sky-cua-client` crate version was `0.3.1`. This report does not
+identify the standalone package version.
 
 Use disposable homes and private service sockets for Codex checks. Keep
 transcripts and captures outside the checkout.
@@ -15,24 +15,20 @@ Run the extracted `python3 install.py install` with a conflicting temporary
 `SKY_CUA_SURFACES=phone`, then clear it. Register the installed
 `bin/sky-cua-client mcp` in Codex.
 
-| Effective surfaces | Sky tools | Codex enabled skills | Hermes enabled skills |
-| --- | ---: | --- | --- |
-| Browser | 10 | browser-use | browser-use |
-| Desktop, browser | 22 | computer-use, browser-use | computer-use, browser-use |
-| Desktop, phone | 37 | computer-use | computer-use, phone-use |
-| Desktop, browser, phone | 42 | computer-use, browser-use | computer-use, browser-use, phone-use |
+| Effective surfaces | Sky tools | Codex enabled skills |
+| --- | ---: | --- |
+| Browser | 10 | browser-use |
+| Desktop, browser | 22 | computer-use, browser-use |
+| Desktop, phone | 37 | computer-use |
+| Desktop, browser, phone | 42 | computer-use, browser-use |
 
 All rows passed twice with new host processes and unchanged machine settings.
 Codex 0.177.3 app-server `mcpServerStatus/list` matched the exact names and
 shared surface schemas in `scripts/probe_mcp_tool_surface.py`. Check enabled
 entries in `skills/list` after forcing a reload.
 
-In the historical Hermes checks, `mcp test sky_cua` returned the same counts,
-`mcp test node_repl` returned three tools and
-`skills list --enabled-only` showed the listed skills. Darwin packages only
-the desktop and browser skills. The former adapter also projected the phone
-skill from the source checkout. Tool visibility alone says nothing
-about an attached device.
+The Darwin build packaged only the desktop and browser skills. Phone tool
+visibility did not establish that a device was attached.
 
 With a string in place of a surface boolean, the client previously exited
 before answering and included the offending line in diagnostics. Two
@@ -42,26 +38,11 @@ initialization returned `AlreadyInitialized`, and `tools/list` matched the row.
 
 ## Turns and limits
 
-- **Hermes transport passed with a scripted provider.** The installed launcher
-  reported 0.23.0+1274.g2e09617. Its isolated runtime reported an unknown
-  version dated 2026.9.24. The CLI, agent and MCP tool sources matched.
-  The test disabled tool search. The loopback provider requested
-  `status(component=session_presence)` and `node_repl.js`. The two successful
-  stream results matched the call IDs. The UUID in the Node result matched
-  the newly written file and final answer. Authenticated model selection
-  was unverified.
-- **OpenClaw native turn blocked.** OpenClaw and its officially installed
-  Codex plugin 2026.12.10 on Node 26.15.0 registered the Codex harness.
-  `openclaw mcp probe --json` found 22 Computer Use tools and three Node
-  tools with no diagnostics. With the runtime pinned to Codex and fallbacks
-  empty, the harness rejected `qa/qa-test` and logged no next candidate.
-  It also rejected the loopback route for `openai/gpt-6-astra` before any
-  Responses request. No authenticated model turn was verified.
-- **Standalone Codex transport passed separately.** With a scripted loopback
+- **Standalone Codex transport passed.** With a scripted loopback
   Responses provider and a dummy key, one `codex exec --json` turn completed
   both namespaced calls. The Computer Use result contained session presence
-  and the Node result returned the requested marker. This bypassed OpenClaw
-  and exercised no authenticated model.
+  and the Node result returned the requested marker. The test used no
+  authenticated model.
 - **Linux readback blocked.** The Debian 12 arm64 container lacked a desktop,
   Zenity, a session bus and Codex. Both smokes require an authorized test
   account with `~/.codex/auth.json`. Each copies it into a private temporary

@@ -4,7 +4,7 @@
 
 Shipped for the Linux x86-64 glibc producer. The fixed-root standalone
 distribution contract replaced the former generation-selected release model on
-2026-07-22. The OpenClaw policy verified on 2026-08-01 has since been retired.
+2026-07-22.
 
 ## Summary
 
