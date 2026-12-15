@@ -57,6 +57,11 @@ endpoint. Sky checks the straight path before activation, after activation,
 after hover and while holding the button. Crossing uncovered desktop is
 allowed. A third window or a gap between displays stops delivery.
 
+On some displays the system cursor itself appears in the window list.
+Sky ignores it only at the cursor level and only when the kernel identifies
+its owner as the system WindowServer executable. An application panel at
+that level still blocks the drag.
+
 Once a press might have landed, interruption has an unknown outcome.
 Sky stops extending the drag, attempts to cancel native tracking in the
 original source process and posts one cleanup release. A disconnected
@@ -125,7 +130,24 @@ The covered-source case released at (368, 528), clear of the decoy at
 (540, 652). Connected callers received `SKY_CUA_ACTION_OUTCOME_UNKNOWN`.
 The two disconnected callers were checked by fixture state alone.
 
+### Installed guest, virtual second display
+
+Additional probes on macOS 26.6.2 placed a virtual 2× display to the
+left of a 1× primary. In one session the installed service dragged from
+x = 180 to −180 and back. Each direction delivered one matching item,
+refused a stale destination before pressing and released once on
+cancellation with zero reads. A separate application panel at the cursor
+level blocked both directions before input even though the system
+Accessibility hit test still saw the receiver.
+
+Two more probes removed the virtual display after a native drag session
+began, first with the source there and then with the receiver there.
+The display controller observed the button still down when the output
+disappeared. The receiver measured one release 56 ms and 51 ms later,
+respectively. Both calls reported an unknown outcome. Neither receiver
+nor decoy read an item.
+
 ### Mixed-scale hardware
 
-Pending separate coordinated verification under #146. The one-display
-result does not establish hardware behavior across the seam.
+The physical display check remains open under #146. It uses a 2× primary
+and a 1× external display on the left.
