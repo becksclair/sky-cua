@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let args = CommandLine.arguments
@@ -9,6 +10,15 @@ app.setActivationPolicy(.regular)
 func log(_ object: [String: Any]) {
     print(String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self))
     fflush(stdout)
+}
+
+// Query the cover synchronously. A fast AX write can fit between its timer ticks.
+func shieldIsKey(_ pid: Int32) -> Bool {
+    var window: CFTypeRef?
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &window) == .success,
+          AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success else { return false }
+    return title as? String == "Shield"
 }
 
 final class Editor: NSTextView {
@@ -32,6 +42,7 @@ final class Editor: NSTextView {
 
     override func setAccessibilitySelectedTextRange(_ range: NSRange) {
         if FileManager.default.fileExists(atPath: control.appendingPathComponent("delay").path) {
+            try! Data().write(to: control.appendingPathComponent("selection-started"), options: .atomic)
             Thread.sleep(forTimeInterval: 1.6)
         }
         super.setAccessibilitySelectedTextRange(range)
@@ -51,9 +62,13 @@ final class Editor: NSTextView {
         // A fast AX write can fit between two ticks of the cover's timer.
         let point = CGEvent(source: nil)!.location
         let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
-        log(["time": time, "action": action, "editor": label, "count": effects, "window": window!.windowNumber,
+        let shield = try? String(contentsOf: control.appendingPathComponent("shield-pid"), encoding: .utf8)
+        let shieldKey = shield.flatMap { Int32($0) }.map(shieldIsKey) ?? false
+        log(["shieldKey": shieldKey, "time": time, "action": action, "editor": label, "count": effects, "window": window!.windowNumber,
              "range": [range.location, range.length], "text": string,
              "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+             "buttons": NSEvent.pressedMouseButtons,
+             "modifiers": NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).rawValue,
              "pointer": [point.x, point.y], "order": rows.compactMap { $0["kCGWindowNumber"] as? Int }])
     }
 }

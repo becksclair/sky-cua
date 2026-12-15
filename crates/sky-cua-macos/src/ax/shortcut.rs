@@ -439,6 +439,7 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
         keys: &[String],
+        strict: bool,
     ) -> Result<Option<ActionOutcome>, BackendError> {
         let Some(key) = shortcut(keys)? else {
             return Ok(None);
@@ -508,6 +509,15 @@ impl AxRuntime {
                 }
                 ax.observation(&request)?
                     .ok_or_else(|| stale("shortcut observation expired"))?;
+                if strict {
+                    observed
+                        .shortcut
+                        .recheck(context, guard, &observed.scope.root)?;
+                    check_permissions(permissions::status())?;
+                    if windows::front_process_pid() != Some(front) {
+                        return Err(stale("foreground changed before shortcut"));
+                    }
+                }
                 if before.range == destination {
                     return Ok(Some(verified(
                         "Selection already at shortcut destination. No input sent.",

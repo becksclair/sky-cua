@@ -51,6 +51,7 @@ def main() -> None:
             "gestures",
             "cross-drag",
             "background_only",
+            "background_editor",
             "chromium",
             "electron",
             "effects",
@@ -114,14 +115,14 @@ def main() -> None:
         finally:
             shutil.rmtree(CONTROL)
         return
-    if suite == "background_only":
+    if suite in ("background_only", "background_editor"):
         from macos_qa.background_only import run_background_only
         from macos_qa.packaging import record_archive
 
         record_archive()
         CONTROL.mkdir(mode=0o700)
         try:
-            run_background_only()
+            run_background_only(suite)
         finally:
             shutil.rmtree(CONTROL)
         return
