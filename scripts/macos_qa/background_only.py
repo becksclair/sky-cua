@@ -81,14 +81,13 @@ class Scene:
         js = caller == "js"
         scroll = action.startswith("rows-")
         foreground = action == "rows-foreground"
+        pane = "Neighbor" if action == "rows-overlay" else "Rows"
         if foreground:
             bring_forward("Background", self.pid)
             time.sleep(0.5)
 
         def selected(tree: Payload) -> Payload:
-            return (
-                control(tree, "pane", "Rows") if scroll else control(tree, "button", "Raise later")
-            )
+            return control(tree, "pane", pane) if scroll else control(tree, "button", "Raise later")
 
         if js:
             shot = self.cell(
@@ -129,7 +128,9 @@ class Scene:
             expected = None
             if action == "rows-shift":
                 command = CONTROL / "Background"
-                command.write_text("shift")
+                pending = command.with_suffix(".tmp")
+                pending.write_text("shift")
+                pending.replace(command)
                 wait_for(lambda: not command.exists(), "move observed pane")
                 expected = "SnapshotStale"
             direction = "up" if action in ("rows-top", "rows-up") else "down"
@@ -276,8 +277,9 @@ class Scene:
         else:
             assert result.get("success"), result
         if scroll and action not in ("rows-top", "rows-shift"):
-            assert final[1:] == offsets[1:] and final[0] != offsets[0]
-            assert (final[0] > offsets[0]) == (direction == "down")
+            moved = int(pane == "Neighbor")
+            assert [i for i, value in enumerate(final) if offsets[i] != value] == [moved]
+            assert (final[moved] > offsets[moved]) == (direction == "down")
             assert state == initial
             assert all(e["window"] == self.target for e in callbacks if "scroll" in e)
             if not strict:
@@ -287,7 +289,7 @@ class Scene:
                 return
             assert len(callbacks) == 1
             event = callbacks[0]
-            assert event["scroll"] == "Rows" and event["offset"] == final[0]
+            assert event["scroll"] == pane and event["offset"] == final[moved]
             assert event["shieldKey"]
             assert event["desktop"] == {
                 "order": order,
@@ -417,7 +419,7 @@ def run_background_only() -> None:
             (CONTROL / "shield-pid").write_text(str(shield))
             assert values() == [10, 10, 10]
             for caller in ("mcp", "js"):
-                for case in ("rows-top", "rows-down", "rows-up", "rows-shift"):
+                for case in ("rows-top", "rows-down", "rows-up", "rows-shift", "rows-overlay"):
                     scene.exercise(caller, case)
             for caller, level in (("mcp", 30), ("js", 50)):
                 scene.exercise(caller, "slider", level=level)

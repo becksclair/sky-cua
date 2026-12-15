@@ -87,7 +87,7 @@ var regions: [NSScrollView] = []
 func addRegion(_ win: NSWindow, name: String, y: CGFloat) {
     let scroll = NSTextView.scrollableTextView()
     scroll.frame = NSRect(x: 326, y: y, width: 110, height: 110)
-    scroll.scrollerStyle = .legacy
+    scroll.scrollerStyle = name == "Neighbor" ? .overlay : .legacy
     scroll.hasVerticalScroller = true
     scroll.setAccessibilityLabel(name)
     let text = scroll.documentView as! NSTextView

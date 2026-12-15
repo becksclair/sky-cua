@@ -38,6 +38,36 @@ fn read<T>(result: Result<T, AxErr>) -> Result<T, BackendError> {
     })
 }
 
+// An image point is ambiguous if the observation omitted an inner pane.
+// Check the live subtree as well, without changing ordinary AX tree pruning.
+fn exclude_nested_pane(document: &AxElement, guard: &JobGuard<'_>) -> Result<(), BackendError> {
+    let mut pending = vec![document.clone()];
+    for _ in 0..64 {
+        guard.ensure_wanted()?;
+        let Some(node) = pending.pop() else {
+            return Ok(());
+        };
+        let role = read(node.copy_attribute(&cf_string("AXRole")))?;
+        if as_string(&role).is_none_or(|role| role == "AXScrollArea") {
+            return Err(background_unavailable(
+                "Cannot target nested scroll panes by image point",
+            ));
+        }
+        let children = match node.copy_attribute(&cf_string("AXChildren")) {
+            Err(e) if e.is_unsupported() => continue,
+            result => read(result)?,
+        };
+        let (children, dropped) = as_elements_capped(&children, 64);
+        if dropped || pending.len() + children.len() > 64 {
+            break;
+        }
+        pending.extend(children);
+    }
+    Err(background_unavailable(
+        "Cannot rule out nested panes within the inspection limit",
+    ))
+}
+
 #[derive(PartialEq)]
 struct Bar {
     bar: AxElement,
@@ -77,7 +107,7 @@ impl Bar {
         // the ordinary route its value is a fraction. Reject contrary limits,
         // missing values and transport errors instead of guessing a scale.
         let limit = |name, expected| match bar.copy_attribute(&cf_string(name)) {
-            Err(e) if e.is_unsupported() || e == AxErr::NO_VALUE => Ok(true),
+            Err(e) if e.is_unsupported() => Ok(true),
             result => Ok::<_, BackendError>(as_f64(&*read(result)?) == Some(expected)),
         };
         let value =
@@ -139,6 +169,7 @@ impl AxRuntime {
         let viewport = [rect.x, rect.y, rect.width, rect.height];
         let pid = observed.window.pid;
         let area = self.retained(pid, node.backend_ref.as_deref())?;
+        let by_point = request.arguments.get("x").is_some();
         let sent = Arc::new(AtomicBool::new(false));
         let writing = sent.clone();
         let result = self
@@ -149,10 +180,14 @@ impl AxRuntime {
                     .filter(|p| *p != pid)
                     .ok_or_else(unavailable)?;
                 let before = Bar::inspect(&area, viewport, guard)?;
+                if by_point {
+                    exclude_nested_pane(&before.document, guard)?;
+                }
                 let range =
                     scroll_range(direction, viewport, &[before.content]).ok_or_else(unavailable)?;
                 let next = plan(direction, distance, range, before.value)?;
                 observed.validate(context, guard, Some(&area), None)?;
+                // Recheck identity after walking the live document and window.
                 if Bar::inspect(&area, viewport, guard)? != before {
                     return Err(stale("scroll bar or content changed"));
                 }
