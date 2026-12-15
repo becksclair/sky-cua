@@ -46,6 +46,15 @@ pub use scroll::BackgroundScroll;
 use sky_cua_platform::process::darwin::process_generation;
 use tree::{Names, WalkOutput};
 
+/// AppKit's protected-content flag also applies to ordinary text views.
+pub(crate) fn protected_content_attribute() -> &'static str {
+    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        // SAFETY: AppKit exports this immutable attribute name for the process lifetime.
+        unsafe { objc2_app_kit::NSAccessibilityContainsProtectedContentAttribute }.to_string()
+    });
+    &NAME
+}
+
 /// Limits for one tree read.
 #[derive(Debug, Clone, Copy)]
 pub struct TreeBudget {
