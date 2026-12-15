@@ -433,7 +433,7 @@ pub(crate) fn build_tool_registry(
         validation_schemas.remove("browser_move_mouse");
     }
     let mut inactive_names = BTreeSet::new();
-    apply_desktop_launch_surface(
+    apply_desktop_surface(
         process.desktop_launch,
         &mut tools,
         &mut validation_schemas,
@@ -458,9 +458,27 @@ pub(crate) fn build_tool_registry(
     }
 }
 
+/// Exact branches have their own closed property sets. Extend those as
+/// well as the flattened tools/list schema, only for the Mac surface.
+fn add_background_policy(schema: &mut Value) {
+    if schema["additionalProperties"] == false {
+        schema["properties"]["background_only"] = json!({
+            "type": "boolean",
+            "description": "macOS only. Require a verified inactive-window route. Only numeric set_value on an observed writable slider is eligible. Other actions fail before input."
+        });
+    }
+    for key in ["allOf", "oneOf"] {
+        if let Some(branches) = schema.get_mut(key).and_then(Value::as_array_mut) {
+            for branch in branches {
+                add_background_policy(branch);
+            }
+        }
+    }
+}
+
 /// Swap `desktop_launch_app` to the macOS bundle contract, or withdraw it
 /// while the macOS opt-in is off. The Linux contract is left untouched.
-fn apply_desktop_launch_surface(
+fn apply_desktop_surface(
     surface: DesktopLaunchSurface,
     tools: &mut Value,
     validation_schemas: &mut BTreeMap<String, Value>,
@@ -470,6 +488,25 @@ fn apply_desktop_launch_surface(
         return;
     };
     let tools = tools.as_array_mut().expect("tool array");
+    for tool in &mut *tools {
+        let Some(name) = tool["name"].as_str() else {
+            continue;
+        };
+        if matches!(
+            name,
+            "activate_window"
+                | "desktop_action"
+                | "desktop_pointer"
+                | "desktop_keyboard"
+                | "desktop_semantic"
+                | "desktop_toggle"
+                | "desktop_scroll"
+                | "desktop_set_value"
+        ) {
+            add_background_policy(validation_schemas.get_mut(name).expect("desktop schema"));
+            add_background_policy(&mut tool["inputSchema"]);
+        }
+    }
     let Some(index) = tools
         .iter()
         .position(|tool| tool["name"] == "desktop_launch_app")

@@ -194,6 +194,7 @@ export type MacActionRequest = {
   window: MacWindowTarget;
   snapshot_id: string;
   operation: MacOperation;
+  background_only?: boolean;
   post_action_sleep_ms: number;
 };
 
@@ -370,6 +371,7 @@ export type CuaJsServiceErrorCode =
   | "SKY_CUA_INVALID_CONTEXT"
   | "SKY_CUA_INVALID_ARGUMENT"
   | "SKY_CUA_FRAME_TOO_LARGE"
+  | "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
   | "SKY_CUA_ACTION_OUTCOME_UNKNOWN"
   | "SKY_CUA_DEADLINE_EXCEEDED"
   | "SKY_CUA_TURN_CANCELLED"
@@ -1485,6 +1487,7 @@ export const SERVICE_PROTOCOL = {
             "SKY_CUA_INVALID_CONTEXT",
             "SKY_CUA_INVALID_ARGUMENT",
             "SKY_CUA_FRAME_TOO_LARGE",
+            "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
             "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
             "SKY_CUA_DEADLINE_EXCEEDED",
             "SKY_CUA_TURN_CANCELLED",
@@ -1550,6 +1553,7 @@ export const SERVICE_PROTOCOL = {
       "SKY_CUA_INVALID_CONTEXT",
       "SKY_CUA_INVALID_ARGUMENT",
       "SKY_CUA_FRAME_TOO_LARGE",
+      "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
       "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
       "SKY_CUA_DEADLINE_EXCEEDED",
       "SKY_CUA_TURN_CANCELLED",
@@ -1590,6 +1594,10 @@ export const SERVICE_PROTOCOL = {
       },
       "SKY_CUA_FRAME_TOO_LARGE": {
         "meaning": "The JSON payload plus its newline exceeds the 64 MiB frame limit.",
+        "retry": "never"
+      },
+      "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE": {
+        "meaning": "No verified background-only route exists for this action. Nothing was sent.",
         "retry": "never"
       },
       "SKY_CUA_ACTION_OUTCOME_UNKNOWN": {
@@ -1716,6 +1724,7 @@ export const SERVICE_PROTOCOL = {
       "appshot_capture.v1",
       "mac.list_windows",
       "mac.appshot",
+      "mac.background_only.v1",
       "mac.activate_window",
       "mac.click",
       "mac.drag",

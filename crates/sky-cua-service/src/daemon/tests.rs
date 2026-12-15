@@ -676,6 +676,7 @@ async fn activate_window_rejects_invalid_optional_request_context() {
     let daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
     let response = daemon
         .handle(ServiceRequest::ActivateWindow {
+            background_only: false,
             target: WindowTarget {
                 window_id: Some("fixture-window".to_string()),
                 ..Default::default()

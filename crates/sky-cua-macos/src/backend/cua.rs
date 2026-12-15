@@ -27,12 +27,14 @@ pub(crate) struct Turn {
     // JS turns pin both endpoints to a snapshot and supply their own
     // deadline. Desktop MCP keeps the ordinary drag and typing policies.
     pub(crate) js: bool,
+    pub(crate) background_only: bool,
 }
 
 impl Turn {
-    pub(super) fn desktop(cancellation: CuaCancellation) -> Self {
+    pub(super) fn desktop(cancellation: CuaCancellation, background_only: bool) -> Self {
         Self {
             cancellation,
+            background_only,
             ..Default::default()
         }
     }
@@ -154,12 +156,17 @@ pub(super) async fn execute(
 ) -> Result<CuaBackendResponse, BackendError> {
     let CuaBackendRequest::Window {
         operation,
+        background_only,
         snapshot,
     } = request
     else {
         return Err(invalid("macOS requires an exact window AppShot"));
     };
-    let outcome = Turn::run(cancellation, dispatch(backend, operation, *snapshot)).await?;
+    let outcome = Turn::run(
+        cancellation,
+        dispatch(backend, operation, *snapshot, background_only),
+    )
+    .await?;
     // Activation and set_value bypass execute_action. Report any earlier
     // raises on these successful turns too.
     Ok(CuaBackendResponse::Window(Box::new(
@@ -171,6 +178,7 @@ async fn dispatch(
     backend: &MacosDesktopBackend,
     operation: MacOperation,
     snapshot: AppStateSnapshot,
+    background_only: bool,
 ) -> Result<ActionOutcome, BackendError> {
     let app = snapshot
         .focused_app
@@ -186,6 +194,16 @@ async fn dispatch(
         return Err(permissions::missing_permission_error(
             Permission::Accessibility,
         ));
+    }
+    if background_only {
+        if !matches!(operation, MacOperation::SetValue { .. }) {
+            return Err(ax::background_unavailable(
+                "Only a writable slider has a background-only route",
+            ));
+        }
+        return backend
+            .background_action(&window_action(operation, snapshot)?)
+            .await;
     }
     if matches!(operation, MacOperation::ActivateWindow {}) {
         let inventory = backend.ax.windows().await;
@@ -341,7 +359,7 @@ mod tests {
     #[test]
     fn desktop_cancellation_before_the_first_write_matches_the_queue() {
         let cancel = CuaCancellation::new();
-        let turn = Turn::desktop(cancel.clone());
+        let turn = Turn::desktop(cancel.clone(), false);
         cancel.cancel();
         assert_eq!(turn.begin_write().unwrap_err().code, "Cancelled");
     }
@@ -377,7 +395,7 @@ mod tests {
             window_title: None,
             display: None,
         });
-        let desktop = Turn::desktop(CuaCancellation::new());
+        let desktop = Turn::desktop(CuaCancellation::new(), false);
         runtime
             .block_on(desktop.clone().scope(async {
                 assert!(bounds_typing(&request));

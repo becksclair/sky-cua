@@ -24,6 +24,7 @@ pub const CUA_SERVICE_MAX_DEADLINE_MS: u32 = 30_000;
 pub const CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX: u32 = 12;
 pub const BROWSER_CONTROL_CAPABILITY_V1: &str = "browser_control.v1";
 pub const APPSHOT_CAPTURE_CAPABILITY_V1: &str = "appshot_capture.v1";
+pub const MAC_BACKGROUND_ONLY_V1: &str = "mac.background_only.v1";
 /// A separate set so an old or permission-denied service can never be
 /// mistaken for a Linux input backend. Grants are checked at dispatch.
 pub const MAC_CUA_CAPABILITIES: &[&str] = &[
@@ -31,6 +32,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     APPSHOT_CAPTURE_CAPABILITY_V1,
     "mac.list_windows",
     "mac.appshot",
+    MAC_BACKGROUND_ONLY_V1,
     "mac.activate_window",
     "mac.click",
     "mac.drag",
@@ -463,6 +465,7 @@ pub enum CuaBackendRequest {
     Desktop(CuaActionRequest),
     Window {
         operation: MacOperation,
+        background_only: bool,
         snapshot: Box<AppStateSnapshot>,
     },
 }
@@ -523,6 +526,8 @@ pub enum ServiceRequest {
         flags: AppShotCaptureFlags,
     },
     MacAction {
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        background_only: bool,
         context: CuaRequestContext,
         window: MacWindowTarget,
         snapshot_id: String,
@@ -617,6 +622,8 @@ pub enum ServiceRequest {
     ListWindows,
     FocusedWindow,
     ActivateWindow {
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        background_only: bool,
         #[serde(default)]
         target: WindowTarget,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -682,6 +689,8 @@ pub enum ServiceRequest {
     /// A single-use MCP connection. A write-half close withdraws this
     /// action but leaves the response channel open for the final outcome.
     McpAction {
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        background_only: bool,
         request: Box<ActionRequest>,
     },
     ExecuteAction {
@@ -985,6 +994,7 @@ mod tests {
             ServiceRequest::ListWindows,
             ServiceRequest::FocusedWindow,
             ServiceRequest::ActivateWindow {
+                background_only: false,
                 target: WindowTarget::default(),
                 context: None,
             },
@@ -1101,6 +1111,7 @@ mod tests {
             (ServiceRequest::FocusedWindow, "focused_window"),
             (
                 ServiceRequest::ActivateWindow {
+                    background_only: false,
                     target: WindowTarget {
                         window_id: Some("w1".to_string()),
                         ..Default::default()
@@ -1467,6 +1478,7 @@ mod tests {
             deadline_ms: Some(1_234),
         };
         let request = ServiceRequest::ActivateWindow {
+            background_only: false,
             target: WindowTarget {
                 window_id: Some("window-1".to_string()),
                 ..Default::default()
@@ -1492,6 +1504,7 @@ mod tests {
         assert_eq!(
             legacy,
             ServiceRequest::ActivateWindow {
+                background_only: false,
                 target: WindowTarget {
                     window_id: Some("legacy-window".to_string()),
                     ..Default::default()
@@ -2031,6 +2044,21 @@ mod tests {
         let request: ServiceRequest = serde_json::from_value(frame.clone()).unwrap();
         assert!(!request.is_idempotent());
         assert_eq!(serde_json::to_value(request).unwrap(), frame);
+        for flag in [true, false] {
+            let mut input = frame.clone();
+            input["background_only"] = json!(flag);
+            let request: ServiceRequest = serde_json::from_value(input.clone()).unwrap();
+            assert!(!request.is_idempotent());
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                if flag { input } else { frame.clone() }
+            );
+        }
+        for invalid in [json!("true"), json!(null), json!(1)] {
+            let mut input = frame.clone();
+            input["background_only"] = invalid;
+            assert!(serde_json::from_value::<ServiceRequest>(input).is_err());
+        }
         for key in ["key", "element_identifier", "resolved_capture"] {
             let mut invalid = frame.clone();
             invalid["operation"][key] = json!("foreign");

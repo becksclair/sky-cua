@@ -560,6 +560,7 @@ impl ServiceDaemon {
                 .await
             }
             ServiceRequest::MacAction {
+                background_only,
                 context,
                 window,
                 snapshot_id,
@@ -588,6 +589,7 @@ impl ServiceDaemon {
                 self.run_cua_action(
                     context,
                     PendingAction::Window {
+                        background_only,
                         window,
                         snapshot_id,
                         operation,

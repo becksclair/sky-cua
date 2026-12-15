@@ -259,3 +259,32 @@ test("a control request that beats registration closes the Mac dispatch socket",
   await new Promise<void>(resolve => setTimeout(resolve, 75));
   expect(disconnected).toBe(true);
 });
+
+test("strict actions require support on the dispatch socket and never silently downgrade", async () => {
+  let supported = true;
+  const client = await start(({ request }) => {
+    if (request.type === "health" && !supported) return {
+      type: "health", ok: true, service_socket: path, service_version: "0.1.0", protocol_version: 1,
+      capabilities: SERVICE_PROTOCOL.mac.capabilities.filter(c => c !== "mac.background_only.v1")
+    };
+    if (request.type === "mac_action" && request.background_only) return {
+      type: "error", ok: false, code: "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE", message: "no safe route"
+    };
+    return undefined;
+  });
+  const strict = { observation, background_only: true };
+  await rejects(client.activate_window(strict), "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
+  await rejects(client.perform_secondary_action({ ...strict, x: 1, y: 1 }), "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
+  await rejects(client.set_value({ ...strict, element_index: 1, value: "30" }), "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
+  expect(daemon.requests.slice(1).every(r => r.type === "mac_action" && r.background_only === true)).toBe(true);
+  supported = false;
+  const closed = new Promise<void>(resolve => daemon.connectionIds[0]!.once("close", () => resolve()));
+  daemon.connectionIds[0]!.destroy();
+  await closed;
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await rejects(client.move({ ...strict, x: 1, y: 1 }), "SKY_CUA_CAPABILITY_MISSING");
+  await rejects(client.activate_window({ observation, background_only: "true" as never }), "SKY_CUA_INVALID_ARGUMENT");
+  expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action", "mac_action", "mac_action", "health"]);
+  await client.activate_window({ observation, background_only: false });
+  expect(daemon.requests.at(-1)).toEqual(SERVICE_PROTOCOL.mac.requests.activate_window);
+});

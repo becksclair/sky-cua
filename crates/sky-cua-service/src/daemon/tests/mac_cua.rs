@@ -107,6 +107,7 @@ impl DesktopBackend for WindowBackend {
         let CuaBackendRequest::Window {
             operation,
             snapshot,
+            background_only,
         } = action
         else {
             panic!()
@@ -116,6 +117,10 @@ impl DesktopBackend for WindowBackend {
             MacOperation::PressKey { .. } => Err(BackendError::new(
                 BackendErrorCode::PermissionRequired,
                 "Post Event denied",
+            )),
+            _ if background_only => Err(BackendError::new(
+                BackendErrorCode::BackgroundOnlyUnavailable,
+                "strict",
             )),
             MacOperation::Drag { .. } => {
                 self.writes.fetch_add(1, Ordering::SeqCst);
@@ -191,6 +196,7 @@ async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
         panic!()
     };
     assert!(capabilities.iter().any(|c| c == "mac.click"));
+    assert!(capabilities.iter().any(|c| c == "mac.background_only.v1"));
     assert!(
         !capabilities
             .iter()
@@ -216,9 +222,22 @@ async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
         let mut other = current.clone();
         *other.pointer_mut(field).unwrap() = invalid;
         refusal(daemon.handle(request(&other)).await, "SnapshotStale");
+        other["background_only"] = json!(true);
+        refusal(daemon.handle(request(&other)).await, "SnapshotStale");
     }
+    let mut strict = first.clone();
+    strict["background_only"] = json!(true);
+    refusal(daemon.handle(request(&strict)).await, "SnapshotStale");
+    let mut strict = current.clone();
+    strict["background_only"] = json!(true);
+    refusal(
+        daemon.handle(request(&strict)).await,
+        "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
+    );
     let mut denied = current.clone();
     denied["operation"] = json!({"kind":"press_key","key":"A"});
+    refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
+    denied["background_only"] = json!(true);
     refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
     let restarted = daemon_with_backend(Box::new(backend.clone()));
     refusal(restarted.handle(request(&current)).await, "SnapshotStale");

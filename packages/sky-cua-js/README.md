@@ -51,6 +51,27 @@ change in the target. Reobserve after a dialog change, `SnapshotStale`, a new
 capture or a service restart. An old service can return
 `SKY_CUA_CAPABILITY_MISSING` before input.
 
+### Background-only actions
+
+Set `background_only: true` alongside `observation` on a Darwin action.
+Omission and `false` keep ordinary delivery. Both installed clients require
+`mac.background_only.v1` on the dispatch connection. Only `set_value` on
+a writable, numeric Accessibility slider in an inactive application can run.
+Supply an in-range numeric string. Sky checks ownership and reads back the
+value without posting events, moving the pointer, activating or focusing.
+An unchanged value needs no write. Verify the effect in the app separately.
+A control can report the requested AX value while its visible value stays
+unchanged. All other routes, including activation, shortcuts, text writes
+and scroll, are refused before input with
+`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
+observation errors still apply. Never retry a refusal without the policy.
+
+An application can react to a value change, including raising a window.
+Sky samples order for two seconds and reports a detected raise as
+`WindowOrderChanged` on this or a later action or capture. Sampling can
+miss brief or later changes. Sky never restores focus. A failed readback
+after a possible write is an unknown outcome. Reobserve before continuing.
+
 Pass `{ signal }` as a second argument to cancel a capture or action. The next
 request waits for the daemon to finish cleanup. Cancelling an entire REPL
 cell closes the kernel connection and interrupts its active turn. Darwin
