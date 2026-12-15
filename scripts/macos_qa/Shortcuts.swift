@@ -86,7 +86,17 @@ if args[1] == "protection" || args[1] == "web-protection" {
     if status == .success, let flag, CFGetTypeID(flag) == CFBooleanGetTypeID() {
         state = (flag as! Bool) ? "protected" : "unprotected"
     }
-    log(["state": state, "status": status.rawValue])
+    var report: [String: Any] = ["state": state, "status": status.rawValue]
+    if args[1] == "web-protection" {
+        // The document may expose a focused field while the application
+        // reports no focus. This separate sample cannot identify the exact
+        // check that caused a refusal in the service.
+        var focused: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(owner, kAXFocusedUIElementAttribute as CFString, &focused)
+        let matches = result == .success && focused.map { CFEqual(field, $0) } == true
+        report["applicationFocus"] = ["status": result.rawValue, "sameEditor": matches] as [String: Any]
+    }
+    log(report)
     exit(0)
 }
 let control = URL(fileURLWithPath: args[2], isDirectory: true)

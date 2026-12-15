@@ -211,12 +211,14 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             shot = session.observe(caller, label)
             if caller == "mcp":
                 control(shot, "text", "Web editor")
-            # A missing value must not stand in for the native-only refusal.
+            # Prove a covered WebKit refusal and rule out an empty protection flag.
+            # The service may already have refused on missing application focus.
             flag = json.loads(
                 subprocess.check_output(
                     [BUILD / "Shortcuts", "web-protection", str(pid), str(target)], timeout=4
                 )
             )
+            save(label + "-focus", flag.pop("applicationFocus"))
             save(label + "-flag", flag)
             assert flag["state"] in ("unsupported", "unprotected")
             record = session.action(
