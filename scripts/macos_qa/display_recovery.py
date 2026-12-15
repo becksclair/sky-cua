@@ -361,6 +361,13 @@ class Run:
 
         self.decoy.place(500, 440)
         self.target.place(100, 150)
+        if phase in ("guest", "manual-lock"):
+            # First capture can disturb focus in a fresh guest. Discard its fences.
+            self.observe(primary)
+            time.sleep(2)
+            self.counts()
+            self.record("first-capture", active=self.target.read()["active"], target=0, decoy=0)
+            self.target.place(100, 150)
         self.click(primary)
         self.target.place(x, y)
         wait_for(lambda: self.target.read()["scale"] == other["scale"], "backing scale", 4)

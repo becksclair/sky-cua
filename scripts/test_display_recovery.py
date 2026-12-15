@@ -77,6 +77,32 @@ def test_reconnect_waits_for_saved_arrangement(tmp_path: Path) -> None:
     assert (tmp_path / "ready-reconnect.json").is_file()
 
 
+@pytest.mark.parametrize("phase", ["guest", "manual-lock"])
+def test_guest_settles_after_first_capture_before_input(
+    monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    run = Mock()
+    run.target.read.return_value = {"active": False}
+    run.layout.return_value = [PRIMARY]
+    monkeypatch.setattr(display_recovery, "time", run.clock)
+    run.click.side_effect = StopIteration
+    with pytest.raises(StopIteration):
+        display_recovery.Run.exercise(run, phase, 0)
+    run.assert_has_calls(
+        [
+            call.target.place(100, 150),
+            call.observe(PRIMARY),
+            call.clock.sleep(2),
+            call.counts(),
+            call.target.read(),
+            call.record("first-capture", active=False, target=0, decoy=0),
+            call.target.place(100, 150),
+            call.click(PRIMARY),
+        ]
+    )
+    run.click.assert_called_once_with(PRIMARY)
+
+
 @pytest.mark.parametrize("capture", ["available", "CaptureUnavailable"])
 def test_manual_return_waits_for_unlock_and_continue(
     monkeypatch: pytest.MonkeyPatch, capture: str
