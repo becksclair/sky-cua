@@ -3,7 +3,19 @@ import AppKit
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let directory = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
-let app = NSApplication.shared
+// Report another AXFocusedWindow while the old first responder stays put.
+final class IndexedApp: NSApplication {
+    var changedWindow: NSWindow?
+    var changedReads = 0
+    override func accessibilityFocusedWindow() -> Any? {
+        if let changedWindow {
+            changedReads += 1
+            return changedWindow
+        }
+        return super.accessibilityFocusedWindow()
+    }
+}
+let app = IndexedApp.shared as! IndexedApp
 app.setActivationPolicy(.regular)
 
 func emit(_ event: String, _ window: NSWindow, _ tag: Int) {
@@ -61,9 +73,12 @@ final class Editor: NSTextView {
     var deferred = false
     weak var redirect: NSTextView?
     var protectOnRead = false
+    var switchOnRead = false
+    var switchOnPublish = false
     var sensitive: Bool { super.isAccessibilityProtectedContent() }
     override func isAccessibilityProtectedContent() -> Bool {
         let saved = sensitive
+        if switchOnRead { app.changedWindow = peer }
         if protectOnRead {
             protectOnRead = false
             setAccessibilityProtectedContent(true)
@@ -76,6 +91,7 @@ final class Editor: NSTextView {
         if deferred {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
                 self.setSelectedRange(range)
+                if self.switchOnPublish { app.changedWindow = peer }
                 if let redirect = self.redirect { self.window?.makeFirstResponder(redirect) }
             }
             return
@@ -160,6 +176,9 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
             "ranges": editors.map { [$0.selectedRange().location, $0.selectedRange().length] },
             "texts": editors.map { $0.string == text ? 0 : $0.string == "b😀e\u{301}\nz" ? 1 : -1 },
             "redirected": owner.firstResponder === editors[3],
+            "sameEditor": owner.firstResponder === editors[2],
+            "changedWindow": app.changedWindow?.windowNumber ?? 0,
+            "changedReads": app.changedReads,
             "sensitive": editors[2].sensitive,
             "attribute": NSAccessibility.Attribute.containsProtectedContent.rawValue,
             "secure": protected.allSatisfy { $0.stringValue == "synthetic" },
@@ -190,6 +209,10 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         editors[2].deferred = true
         editors[2].redirect = editors[3]
     case "protect-during": editors[2].protectOnRead = true
+    case "window-during": editors[2].switchOnRead = true
+    case "deferred-window":
+        editors[2].deferred = true
+        editors[2].switchOnPublish = true
     case "sensitive":
         editors[2].setAccessibilityLabel("Private editor")
         editors[2].setAccessibilityProtectedContent(true)
@@ -204,6 +227,10 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         sheet!.orderOut(nil)
         sheet = nil
     default:
+        app.changedWindow = nil
+        app.changedReads = 0
+        editors[2].switchOnRead = false
+        editors[2].switchOnPublish = false
         row.setAccessibilityIdentifier(nil)
         row.setAccessibilityLabel("Record")
         details.tag = 10

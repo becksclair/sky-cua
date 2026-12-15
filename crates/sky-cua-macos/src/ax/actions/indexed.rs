@@ -204,16 +204,23 @@ impl AxRuntime {
             .inner
             .lanes
             .run(target.pid, ACTION_WAIT, move |context, guard| {
-                let key = observed.validate(context, guard, Some(&element), None)?;
+                let initial_focus = observed.validate(context, guard, Some(&element), None)?;
                 let check_editor = || {
+                    guard.ensure_wanted()?;
                     if !crate::ax::unprotected_element(&element)? {
                         return Err(stale("editor became protected"));
                     }
-                    if key != Some(target.pid)
+                    if initial_focus != Some(target.pid)
                         || optional_element(&context.app, "AXFocusedUIElement")?.as_ref()
                             != Some(&element)
                     {
                         return Err(stale("editor lost focus"));
+                    }
+                    // An app can still report the old responder after a window switch.
+                    let focused = optional_element(&context.app, "AXFocusedWindow")?
+                        .ok_or_else(|| stale("editor lost its focused window"))?;
+                    if !observed.scope.owns_focus(&focused, guard)? {
+                        return Err(stale("focus left the observed window"));
                     }
                     Ok(())
                 };
@@ -273,6 +280,8 @@ impl AxRuntime {
                         }
                         check_editor()?;
                         let after = read(&element, settle)?;
+                        // A readback getter can switch windows while publishing the range.
+                        check_editor()?;
                         guard.ensure_wanted()?;
                         if Instant::now() >= settle
                             || !after.selection_settable

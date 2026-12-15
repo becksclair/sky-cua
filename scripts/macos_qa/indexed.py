@@ -326,7 +326,7 @@ class Scene:
             time.sleep(0.5)
             assert original != state()["sheet"]
         before = state()
-        if case == "protect-during":
+        if case in {"protect-during", "window-during", "deferred-window"}:
             command(case)
         n = len(events())
         if case == "cancel":
@@ -351,6 +351,10 @@ class Scene:
         verify_events(rows, self.owner, expected, {"Details": 11, "Adjust": 2}.get(kind, 1))
         if case == "protect-during":
             assert not before["sensitive"] and after["sensitive"]
+        if case in {"window-during", "deferred-window"}:
+            assert before["sameEditor"] and after["sameEditor"]
+            assert not before["changedWindow"] and after["changedWindow"] == self.sibling
+            assert after["changedReads"] > 0
         if case == "sensitive":
             assert before["sensitive"] and after["sensitive"]
             assert selected.get("value") is None and selected["text"]["content_suppressed"]
@@ -364,7 +368,7 @@ class Scene:
         assert -1 not in before["texts"]
         if case == "deferred-redirect":
             assert not before["redirected"] and after["redirected"]
-        if expected == "range" and (not error or case == "deferred-redirect"):
+        if expected == "range" and (not error or case in {"deferred-redirect", "deferred-window"}):
             ranges[2] = [fields["offset"], fields["length"]]
         assert ranges == after["ranges"], after
 
@@ -425,6 +429,8 @@ def run_indexed() -> None:
             run("normalize", "editor", "range", UNKNOWN, offset=1, length=2)
             run("deferred", "editor", "range", offset=1, length=2)
             run("deferred-redirect", "editor", "range", UNKNOWN, offset=1, length=2)
+            run("deferred-window", "editor", "range", UNKNOWN, offset=1, length=2)
+            run("window-during", "editor", None, "SnapshotStale", offset=1, length=2)
             run("protected", "Protected", None, UNSUPPORTED, offset=0, length=1)
             run("sensitive", "Private editor", None, UNSUPPORTED, offset=1, length=2)
             run("protect-during", "editor", None, "SnapshotStale", offset=1, length=2)
