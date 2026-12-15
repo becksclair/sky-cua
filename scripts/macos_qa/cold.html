@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 80px; font: 20px system-ui; }
+  button { padding: 18px 36px; font: inherit; }
+</style>
+<button type="button">Increment fixture</button>
+<script>
+  // The title is the only output. It reaches the window server without
+  // Accessibility, and carries every visibility state the renderer has had.
+  const query = new URLSearchParams(location.search);
+  const states = [document.visibilityState];
+  let clicks = 0;
+  function render() {
+    document.title = query.get("label") + " clicks=" + clicks + " states=" + states.join(">");
+  }
+  document.addEventListener("visibilitychange", () => {
+    states.push(document.visibilityState);
+    render();
+  });
+  document.querySelector("button").onclick = () => { ++clicks; render(); };
+  if (query.has("popup")) {
+    window.open("?label=SkySibling", "sibling", "popup,width=630,height=360,left=190,top=140");
+  }
+  render();
+</script>

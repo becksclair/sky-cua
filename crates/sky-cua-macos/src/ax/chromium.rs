@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock};
 
 use sky_cua_platform::process::darwin::ProcessGeneration;
 
+use super::WebGap;
 use super::element::{AxElement, cf_string};
 use super::lane::JobGuard;
 use super::tree::WalkOutput;
@@ -85,6 +86,20 @@ pub(super) fn should_activate(first: &WalkOutput) -> bool {
     !first.tree.timed_out
         && (first.stats.empty_web_areas > 0
             || (!first.tree.truncated && first.stats.web_areas == 0))
+}
+
+/// What a full walk shows the renderer has not published. Chromium can
+/// withhold the page, or only its actions, from a window covered since
+/// creation, even after activation. Dialogs and panels can have no page.
+pub(super) fn web_gap(walk: &WalkOutput) -> Option<WebGap> {
+    let stats = &walk.stats;
+    if walk.tree.truncated || walk.tree.timed_out {
+        return None;
+    }
+    if stats.standard_window && stats.web_areas == stats.empty_web_areas {
+        return Some(WebGap::Content);
+    }
+    (stats.web_controls > 0 && stats.web_pressable == 0).then_some(WebGap::Actions)
 }
 
 /// Compare emitted elements because reads include pruned wrappers. Only a
@@ -232,6 +247,7 @@ mod tests {
                 elements: vec![node; read],
                 truncated: false,
                 timed_out: false,
+                web_gap: None,
             },
             handles: Vec::new(),
             stats: WalkStats {
@@ -256,6 +272,41 @@ mod tests {
         assert!(should_activate(&toolbar));
         toolbar.tree.timed_out = true;
         assert!(!should_activate(&toolbar));
+    }
+
+    #[test]
+    fn a_full_walk_reports_a_page_that_is_missing() {
+        // Brave, covered since creation: 57 toolbar elements, no web area.
+        let mut covered = walk(57, 0);
+        assert_eq!(web_gap(&covered), None, "a dialog may have no page");
+        covered.stats.standard_window = true;
+        assert_eq!(web_gap(&covered), Some(WebGap::Content));
+        covered.stats.web_areas = 2;
+        covered.stats.empty_web_areas = 2;
+        assert_eq!(web_gap(&covered), Some(WebGap::Content));
+        // An empty frame beside a populated page is ordinary.
+        covered.stats.empty_web_areas = 1;
+        assert_eq!(web_gap(&covered), None);
+
+        // A stopped walk is already reported as partial.
+        covered.stats.empty_web_areas = 2;
+        covered.tree.truncated = true;
+        assert_eq!(web_gap(&covered), None);
+        covered.tree.truncated = false;
+        covered.tree.timed_out = true;
+        assert_eq!(web_gap(&covered), None);
+    }
+
+    #[test]
+    fn page_controls_without_any_press_are_reported() {
+        // Brave can wake, then keep its button at focus and showmenu only.
+        let mut page = walk(61, 1);
+        page.stats.standard_window = true;
+        assert_eq!(web_gap(&page), None, "a page may have no controls");
+        page.stats.web_controls = 2;
+        assert_eq!(web_gap(&page), Some(WebGap::Actions));
+        page.stats.web_pressable = 1;
+        assert_eq!(web_gap(&page), None);
     }
 
     #[test]

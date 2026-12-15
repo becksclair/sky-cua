@@ -95,10 +95,10 @@ in the returned tree. A [unit test](../../crates/sky-cua-macos/src/ax/chromium.r
 exercises a separate case where both walks hit the same cap and the
 second returns more web content. The live pages fit within the budget.
 
-The cover left a strip visible during startup. Fully hiding a cold window
-could delay web content or actions. An already-active tree blocks the wake
-check. For every click the cover enclosed the entire target and the
-system-wide hit at the control belonged to the cover.
+The cover left a strip visible during startup. [Windows covered since
+creation](#windows-covered-since-creation) behave differently. An
+already-active tree blocks the wake check. For every click the cover
+enclosed the entire target and the system-wide hit at the control belonged to the cover.
 
 | Control | State read back independently | Element press | Coordinate click |
 | --- | --- | --- | --- |
@@ -142,6 +142,44 @@ settling period begins. Four runs of ten clicks yielded 792, 867, 799 and
 an unchanged pointer. The timer requested a 10 ms interval. The longest
 observed gap within a trace was 54 ms. Changes between samples or later
 are possible. The experiment covers an inactive process on one display.
+
+## Windows covered since creation
+
+`just verify-macos-smokes cold` takes the same engine inputs as `engines` and
+checks [#135](https://github.com/becksclair/sky-cua/issues/135). An opaque
+[cover](../../scripts/macos_qa/ColdCover.swift) fills the display at the
+floating level before each browser starts with a new profile. It samples the
+window server throughout. The [runner](../../scripts/macos_qa/cold.py) fails
+if a browser window ever appears above or outside the cover, or if samples
+are more than 250 ms apart. The [page](../../scripts/macos_qa/cold.html)
+reports its load and visibility through its title, without Accessibility.
+
+Each engine gets one observation as soon as both pages have loaded and
+another 2.4 s later. Only the second can lead to a press, and only once.
+
+| Engine | Initial walk | Activation | Reread | Second observation | Input |
+| --- | --- | --- | --- | --- | --- |
+| Brave, 2 of 4 runs | 57 elements, no web area | Neither write accepted | 57 elements, no web area | Unchanged | None |
+| Brave, 2 of 4 runs | 57 elements, no web area | Neither write accepted | 61 elements, page button without a press | Unchanged | None |
+| Electron, 4 of 4 runs | 11 elements, no web area | `AXManualAccessibility` accepted | 15 elements, page button without a press | Press available | One press, count 0 → 1 |
+
+No walk was truncated or timed out. The first observation took
+268 to 540 ms and the second 78 to 315 ms. The longest gap between cover
+samples was 101 ms.
+
+Brave's page reported itself hidden 1.2 to 1.4 s after its first window
+appeared. Its result varied between runs, which suggests a race between
+activation and that change. Electron's page never reported itself hidden, so
+its result does not cover a renderer that knows it is hidden.
+
+Before the fix, both Brave results claimed `semantics_complete: true` with no
+diagnostic. They now report `AccessibilityWebContentMissing` or
+`AccessibilityWebActionsMissing` and leave the toolbar usable. Nothing
+uncovers the window or repeats an action. Electron's press left the sibling,
+cover, pointer, focus and window order unchanged for 2.5 s after it returned.
+
+A `cold_<engine>: PASS` means the report was truthful. Read the `_wake` and
+`_press` results to learn whether the page woke and was pressed.
 
 ## Covered AppKit controls and menus
 

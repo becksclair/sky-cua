@@ -32,6 +32,7 @@ elif [[ $suite != browse && $suite != packaging ]]; then
         scripts/macos_qa/OrderTrace.m -o "$stage/OrderTrace.dylib"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ScrollFixture.swift -o "$stage/ScrollFixture"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/LaunchFixture.swift -o "$stage/LaunchFixture"
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ColdCover.swift -o "$stage/ColdCover"
 fi
 
 # The guest's Command Line Tools Python is too old for the shared MCP harness.

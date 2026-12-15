@@ -13,7 +13,7 @@ use sky_cua_platform::new_snapshot_id;
 
 use super::focus::app_windows;
 use super::{MacosDesktopBackend, capabilities};
-use crate::ax::{AxRuntime, AxTree, TreeBudget};
+use crate::ax::{AxRuntime, AxTree, TreeBudget, WebGap};
 use crate::capture::{self, CaptureSource};
 use crate::coords;
 use crate::displays;
@@ -357,6 +357,23 @@ fn tree_elements(
                     Some(format!("elements={}", tree.elements.len())),
                 );
             }
+            if let Some(gap) = tree.web_gap {
+                let (code, message) = match gap {
+                    WebGap::Content => (
+                        "AccessibilityWebContentMissing",
+                        "This Chromium window exposed its own controls but no page content to macOS Accessibility; a window covered since it opened can withhold its page",
+                    ),
+                    WebGap::Actions => (
+                        "AccessibilityWebActionsMissing",
+                        "This Chromium page exposed controls but no press action to macOS Accessibility; observe again, because a loading or covered page can publish them late or not at all",
+                    ),
+                };
+                diagnostics.push_code(
+                    code,
+                    message,
+                    Some(format!("elements={}", tree.elements.len())),
+                );
+            }
             if let Some(capture) = capture
                 && let Err(error) = coords::project_element_bounds(&mut tree.elements, capture)
             {
@@ -631,6 +648,7 @@ mod tests {
                     elements: vec![element(None, Vec::new()), element(None, Vec::new())],
                     truncated: true,
                     timed_out: true,
+                    web_gap: None,
                 }),
                 retried_after: Some(BackendError::new(
                     BackendErrorCode::AccessibilityCoverageLimited,
@@ -655,6 +673,35 @@ mod tests {
                 "AccessibilityTreeTruncated"
             ]
         );
+    }
+
+    #[test]
+    fn a_web_gap_is_reported_and_keeps_the_rest_of_the_tree() {
+        for (gap, code) in [
+            (WebGap::Content, "AccessibilityWebContentMissing"),
+            (WebGap::Actions, "AccessibilityWebActionsMissing"),
+        ] {
+            let mut diagnostics = DiagnosticBuilder::new();
+            let elements = tree_elements(
+                &window(),
+                Some(TreeRead {
+                    result: Ok(AxTree {
+                        elements: vec![element(None, Vec::new()), element(None, Vec::new())],
+                        truncated: false,
+                        timed_out: false,
+                        web_gap: Some(gap),
+                    }),
+                    retried_after: None,
+                }),
+                None,
+                &mut diagnostics,
+            );
+
+            assert_eq!(elements.len(), 2, "the window's own controls stay usable");
+            let diagnostics = diagnostics.finish();
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0].code, code);
+        }
     }
 
     #[test]
