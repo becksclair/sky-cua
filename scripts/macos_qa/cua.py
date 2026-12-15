@@ -6,7 +6,7 @@ import hashlib
 import json
 import socket
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from typing import Any
 
 from live_desktop_smoke import appshot_action_fences
@@ -24,7 +24,7 @@ from macos_qa.app_launch import (
     service_pid,
 )
 from macos_qa.delivery import Desktop, control, coordinates, save, verify_trace, window_state
-from macos_qa.packaging import Cell, installed_repl
+from macos_qa.packaging import Cell, cleanup_service, installed_repl, lifecycle, quit_service
 from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
 
 Payload = dict[str, Any]
@@ -32,7 +32,7 @@ WIDTH = 306
 CAPTURE = "sky.get_app_state({ request_id: 'check', target })"
 
 
-def start_service(suite: str) -> int:
+def start_service(suite: str, target: int | None = None) -> int:
     with closing(Session("cua", model_width=WIDTH)) as live:
         pid = service_pid()
         assert executable(pid) == str(SERVICE)
@@ -43,6 +43,12 @@ def start_service(suite: str) -> int:
             "sha256": hashlib.sha256(SERVICE.read_bytes()).hexdigest(),
         }
         save(f"repl-service-{pid}", record)
+        lifecycle("doctor", **record)
+        if target is not None:
+            checkpoint("doctor", target, pid, grants=sorted(grants), sha256=record["sha256"])
+        manifest = json.loads((INSTALL / "RELEASE.json").read_bytes())
+        assert record["sha256"] == manifest["sha256"][str(SERVICE.relative_to(INSTALL))]
+        assert service_pid() == pid
         print("Installed service", record, flush=True)
         assert (
             grants
@@ -55,13 +61,21 @@ def start_service(suite: str) -> int:
         return pid
 
 
-def readback(count: int, value: str = "Repl original") -> None:
+def fixture_rows() -> list[list[str]]:
     result = CONTROL / "readback"
     result.unlink(missing_ok=True)
     (CONTROL / "Repl").write_text("read")
     wait_for(result.is_file, "fixture readback")
-    rows = json.loads(result.read_text())
-    assert rows == [["Sibling", "0", "Sibling original"], ["Repl", str(count), value]], rows
+    return json.loads(result.read_text())
+
+
+def expected_rows(count: int, value: str = "Repl original") -> list[list[str]]:
+    return [["Sibling", "0", "Sibling original"], ["Repl", str(count), value]]
+
+
+def readback(count: int, value: str = "Repl original") -> None:
+    rows = fixture_rows()
+    assert rows == expected_rows(count, value), rows
 
 
 def capture(cell: Cell, label: str, *, frontmost: bool = False) -> Payload:
@@ -193,15 +207,20 @@ def edit_and_recover(cell: Cell, pid: int, owner: int, peer: int) -> None:
     )
     stale(cell, "moved-window")
     capture(cell, "before-restart")
-    restart_service()
-    assert start_service("cua") != peer
+    checkpoint("before-restart", pid, peer)
+    quit_service(RUNTIME / "service.sock", SERVICE, peer)
+    successor = start_service("cua", pid)
+    assert successor != peer
     assert cell("Reconnect", f"show((await sky.list_apps()).some(a=>a.pid==={pid}))")
     stale(cell, "service-restarted")
+    checkpoint("stale-refused", pid, successor)
     capture(cell, "after-restart")
     action(cell, "press_key", "recovered-key", key="k")
     time.sleep(0.5)
+    outcome = checkpoint("fresh-key", pid, successor)
+    assert outcome["verified"] and outcome["counts"] == [0, 4], outcome
+    assert outcome["buttons"] == outcome["modifiers"] == 0
     readback(4, "verified")
-    assert sample()["buttons"] == sample()["modifiers"] == 0
     print("Verified AX edit, stale refusals and single effect after restart", flush=True)
 
 
@@ -486,12 +505,92 @@ def desktop_typing(desktop: Desktop) -> None:
     print("Desktop typing completed, stopped at both redirects and refused stale input", flush=True)
 
 
-def run_cua(suite: str) -> None:
+def focus_owner(front: int, target: int, peer: int, cover: int | None) -> str:
+    if front == target:
+        return "fixture"
+    if front == cover:
+        return "controlled-cover"
+    path = executable(front) if front > 1 else ""
+    if front == peer and path == str(SERVICE):
+        return "sky-service"
+    # Identify only the system presenter. The contents and cause of a
+    # reminder require separate observation in the guest.
+    if (
+        path
+        == "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter"
+    ):
+        return "system-prompt"
+    return "unknown"
+
+
+def checkpoint(
+    phase: str, target: int, peer: int, *, cover: int | None = None, **facts: Any
+) -> Payload:
+    state = sample()
+    front = state["front"]
+    event = {
+        "time": time.monotonic(),
+        "phase": phase,
+        "peer": peer,
+        "target": target,
+        "front": front,
+        "owner": focus_owner(front, target, peer, cover),
+        "pointer": state.get("pointer"),
+        "buttons": state["buttons"],
+        "modifiers": state["modifiers"],
+        **facts,
+    }
+    try:
+        rows = fixture_rows()
+        event["counts"] = [int(row[1]) for row in rows]
+        event["initial_state"] = rows == expected_rows(0)
+        event["socket_peer"] = service_pid()
+        event["verified"] = event["socket_peer"] == peer and executable(peer) == str(SERVICE)
+    finally:
+        with (EVIDENCE / "permissions.jsonl").open("a") as stream:
+            print(json.dumps(event), file=stream)
+    return event
+
+
+def screen_only(cell: Cell, pid: int, peer: int, *, steal_focus: bool) -> None:
+    initial = checkpoint("before-capture", pid, peer)
+    assert initial["verified"], initial
+    shot = cell(
+        "Image only",
+        f"show(await {CAPTURE}.then(image=>shot=image,e=>({{error:e.code}})))",
+    )
+    width = shot.get("image", {}).get("dimensions", {}).get("width")
+    before = checkpoint(
+        "before-key", pid, peer, width=width, ax=shot.get("ax_status"), error=shot.get("error")
+    )
+    assert before["verified"] and width == WIDTH and before["ax"] == "unavailable", before
+    code = cell(
+        "Denied key",
+        """show(await sky.press_key({observation:shot.observation,key:'k'})
+            .then(()=> 'sent', e=>e.code))""",
+    )
+    immediate = checkpoint("key-returned", pid, peer, key=code)
+    with fixture("Cover") if steal_focus else nullcontext() as cover:
+        if cover is not None:
+            bring_forward("Cover", cover)
+        time.sleep(0.5)
+        after = checkpoint("settled", pid, peer, cover=cover, key=code)
+    assert code == "PermissionRequired", code
+    for event in (initial, before, immediate, after):
+        assert event["verified"] and event["initial_state"], event
+        assert event["front"] == pid, event
+        assert event["pointer"] is not None and event["pointer"] == initial["pointer"], event
+        assert event["modifiers"] == event["buttons"] == 0, event
+    print("Verified installed image-only capture and denied key", flush=True)
+
+
+def run_cua(suite: str, *, steal_focus: bool = False) -> None:
     install()
     restart_service()
     try:
-        peer = start_service(suite)
+        peer = None
         if suite == "cua":
+            peer = start_service(suite)
             env = environment()
             with closing(installed_client(env)) as client:
                 desktop = Desktop(client, env)
@@ -504,6 +603,8 @@ def run_cua(suite: str) -> None:
             fixture("Repl") as pid,
             installed_repl(launcher, INSTALL / "bin/node", RUNTIME, environment()) as cell,
         ):
+            if peer is None:
+                peer = start_service(suite, pid)
             bring_forward("Repl", pid)
             windows = cell(
                 "Find fixture",
@@ -536,30 +637,14 @@ def run_cua(suite: str) -> None:
                 code = cell(
                     "Denied capture", f"show(await {CAPTURE}.then(()=> 'captured',e=>e.code))"
                 )
+                denied = checkpoint("capture-denied", pid, peer, capture=code)
+                assert denied["verified"] and denied["initial_state"], denied
                 assert code == "PermissionRequired", code
                 readback(0)
                 print("Verified installed capture denial", flush=True)
                 return
             if suite == "cua-screen-only":
-                shot = cell("Image only", f"shot = await {CAPTURE}; show(shot);")
-                assert shot["image"]["dimensions"]["width"] == WIDTH
-                assert shot["ax_status"] == "unavailable"
-                before = sample()
-                denied_key = cell(
-                    "Denied key",
-                    """show(await sky.press_key({observation:shot.observation,key:'k'})
-                        .then(()=> 'sent', e=>({code:e.code,message:e.message,cause:e.cause?.message})))""",
-                )
-                print("Screen only", denied_key, flush=True)
-                assert service_pid() == peer
-                assert denied_key["code"] == "PermissionRequired", denied_key
-                time.sleep(0.5)
-                readback(0)
-                after = sample()
-                assert after["front"] == before["front"] == pid
-                assert after["pointer"] == before["pointer"]
-                assert after["modifiers"] == after["buttons"] == 0
-                print("Verified installed image-only capture and denied key", flush=True)
+                screen_only(cell, pid, peer, steal_focus=steal_focus)
                 return
             # Start away from the button even on a reused guest. Verify the
             # projected position independently before testing covered input.
@@ -581,4 +666,4 @@ def run_cua(suite: str) -> None:
                 queued_cancellation(cell, owner)
                 redirected_typing(cell, pid, owner, sibling)
     finally:
-        restart_service()
+        cleanup_service(RUNTIME / "service.sock", SERVICE)

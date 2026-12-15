@@ -316,6 +316,14 @@ mod tests {
                     step.contains("re-add"),
                     owner == GrantOwner::Local && mask != 0
                 );
+                if owner == GrantOwner::Local && mask != 0 {
+                    assert!(step.contains("switch is on"));
+                    assert!(step.contains("Sky CUA Service.app"));
+                    assert!(step.contains("Shift-Command-G"));
+                }
+                if !status_from_mask(mask).screen_capture {
+                    assert!(step.contains("Screen & System Audio Recording"));
+                }
                 for permission in Permission::ALL {
                     let detail = &check(&report, permission.check_name()).detail;
                     assert!(detail.contains(owner.label()));

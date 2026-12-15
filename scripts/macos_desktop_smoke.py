@@ -58,7 +58,15 @@ def main() -> None:
         ),
         default="all",
     )
-    suite = parser.parse_args().suite
+    parser.add_argument(
+        "--steal-focus",
+        action="store_true",
+        help="Expect cua-screen-only to fail on a controlled focus change",
+    )
+    args = parser.parse_args()
+    suite = args.suite
+    if args.steal_focus and suite != "cua-screen-only":
+        parser.error("--steal-focus requires cua-screen-only")
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
     if suite in ("packaging", "launch", "browse") or suite.startswith(("cua", "upgrade")):
@@ -88,7 +96,7 @@ def main() -> None:
             if suite == "cua-cancellation":
                 run_cancellation()
             else:
-                run_cua(suite)
+                run_cua(suite, steal_focus=args.steal_focus)
         finally:
             shutil.rmtree(CONTROL)
         return

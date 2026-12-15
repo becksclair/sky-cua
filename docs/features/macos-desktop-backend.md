@@ -399,9 +399,11 @@ cannot be verified as the installed daemon. Quit it and use the installer.
    check only establishes that the service responds.
 2. Run `sky-cua-client setup-accessibility` or call `setup_desktop` with
    operation `accessibility` to request the missing permissions. In System
-   Settings → Privacy & Security, check **Sky CUA Service** under Accessibility
-   and Screen & System Audio Recording. Event posting has a separate preflight
-   but shares the Accessibility pane. Opening a pane does not grant access.
+   Settings → Privacy & Security, check **Sky CUA Service** under **Device
+   Control and Data Access** (Accessibility on earlier versions) and **Screen
+   & System Audio Recording**. Event posting has a separate preflight but
+   shares the device control pane. Setup reports the effective checks before
+   and after requesting access. A successful request can still leave checks off.
 3. After **any** permission change, quit `sky-cua-service` in Activity
    Monitor. Run doctor again to start the service and verify all three checks.
    The running process can retain its previous answers after both grants and
@@ -417,7 +419,11 @@ access after restart, remove only the stale **Sky CUA Service** row in that
 pane with **−**. Run setup again. If the row does not return, click **+**,
 press Shift-Command-G and select the installed app. The default path is
 `~/.local/share/sky-cua/bin/runtimes/darwin-arm64/Sky CUA Service.app`.
-Enable the switch, restart the service and check doctor again.
+Enable the switch, restart the service and check doctor again. Leave other
+apps and permissions alone. If a normal quit times out, check the running
+process before retrying. A doctor response from the same process does not
+confirm a restart. After a restart discard old observations, capture the
+target again and check the effect of one action before continuing.
 
 For a distribution build, set
 `SKY_CUA_MACOS_SIGNING_IDENTITY` to the SHA-1 fingerprint of the Developer ID
@@ -430,9 +436,23 @@ To check attribution independently, run `just verify-macos-smokes packaging`
 before granting access in a disposable guest. The smoke matches the socket
 peer to the installed executable and the responsible process in
 [macOS privacy logs](https://support.apple.com/guide/deployment/privacy-preferences-policy-control-payload-dep38df53c2a/web).
-Reinstalling identical bytes tests daemon replacement. To test grant
-continuity, repeat with two different builds signed for distribution, compare
-`codesign -dr -` and `codesign -dv --verbose=4` on each app, and record doctor
+Reinstalling identical bytes tests daemon replacement. The packaging check
+also pauses its private peer, queues a connection and one normal quit, and
+requires both process exit and socket release after resuming it.
+
+Run `cua-denied`, `cua-screen-only` and `cua` with the corresponding effective
+grants in that guest. Keep the first run's `permissions.jsonl` and
+`shutdown.jsonl` even on failure. The timestamps share a monotonic clock.
+Counts list the sibling first and the target second. The recorded owner
+identifies who was frontmost at a checkpoint. Only
+separate observation can establish what a prompt said. Leave prompts for
+the operator. To verify the failure path, run
+`MACOS_QA_SUITE=cua-screen-only ~/.agents/skills/sky-box/scripts/sky-box test -- cua-screen-only --steal-focus`
+with capture alone enabled. The controlled cover must fail the foreground
+assertion and both counters must remain zero.
+
+To test grant continuity, repeat with two different builds signed for
+distribution, compare `codesign -dr -` and `codesign -dv --verbose=4` on each app, and record doctor
 before and after restart, upgrade, revocation and explicit re-grant.
 
 **Daemon lifecycle.** The client verifies the socket peer's process id and

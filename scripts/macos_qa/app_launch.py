@@ -15,7 +15,6 @@ import json
 import os
 import plistlib
 import shutil
-import socket
 import subprocess
 import tarfile
 import time
@@ -26,6 +25,8 @@ from typing import Any
 
 from _mcp_stdio import McpClient
 from _plugin_bundle import DARWIN_ARM64, DARWIN_SERVICE
+from macos_qa.packaging import quit_service
+from macos_qa.packaging import service_pid as socket_pid
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, sample, wait_for
 
 HOME = Path("/Users/admin")
@@ -170,17 +171,20 @@ class Session:
         return self.call("desktop_launch_app", {"bundle_id": bundle_id})
 
     def grants(self) -> set[str]:
-        _, report = self.call("doctor", {})
-        readiness = report.get("readiness", {})
-        return {
-            name
-            for name, key in (
-                ("accessibility", "can_build_accessibility_tree"),
-                ("screen_capture", "can_capture_screen"),
-                ("post_event", "can_send_input"),
-            )
-            if readiness.get(key) is True
-        }
+        error, report = self.call("doctor", {})
+        assert not error
+        checks = {item["name"]: item["ok"] for item in report["checks"]}
+        grants = set()
+        for name, capability in (
+            ("accessibility", "can_build_accessibility_tree"),
+            ("screen_capture", "can_capture_screen"),
+            ("post_event", "can_send_input"),
+        ):
+            granted = checks[f"{name}_permission"]
+            assert isinstance(granted, bool) and report["readiness"][capability] is granted
+            if granted:
+                grants.add(name)
+        return grants
 
     def close(self) -> None:
         self.client.close()
@@ -201,23 +205,18 @@ def reason(result: Payload) -> str | None:
 
 
 def service_pid() -> int:
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.connect(str(RUNTIME / "service.sock"))
-        return connection.getsockopt(0, 2)  # SOL_LOCAL, LOCAL_PEERPID
+    return socket_pid(RUNTIME / "service.sock")
 
 
 def restart_service() -> None:
     """Stop a service left by an earlier run so grants are read by a new process."""
     endpoint = RUNTIME / "service.sock"
-    if not endpoint.is_socket():
-        return
     try:
         pid = service_pid()
-    except OSError:
+    except (FileNotFoundError, ConnectionRefusedError):
         return
     if executable(pid) == str(SERVICE):
-        os.kill(pid, 15)
-        wait_for(lambda: not executable(pid), "previous service exit", 10)
+        quit_service(endpoint, SERVICE, pid)
         print(f"launch: stopped previous service {pid}", flush=True)
 
 

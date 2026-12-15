@@ -142,6 +142,9 @@ pub async fn run_service() -> Result<()> {
     }
     info!("sky-cua-service listening on {}", socket_path.display());
 
+    // Keep the receiver even when an accept wins the same select as SIGTERM.
+    // A new subscription would miss the signal already sent to this one.
+    let mut shutdown = std::pin::pin!(shutdown_signal());
     let mut maintenance = maintenance_interval();
     loop {
         tokio::select! {
@@ -224,7 +227,7 @@ pub async fn run_service() -> Result<()> {
                     break;
                 }
             }
-            _ = shutdown_signal() => {
+            _ = &mut shutdown => {
                 info!("sky-cua-service shutdown signal received; exiting");
                 break;
             }
@@ -373,16 +376,19 @@ fn nonblocking_flock_outcome(
 }
 
 #[cfg(unix)]
-async fn shutdown_signal() {
+fn shutdown_signal() -> impl Future<Output = ()> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    match signal(SignalKind::terminate()) {
-        Ok(mut signal) => {
-            signal.recv().await;
-        }
-        Err(error) => {
-            warn!("failed to install SIGTERM handler: {error}");
-            std::future::pending::<()>().await;
+    let receiver = signal(SignalKind::terminate());
+    async move {
+        match receiver {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                warn!("failed to install SIGTERM handler: {error}");
+                std::future::pending::<()>().await;
+            }
         }
     }
 }
