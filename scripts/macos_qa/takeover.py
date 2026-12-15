@@ -34,8 +34,12 @@ def capture(name: str, window: int) -> None:
 
 def run_takeover() -> None:
     with fixture("Takeover") as pid:
+        # Give login-time apps a chance to finish activating on a fresh VM.
+        # Establish focus only before the baseline, never between trials.
+        time.sleep(3)
         bring_forward("Takeover", pid)
         before = sample()
+        assert before["front"] == pid
         window = next(w for w in before["windows"] if w["pid"] == pid and w["layer"] == 0)
         bounds = window["bounds"]
         x = bounds["X"] + bounds["Width"] / 2
