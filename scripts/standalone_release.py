@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -31,7 +32,7 @@ from _plugin_bundle import (
     RUNTIME_BINARY_BASE_NAMES,
     UNIX_RUNTIME_ENTRYPOINT_PATHS,
 )
-from _skill_projection import apply_skill_link_plan, plan_skill_links
+from _skill_projection import apply_skill_link_plan, plan_skill_links, validate_public_skill_payload
 from _standalone_hosts import (
     _configure_openclaw_no_prompt_permissions as _configure_openclaw_no_prompt_permissions,
 )
@@ -154,6 +155,13 @@ def _validate_cua_node(root: Path, target: str) -> None:
         "share/locks/runtime-lock.json",
         "share/locks/native-assets.lock.json",
     }
+    if target == DARWIN_ARM64:
+        required.update(
+            (
+                "lib/node_modules/@heliasar/sky-cua/package.json",
+                "lib/node_modules/@heliasar/sky-cua/dist/index.js",
+            )
+        )
     checksums = {}
     for entry in metadata["checksums"]["files"]:
         relative = entry["path"]
@@ -201,6 +209,8 @@ def _desktop_manifest(root: Path) -> dict[str, object]:
         *DARWIN_METADATA,
         Path("browser/browser-client.mjs"),
         Path("manifest.json"),
+        Path("skills/computer-use/SKILL.md"),
+        Path("skills/browser-use/SKILL.md"),
     ):
         path = root / relative
         if (
@@ -725,6 +735,53 @@ def _install_codex_plugins(
     )
 
 
+def _preserve_darwin_files(source: Path, payload: Path, staged: Path) -> None:
+    # A standalone Node component has no RELEASE.json. Check the component
+    # before claiming its directories. Never overlay old executable trees.
+    if (source / "manifest.json").exists() and not (source / "RELEASE.json").exists():
+        _validate_cua_node(source, DARWIN_ARM64)
+    else:
+        validate_public_skill_payload(source / "skills", ("computer-use", "browser-use"))
+    if (source / "skills").is_symlink():
+        raise ValueError(f"refusing to follow skills symlink: {source}")
+    for directory in (Path("."), Path("skills")):
+        if not (source / directory).exists():
+            continue
+        for entry in (source / directory).iterdir():
+            destination = staged / directory / entry.name
+            if (payload / directory / entry.name).exists():
+                continue
+            if destination.exists() or destination.is_symlink():
+                raise ValueError(f"conflicting user files: {entry}")
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.copytree(entry, destination, symlinks=True)
+            else:
+                shutil.copy2(entry, destination, follow_symlinks=False)
+
+
+def _install_darwin(payload: Path, root: Path, previous: Sequence[Path]) -> None:
+    """Validate a sibling tree before replacing the running installation."""
+    with tempfile.TemporaryDirectory(dir=root.parent) as work:
+        staged = Path(work) / "new"
+        shutil.copytree(payload, staged)
+        validate_payload(staged)
+        _plugin_bundle.mark_darwin_service_installed(staged / "bin/runtimes" / DARWIN_ARM64)
+
+        for source in previous:
+            if source.is_dir() and not source.is_symlink() and any(source.iterdir()):
+                _preserve_darwin_files(source, payload, staged)
+
+        backup = Path(work) / "previous"
+        if root.exists() or root.is_symlink():
+            root.rename(backup)
+        try:
+            staged.rename(root)
+        except OSError:
+            if backup.exists() or backup.is_symlink():
+                backup.rename(root)
+            raise
+
+
 def install_payload(
     payload_root: Path,
     *,
@@ -768,16 +825,17 @@ def install_payload(
         validation_source_root=payload_root / "skills",
     )
     install_root.parent.mkdir(parents=True, exist_ok=True)
-    # Retire processes executing from the fixed root before replacing it. MCP
-    # hosts respawn their stdio clients lazily, and the next client starts the
-    # shared daemon with the newly projected desktop environment.
-    if not desktop_only:
-        _plugin_bundle.stop_unix_runtime_processes(list(topology.stop_roots))
-    _remove_path(install_root)
-    shutil.copytree(payload_root, install_root, symlinks=False)
-    validate_payload(install_root)
     if desktop_only:
-        _plugin_bundle.mark_darwin_service_installed(install_root / "bin/runtimes" / target)
+        for name in (*RUNTIME_BINARY_BASE_NAMES, "node_repl"):
+            link = install_home / ".local/bin" / name
+            if link.exists() and not link.is_symlink():
+                raise ValueError(f"refusing to replace unmanaged launcher: {link}")
+        _install_darwin(payload_root, install_root, topology.stop_roots)
+    else:
+        _plugin_bundle.stop_unix_runtime_processes(list(topology.stop_roots))
+        _remove_path(install_root)
+        shutil.copytree(payload_root, install_root, symlinks=False)
+        validate_payload(install_root)
     for obsolete_root in topology.obsolete_payload_roots:
         _remove_path(obsolete_root)
     converge_public_root(install_root, public_root)
