@@ -199,7 +199,8 @@ async fn dispatch(
             .ax
             .validate_activation(&snapshot.snapshot_id, window_id)
             .await?;
-        let report = focus::focus_window(&backend.ax, window, &inventory.rows).await?;
+        let report =
+            focus::focus_window(&backend.ax, &backend.order, window, &inventory.rows).await?;
         if !report.focused {
             return Err(BackendError::new(
                 BackendErrorCode::CuaActionOutcomeUnknown,

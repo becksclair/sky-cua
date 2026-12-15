@@ -63,7 +63,17 @@ Diagnostics specific to this backend:
 - `ProcessTargetedInput` reports keyboard or supported pointer input posted
   to the target process without requesting foreground activation.
 - `WindowOrderChanged` means the target was above a previously higher
-  normal-layer window in the sample immediately after process-targeted pointer input.
+  normal-layer window after an element action or a process-targeted pointer
+  input. Background keys are not followed. The order is compared before the
+  response and sampled every 50 ms for another 2 s. A raise seen after the
+  response is reported once, by the next successful desktop action or window
+  capture the service answers, for any client, and names the raised window.
+  Listing windows does not report it. While one is still possible the
+  action's message says so. A refused action leaves the sampling in place,
+  and bringing the window forward on request ends it. Raises after 2 s, or
+  after an action that was abandoned at the service's request deadline, are
+  not reported. A raise that was about to be reported is lost if that call
+  is cancelled, and the call then returns `CuaActionOutcomeUnknown`.
 - `ProcessTargetedInputUnavailable`: input for a window that is not focused
   was not posted to its process, with the reason in `details`; the window
   was brought to the front instead.
@@ -246,14 +256,25 @@ What else the click needs depends on the application:
   backend skips the notices. If the user activates the app between
   notices, the backend skips deactivation.
 - Any other application acts on it only while it believes it is active and
-  the window is key. The backend sends it an "activated" event, clicks the
-  window's `AXActivationPoint` to make the window key, delivers the click,
-  and sends "deactivated". The activation point is used only when it lies
-  inside the window, the element under it belongs to that window, and that
-  element's accessibility action list names no action a click would
-  trigger. A window without such a point takes the foreground path, with a
-  `ProcessTargetedInputUnavailable` diagnostic. So does a back window of the active application, which the
-  final "deactivated" event would leave believing it is inactive.
+  the window is key. The backend sends it an "activated" event, posts a
+  click addressed to the window but 40 points outside it to make the window
+  key, delivers the click, and sends "deactivated". No view receives the
+  outside click. A click at the window's `AXActivationPoint` could trigger a
+  custom view that advertises no accessibility action.
+  The requested click raises the window above the covering application,
+  which keeps focus, and the response reports `WindowOrderChanged`.
+  These windows take the foreground path, with a
+  `ProcessTargetedInputUnavailable` diagnostic: one that reports no
+  `AXActivationPoint` inside itself, as applications not built on AppKit do,
+  and a back window of the active application, which the final "deactivated"
+  event would leave believing it is inactive. So does a click on a visible
+  pop-up or menu button, whose menu that event would close.
+
+An element press keeps an ordinary covered control in place. A control that
+opens a menu is different: AppKit raises the window that owns the menu while
+it tracks, with or without Sky CUA, and leaves it raised after the menu
+closes. The backend reports this and does not reorder windows to hide it.
+See the [covered control measurements](../research/2026-12-macos-desktop-probes.md#covered-appkit-controls-and-menus).
 
 These events leave the physical pointer in place. In the
 [Brave and Electron fixtures](../research/2026-12-macos-desktop-probes.md),
@@ -522,6 +543,10 @@ it would mark every replacement daemon stale as well. The daemon exits after
   a drag, multi-part typing and a queued key by notification, client exit
   and loss of the response reader. It also checks independent clients,
   request ID reuse and a final call that closes stdin and waits for output.
+- `just verify-macos-smokes menu` compares the app's own use of a control
+  with an element press and a coordinate click, behind a second application.
+  It checks independent callbacks, focus, the covering hit, the physical
+  pointer and the window order until 4 s after the response.
 - `just verify-macos-smokes appshot` checks the dedicated protocol in a
   guest with an authorized QA daemon. The same fixture ran separately
   against the installed service launched by the client on macOS 26.6.2.
@@ -629,16 +654,13 @@ service binary into place with a rename, not an in-place overwrite.
   that ignores posted events while inactive reports success and shows no
   change; observe again to verify.
 - Process-targeted clicks rely on a private symbol and undocumented event
-  fields. The order diagnostic compares two samples and can miss later
-  changes. The system-wide hit check and HID delivery are also separate
+  fields. The order diagnostic misses a change that reverts between samples
+  or comes after 2 s. The system-wide hit check and HID delivery are also separate
   operations. A window that moves between them can change the recipient.
-- The priming check reads only the accessibility action names of the
-  element under the activation point. A view that handles clicks without
-  exposing an accessibility action passes it and would receive the priming
-  click.
 - While a primed click is delivered, the target application briefly
-  believes it is active. A click that opens a menu or a sheet leaves that
-  window open in an application that has been told it is inactive again.
+  believes it is active. The "deactivated" event that follows can close a
+  menu the click opened. Only pop-up and menu buttons are recognized and
+  sent through the foreground path. An element press sends no such event.
 - The MCP `desktop_pointer` tool exposes no click count, so a multiple
   click is reachable only through the service's action request.
 - Window-scoped typing rechecks the key window between parts. A focus

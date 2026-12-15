@@ -839,6 +839,9 @@ macOS verification:
     layer-101 menu over the action point, above the normal-level panel.
     The cover application kept focus, although the target window moved
     ahead of the cover. The physical pointer stayed at its original point.
+    AppKit's menu tracking causes that raise, as the
+    [menu measurements](../research/2026-12-macos-desktop-probes.md#covered-appkit-controls-and-menus)
+    show. The `menu` smoke now covers this case.
   - With capture exclusion explicitly off, an opaque cover clipped the
     cursor at its edge. Moving the cover aside exposed the whole glyph.
     The default host on this guest reported no capture exclusion and

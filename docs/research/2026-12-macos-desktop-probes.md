@@ -143,6 +143,63 @@ an unchanged pointer. The timer requested a 10 ms interval. The longest
 observed gap within a trace was 54 ms. Changes between samples or later
 are possible. The experiment covers an inactive process on one display.
 
+## Covered AppKit controls and menus
+
+`just verify-macos-smokes menu` checks the raise reported in
+[#130](https://github.com/becksclair/sky-cua/issues/130) on macOS 26.6.2, one
+1440 × 900 display at 1×. One process owns a target and two more windows, all
+enclosed by a second application's window. The fixture logs its own callbacks
+and a separate process samples the stack every 20 ms. Times are from one run,
+relative to the MCP response.
+
+| Control | Used by the app itself | Element press | Coordinate click |
+| --- | --- | --- | --- |
+| Button | Order kept | Order kept | Raised before the response |
+| Button that opens a menu 0.8 s later | Raised | Raised 756 ms after the response | Raised before the response |
+| Pop-up button | Raised | Raised 70 ms after the response | Foreground path |
+| Custom view without AX actions | Not tested | No element | Raised before the response |
+| Text view | Not tested | Not tested | Raised before the response, caret placed |
+
+Every control acted once and no other control acted. Except on the foreground
+path, the cover kept focus and the physical pointer stayed put.
+
+Four more cases sent a second call. Three sent it before the menu opened.
+After a refused call and after a press on another button, the raise was
+reported once and each button acted once. After `activate_window`, no raise
+was reported, because the caller had asked for one. Activation after the menu
+had closed reported the menu's earlier raise, once. In one run the menu opened
+while the second press was in flight. The button acted once, the application
+answered too late and the press returned `CuaActionOutcomeUnknown`.
+
+- **The menu raises its window.** AppKit did this with no Sky CUA input. The
+  menu is a separate window at layer 101. The document itself also moves above
+  the cover and stays there after the menu closes. The element press returned
+  first, and the previous build never reported that raise.
+- **The requested click raises its window.** The priming click did not. The
+  order changed only after the second mouse-down.
+- **The priming click had a second effect.** With a custom view under the
+  activation point, each click on another control also clicked that view.
+  Accessibility returned no action there, so the old check accepted the point.
+  Posting the priming click 40 points outside the window made the window key
+  and reached no view. The window's frame did not change. The fixture keeps a
+  hit counter in a sibling window under that outside point. It logged no click.
+  With the window in the display's top-left corner the outside point is off
+  the display, and the requested click still acted once.
+- **The closing deactivation dismissed a menu.** A pop-up opened by a
+  background click closed about 200 ms later, when the "deactivated" event
+  arrived. The foreground path leaves it open.
+
+Throwaway probes compared other event orders. Posting both notices before the
+click, as for Chromium, kept the order and worked on buttons, pop-ups and the
+custom view, but the text view ignored the click. No order tried placed the
+caret without raising the window. The backend cannot tell from Accessibility
+which views ignore such a click, so it keeps the sequence that works for all of
+them and reports the raise.
+
+TextEdit, Calculator and a SwiftUI button, toggle, picker and menu were also
+clicked once each through the daemon. Each acted once. The picker and menu
+took the foreground path.
+
 ## Background scroll
 
 `just verify-macos-smokes scroll` checks [background scrolling](https://github.com/becksclair/sky-cua/issues/77)

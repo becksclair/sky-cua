@@ -12,6 +12,7 @@ use sky_cua_platform::model::{ActionRequest, DiagnosticEntry};
 
 use super::actions::{Background, PhysicalInput};
 use super::focus::{self, FocusNeed};
+use super::window_order::WindowOrder;
 use crate::ax::{self, AxRuntime};
 use crate::input::window_events::{self, Activation, GestureTarget, WindowAddress};
 use crate::types::MacWindow;
@@ -69,6 +70,7 @@ pub(super) struct Delivery {
 /// that does not happen.
 pub(super) async fn prepare(
     ax: &AxRuntime,
+    order: &WindowOrder,
     request: &ActionRequest,
     input: &PhysicalInput,
 ) -> Result<Delivery, BackendError> {
@@ -162,8 +164,10 @@ pub(super) async fn prepare(
             ))
         }
         Background::LeftClick => {
-            let priming_point = ax.window_priming_point(window, &app_windows()).await;
-            click_route(window, priming_point)
+            let refusal = ax
+                .background_click_refusal(window, &app_windows(), point)
+                .await;
+            click_route(window, refusal)
         }
         Background::None => {
             let kind = if matches!(input, PhysicalInput::PressKeys(_)) {
@@ -178,7 +182,7 @@ pub(super) async fn prepare(
         Ok(delivery) => return Ok(delivery),
         Err(diagnostic) => diagnostic,
     };
-    let attempt = focus::focus_window(ax, window, windows_front_to_back).await;
+    let attempt = focus::focus_window(ax, order, window, windows_front_to_back).await;
     let diagnostics = focus::physical_input_focus_result(window_id, attempt)
         .map_err(|error| with_process_route_reason(error, &unavailable))?;
     let mut delivery = foreground(ax, window, &inventory, point, diagnostics)
@@ -277,20 +281,15 @@ fn keys_route(
 /// `window`, or the diagnostic for not taking it.
 ///
 /// The application acts on the click only while it believes it is active and
-/// the window is key. `priming_point` is the point Accessibility offers for
-/// making the window key with a click that does nothing else; without one
-/// the first click would be spent on that, or would press whatever it hit.
+/// the window is key. `refusal` is why that sequence does not suit the window
+/// or the control under the click.
 fn click_route(
     window: &MacWindow,
-    priming_point: Result<Option<(f64, f64)>, BackendError>,
+    refusal: Result<Option<&'static str>, BackendError>,
 ) -> Result<Delivery, DiagnosticEntry> {
-    match priming_point {
-        Ok(Some(at)) => Ok(click_delivery(window, Activation::Primed { at })),
-        Ok(None) => Err(unavailable(
-            window,
-            "Pointer",
-            "the window offers no point where a click only makes it the key window".to_string(),
-        )),
+    match refusal {
+        Ok(None) => Ok(click_delivery(window, Activation::Primed)),
+        Ok(Some(reason)) => Err(unavailable(window, "Pointer", reason.to_string())),
         Err(error) => Err(unavailable(window, "Pointer", error_details(&error))),
     }
 }
@@ -318,27 +317,6 @@ fn delivered(window: &MacWindow, kind: &str) -> DiagnosticEntry {
         ),
         details: None,
     }
-}
-
-/// The recipient can order its window forward even when its app stays
-/// inactive. Only report a change relative to a window seen in both samples.
-pub(super) fn raised_after_click(
-    target: u32,
-    before: &[u32],
-    after: &[u32],
-) -> Option<DiagnosticEntry> {
-    let old = before.iter().position(|&id| id == target)?;
-    let new = after.iter().position(|&id| id == target)?;
-    before[..old]
-        .iter()
-        .any(|id| after[new + 1..].contains(id))
-        .then(|| DiagnosticEntry {
-            code: "WindowOrderChanged".to_string(),
-            message: format!(
-                "macOS window {target} was above a previously higher window after the pointer input"
-            ),
-            details: None,
-        })
 }
 
 fn unavailable(window: &MacWindow, kind: &str, details: String) -> DiagnosticEntry {
@@ -393,18 +371,6 @@ mod tests {
         let keys = DeliveryRoute::ProcessKeys(1);
         assert!(keys.accepts_focus(Some(1), Some(2)));
         assert!(!keys.accepts_focus(None, Some(1)));
-    }
-
-    #[test]
-    fn a_process_click_can_raise_its_window_past_the_cover_and_a_sibling() {
-        let before = [10, 31, 30];
-        let raised = raised_after_click(30, &before, &[30, 10, 31]).unwrap();
-        assert_eq!(raised.code, "WindowOrderChanged");
-        assert!(raised_after_click(30, &before, &[10, 30, 31]).is_some());
-        assert!(raised_after_click(30, &before, &before).is_none());
-        assert!(raised_after_click(30, &before, &[31, 30]).is_none());
-        assert!(raised_after_click(30, &before, &[31, 10]).is_none());
-        assert!(raised_after_click(30, &[10], &[30, 10]).is_none());
     }
 
     #[test]
@@ -483,8 +449,8 @@ mod tests {
     }
 
     #[test]
-    fn a_window_with_a_priming_point_takes_a_primed_click_addressed_to_it() {
-        let delivery = click_route(&window(), Ok(Some((130.0, 66.0)))).unwrap();
+    fn an_appkit_window_takes_a_primed_click_addressed_to_it() {
+        let delivery = click_route(&window(), Ok(None)).unwrap();
 
         assert_eq!(
             delivery.route,
@@ -494,7 +460,7 @@ mod tests {
                     window_id: 30,
                     origin: (100.0, 50.0),
                 },
-                activation: Activation::Primed { at: (130.0, 66.0) },
+                activation: Activation::Primed,
             }
         );
         assert_eq!(delivery.diagnostics[0].code, PROCESS_TARGETED_INPUT);
@@ -502,11 +468,11 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_a_priming_point_is_brought_to_the_front_instead() {
-        let none = click_route(&window(), Ok(None)).unwrap_err();
+    fn a_refused_background_click_is_brought_to_the_front_instead() {
+        let none = click_route(&window(), Ok(Some("it opens a menu"))).unwrap_err();
         assert_eq!(none.code, PROCESS_TARGETED_INPUT_UNAVAILABLE);
         assert!(none.message.starts_with("Pointer input"));
-        assert!(none.details.unwrap().contains("no point"));
+        assert!(none.details.unwrap().contains("opens a menu"));
 
         let failed = click_route(&window(), Err(ax_error())).unwrap_err();
         assert_eq!(failed.code, PROCESS_TARGETED_INPUT_UNAVAILABLE);

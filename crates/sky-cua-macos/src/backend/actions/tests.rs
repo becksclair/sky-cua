@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows;
 use sky_cua_platform::model::{
     CaptureBackendKind, CaptureInfo, CaptureScope, CoordinateSpace, ElementTextReadback, PixelSize,
     RectF,

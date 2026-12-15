@@ -777,7 +777,9 @@ impl ServiceDaemon {
                     "Companion Direct enrollment requires explicitly enabled phone-control.v2 configuration on a supported host",
                 )
             }
-            request => self.handle_desktop_request(request, peer).await,
+            // Boxed so each IPC frame above does not hold this large future: with it
+            // inline, activating a window overflowed a worker's stack in debug builds.
+            request => Box::pin(self.handle_desktop_request(request, peer)).await,
         }
     }
 

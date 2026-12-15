@@ -301,19 +301,27 @@ impl AxRuntime {
             .await
     }
 
-    /// A point of `window` where a left click only makes the window key; see
-    /// `window::priming_point`.
-    pub async fn window_priming_point(
+    /// Why a left click at `point` cannot be delivered to `window` in the
+    /// background; see `window::background_click_refusal`.
+    pub(crate) async fn background_click_refusal(
         &self,
         window: &MacWindow,
         app_windows: &[MacWindow],
-    ) -> Result<Option<(f64, f64)>, BackendError> {
+        point: Option<(f64, f64)>,
+    ) -> Result<Option<&'static str>, BackendError> {
         let window = window.clone();
         let app_windows = app_windows.to_vec();
         self.inner
             .lanes
             .run(window.pid, KEY_WINDOW_WAIT, move |context, guard| {
-                window::priming_point(context, guard, &Names::new(), &window, &app_windows)
+                window::background_click_refusal(
+                    context,
+                    guard,
+                    &Names::new(),
+                    &window,
+                    &app_windows,
+                    point,
+                )
             })
             .await
     }

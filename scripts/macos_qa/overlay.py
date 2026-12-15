@@ -19,8 +19,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from live_desktop_smoke import appshot_action_fences
-from macos_qa.delivery import control, daemon, save, window_state
+from macos_qa.delivery import save
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, process, sample, wait_for
 
 HOST = "sky-cua-overlay-host"
@@ -70,44 +69,6 @@ def command(role: str, action: str) -> None:
 def activate_cover(pid: int) -> None:
     command("Cover", "activate")
     wait_for(lambda: sample()["front"] == pid, "cover activation")
-
-
-def menu_action(target: int, cover: int, watch: Path) -> None:
-    with daemon() as desktop:
-        shot = desktop.observe(target)
-        button = control(shot, "button", "Show menu")
-        activate_cover(cover)
-        before = sample()
-        assert before["front"] == cover
-        started = time.time()
-        result = desktop.call(
-            "desktop_pointer",
-            operation="click",
-            **appshot_action_fences(shot),
-            element_index=button["element_index"],
-        )
-        cursor = result["agent_cursor"]
-        assert cursor["window_handle"] == str(target) and cursor["visible"]
-        point = cursor["native_point"]
-        time.sleep(1)
-        opened = sample()
-        save("menu-open", opened)
-        window = window_state(opened, target)
-        assert window["title"] == "Menu opened"
-        menu = next(w for w in opened["windows"] if w["pid"] == window["pid"] and w["layer"] == 101)
-        bounds = menu["bounds"]
-        for axis, extent in (("X", "Width"), ("Y", "Height")):
-            assert bounds[axis] <= point[axis.lower()] < bounds[axis] + bounds[extent]
-        names = {target: "Target", menu["id"]: "menu"}
-        assert labelled(opened["windows"], names) == ("menu", "panel", "Target")
-        time.sleep(3)
-        after = sample()
-        assert all(w["id"] != menu["id"] for w in after["windows"])
-        trace = [s for s in lines(watch) if s["time"] >= started]
-        assert trace and all(
-            s["front"] == cover and s["pointer"] == before["pointer"] for s in trace
-        )
-        assert after["front"] == cover and after["pointer"] == before["pointer"]
 
 
 def show(sock: Path, window: int, x: int = 500, kind: str = "show") -> None:
@@ -181,7 +142,6 @@ def stacking() -> None:
         target = created["Target"]
         cover = lines(EVIDENCE / "overlay-cover.log")[0]["pid"]
         owner = lines(target_log)[0]["pid"]
-        menu_action(target, cover, watch)
         visual_check(target, cover, sock.with_suffix(".visual.sock"))
         activate_cover(cover)
         env = dict(

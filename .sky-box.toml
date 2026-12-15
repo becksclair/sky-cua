@@ -27,6 +27,7 @@ stage = [
     "scripts/macos_qa/overlay.py",
     "scripts/macos_qa/exclusion.py",
     "scripts/macos_qa/scanout.py",
+    "scripts/macos_qa/menu.py",
     "scripts/macos_qa/electron.cjs",
     "scripts/macos_qa/page.html",
     "scripts/macos_qa/gestures.js",
