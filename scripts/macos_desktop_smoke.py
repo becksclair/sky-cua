@@ -63,6 +63,7 @@ def main() -> None:
             "cua-denied",
             "cua-screen-only",
             "exclusion",
+            "panel-recovery",
             "all",
         ),
         default="all",
@@ -75,12 +76,24 @@ def main() -> None:
     parser.add_argument(
         "--manual-lock", action="store_true", help="Wait for a human guest lock and unlock"
     )
+    parser.add_argument(
+        "--phase", action="append", help="Run only matching panel-recovery phases. Repeatable"
+    )
     args = parser.parse_args()
     if args.manual_lock and args.suite != "display-recovery":
         parser.error("--manual-lock requires display-recovery")
     suite = args.suite
     if args.steal_focus and suite != "cua-screen-only":
         parser.error("--steal-focus requires cua-screen-only")
+    if args.phase:
+        from macos_qa.panel_guest import select
+
+        if suite != "panel-recovery":
+            parser.error("--phase requires panel-recovery")
+        try:
+            select(args.phase)
+        except ValueError as error:
+            parser.error(str(error))
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
     if suite == "background_only":
@@ -167,6 +180,11 @@ def main() -> None:
             exclusion()
         finally:
             shutil.rmtree(CONTROL)
+        return
+    if suite == "panel-recovery":
+        from macos_qa.panel_guest import verify_guest
+
+        verify_guest(args.phase)
         return
     if suite == "launch":
         from macos_qa.app_launch import run_app_launch

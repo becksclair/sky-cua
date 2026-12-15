@@ -33,6 +33,8 @@ stage = [
     "scripts/macos_qa/menu.py",
     "scripts/macos_qa/cold.html",
     "scripts/macos_qa/cold.py",
+    "scripts/macos_qa/panel_guest.py",
+    "scripts/macos_qa/panel_recovery.py",
     "scripts/macos_qa/electron.cjs",
     "scripts/macos_qa/page.html",
     "scripts/macos_qa/gestures.js",

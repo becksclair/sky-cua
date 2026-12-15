@@ -426,7 +426,14 @@ can take about 200 ms. Changing targets starts a fresh check immediately.
 The window server keeps a target's sheets and attached child windows between
 it and the panels, so the panels end up above them (observed on macOS 26.6).
 Windows still between the target and the panels after a re-order made for
-them stay there, and the host stops re-ordering until that set changes. The
+them stay there, and the host stops re-ordering until that set changes.
+With several displays, the panel on the display holding most of the target
+decides. The window server does not keep a panel next to a window on another
+display, so a host that waited for that would re-order as long as the cursor
+was shown. If the target reaches a second display and the list puts that
+display's panel below it, the host re-orders once and then accepts it: the
+list can read that way after a correct order, and no further order changes it.
+The
 `overlay` suite of `just verify-macos-smokes` checks this with a sheet, a
 child window, a sibling and an unrelated cover. It also checks stale window
 IDs, restoration, full-screen Spaces and a menu opened by an MCP click.
@@ -455,6 +462,59 @@ The suite alone gives no verdict. `verify` passes only a complete run in which
 the presented frames span every capture and the cursor was on the display when
 it should have been. It also requires a shareable overlay to be detected in
 display captures. Both files hold measurements, not images.
+
+##### Two displays
+
+`macos_qa.panel_recovery` checks the panels on real outputs, one phase at a
+time, and can be repeated after a reconnect or a scale change. It starts its
+own overlay host on a private socket over synthetic windows. It posts no
+input, contacts no daemon and never changes a display. The person at the Mac
+does that. Use the overlay host from the archive under test:
+
+```
+panel() { PYTHONPATH=scripts uv run --no-project --python 3.12 python -m macos_qa.panel_recovery "$@"; }
+panel build --tools "$PRIVATE/tools"
+panel displays --tools "$PRIVATE/tools"
+panel run --real-desktop --tools "$PRIVATE/tools" --output "$PRIVATE/external-1x" \
+  --overlay-host "$UNPACKED/bin/runtimes/darwin-arm64/sky-cua-overlay-host" \
+  --overlay-sha256 "$SHA256" --phase external --external-scale 1
+```
+
+| Phase | What it covers |
+| --- | --- |
+| `primary`, `external` | Sibling, cover and menu-level window around a cursor on one display |
+| `straddle` | A target over the shared edge, with the cursor on either side and on the edge |
+| `move` | The target moves within a display, across the edge and back |
+| `fullscreen` | Full screen and off-Space windows, on the display named by `--on` |
+| `reconnect` | One host across a detach and reattach. Prints `ACTION:` when to act, and waits up to `--wait` seconds for each |
+| `observe` | Another host's panels across display changes, from `--host-pid` and `--target-window`. Passes when they are right within 5 s and hold for 0.9 s. Shows no window and sends no request |
+
+`report.json` keeps three results apart:
+
+- `order`: the window server's order on each display, sampled every 20 ms, and
+  the host's ordering requests. The panel must be directly above the target,
+  every display must have one panel, and requests must stop after settling.
+  A target across an edge is read on the display holding most of it. The list
+  does not settle the order on the other side, so look at the cursor there.
+- `visible_pixels`: measured only with `--pixels`, in the `primary`,
+  `external` and `straddle` phases, on a separate shareable host. A whole cursor calibrates the covered one at that display's scale. The
+  capture lists the check's own windows, so no other application can be in it,
+  and only counts are written. It needs Screen Recording and never asks for it.
+  It shows how those windows compose, not what the display presented.
+- `capture_exclusion`: what the host claims and the sharing state the window
+  server reports. Only the `exclusion` suite tests captures.
+
+The exit status is 0 for a pass, 1 for a failure, 3 when the samples settle
+nothing and 4 when a display, scale or grant is missing. A case that fails
+while someone uses the mouse or keyboard settles nothing, so keep hands off.
+Unrelated windows are recorded only as `other`.
+
+In Sky Box, `MACOS_QA_ARCHIVE=<archive> just verify-macos-smokes panel-recovery`
+runs the one-display phases, then repeats all of them with a virtual second
+display. Without an archive it builds this checkout's overlay host. Call
+`sky-box test -- panel-recovery --phase virtual-1x/external` with
+`MACOS_QA_SUITE=panel-recovery` to run only matching phases. The virtual
+display tests the check and the host's logic, not real hardware.
 
 **Coordinates.** The scene is in `desktop_logical`: global points with a
 top-left origin, as `CGDisplayBounds`, Accessibility, and CGEvent report them.
@@ -845,7 +905,19 @@ macOS verification:
   - With capture exclusion explicitly off, an opaque cover clipped the
     cursor at its edge. Moving the cover aside exposed the whole glyph.
     The default host on this guest reported no capture exclusion and
-    confirmed a sequence-bearing hide. Multiple displays remain untested.
+    confirmed a sequence-bearing hide.
+- Two displays in a macOS 26.6.2 guest, 2026-12-15, `panel-recovery` suite,
+  release host, a 1440 × 900 display and a virtual second one at scale 1 and 2.
+  No real second display was attached.
+  - Before the fix, the host kept re-ordering every 100 ms over a target on
+    one display, and over some targets across the shared edge. Other ordering
+    requests did not change the listed order either.
+  - The fixed host stopped ordering in every case, through movement, full
+    screen, a detach and a reattach. One target across the edge settled with
+    the smaller side's panel listed below it.
+  - In 30 further shows of such a target, the cursor was visible on the
+    smaller side each time. The list never put that panel below the target in
+    those, so the pixels in that state are unmeasured.
 - Cursor pixels in captures, 2026-12-15, `exclusion` suite, disposable guests
   with one 1440 × 900 display, at scale 2 on macOS 27 and scale 1 on 26. The service and overlay were
   installed from the v0.12.11 archive. Captures used ScreenCaptureKit, and the
