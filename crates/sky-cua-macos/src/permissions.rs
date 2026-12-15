@@ -31,8 +31,7 @@ pub enum Permission {
 /// (`ACCESSIBILITY` in the Privacy & Security extension's string table); earlier
 /// releases label it "Accessibility".
 const ACCESSIBILITY_SETTINGS_PATH: &str = "System Settings > Privacy & Security > Device Control and Data Access (named Accessibility on earlier macOS releases)";
-const SCREEN_CAPTURE_SETTINGS_PATH: &str =
-    "System Settings > Privacy & Security > Screen Recording";
+const SCREEN_CAPTURE_SETTINGS_PATH: &str = "System Settings > Privacy & Security > Screen & System Audio Recording (Screen Recording on earlier macOS releases)";
 const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 const SCREEN_CAPTURE_SETTINGS_URL: &str =
@@ -105,7 +104,7 @@ impl GrantOwner {
             message.push_str(self.restart());
         }
         if self == Self::Local && !requested.is_empty() {
-            message.push_str(" If access is still missing after a local rebuild, remove only the old Sky CUA Service entry in the affected pane, re-add the installed app with + and restart it.");
+            message.push_str(" If a switch is on but doctor still reports missing access after restarting a local build, remove only the stale Sky CUA Service entry in that pane. Use + and Shift-Command-G to re-add the installed app (default ~/.local/share/sky-cua/bin/runtimes/darwin-arm64/Sky CUA Service.app), then restart the service and run doctor again.");
         }
     }
 }
@@ -270,7 +269,10 @@ impl PermissionRequestOutcome {
     /// missing); it does not mean the user has granted anything yet.
     #[must_use]
     pub fn command_report(&self) -> SetupCommandReport {
-        let owner = GrantOwner::current();
+        self.command_report_for(GrantOwner::current())
+    }
+
+    fn command_report_for(&self, owner: GrantOwner) -> SetupCommandReport {
         if self.requested.is_empty() {
             return SetupCommandReport {
                 ok: true,
@@ -551,6 +553,9 @@ mod tests {
                 outcome.requires_restart(),
                 missing.contains(&Permission::ScreenCapture)
             );
+            let local = outcome.command_report_for(GrantOwner::Local);
+            assert_eq!(local.detail.contains("switch is on"), !missing.is_empty());
+            assert_eq!(local.detail.contains("Still missing"), !missing.is_empty());
             let command = outcome.command_report();
             assert!(command.ok);
             for permission in &missing {

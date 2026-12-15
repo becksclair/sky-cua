@@ -1,5 +1,26 @@
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_remembers_sigterm_before_first_poll() {
+    use tokio::signal::unix::{SignalKind, signal};
+    use tokio::time::timeout;
+
+    // Model an accept winning select before the shutdown arm is polled.
+    // Wait for delivery independently so the receiver cannot subscribe late.
+    let mut observer = signal(SignalKind::terminate()).expect("test observer");
+    let shutdown = shutdown_signal();
+    // SAFETY: nextest isolates this test. Only signal this process.
+    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+    timeout(Duration::from_secs(3), observer.recv())
+        .await
+        .expect("SIGTERM was not delivered")
+        .expect("observer closed");
+    timeout(Duration::from_secs(3), shutdown)
+        .await
+        .expect("shutdown missed the pending SIGTERM");
+}
+
 #[tokio::test]
 async fn maintenance_tick_fires_despite_continuous_accept_errors() {
     // Model the accept loop: another arm is ready far more often than the

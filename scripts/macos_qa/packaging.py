@@ -30,7 +30,7 @@ from _plugin_bundle import (
     runtime_binary_path,
     validate_darwin_runtime,
 )
-from macos_qa.probes import BUILD, EVIDENCE
+from macos_qa.probes import BUILD, EVIDENCE, wait_for
 
 
 def record_archive() -> None:
@@ -59,8 +59,95 @@ def executable(pid: int) -> Path:
 
 def service_pid(endpoint: Path) -> int:
     with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(3)
         connection.connect(str(endpoint))
         return connection.getsockopt(0, 2)  # SOL_LOCAL, LOCAL_PEERPID
+
+
+def lifecycle(event: str, pid: int, **fields: Any) -> None:
+    with (EVIDENCE / "shutdown.jsonl").open("a") as stream:
+        print(
+            json.dumps({"time": time.monotonic(), "event": event, "pid": pid, **fields}),
+            file=stream,
+        )
+
+
+class QuitTimeout(TimeoutError):
+    """The verified service or its socket outlived a normal quit."""
+
+
+def quit_service(endpoint: Path, service: Path, pid: int, *, timeout: float = 12) -> None:
+    """One normal quit. Never signal a replacement or escalate a timeout."""
+    assert pid > 1 and service_pid(endpoint) == pid and executable(pid) == service
+    lifecycle("SIGTERM", pid)
+    os.kill(pid, signal.SIGTERM)
+    wait_for_exit(endpoint, pid, timeout)
+
+
+def cleanup_service(endpoint: Path, service: Path) -> None:
+    """Preserve the original failure, and never retry a timed-out quit."""
+    failure = sys.exception()
+    if isinstance(failure, QuitTimeout) or not endpoint.is_socket():
+        return
+    try:
+        peer = service_pid(endpoint)
+        if executable(peer) == service:
+            quit_service(endpoint, service, peer)
+    except Exception as cleanup:
+        if failure is None:
+            raise
+        failure.add_note(f"Service cleanup failed: {cleanup!r}")
+
+
+def wait_for_exit(endpoint: Path, pid: int, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    exited = released = False
+    while True:
+        if not released and not endpoint.exists():
+            released = True
+            lifecycle("socket_released", pid)
+        if not exited:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                exited = True
+                lifecycle("exited", pid)
+        if exited and released:
+            return
+        if time.monotonic() >= deadline:
+            lifecycle("timeout", pid, exited=exited, released=released)
+            raise QuitTimeout(f"service {pid}: exited={exited}, socket released={released}")
+        time.sleep(0.02)
+
+
+def verify_stalled_quit(endpoint: Path, service: Path, pid: int) -> None:
+    """Queue an identity connection and SIGTERM together on the private test service."""
+    assert pid > 1 and service_pid(endpoint) == pid and executable(pid) == service
+    lifecycle("stall", pid)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        wait_for(
+            lambda: (
+                "T"
+                in subprocess.check_output(
+                    ["ps", "-o", "state=", "-p", str(pid)], text=True, timeout=2
+                )
+            ),
+            "service did not stop",
+            3,
+        )
+        try:
+            quit_service(endpoint, service, pid, timeout=0.4)
+        except QuitTimeout:
+            assert endpoint.is_socket() and executable(pid) == service
+        else:
+            raise AssertionError("stopped service exited")
+    finally:
+        if executable(pid) == service:
+            os.kill(pid, signal.SIGCONT)
+            lifecycle("resume", pid)
+    # No second SIGTERM. The listener must remember the original request.
+    wait_for_exit(endpoint, pid, 12)
 
 
 @contextmanager
@@ -280,6 +367,7 @@ def verify_package() -> None:
         )
         assert missing.returncode and b"reinstall Sky CUA Service" in missing.stderr, missing.stderr
         pids: list[int] = []
+        service = runtime / DARWIN_SERVICE
         attribution = root / "attribution.log"
         try:
             with tcc_trace(attribution):
@@ -318,7 +406,7 @@ def verify_package() -> None:
                         assert executable(client.proc.pid) == runtime / "sky-cua-client"
                         assert any(tool["name"] == "doctor" for tool in client.tools_list())
                         pid = service_pid(endpoint)
-                        assert executable(pid) == runtime / DARWIN_SERVICE
+                        assert executable(pid) == service
                         assert cli_pid is None or pid == cli_pid
                         mcp_report = client.tools_call(3, "doctor", {})["structuredContent"][
                             "result"
@@ -350,6 +438,14 @@ def verify_package() -> None:
             for peer in pids:
                 verify_preflights(chains, peer, identifier)
             print(f"TCC preflight subject: {identifier} for {pids}", flush=True)
+            verify_stalled_quit(endpoint, service, pids[-1])
+            report = json.loads(
+                subprocess.check_output([launcher, "doctor"], cwd=root, env=env, timeout=30)
+            )
+            verify_denied(report, identifier)
+            successor = service_pid(endpoint)
+            assert successor not in pids and executable(successor) == service
+            lifecycle("doctor", successor, grants=[])
             (EVIDENCE / "packaging.json").write_text(
                 json.dumps(
                     {
@@ -360,7 +456,4 @@ def verify_package() -> None:
                 )
             )
         finally:
-            if endpoint.is_socket():
-                pid = service_pid(endpoint)
-                if executable(pid) == runtime / DARWIN_SERVICE:
-                    os.kill(pid, signal.SIGTERM)
+            cleanup_service(endpoint, service)
