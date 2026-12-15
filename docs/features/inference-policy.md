@@ -18,7 +18,7 @@ the actual invocation. Verify every host independently before claiming a pass.
 | `live_codex_exec_text_readback_smoke.py` | Codex exec |
 | `live_app_server_session_env_smoke.py` | Codex thread and turn |
 | `live_app_server_text_readback_smoke.py` | Codex thread and turn |
-| `live_codex_cua_smoke.py` | Installed Codex actor and optional tool visibility request |
+| `live_codex_cua_smoke.py` | Installed Codex actor |
 | `live_agent_perf_judge.py` | Separate host Codex exec |
 | `live_agent_mcp_smoke.py` | Agent wiring and fixture runs |
 | `live_agentic_loop_smoke.py` | Agent fixture or fallback anchor |
@@ -43,8 +43,8 @@ compatibility tests free of inference.
    `judge/judge-run/model-identity.json`. Both require `host=codex`,
    `provider=openai`, `verified=true` and identical requested and effective
    Terra IDs. Check the judge's own `model_identity` in
-   `judge/judge-verdict.json` as well. A diagnostic visibility probe writes
-   its own receipt under `tool-visibility-probe/`.
+   `judge/judge-verdict.json` as well. The separate session-env diagnostic
+   visibility probe writes its own receipt under `tool-visibility-probe/`.
 3. Check the deterministic gate, independent readbacks, image recovery,
    tool evidence and performance score separately. Preserve the Linux
    AT-SPI readback checks for the session and text lanes. A model receipt
@@ -55,7 +55,9 @@ compatibility tests free of inference.
 
 Codex exec retains the rollout in the isolated test home to join the fresh
 `thread.started` ID to its session provider, turn context and matching token
-usage. The app server reports the resolved model and provider on
+usage. A host error item reporting a reroute invalidates the run even when
+the CLI exits successfully and usage still names Terra.
+The app server reports the resolved model and provider on
 `thread/start` before the prompt. The harness disables provider fallback
 there, pins `turn/start` and rejects reroute notifications. These are **host
 observations**. They cannot attest to provider-internal weights or a silent

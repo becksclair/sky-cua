@@ -96,8 +96,12 @@ def exec_identity(stdout: str, sessions: Path, existing: set[Path]) -> ModelIden
             event = json.loads(line)
             if event["type"] == "thread.started":
                 thread_ids.append(str(UUID(event["thread_id"])))
-            if event["type"] in ("model.rerouted", "model_rerouted"):
-                return missing | {"reason": "model_rerouted"}
+            # Codex exec can exit zero and retain the original model in usage
+            # even when it reports a reroute through a host error item.
+            if event["type"] == "item.completed":
+                item = event["item"]
+                if item["type"] == "error" and item["message"].startswith("model rerouted:"):
+                    return missing | {"reason": "model_rerouted"}
         if len(thread_ids) != 1:
             return missing
         thread = thread_ids[0]
@@ -127,7 +131,7 @@ def exec_identity(stdout: str, sessions: Path, existing: set[Path]) -> ModelIden
                         usage_model = payload["model"]
                     else:
                         return missing
-                elif row["type"] == "event_msg" and payload["type"] == "model_rerouted":
+                elif row["type"] == "event_msg" and payload["type"] == "model_reroute":
                     return model_identity("codex", None, provider=provider) | {
                         "reason": "model_rerouted"
                     }

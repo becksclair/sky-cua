@@ -659,11 +659,13 @@ def run_rich_app_server_turn(
         thread_start_response = read_until_response(thread_start_id)
         thread_start_path.write_text(json.dumps(thread_start_response, indent=2))
         resolved = thread_start_response.get("result") or {}
-        identity = model_identity(
+        thread_identity = model_identity(
             "codex", resolved.get("model"), provider=resolved.get("modelProvider")
         )
-        if not identity["verified"]:
+        if not thread_identity["verified"]:
+            identity = thread_identity
             raise ModelPolicyError("blocked: unverified Codex thread model or provider")
+        identity["reason"] = "turn_incomplete"
         thread_id = resolved["thread"]["id"]
 
         turn_start_id = send_request(
@@ -691,6 +693,7 @@ def run_rich_app_server_turn(
             or turn["status"] != "completed"
         ):
             raise RuntimeError("Codex did not complete the expected turn")
+        identity = thread_identity
     finally:
         write_identity(artifact_dir, identity)
         timing_summary_path.write_text(
