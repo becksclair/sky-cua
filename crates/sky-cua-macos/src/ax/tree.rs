@@ -167,6 +167,7 @@ pub(crate) fn walk(
     generation: u64,
     deadline: Instant,
     budget: TreeBudget,
+    attachments: Option<&[AxElement]>,
 ) -> Result<WalkOutput, BackendError> {
     let mut visited: Vec<Visited> = Vec::new();
     let mut queue = VecDeque::from([(root.clone(), None::<usize>, 0, false, None)]);
@@ -204,12 +205,19 @@ pub(crate) fn walk(
             // The element vanished between listing and reading.
             Err(_) => continue,
         };
+        // The AX walk can discover a new or replaced surface after the
+        // capture filter was chosen. Keep the rest of the document, but
+        // don't issue controls or backend references for that subtree.
+        let attached = matches!(attrs.role.as_deref(), Some("AXSheet" | "AXPopover"));
+        if attached && attachments.is_some_and(|known| !known.contains(&element)) {
+            continue;
+        }
         if children_capped {
             truncated = true;
         }
         // Visibility is relative to the containing surface. An attached
         // popover can put an entire control outside the document frame.
-        if parent.is_none() || matches!(attrs.role.as_deref(), Some("AXSheet" | "AXPopover")) {
+        if parent.is_none() || attached {
             window_frame = vocab::desktop_frame(&attrs);
         }
         if parent.is_none() {

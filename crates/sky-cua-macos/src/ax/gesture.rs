@@ -29,7 +29,7 @@ impl AxRuntime {
                     let root = window::find_window(context, guard, &names, &window, &app_windows)?;
                     guard.ensure_wanted()?;
                     // This read must neither wake the renderer nor evict live snapshot references.
-                    let output = tree::walk(&names, &root, context.pid, 0, deadline, budget)?;
+                    let output = tree::walk(&names, &root, context.pid, 0, deadline, budget, None)?;
                     Ok(output.tree.elements.iter().any(|node| {
                         node.role == "document"
                             && node.bounds.as_ref().is_some_and(|b| gesture.within(b))

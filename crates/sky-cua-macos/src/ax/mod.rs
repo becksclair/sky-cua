@@ -149,6 +149,17 @@ impl AxRuntime {
         app_windows: &[MacWindow],
         budget: TreeBudget,
     ) -> Result<AxTree, BackendError> {
+        self.read_scoped_tree(window, app_windows, budget, None)
+            .await
+    }
+
+    pub(crate) async fn read_scoped_tree(
+        &self,
+        window: &MacWindow,
+        app_windows: &[MacWindow],
+        budget: TreeBudget,
+        inventory: Option<&Inventory>,
+    ) -> Result<AxTree, BackendError> {
         let started = Instant::now();
         let deadline = started + budget.deadline;
         let generation = self.inner.generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -156,6 +167,14 @@ impl AxRuntime {
         let request = TreeRequest {
             window: window.clone(),
             app_windows: app_windows.to_vec(),
+            attachments: inventory.map(|i| {
+                i.scopes
+                    .get(&window.window_id)
+                    .into_iter()
+                    .flat_map(ownership::Scope::attachments)
+                    .map(|child| child.element.clone())
+                    .collect()
+            }),
             budget,
             deadline,
             generation,
@@ -387,6 +406,7 @@ pub fn is_ax_backend_ref(backend_ref: &str) -> bool {
 struct TreeRequest {
     window: MacWindow,
     app_windows: Vec<MacWindow>,
+    attachments: Option<Vec<AxElement>>,
     budget: TreeBudget,
     deadline: Instant,
     generation: u64,
@@ -439,6 +459,7 @@ fn read_on_lane(
             request.generation,
             deadline,
             request.budget,
+            request.attachments.as_deref(),
         )
     };
     let started = Instant::now();

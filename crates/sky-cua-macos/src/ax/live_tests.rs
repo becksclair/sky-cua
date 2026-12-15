@@ -321,6 +321,7 @@ fn live_ax_walk_pid() {
             1,
             started + TreeBudget::default().deadline,
             TreeBudget::default(),
+            None,
         )
         .unwrap();
         let elapsed = started.elapsed();

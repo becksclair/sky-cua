@@ -40,6 +40,7 @@ def main() -> None:
             "presence",
             "preflight",
             "dialogs",
+            "dialogs-installed",
             "display-recovery",
             "probes",
             "native",
@@ -93,9 +94,14 @@ def main() -> None:
         finally:
             shutil.rmtree(CONTROL)
         return
-    if suite in ("packaging", "launch", "browse", "exclusion", "gestures") or suite.startswith(
-        ("cua", "upgrade")
-    ):
+    if suite in (
+        "packaging",
+        "launch",
+        "browse",
+        "exclusion",
+        "gestures",
+        "dialogs-installed",
+    ) or suite.startswith(("cua", "upgrade")):
         from macos_qa.packaging import record_archive
 
         record_archive()
@@ -197,7 +203,11 @@ def main() -> None:
         return
     CONTROL.mkdir(mode=0o700)
     try:
-        if suite == "appshot":
+        if suite == "dialogs-installed":
+            from macos_qa.attachments import installed
+
+            report.check("dialogs-installed", lambda: installed(report), ", ".join(sorted(missing)))
+        elif suite == "appshot":
             from macos_qa.appshot import appshot
 
             report.check("appshot", appshot, ", ".join(sorted(missing)))

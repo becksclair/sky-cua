@@ -21,11 +21,13 @@ use crate::{permissions, windows};
 pub(crate) struct Attachment {
     pub surface: MacWindow,
     pub element: AxElement,
+    parent: u32,
 }
 
 impl PartialEq for Attachment {
     fn eq(&self, other: &Self) -> bool {
-        self.element == other.element
+        self.parent == other.parent
+            && self.element == other.element
             && self.surface.window_id == other.surface.window_id
             && self.surface.bounds == other.surface.bounds
     }
@@ -34,7 +36,10 @@ impl PartialEq for Attachment {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Scope {
     pub root: AxElement,
+    /// Only the active leaf can receive input. Keep all other verified
+    /// surfaces for capture and for comparing the next inspection.
     pub attached: Option<Attachment>,
+    inactive: Vec<Attachment>,
     pub modal: bool,
     pub blocked: bool,
 }
@@ -94,14 +99,22 @@ pub(super) fn descends_from(
     root: &AxElement,
     guard: &JobGuard<'_>,
 ) -> Result<bool, BackendError> {
+    Ok(find_ancestor(element, guard, |node| (node == root).then_some(()))?.is_some())
+}
+
+fn find_ancestor<T>(
+    element: &AxElement,
+    guard: &JobGuard<'_>,
+    identify: impl Fn(&AxElement) -> Option<T>,
+) -> Result<Option<T>, BackendError> {
     let mut node = element.clone();
     for _ in 0..32 {
         guard.ensure_wanted()?;
-        if node == *root {
-            return Ok(true);
+        if let Some(found) = identify(&node) {
+            return Ok(Some(found));
         }
         let Some(parent) = optional_element(&node, "AXParent")? else {
-            return Ok(false);
+            return Ok(None);
         };
         if parent == node {
             break;
@@ -114,10 +127,12 @@ pub(super) fn descends_from(
     ))
 }
 
-fn attachments(
+fn direct_attachments(
     root: &AxElement,
+    parent: u32,
     windows: &[MacWindow],
     guard: &JobGuard<'_>,
+    surfaces: &mut HashSet<u32>,
 ) -> Result<Vec<Attachment>, BackendError> {
     let mut children = Vec::new();
     for name in ["AXChildren", "AXSheets"] {
@@ -159,17 +174,94 @@ fn attachments(
             minimized: false,
             main: false,
         };
-        let mut matches = windows.iter().filter(|w| frame_matches(w, &candidate));
-        let surface = matches.next().ok_or_else(uncertain)?;
-        if matches.next().is_some() || !descends_from(&child, root, guard)? {
+        // Frame twins are unsafe to capture and must not reappear as
+        // standalone documents just because their attachment failed.
+        let matches: Vec<_> = windows
+            .iter()
+            .filter(|w| frame_matches(w, &candidate))
+            .collect();
+        surfaces.extend(matches.iter().map(|w| w.window_id));
+        let &[surface] = matches.as_slice() else {
+            return Err(uncertain());
+        };
+        if !descends_from(&child, root, guard)? {
             return Err(uncertain());
         }
         found.push(Attachment {
             surface: surface.clone(),
             element: child,
+            parent,
         });
     }
     Ok(found)
+}
+
+impl Scope {
+    pub(super) fn attachments(&self) -> impl Iterator<Item = &Attachment> {
+        self.attached.iter().chain(&self.inactive)
+    }
+
+    fn owns_focus(&self, focused: &AxElement, guard: &JobGuard<'_>) -> Result<bool, BackendError> {
+        if focused == &self.root {
+            return Ok(true);
+        }
+        // A popover on a sheet can leave the sheet as AXFocusedWindow.
+        if let Some(active) = &self.attached
+            && self.attachments().any(|a| a.element == *focused)
+        {
+            return descends_from(&active.element, focused, guard);
+        }
+        Ok(false)
+    }
+
+    fn resolve_attachments(
+        &mut self,
+        owner: u32,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        windows: &[MacWindow],
+        surfaces: &mut HashSet<u32>,
+    ) -> Result<(), BackendError> {
+        self.inactive = direct_attachments(&self.root, owner, windows, guard, surfaces)?;
+        if self.inactive.is_empty() {
+            return Ok(());
+        }
+        let mut seen = HashSet::from([owner]);
+        let mut index = 0;
+        while let Some(child) = self.inactive.get(index) {
+            let id = child.surface.window_id;
+            if !seen.insert(id) {
+                return Err(uncertain());
+            }
+            let nested = direct_attachments(&child.element, id, windows, guard, surfaces)?;
+            self.inactive.extend(nested);
+            index += 1;
+        }
+        // AXChildren order can change without any ownership change.
+        self.inactive.sort_by_key(|child| child.surface.window_id);
+        if self.inactive.len() == 1 {
+            self.attached = self.inactive.pop();
+            return Ok(());
+        }
+
+        // Two popovers may share AXFocusedWindow (the document). Only
+        // AXFocusedUIElement ancestry can distinguish their recipients.
+        if let Some(focus) = optional_element(&context.app, "AXFocusedUIElement")?
+            && let Some(index) = find_ancestor(&focus, guard, |node| {
+                self.inactive
+                    .iter()
+                    .position(|child| child.element == *node)
+            })?
+            && !self
+                .inactive
+                .iter()
+                .any(|a| a.parent == self.inactive[index].surface.window_id)
+        {
+            self.attached = Some(self.inactive.remove(index));
+        }
+        self.blocked |= self.attached.is_none();
+        Ok(())
+    }
 }
 
 pub(super) fn inspect(
@@ -192,6 +284,7 @@ pub(super) fn inspect(
             Scope {
                 root,
                 attached: None,
+                inactive: Vec::new(),
                 modal,
                 blocked,
             },
@@ -202,21 +295,16 @@ pub(super) fn inspect(
     // invalidate both claimants, regardless of iteration order.
     let mut owners = HashMap::new();
     for (&id, scope) in &mut app.scopes {
-        let children = match attachments(&scope.root, windows, guard) {
-            Ok(children) => children,
-            Err(error) => {
-                guard.ensure_wanted()?;
-                app.failures.insert(id, error);
-                continue;
-            }
-        };
-        for child in children {
+        if let Err(error) =
+            scope.resolve_attachments(id, context, guard, windows, &mut app.children)
+        {
+            guard.ensure_wanted()?;
+            app.failures.insert(id, error);
+        }
+        for child in scope.attachments() {
             let child_id = child.surface.window_id;
             if let Some(other) = owners.insert(child_id, id) {
                 app.failures.insert(other, uncertain());
-                app.failures.insert(id, uncertain());
-            }
-            if scope.attached.replace(child).is_some() {
                 app.failures.insert(id, uncertain());
             }
         }
@@ -225,18 +313,14 @@ pub(super) fn inspect(
         if app.scopes.contains_key(&child) {
             app.failures.insert(child, uncertain());
             app.failures.insert(owner, uncertain());
-        } else {
-            app.children.insert(child);
         }
     }
+    // A distinct title can still prove an independent AXWindow in a frame tie.
+    app.children.retain(|id| !app.scopes.contains_key(id));
     app.scopes.retain(|id, _| !app.failures.contains_key(id));
     for (&id, scope) in &app.scopes {
         if let Some(focused) = &focused
-            && (focused == &scope.root
-                || scope
-                    .attached
-                    .as_ref()
-                    .is_some_and(|a| a.element == *focused))
+            && scope.owns_focus(focused, guard)?
             && app.focus.replace(id).is_some()
         {
             return Err(uncertain());

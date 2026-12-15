@@ -395,7 +395,7 @@ impl DesktopBackend for MacosDesktopBackend {
         let (source, scope) = if let Some(target) = target {
             let inventory = self.ax.windows().await;
             let window = windows::resolve_window_target(&inventory.rows, &target)?;
-            let child = self
+            let children = self
                 .ax
                 .remember(&snapshot_id, &window, &inventory, &mut diagnostics)
                 .await;
@@ -407,7 +407,7 @@ impl DesktopBackend for MacosDesktopBackend {
             (
                 CaptureSource::Window {
                     owner: window,
-                    child,
+                    children,
                 },
                 CaptureScope::Window,
             )

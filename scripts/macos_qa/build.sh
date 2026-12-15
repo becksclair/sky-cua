@@ -80,7 +80,7 @@ if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:
 fi
 if [[ $suite == background_only ]] ||
    [[ $suite == shortcuts && -n ${MACOS_QA_ARCHIVE:-} ]] ||
-   [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|display-recovery|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
+   [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|display-recovery|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

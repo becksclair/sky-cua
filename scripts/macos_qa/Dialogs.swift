@@ -36,6 +36,16 @@ if args[1] == "rename" || args[1] == "inspect" {
         print("window", describe(window))
         for child in children(window) { print(" child", describe(child)) }
     }
+    if args.count == 5 {
+        var hit: AXUIElement?
+        AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(args[3])!, Float(args[4])!, &hit)
+        for _ in 0..<12 {
+            guard let element = hit else { break }
+            print("hit", describe(element))
+            guard let parent = attribute(element, "AXParent") else { break }
+            hit = (parent as! AXUIElement)
+        }
+    }
     for key in ["AXFocusedWindow", "AXFocusedUIElement"] {
         var current = attribute(target, key)
         for _ in 0..<12 {
@@ -58,6 +68,7 @@ if args[1] == "pixel" {
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let control = URL(fileURLWithPath: args[1])
+let tracking = args.contains("track")
 let panelSize = NSSize(width: 310, height: 165)
 
 func surface(_ name: String, _ size: NSSize, _ color: NSColor) -> NSView {
@@ -65,10 +76,16 @@ func surface(_ name: String, _ size: NSSize, _ color: NSColor) -> NSView {
     view.wantsLayer = true
     view.layer!.backgroundColor = color.cgColor
     let button = NSButton(title: name, target: handler, action: #selector(Handler.press(_:)))
-    let small = name == "popover" || name == "tiny"
+    let small = ["popover", "tiny", "Front"].contains(name)
     button.frame = NSRect(x: small ? 6 : 55, y: 38, width: small ? 58 : 170, height: 38)
     if name == "Owner" { button.keyEquivalent = "\r" }
     view.addSubview(button)
+    if tracking {
+        let field = NSTextField(frame: NSRect(x: 55, y: 112, width: 170, height: 25))
+        field.setAccessibilityLabel("Edit " + name)
+        view.addSubview(field)
+        handler.fields[name] = field
+    }
     return view
 }
 
@@ -82,12 +99,33 @@ func document(_ name: String, _ x: CGFloat, _ color: NSColor) -> NSWindow {
     return w
 }
 
+// Inventory reads the group's role and frame. The subsequent tree walk
+// discovers a new popover only when it asks for the group's children.
+final class LateGroup: NSView {
+    override func accessibilityChildren() -> [Any]? {
+        if subviews.isEmpty {
+            let child = surface("Late", panelSize, .magenta)
+            child.setAccessibilityElement(true)
+            child.setAccessibilityRole(.popover)
+            addSubview(child)
+        }
+        return super.accessibilityChildren()
+    }
+}
+
 final class Handler: NSObject {
     var panel: NSPanel?
     var popovers = [NSPopover]()
     var extras = [NSWindow]()
+    var fields = [String: NSTextField]()
+    var presses = [String]()
+    var input = [String]()
 
     @objc func press(_ sender: NSButton) {
+        if tracking {
+            presses.append(sender.title)
+            return
+        }
         print(sender.title)
         fflush(stdout)
         dismiss()
@@ -102,11 +140,26 @@ final class Handler: NSObject {
         }
         for popup in popovers { popup.close() }
         popovers.removeAll()
+        if tracking { owner.setFrameOrigin(ownerOrigin) }
     }
 
     @objc func command() {
-        guard let value = try? String(contentsOf: control, encoding: .utf8) else { return }
+        guard let value = try? String(contentsOf: control, encoding: .utf8), !value.isEmpty else { return }
         try! FileManager.default.removeItem(at: control)
+        if value == "read" {
+            let state: [String: Any] = [
+                "presses": presses, "input": input, "values": fields.mapValues { $0.stringValue }
+            ]
+            try! JSONSerialization.data(withJSONObject: state).write(
+                to: control.deletingLastPathComponent().appendingPathComponent("readback"), options: .atomic)
+            return
+        }
+        if value == "focus-rear", let field = fields["Rear"] {
+            field.window?.makeKeyAndOrderFront(nil)
+            field.window?.makeFirstResponder(field)
+            return
+        }
+        if value == "sibling" { sibling.makeKeyAndOrderFront(nil); return }
         if value == "dismiss" { dismiss(); return }
         if value == "cover-owner" {
             sibling.setFrameOrigin(NSPoint(x: owner.frame.minX + 30, y: owner.frame.minY))
@@ -126,6 +179,13 @@ final class Handler: NSObject {
         owner.makeKeyAndOrderFront(nil)
         if value == "move" {
             owner.setFrameOrigin(NSPoint(x: owner.frame.minX + 35, y: owner.frame.minY))
+            return
+        }
+        if value == "late" {
+            let group = LateGroup(frame: NSRect(origin: NSPoint(x: 50, y: 180), size: panelSize))
+            group.setAccessibilityElement(true)
+            group.setAccessibilityRole(.group)
+            owner.contentView!.addSubview(group)
             return
         }
         if value == "deep" {
@@ -152,17 +212,28 @@ final class Handler: NSObject {
             sibling.makeKeyAndOrderFront(nil)
             return
         }
-        if ["popover", "tiny", "double"].contains(value) {
-            for x: CGFloat in value == "double" ? [5, 490] : [5] {
+        if ["popover", "tiny", "double", "pair", "twins", "nested"].contains(value) {
+            var anchors: [(String, CGFloat)] = [(value, 5)]
+            if value == "double" { anchors.append((value, 490)) }
+            if value == "pair" || value == "twins" {
+                owner.setFrameOrigin(NSPoint(x: 360, y: owner.frame.minY))
+                anchors = [("Rear", value == "pair" ? 205 : 5), ("Front", 5)]
+            }
+            for (name, x) in anchors {
                 let popup = NSPopover()
                 popup.animates = false
                 let controller = NSViewController()
                 let size = value == "tiny" ? NSSize(width: 70, height: 145) : panelSize
-                controller.view = surface(value, size, .magenta)
+                controller.view = surface(name, size, name == "Rear" ? .cyan : .magenta)
                 popup.contentViewController = controller
                 popovers.append(popup)
-                popup.show(relativeTo: NSRect(x: x, y: 410, width: 10, height: 10),
-                           of: owner.contentView!, preferredEdge: .minY)
+                let anchor = value == "nested" ? panel!.contentView! : owner.contentView!
+                popup.show(relativeTo: NSRect(x: x, y: anchor.bounds.height - 85, width: 10, height: 10),
+                           of: anchor, preferredEdge: .minY)
+            }
+            if let field = fields[value == "nested" ? "nested" : "Front"] {
+                field.window?.makeKeyAndOrderFront(nil)
+                field.window?.makeFirstResponder(field)
             }
             if value == "double" { sibling.makeKeyAndOrderFront(nil) }
             return
@@ -175,7 +246,7 @@ final class Handler: NSObject {
         if value == "sheet" { owner.beginSheet(p); return }
         p.level = .floating
         p.makeKeyAndOrderFront(nil)
-        DispatchQueue.main.async { app.runModal(for: p) }
+        if value != "utility" { DispatchQueue.main.async { app.runModal(for: p) } }
     }
 }
 
@@ -183,6 +254,13 @@ let handler = Handler()
 let sibling = document("Sibling", 745, .green)
 let siblingFrame = sibling.frame
 let owner = document("Owner", 95, .blue)
+let ownerOrigin = owner.frame.origin
+if tracking {
+    NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown, .scrollWheel]) { event in
+        handler.input.append("\(event.type) \(event.windowNumber)")
+        return event
+    }
+}
 NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
     print("wheel", event.windowNumber)
     fflush(stdout)

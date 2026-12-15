@@ -123,12 +123,16 @@ distinguishing title can resolve a frame tie. Stacking order and AXMain
 cannot. A tree read retries once with a fresh window list if correlation
 fails. Unresolved ownership gives `AccessibilityCoverageLimited`.
 
-A sheet or popover must have a bounded AXParent path to the owner and
-a unique same-process server surface. Action checks compare the retained
-AX identities, current window IDs, attachment bounds and modal state.
-An attached dialog restricts actions to its own controls. An independent
-app-modal panel blocks other windows of the process. Reobserve after a
-dialog appears, changes or closes.
+Each sheet or popover needs a bounded AXParent path to its owner and
+a unique same-process server frame. With several attachments, the focused
+AX element must lead to one innermost attachment. Only that attachment
+accepts input. A point must also lie in its bounds and hit its AX subtree.
+This includes the current pointer position for a wheel with no point.
+
+An independent panel keeps its own window ID. AXModal blocks input to
+other windows of the process. A floating non-modal utility leaves other
+windows usable. Reobserve after a change to the active attachment, parent
+relationship, AX identity, server ID, attachment frame or modal state.
 
 **Accessibility.** Every AX call is synchronous IPC into the target
 application, so none runs on a tokio runtime thread. Each target process has
@@ -159,8 +163,8 @@ the renderer advertises a click action. Refresh the observation in that case.
 
 **Capture.** ScreenCaptureKit captures one window's own content (independent
 of occlusion, no shadow, no cursor) or one whole display. A window with
-an attachment uses a filter including just those two IDs. The reported
-`logical_rect` covers the portion of their union on the selected display.
+attachments uses a filter including only the owner and verified attachment
+IDs. The reported `logical_rect` covers their union on the selected display.
 `source_logical_rect` records the full owner frame for movement checks.
 The single-window path reuses shareable content for up to 5 s when a
 fresh CoreGraphics read confirms the
@@ -701,9 +705,11 @@ service binary into place with a rename, not an in-place overwrite.
 - The [agent cursor](agent-cursor-overlay.md#macos-panel-host) cannot hide
   the system pointer. On macOS before 27 the service hides the overlay for
   its own captures. Other applications can still record it.
-- [Dialog capture](../research/2026-12-macos-dialogs.md) supports one
-  verified sheet or popover on the same display as its owner. Multiple
-  attachments or ambiguous ownership prevent window-scoped actions.
+- [Dialog capture](../research/2026-12-macos-dialogs.md) requires the
+  owner and each attachment to intersect the selected display. Ambiguous
+  ownership withholds attachment pixels and controls. If ownership is
+  known but focus cannot distinguish the attachments, the capture is
+  still available and the owner refuses input.
 - `activate_window` reports success with a `WindowFocusUnverified`
   diagnostic when macOS accepts the request but the window does not become
   focused.
