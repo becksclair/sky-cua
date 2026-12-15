@@ -217,6 +217,17 @@ pub trait DesktopBackend: Send + Sync {
         self.get_app_state(None, CaptureScreenMode::Always).await
     }
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError>;
+    /// Keep ownership of any native input until it has been released.
+    async fn execute_mcp_action(
+        &self,
+        _request: ActionRequest,
+        _cancellation: CuaCancellation,
+    ) -> Result<ActionOutcome, BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "cancellable desktop actions are unavailable for this backend",
+        ))
+    }
     fn supports_mac_cua(&self) -> bool {
         false
     }

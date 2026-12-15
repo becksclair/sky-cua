@@ -68,11 +68,8 @@ const SCROLL_STEP_GAP: Duration = Duration::from_millis(8);
 /// Gap between keyboard events, so applications that sample modifier state
 /// asynchronously see each transition in order.
 const KEY_EVENT_GAP: Duration = Duration::from_millis(4);
-/// Most key events one text request may post: about 25 s of pacing at
-/// `KEY_EVENT_GAP`. Posting runs on a blocking thread that nothing can
-/// cancel, so text that would outlast the service's request deadline is
-/// refused up front; otherwise it would keep typing into whatever the next
-/// request brings to the front.
+/// Limit a text request to about 25 s of pacing at `KEY_EVENT_GAP` so
+/// posting can finish within the service deadline even without cancellation.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
 /// The same bound when the recipient is confirmed before each event. In the
 /// guest that took 20 to 33 ms an event, pacing included, as a field filled.
@@ -291,7 +288,11 @@ fn post_text_segments(
 }
 
 /// Presses one chord; see `keymap::parse_chord` for accepted key names.
-pub fn press_keys(route: Route, keys: &[String]) -> Result<(), BackendError> {
+pub fn press_keys(
+    route: Route,
+    keys: &[String],
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), BackendError> {
     let chord = keymap::parse_chord(keys)?;
     let poster = Poster::new(route)?;
     // Allocate every release before posting the first press. Once posting
@@ -300,13 +301,31 @@ pub fn press_keys(route: Route, keys: &[String]) -> Result<(), BackendError> {
         .iter()
         .map(|stroke| poster.stroke_event(stroke))
         .collect::<Result<Vec<_>, _>>()?;
-    for (index, event) in events.iter().enumerate() {
-        if index > 0 {
+    post_chord(&events, cancelled, |event| poster.post(event))
+}
+
+// chord_plan nests each pair. The last n releases undo exactly the
+// first n presses, even if cancellation arrives before the primary key.
+fn post_chord<T>(
+    events: &[T],
+    cancelled: &impl Fn() -> bool,
+    mut post: impl FnMut(&T),
+) -> Result<(), BackendError> {
+    let mut held = 0;
+    let presses = events[..events.len() / 2].iter().try_for_each(|event| {
+        if held > 0 {
             sleep(KEY_EVENT_GAP);
         }
-        poster.post(event);
+        check_input(cancelled)?;
+        post(event);
+        held += 1;
+        Ok(())
+    });
+    for release in &events[events.len() - held..] {
+        sleep(KEY_EVENT_GAP);
+        post(release);
     }
-    Ok(())
+    presses
 }
 
 /// An inactive text responder needs the flags on the key pair only. No
@@ -477,6 +496,29 @@ mod tests {
     use crate::keymap::vk;
 
     #[test]
+    fn cancelled_chord_releases_only_held_modifiers_once() {
+        let chord = keymap::parse_chord(&["Cmd".into(), "Shift".into(), "A".into()]).unwrap();
+        let events = plan::chord_plan(&chord);
+        let mut posted = Vec::new();
+        let count = std::cell::Cell::new(0);
+        let result = post_chord(&events, &|| count.get() == 2, |event| {
+            posted.push((event.key_code, event.down));
+            count.set(posted.len());
+        });
+        assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
+        let (first, second) = (events[0].key_code, events[1].key_code);
+        assert_eq!(
+            posted,
+            [
+                (first, true),
+                (second, true),
+                (second, false),
+                (first, false)
+            ]
+        );
+    }
+
+    #[test]
     fn text_stops_if_return_changes_the_recipient() {
         let mut posted = Vec::new();
         let err = post_text_segments(
@@ -638,8 +680,12 @@ mod tests {
 
     #[test]
     fn invalid_chord_is_rejected_before_posting() {
-        let error =
-            press_keys(Route::HidTap, &["Ctrl".to_string(), "Nope".to_string()]).unwrap_err();
+        let error = press_keys(
+            Route::HidTap,
+            &["Ctrl".to_string(), "Nope".to_string()],
+            &|| false,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "InvalidRequest");
     }
 

@@ -777,7 +777,7 @@ impl ServiceDaemon {
                     "Companion Direct enrollment requires explicitly enabled phone-control.v2 configuration on a supported host",
                 )
             }
-            request => self.handle_desktop_request(request).await,
+            request => self.handle_desktop_request(request, peer).await,
         }
     }
 

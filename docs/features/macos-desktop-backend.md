@@ -273,9 +273,17 @@ A background drag checks the window ID, frame, process generation and
 inactive state throughout the hold. Dropping the macOS backend future stops
 further movement. The backend attempts one release at the last posted point
 if the original process still exists. An interruption after mouse-down has
-an unknown outcome. Observe before further input. Cancelling an MCP call or
-disconnecting the client does not abort an accepted desktop drag. Both
-macOS drag paths use fixed pacing and ignore `duration_ms`.
+an unknown outcome. Observe before further input. Both macOS drag paths
+use fixed pacing and ignore `duration_ms`.
+
+For ordinary desktop MCP input, `notifications/cancelled` withdraws only
+the matching call on that connection. Killing the MCP client or closing its
+response reader also stops work. A caller can still end its request input
+and wait for a reply. Queued work sends no input. Once a write might have
+landed, cancellation stops later text segments or drag movement and reports
+`CuaActionOutcomeUnknown` when a reply is possible. The service keeps the
+desktop queue locked through release and cursor cleanup. It never replays
+the action. A completed write cannot be undone.
 
 For an unfocused window, the backend can scroll an AppKit scroll bar or
 reveal a clipped Chromium or Electron row through Accessibility. It reads
@@ -360,8 +368,7 @@ features such as automatic capitalisation and autocorrection apply to it.
 One request types at most 6250 key events (each line break, tab, and run of
 up to 20 characters is one, about 25 s of typing), or 1000 when an ordinary
 call names a window, because each part is then checked. Longer text is an
-`InvalidRequest` before any input is posted, because posting cannot be
-cancelled once the request's deadline has passed.
+`InvalidRequest` before any input is posted.
 
 When the request names a window, each part after the first is posted only
 while that window and its dialog are unchanged and still receive keys on the
@@ -369,8 +376,7 @@ route chosen for the request. Otherwise typing stops with
 `CuaActionOutcomeUnknown`. The earlier parts were delivered, so observe again
 before continuing. The backend does not refocus the window, switch routes or
 retry the text. An ordinary call also stops this way after 45 s, before its
-client stops waiting. If the client exits sooner, typing into the confirmed
-window can continue until then. The recipient check applies to ordinary
+client stops waiting. The recipient check applies to ordinary
 desktop MCP calls, JavaScript actions and the `set_value` fallback.
 
 ### Permissions and signing
@@ -491,6 +497,11 @@ it would mark every replacement daemon stale as well. The daemon exits after
   pointer stayed put. The fixture also verifies exact activation,
   frontmost capture, wheel delivery and text entry.
   Release the guest after the batch. Keep captures outside the checkout.
+- `just verify-macos-smokes cua-cancellation` runs the installed client and
+  service under the guest fixture's permissions. It checks interruption of
+  a drag, multi-part typing and a queued key by notification, client exit
+  and loss of the response reader. It also checks independent clients,
+  request ID reuse and a final call that closes stdin and waits for output.
 - `just verify-macos-smokes appshot` checks the dedicated protocol in a
   guest with an authorized QA daemon. The same fixture ran separately
   against the installed service launched by the client on macOS 26.6.2.

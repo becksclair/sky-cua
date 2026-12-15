@@ -51,6 +51,7 @@ def main() -> None:
             "shortcuts",
             "launch",
             "cua",
+            "cua-cancellation",
             "cua-denied",
             "cua-screen-only",
             "all",
@@ -78,12 +79,16 @@ def main() -> None:
 
         verify_browse()
         return
-    if suite in ("cua", "cua-denied", "cua-screen-only"):
+    if suite in ("cua", "cua-denied", "cua-screen-only", "cua-cancellation"):
+        from macos_qa.cancellation import run_cancellation
         from macos_qa.cua import run_cua
 
         CONTROL.mkdir(mode=0o700)
         try:
-            run_cua(suite)
+            if suite == "cua-cancellation":
+                run_cancellation()
+            else:
+                run_cua(suite)
         finally:
             shutil.rmtree(CONTROL)
         return

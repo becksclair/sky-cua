@@ -435,7 +435,11 @@ impl DesktopBackend for MacosDesktopBackend {
         // A Mac JS drag is scoped to the captured surface at both ends.
         // Ordinary desktop drags may intentionally leave the source window.
         let drag_end = match &input {
-            actions::PhysicalInput::Drag { to, .. } if cua::Turn::current().is_some() => Some(*to),
+            actions::PhysicalInput::Drag { to, .. }
+                if cua::Turn::current().is_some_and(|turn| turn.js) =>
+            {
+                Some(*to)
+            }
             _ => None,
         };
         self.ax
@@ -500,6 +504,16 @@ impl DesktopBackend for MacosDesktopBackend {
         }
         outcome.diagnostics = diagnostics;
         Ok(outcome)
+    }
+
+    async fn execute_mcp_action(
+        &self,
+        request: ActionRequest,
+        cancellation: sky_cua_platform::model::CuaCancellation,
+    ) -> Result<ActionOutcome, BackendError> {
+        cua::Turn::desktop(cancellation)
+            .scope(self.execute_action(request))
+            .await
     }
 
     fn supports_mac_cua(&self) -> bool {

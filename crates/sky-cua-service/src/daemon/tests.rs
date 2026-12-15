@@ -33,6 +33,7 @@ mod appshot_fence;
 mod mac_cua;
 #[cfg(target_os = "macos")]
 mod macos_observe;
+mod mcp_action;
 mod presence_lifecycle;
 
 use super::capture_reuse::reuse_unchanged_capture;
@@ -295,6 +296,21 @@ impl DesktopBackend for BlockingBackend {
         _capture_screen: CaptureScreenMode,
     ) -> Result<AppStateSnapshot, BackendError> {
         Ok(self.snapshot.clone())
+    }
+
+    async fn execute_mcp_action(
+        &self,
+        _request: ActionRequest,
+        cancellation: CuaCancellation,
+    ) -> Result<ActionOutcome, BackendError> {
+        self.execute_calls.fetch_add(1, Ordering::SeqCst);
+        self.first_execute_started.notify_one();
+        cancellation.cancelled().await;
+        self.release_first_execute.notified().await;
+        Err(BackendError::new(
+            BackendErrorCode::CuaActionOutcomeUnknown,
+            "released after cancellation",
+        ))
     }
 
     async fn execute_action(&self, _request: ActionRequest) -> Result<ActionOutcome, BackendError> {

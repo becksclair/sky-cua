@@ -679,6 +679,11 @@ pub enum ServiceRequest {
     SessionPresence {
         action: SessionPresenceAction,
     },
+    /// A single-use MCP connection. A write-half close withdraws this
+    /// action but leaves the response channel open for the final outcome.
+    McpAction {
+        request: Box<ActionRequest>,
+    },
     ExecuteAction {
         request: Box<ActionRequest>,
     },
@@ -729,6 +734,7 @@ impl ServiceRequest {
             | Self::PhoneDirectCreateEnrollment
             | Self::ResetPortalTokens
             | Self::SessionPresence { .. }
+            | Self::McpAction { .. }
             | Self::ExecuteAction { .. }
             | Self::MacAction { .. }
             | Self::Click { .. }
