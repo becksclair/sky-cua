@@ -61,9 +61,18 @@ final class TestWindow: NSWindow {
 
     var downs = 0
     var presses = 0
+    var lastDown: [String: [CGFloat]]?
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown { downs += 1 }
+        if event.type == .leftMouseDown {
+            downs += 1
+            let pointer = CGEvent(source: nil)!.location
+            let point = convertPoint(toScreen: event.locationInWindow)
+            lastDown = [
+                "event": [point.x, NSScreen.screens[0].frame.maxY - point.y],
+                "pointer": [pointer.x, pointer.y],
+            ]
+        }
         super.sendEvent(event)
     }
 
@@ -125,6 +134,7 @@ window.makeKeyAndOrderFront(nil)
         "downs": window.downs, "presses": window.presses,
         "locked": locked
     ]
+    if let down = window.lastDown { result["down"] = down }
     // Keep only the test window and overlay geometry, never window titles or foreign IDs.
     let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                          kCGNullWindowID) as! [[String: Any]]

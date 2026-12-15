@@ -263,15 +263,23 @@ class Run:
         self.counts()
         after = self.target.hit(*point)
         assert after["frame"] == before["frame"]
-        assert all(abs(a - b) <= 1 for a, b in zip(after["pointer"], point, strict=True))
+        accurate = all(
+            abs(a - b) <= 1
+            for measured in (after["down"]["event"], after["pointer"])
+            for a, b in zip(measured, point, strict=True)
+        )
         self.record(
-            "click",
+            "click" if accurate else "click-mismatch",
             target=self.count,
             decoy=0,
+            expected=point,
+            before=before["pointer"],
+            down=after["down"],
             pointer=after["pointer"],
             order=after["order"],
             hit=before["ax_hit"],
         )
+        assert accurate, "Unexpected click position. See click-mismatch in measurements.jsonl"
         assert result["agent_cursor"]["visible"]
         wait_for(lambda: panels_match(self.target.read()), "active overlay panels", 5)
 

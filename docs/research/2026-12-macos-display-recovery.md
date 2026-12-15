@@ -74,6 +74,13 @@ both transitions, then guards the old location with the red decoy before
 trying the stale click. This checks a moved window across the cycle. It does
 not require a stationary window's observation to expire on topology changes.
 
+For each click, `measurements.jsonl` records the projected point, the
+event delivered to the fixture and the pointer before dispatch, on
+mouse-down and after settling. Both the delivered event and the settled
+pointer must be within one point per axis of the projection. If either check fails
+after the fixture counts a press, the harness records `click-mismatch`
+with the counters and stops without replay.
+
 Check `measurements.jsonl` for `complete` and zero decoy callbacks. Only
 sanitized measurements belong in reports. The service manages its temporary
 window images. Fixture processes and their cursor are cleaned up on exit.
