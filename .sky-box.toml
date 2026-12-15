@@ -14,6 +14,7 @@ stage = [
     "scripts/macos_qa/browse_profiles.py",
     "scripts/macos_qa/browse.mjs",
     "scripts/macos_qa/delivery.py",
+    "scripts/macos_qa/display_recovery.py",
     "scripts/macos_qa/dialogs.py",
     "scripts/macos_qa/probes.py",
     "scripts/macos_qa/packaging.py",

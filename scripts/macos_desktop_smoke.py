@@ -40,6 +40,7 @@ def main() -> None:
             "presence",
             "preflight",
             "dialogs",
+            "display-recovery",
             "probes",
             "native",
             "appshot",
@@ -68,7 +69,12 @@ def main() -> None:
         action="store_true",
         help="Expect cua-screen-only to fail on a controlled focus change",
     )
+    parser.add_argument(
+        "--manual-lock", action="store_true", help="Wait for a human guest lock and unlock"
+    )
     args = parser.parse_args()
+    if args.manual_lock and args.suite != "display-recovery":
+        parser.error("--manual-lock requires display-recovery")
     suite = args.suite
     if args.steal_focus and suite != "cua-screen-only":
         parser.error("--steal-focus requires cua-screen-only")
@@ -80,6 +86,15 @@ def main() -> None:
         from macos_qa.packaging import record_archive
 
         record_archive()
+    if suite == "display-recovery":
+        from macos_qa.display_recovery import guest
+
+        CONTROL.mkdir(mode=0o700)
+        try:
+            guest(manual_lock=args.manual_lock)
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite == "signed-observation":
         from macos_qa.signed_observation import run_guest
 
