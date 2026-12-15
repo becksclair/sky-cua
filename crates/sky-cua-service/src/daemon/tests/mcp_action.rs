@@ -23,6 +23,51 @@ async fn reply(client: DuplexStream) -> ServiceResponse {
 }
 
 #[tokio::test]
+async fn background_only_refusals_do_not_prepare_the_overlay_or_call_the_backend() {
+    let backend = BlockingBackend::new(snapshot(Some(capture_with_rect()), vec![]));
+    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let request =
+        authorized_action_request(&daemon, ActionName::Click, json!({"x":1.0,"y":2.0})).await;
+    let mut stale = request.clone();
+    stale.appshot_id = Some("expired".into());
+    let _locked = daemon.overlay.lock().await;
+    for (frame, expected) in [
+        (
+            ServiceRequest::ActivateWindow {
+                target: WindowTarget {
+                    window_id: Some("34".into()),
+                    ..Default::default()
+                },
+                context: None,
+                background_only: true,
+            },
+            "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
+        ),
+        (
+            ServiceRequest::McpAction {
+                request: Box::new(stale),
+                background_only: true,
+            },
+            "SnapshotStale",
+        ),
+        (
+            ServiceRequest::McpAction {
+                request: Box::new(request),
+                background_only: true,
+            },
+            "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
+        ),
+    ] {
+        let response = reply(send(&daemon, frame).await).await;
+        assert!(
+            matches!(&response, ServiceResponse::Error {code, ..} if code == expected),
+            "{response:?}"
+        );
+        assert_eq!(backend.execute_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn mcp_cancellation_withdraws_only_the_queued_request_and_drains_cleanup() {
     let backend = BlockingBackend::new(snapshot(Some(capture_with_rect()), vec![]));
     let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
@@ -30,6 +75,7 @@ async fn mcp_cancellation_withdraws_only_the_queued_request_and_drains_cleanup()
         authorized_action_request(&daemon, ActionName::Click, json!({"x": 1.0, "y": 2.0})).await,
     );
     let frame = ServiceRequest::McpAction {
+        background_only: false,
         request: request.clone(),
     };
     assert!(!frame.is_idempotent());

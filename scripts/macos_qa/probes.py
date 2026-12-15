@@ -55,13 +55,15 @@ def process(
 
 
 @contextmanager
-def fixture(role: str, *args: str) -> Iterator[int]:
+def fixture(role: str, *args: str, binary: str | None = None) -> Iterator[int]:
     # Distinct application identities make foreground changes and AX ownership observable.
     contents = CONTROL / f"{role}.app/Contents"
     contents.mkdir(parents=True, exist_ok=True)
     (contents / "MacOS").mkdir(exist_ok=True)
     executable = contents / "MacOS" / role
-    shutil.copy2(BUILD / (role if role in ("Shortcuts", "Gestures") else "Fixture"), executable)
+    shutil.copy2(
+        BUILD / (binary or (role if role in ("Shortcuts", "Gestures") else "Fixture")), executable
+    )
     (contents / "Info.plist").write_bytes(
         plistlib.dumps(
             {

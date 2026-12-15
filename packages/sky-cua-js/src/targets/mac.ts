@@ -18,7 +18,7 @@ export type MacCaptureInput = Omit<MacAppShotRequest, "type" | "context">;
 export type MacCaptureResult = AppShotCaptureResult & { appshot: MacAppShot; observation: MacObservation };
 
 type Kind = MacOperation["kind"];
-type Input<K extends Kind> = { observation: MacObservation } & Omit<Extract<MacOperation, { kind: K }>, "kind">;
+type Input<K extends Kind> = { observation: MacObservation; background_only?: boolean } & Omit<Extract<MacOperation, { kind: K }>, "kind">;
 type Action<K extends Kind> = (input: Input<K>, options?: MacOptions) => Promise<WindowActionOutcome>;
 type Capture = (input: MacCaptureInput, options?: MacOptions) => Promise<MacCaptureResult>;
 
@@ -70,7 +70,7 @@ function coordinate(value: unknown, name: string): number {
 }
 
 function checkedOperation(kind: Kind, value: Record<string, unknown>): MacOperation {
-  const only = (...fields: string[]) => assertKeys(value, ["observation", ...fields], kind);
+  const only = (...fields: string[]) => assertKeys(value, ["observation", "background_only", ...fields], kind);
   const point = () => ({ x: coordinate(value.x, "x"), y: coordinate(value.y, "y") });
   switch (kind) {
     case "activate_window":
@@ -151,6 +151,10 @@ export function createMacClient(config: SkyConfig): MacClient {
   function action<K extends Kind>(kind: K): Action<K> {
     return async (input, options) => {
       const value = recordInput(input, kind);
+      const { background_only } = value;
+      if (background_only !== undefined && typeof background_only !== "boolean") {
+        throw invalidArgument("background_only must be a boolean.");
+      }
       const operation = checkedOperation(kind, value);
       const observation = recordInput(value.observation, "observation");
       assertKeys(observation, ["window_id", "pid", "snapshot_id", "appshot_id"], "observation");
@@ -159,10 +163,12 @@ export function createMacClient(config: SkyConfig): MacClient {
       const context = { ...requestContext(), appshot_id: nonempty(observation.appshot_id, "appshot_id") };
       const response = await withSuspendedTimeout(() => transport.request({
         type: "mac_action", context, window, snapshot_id, operation,
+        ...(background_only && { background_only }),
         post_action_sleep_ms: config.post_action_sleep_ms
       }, {
         context, signal: signalFor(options),
-        requiredCapabilities: [`mac.${kind}`, "turn.cancel", "action.post_action_sleep_ms"]
+        requiredCapabilities: [`mac.${kind}`, "turn.cancel", "action.post_action_sleep_ms",
+          ...(background_only ? ["mac.background_only.v1" as const] : [])]
       }));
       try {
         if (response.type !== "mac_action") throw invalidArgument("Missing Mac action result.");
@@ -205,8 +211,9 @@ export function createMacClient(config: SkyConfig): MacClient {
     },
     move: action("move"),
     async perform_secondary_action(input, options) {
-      assertKeys(recordInput(input, "perform_secondary_action"), ["observation", "x", "y"], "perform_secondary_action");
-      return click({ ...input, mouse_button: "right" }, options);
+      assertKeys(recordInput(input, "perform_secondary_action"), ["observation", "background_only", "x", "y"], "perform_secondary_action");
+      const { observation, background_only, x, y } = input;
+      return click({ observation, background_only, x, y, mouse_button: "right" }, options);
     },
     press_key: action("press_key"),
     scroll: action("scroll"),

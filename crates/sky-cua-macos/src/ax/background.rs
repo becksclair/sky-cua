@@ -1,0 +1,215 @@
+//! Strict input has no route into ordinary semantic or physical fallback.
+//! In particular, ordinary text AXValue first tries to set AXFocused.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
+use sky_cua_platform::model::{ActionName, ActionOutcome, ActionRequest};
+
+use super::element::{AxErr, as_bool, as_f64, as_string, cf_number, cf_string, cf_strings};
+use super::refs::AxRef;
+use super::target::stale;
+use super::tree::ax_error;
+use super::{ACTION_WAIT, AxRuntime, actions};
+use crate::permissions::{self, Permission};
+use crate::windows;
+
+pub(crate) fn background_unavailable(reason: &str) -> BackendError {
+    BackendError::new(BackendErrorCode::BackgroundOnlyUnavailable, reason)
+}
+
+fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError> {
+    if !accessibility {
+        return Err(permissions::missing_permission_error(
+            Permission::Accessibility,
+        ));
+    }
+    if *action != ActionName::SetValue {
+        return Err(background_unavailable(
+            "Only an AX slider value can be changed in background-only mode",
+        ));
+    }
+    Ok(())
+}
+
+fn slider_read<T>(result: Result<T, AxErr>) -> Result<T, BackendError> {
+    result.map_err(|error| {
+        if error.is_unsupported() {
+            background_unavailable("The slider does not expose a writable numeric value")
+        } else {
+            ax_error(error, "reading slider attributes")
+        }
+    })
+}
+
+impl AxRuntime {
+    pub(crate) async fn background_slider(
+        &self,
+        request: &ActionRequest,
+    ) -> Result<ActionOutcome, BackendError> {
+        eligible(permissions::status().accessibility, &request.action)?;
+        let observed = self
+            .observation(request)?
+            .ok_or_else(|| stale("no window observation"))?;
+        let pid = observed.window.pid;
+        let unavailable =
+            || background_unavailable("Expected a writable numeric slider in an inactive window");
+        if observed.scope.attached.is_some()
+            || observed.scope.modal
+            || request.resolved_focused_app.as_ref().and_then(|a| a.pid) != u32::try_from(pid).ok()
+        {
+            return Err(unavailable());
+        }
+        let node = request
+            .resolved_element
+            .as_ref()
+            .filter(|n| n.role == "slider")
+            .ok_or_else(unavailable)?;
+        let range = node.numeric_value.as_ref().ok_or_else(unavailable)?;
+        let number = request.arguments["value"]
+            .as_str()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && (range.minimum..=range.maximum).contains(v))
+            .ok_or_else(|| {
+                background_unavailable("Expected a finite value within the observed slider range")
+            })?;
+        let (current, minimum, maximum) = (range.current, range.minimum, range.maximum);
+        let reference = node
+            .backend_ref
+            .as_deref()
+            .and_then(AxRef::parse)
+            .filter(|r| r.pid == pid)
+            .ok_or_else(unavailable)?;
+        let element = self
+            .inner
+            .refs
+            .lock()
+            .ok()
+            .and_then(|refs| refs.get(&reference))
+            .ok_or_else(|| stale("slider reference expired"))?;
+        let sent = Arc::new(AtomicBool::new(false));
+        let writing = sent.clone();
+        let result = self
+            .inner
+            .lanes
+            .run(pid, ACTION_WAIT, move |context, guard| {
+                let front = windows::front_process_pid()
+                    .filter(|p| *p != pid)
+                    .ok_or_else(unavailable)?;
+                let attribute = cf_string("AXValue");
+                if !slider_read(element.is_settable(&attribute))? {
+                    return Err(unavailable());
+                }
+                let attrs = slider_read(element.copy_multiple(&cf_strings(&[
+                    "AXRole",
+                    "AXEnabled",
+                    "AXValue",
+                    "AXMinValue",
+                    "AXMaxValue",
+                ])))?;
+                let get = |i: usize| {
+                    let value = attrs.get(i).ok_or_else(unavailable)?;
+                    slider_read(value.as_deref().map_err(|e| *e))
+                };
+                if as_string(get(0)?).as_deref() != Some("AXSlider")
+                    || as_bool(get(1)?) != Some(true)
+                    || as_f64(get(2)?) != Some(current)
+                    || as_f64(get(3)?) != Some(minimum)
+                    || as_f64(get(4)?) != Some(maximum)
+                {
+                    return Err(stale("slider changed since observation"));
+                }
+                observed.validate(context, guard, Some(&element), None)?;
+                if windows::front_process_pid() != Some(front) {
+                    return Err(unavailable());
+                }
+                if current == number {
+                    return Ok(actions::success(
+                        "Slider already at the requested value. Nothing sent.".into(),
+                    ));
+                }
+                guard.begin_write()?;
+                writing.store(true, Ordering::SeqCst);
+                guard.ensure_wanted()?;
+                if element
+                    .set_attribute(&attribute, &cf_number(number))
+                    .is_err()
+                    || element
+                        .copy_attribute(&attribute)
+                        .ok()
+                        .and_then(|v| as_f64(&v))
+                        != Some(number)
+                {
+                    return Err(unknown());
+                }
+                Ok(actions::success(
+                    "Verified the slider value through macOS Accessibility.".into(),
+                ))
+            })
+            .await;
+        match result {
+            Err(_) if sent.load(Ordering::SeqCst) => Err(unknown()),
+            other => other,
+        }
+    }
+}
+
+fn unknown() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::CuaActionOutcomeUnknown,
+        "Could not verify the slider after a possible write. Observe again before continuing.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_only_preserves_stale_and_timeout_errors_before_writing() {
+        for (error, code) in [
+            (AxErr::INVALID_ELEMENT, "SnapshotStale"),
+            (AxErr::CANNOT_COMPLETE, "DesktopRequestDeadlineExceeded"),
+            (
+                AxErr::ATTRIBUTE_UNSUPPORTED,
+                "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
+            ),
+        ] {
+            assert_eq!(slider_read::<bool>(Err(error)).unwrap_err().code, code);
+        }
+    }
+
+    #[test]
+    fn permission_precedes_route_selection_and_only_set_value_can_reach_ax() {
+        use ActionName::*;
+        for action in [
+            Click,
+            Move,
+            PressKey,
+            TypeText,
+            Drag,
+            Scroll,
+            PerformSecondaryAction,
+            ActivateElement,
+            FocusElement,
+            SelectElement,
+            ToggleElement,
+            ExpandElement,
+            CollapseElement,
+            PerformAction,
+            SetValue,
+        ] {
+            assert_eq!(
+                eligible(false, &action).unwrap_err().code,
+                "PermissionRequired"
+            );
+            if action != SetValue {
+                assert_eq!(
+                    eligible(true, &action).unwrap_err().code,
+                    "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
+                );
+            }
+        }
+        assert!(eligible(true, &SetValue).is_ok());
+    }
+}

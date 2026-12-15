@@ -739,11 +739,13 @@ fn handle_tool_call_with_browser_eval_policy(
             other => Err(anyhow!("unexpected response for focused_window: {other:?}")),
         },
         "activate_window" => {
+            let background_only = parse_optional_bool(&arguments, "background_only", false)?;
             let target = match parse_window_target(arguments) {
                 Ok(target) => target,
                 Err(error) => return invalid_request_tool_error(error.to_string()),
             };
             match service.call(&ServiceRequest::ActivateWindow {
+                background_only,
                 target,
                 context: None,
             })? {
@@ -1955,6 +1957,56 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == name)
             .cloned()
+    }
+
+    #[test]
+    fn background_only_is_a_mac_action_flag_and_never_accepted_by_legacy_schemas() {
+        let mac = macos_launch_registry(false);
+        let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+        for (name, mut args) in [
+            (
+                "desktop_keyboard",
+                json!({"operation":"press_key","key":"Cmd+A"}),
+            ),
+            ("desktop_pointer", json!({"operation":"click","x":2,"y":3})),
+            (
+                "desktop_scroll",
+                json!({"direction":"down","element_index":1}),
+            ),
+            (
+                "desktop_action",
+                json!({"operation":"activate","element_index":1}),
+            ),
+            (
+                "desktop_semantic",
+                json!({"operation":"focus","element_index":1}),
+            ),
+            ("desktop_toggle", json!({"element_index":1})),
+            ("desktop_set_value", json!({"element_index":1,"value":"30"})),
+            ("activate_window", json!({"window_id":"34"})),
+        ] {
+            if name != "activate_window" {
+                args["appshot_id"] = json!("shot");
+                args["snapshot_id"] = json!("snapshot");
+            }
+            assert!(ordinary.validate_arguments(name, &args).is_ok(), "{name}");
+            let tool = advertised_tool(&mac, name).unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["background_only"]["type"], "boolean",
+                "{name}"
+            );
+            for flag in [true, false] {
+                args["background_only"] = json!(flag);
+                assert!(mac.validate_arguments(name, &args).is_ok(), "{name}");
+                assert!(ordinary.validate_arguments(name, &args).is_err(), "{name}");
+                assert_eq!(
+                    grouped_handler_call(name, args.clone()).unwrap().arguments["background_only"],
+                    flag
+                );
+            }
+            args["background_only"] = json!("true");
+            assert!(mac.validate_arguments(name, &args).is_err(), "{name}");
+        }
     }
 
     #[test]

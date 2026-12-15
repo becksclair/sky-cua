@@ -2,7 +2,7 @@
 //! original token synchronously, before dispatching or cancelling any work.
 use super::{Arc, HashMap, JsonRpcRequestId, Mutex, Result, ServiceClient, ServiceRequest, Value};
 use crate::mcp_tools::McpService;
-use sky_cua_platform::model::{CuaCancellation, ServiceResponse};
+use sky_cua_platform::model::{CuaCancellation, MAC_BACKGROUND_ONLY_V1, ServiceResponse};
 
 #[derive(Clone, Default)]
 pub(super) struct Calls(Arc<Mutex<HashMap<JsonRpcRequestId, Arc<CuaCancellation>>>>);
@@ -52,12 +52,35 @@ impl Drop for Call {
 impl McpService for Call {
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
         if let ServiceRequest::ExecuteAction { request } = request {
+            let mut request = request.clone();
+            let background_only = request
+                .arguments
+                .as_object_mut()
+                .and_then(|args| args.remove("background_only"))
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or(false);
             self.service.call_mcp_action(
                 &ServiceRequest::McpAction {
-                    request: request.clone(),
+                    request,
+                    background_only,
                 },
                 self.cancel.clone(),
+                if background_only {
+                    &[MAC_BACKGROUND_ONLY_V1]
+                } else {
+                    &[]
+                },
             )
+        } else if matches!(
+            request,
+            ServiceRequest::ActivateWindow {
+                background_only: true,
+                ..
+            }
+        ) {
+            self.service
+                .call_mcp_action(request, self.cancel.clone(), &[MAC_BACKGROUND_ONLY_V1])
         } else {
             self.service.call(request)
         }

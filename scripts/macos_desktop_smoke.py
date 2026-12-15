@@ -48,6 +48,7 @@ def main() -> None:
             "signed-observation",
             "engines",
             "gestures",
+            "background_only",
             "chromium",
             "electron",
             "overlay",
@@ -81,6 +82,17 @@ def main() -> None:
         parser.error("--steal-focus requires cua-screen-only")
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
+    if suite == "background_only":
+        from macos_qa.background_only import run_background_only
+        from macos_qa.packaging import record_archive
+
+        record_archive()
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_background_only()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite in ("packaging", "launch", "browse", "exclusion", "gestures") or suite.startswith(
         ("cua", "upgrade")
     ):

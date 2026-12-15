@@ -194,7 +194,16 @@ in a private runtime directory (0700, files 0600). Its reference expires
 after one hour. Later captures reclaim up to 128 expired files at a time.
 The image lifetime does not extend the validity of an action snapshot.
 
-**Actions.** Semantic AX actions are tried first: focus, press, toggle,
+**Background-only actions.** Pass `background_only: true` on a desktop MCP or
+Darwin JavaScript action to require `mac.background_only.v1` on the dispatch
+connection. Only an observed writable numeric slider in an inactive app can
+use this route. Other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
+before input. Background-only actions neither request nor extend automatic
+sleep prevention. Sky verifies the AX value, but an app can react independently.
+The [JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)
+describes the readback and window-order limits.
+
+**Actions.** By default Sky tries semantic AX actions first, including focus, press, toggle,
 expand and collapse, select, value writes, the context-menu action, and named
 actions. A plain single left click on an element is an AX press. Other
 requests fall through to CGEvent input, delivered in one of two ways.

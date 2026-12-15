@@ -374,6 +374,7 @@ impl ServiceClient {
         &self,
         request: &ServiceRequest,
         cancel: Arc<sky_cua_platform::model::CuaCancellation>,
+        required_capabilities: &[&str],
     ) -> Result<ServiceResponse> {
         let stream = self.endpoint.connect()?;
         self.check_installed_peer(&stream, false)?;
@@ -386,6 +387,29 @@ impl ServiceClient {
             session_id: None,
             turn_id: None,
             retry: Some("never".into()),
+        };
+        // Startup health may belong to a daemon that has already exited.
+        // Negotiate on the mutation socket itself, without a retry.
+        let stream = if required_capabilities.is_empty() {
+            stream
+        } else {
+            let (health, stream, _) = self.perform_call_on_stream(
+                stream,
+                &ServiceRequest::Health,
+                SERVICE_READ_TIMEOUT,
+                SERVICE_WRITE_TIMEOUT,
+            )?;
+            if !matches!(health, ServiceResponse::Health {
+                ok: true, protocol_version: sky_cua_platform::model::CUA_SERVICE_PROTOCOL_VERSION,
+                capabilities, ..
+            } if required_capabilities.iter().all(|cap| capabilities.iter().any(|c| c == cap)))
+            {
+                return Ok(failure(
+                    "SKY_CUA_CAPABILITY_MISSING",
+                    format!("Service must support {}", required_capabilities.join(", ")),
+                ));
+            }
+            stream
         };
         if cancel.is_cancelled() || output_closed(libc::STDOUT_FILENO) {
             return Ok(failure(
@@ -2193,6 +2217,66 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
+    async fn background_only_checks_the_dispatch_peer_again_on_each_socket() {
+        use sky_cua_platform::model::MAC_BACKGROUND_ONLY_V1;
+        let dir = test_temp_dir("background");
+        let socket = dir.join("service.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            for supported in [true, false] {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ServiceRequest>(&line).unwrap(),
+                    ServiceRequest::Health
+                );
+                let capabilities = if supported {
+                    vec![MAC_BACKGROUND_ONLY_V1]
+                } else {
+                    vec![]
+                };
+                writeln!(stream.get_mut(), "{}", serde_json::json!({
+                    "type":"health","ok":true,"service_socket":"test","capabilities":capabilities,
+                    "protocol_version":1,"service_version":"0.1.0"
+                })).unwrap();
+                line.clear();
+                stream.read_line(&mut line).unwrap();
+                if supported {
+                    assert!(matches!(
+                        serde_json::from_str::<ServiceRequest>(&line).unwrap(),
+                        ServiceRequest::McpAction {
+                            background_only: true,
+                            ..
+                        }
+                    ));
+                    // A lost reply is ambiguous, even on a negotiated connection.
+                } else {
+                    assert!(line.is_empty(), "old peer received input");
+                }
+            }
+        });
+        let client = test_client(socket);
+        for expected in ["CuaActionOutcomeUnknown", "SKY_CUA_CAPABILITY_MISSING"] {
+            let result = client
+                .call_mcp_action(
+                    &ServiceRequest::McpAction {
+                        background_only: true,
+                        request: Box::new(action_request()),
+                    },
+                    Arc::default(),
+                    &[MAC_BACKGROUND_ONLY_V1],
+                )
+                .unwrap();
+            assert!(matches!(result, ServiceResponse::Error {code, retry, ..}
+                if code == expected && retry.as_deref() == Some("never")));
+        }
+        server.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
     async fn mcp_cancellation_lost_reply_is_unknown_and_never_replayed() {
         let dir = test_temp_dir("lost-reply");
         let socket = dir.join("service.sock");
@@ -2210,9 +2294,11 @@ mod tests {
         let result = test_client(socket)
             .call_mcp_action(
                 &ServiceRequest::McpAction {
+                    background_only: false,
                     request: Box::new(action_request()),
                 },
                 Arc::default(),
+                &[],
             )
             .unwrap();
         assert!(matches!(result, ServiceResponse::Error {code, retry, ..}

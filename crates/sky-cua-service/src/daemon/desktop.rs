@@ -40,6 +40,13 @@ impl ServiceDaemon {
             }
             None => self.desktop_lane.lock().await,
         };
+        let background_only = matches!(
+            &request,
+            ServiceRequest::McpAction {
+                background_only: true,
+                ..
+            }
+        );
         match request {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
             ServiceRequest::MacAppShot { .. }
@@ -247,7 +254,17 @@ impl ServiceDaemon {
                     },
                 }
             }
-            ServiceRequest::ActivateWindow { target, context } => {
+            ServiceRequest::ActivateWindow {
+                target,
+                context,
+                background_only,
+            } => {
+                if background_only {
+                    return error_response(
+                        BackendErrorCode::BackgroundOnlyUnavailable.as_str(),
+                        "Explicit window activation requires foreground access",
+                    );
+                }
                 if let Some(context) = context.as_ref()
                     && let Err(message) = context.validate()
                 {
@@ -456,8 +473,17 @@ impl ServiceDaemon {
                     Err(error) => error_response(error.code, error.message),
                 }
             }
-            ServiceRequest::McpAction { request } | ServiceRequest::ExecuteAction { request } => {
+            ServiceRequest::McpAction { request, .. }
+            | ServiceRequest::ExecuteAction { request } => {
                 let mut request = *request;
+                // The policy belongs on the closed wire envelope. Do not let a
+                // misplaced flag in the open argument map silently downgrade.
+                if request.arguments.get("background_only").is_some() {
+                    return error_response(
+                        "InvalidRequest",
+                        "background_only must be on the MCP action envelope",
+                    );
+                }
                 if request.snapshot_id.is_none() && action_requires_snapshot_context(&request) {
                     request.snapshot_id = self
                         .snapshots
@@ -466,7 +492,10 @@ impl ServiceDaemon {
                         .appshot(request.appshot_id.as_deref().unwrap_or_default())
                         .map(|appshot| appshot.action_snapshot.snapshot_id.clone());
                 }
-                if let Some(response) = self.validate_action_appshot(&request).await {
+                if let Some(response) = self
+                    .validate_action_appshot(&request, background_only)
+                    .await
+                {
                     return response;
                 }
                 let arrival_deadline = tokio::time::Instant::now() + ACTION_VISUAL_ARRIVAL_TIMEOUT;
@@ -475,6 +504,18 @@ impl ServiceDaemon {
                     Ok(request) => request,
                     Err((code, message)) => return error_response(code, message),
                 };
+                if background_only {
+                    if !self.backend.supports_mac_cua() || !request.arguments.is_object() {
+                        return error_response(
+                            BackendErrorCode::BackgroundOnlyUnavailable.as_str(),
+                            "Background-only actions require macOS and an observed control",
+                        );
+                    }
+                    // No cursor preparation or feedback, even for a refusal.
+                    request.arguments["background_only"] = true.into();
+                    let outcome = route_action(self.backend.as_ref(), request, peer).await;
+                    return ServiceResponse::ExecuteAction { outcome };
+                }
                 // Raw desktop points stay raw for the overlay. Only the backend
                 // needs the verified AppShot identity to recheck its window.
                 let dispatch = request.clone();
@@ -645,7 +686,11 @@ impl ServiceDaemon {
         Ok(request)
     }
 
-    async fn validate_action_appshot(&self, request: &ActionRequest) -> Option<ServiceResponse> {
+    async fn validate_action_appshot(
+        &self,
+        request: &ActionRequest,
+        background_only: bool,
+    ) -> Option<ServiceResponse> {
         let appshot_id = request.appshot_id.as_deref();
         let (reason, target, focus_window_ids, snapshot_names_window) = {
             let snapshots = self.snapshots.lock().await;
@@ -706,6 +751,13 @@ impl ServiceDaemon {
             return None;
         }
 
+        if background_only {
+            // Recovery capture would change overlay and observation state.
+            return Some(error_response(
+                "SnapshotStale",
+                "Observe the exact window again before background input",
+            ));
+        }
         let capture_target = target;
         let frontmost = capture_target.is_none();
         let request_id = format!("recovery-{}", sky_cua_platform::snapshot::new_snapshot_id());

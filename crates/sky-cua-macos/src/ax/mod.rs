@@ -8,6 +8,7 @@
 //! returning the partial tree read so far with `timed_out` set.
 
 mod actions;
+mod background;
 mod chromium;
 mod element;
 mod gesture;
@@ -33,6 +34,7 @@ use sky_cua_platform::model::{ActionOutcome, ActionRequest, ElementNode};
 
 use crate::types::MacWindow;
 use actions::Executed;
+pub(crate) use background::background_unavailable;
 use element::AxElement;
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 pub(crate) use ownership::Inventory;

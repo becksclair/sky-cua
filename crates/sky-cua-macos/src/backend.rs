@@ -90,6 +90,24 @@ impl MacosDesktopBackend {
         self.report_raises(outcome)
     }
 
+    async fn background_action(
+        &self,
+        request: &ActionRequest,
+    ) -> Result<ActionOutcome, BackendError> {
+        let target = focus::request_window_id(request)
+            .ok_or_else(|| ax::background_unavailable("An exact window is required"))?;
+        let before = self.order.before();
+        match self.ax.background_slider(request).await {
+            Ok(outcome) => Ok(self.follow_order(Some((target, before)), outcome)),
+            Err(error) => {
+                if error.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str() {
+                    self.order.follow(target, before);
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn report_raises(&self, mut outcome: ActionOutcome) -> ActionOutcome {
         outcome.diagnostics.extend(self.order.take());
         outcome
@@ -428,6 +446,9 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
+        if request.arguments["background_only"] == true {
+            return self.background_action(&request).await;
+        }
         let ax_fallback_ref = ax_backend_ref_for_fallback(&request).map(ToOwned::to_owned);
         let target = focus::request_window_id(&request);
         let before = target.map(|target| (target, self.order.before()));
@@ -574,7 +595,7 @@ impl DesktopBackend for MacosDesktopBackend {
         request: ActionRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<ActionOutcome, BackendError> {
-        cua::Turn::desktop(cancellation)
+        cua::Turn::desktop(cancellation, request.arguments["background_only"] == true)
             .scope(self.execute_action(request))
             .await
     }

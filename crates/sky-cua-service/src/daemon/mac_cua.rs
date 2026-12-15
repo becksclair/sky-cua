@@ -9,6 +9,7 @@ use super::*;
 pub(super) enum PendingAction {
     Desktop(CuaActionRequest),
     Window {
+        background_only: bool,
         window: MacWindowTarget,
         snapshot_id: String,
         operation: MacOperation,
@@ -156,6 +157,7 @@ impl ServiceDaemon {
         let (request, pacing) = match action {
             PendingAction::Desktop(request) => (CuaBackendRequest::Desktop(request.clone()), 0),
             PendingAction::Window {
+                background_only,
                 window,
                 snapshot_id,
                 operation,
@@ -165,6 +167,7 @@ impl ServiceDaemon {
                 let snapshot = window_snapshot(&snapshots, context, window, snapshot_id)?;
                 (
                     CuaBackendRequest::Window {
+                        background_only: *background_only,
                         operation: operation.clone(),
                         snapshot: Box::new(snapshot.clone()),
                     },
