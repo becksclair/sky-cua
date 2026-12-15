@@ -229,7 +229,7 @@ foreground path, each with a `ProcessTargetedInputUnavailable` diagnostic:
 - Accessibility could not confirm that, for example because the grant is
   missing or the window could not be correlated.
 
-Three Command and Control shortcuts have a background route. They
+Four Command and Control shortcuts have a background route. They
 require the observed app's exact key window and a focused,
 nonsecure native `AXTextArea` with a writable, single selection. The
 backend compares the editor, range, character count and menu bindings
@@ -240,16 +240,22 @@ and permissions again before sending input.
 | --- | --- |
 | Command+A | A unique enabled A equivalent with the `selectAll:` identifier permits setting `AXSelectedTextRange` to the full UTF-16 range. This changes the selection directly. It does not run the menu handler or send a key. |
 | Control+A | With a caret on the first line and no matching menu equivalent, post one A down/up pair with Control flags to the process. The AppKit fixture moved the caret to offset zero. |
+| Command+Up | With a unique enabled `moveToBeginningOfDocument:` menu equivalent, set `AXSelectedTextRange` to a caret at offset zero. A nonempty selection collapses there too, as in the foreground. This bypasses the menu handler. |
 | Command+Down | With a caret and a unique enabled `moveToEndOfDocument:` menu equivalent, set `AXSelectedTextRange` to a caret at the UTF-16 character count. This bypasses the menu handler. |
-| Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handles Command+J, Control+J and Command+Down as application bindings after activation. |
+| Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handles Command+J, Control+J, Command+Down and Command+Up as application bindings after activation. |
 
-Command+Down requires the AppKit Down Arrow character (U+F701), virtual
-key 125, glyph 106 and Command alone. In a native editor, a partial,
-remapped, disabled or duplicate equivalent refuses the chord even in
-the foreground. An absent equivalent, nonempty selection or focused
-sheet keeps the guarded foreground path. The background effect covers
+Command+Up requires the AppKit Up Arrow character (U+F700), virtual key
+126, glyph 104 and Command alone. Command+Down requires U+F701, key 125
+and glyph 106. In a native editor, a partial, remapped, disabled or
+duplicate equivalent refuses the chord even in the foreground. An absent
+equivalent or focused sheet keeps the guarded foreground path. So does
+Command+Down with a nonempty selection. The background effect covers
 the caret position only. It promises no scrolling or other responder
 side effects.
+
+Background-only actions refuse all four shortcuts before input. The
+covered suite checks this for Command+Up and then runs the ordinary
+chord on the same editor.
 
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
@@ -270,6 +276,10 @@ selected all nine UTF-16 units, including a non-BMP character. Control+A
 moved the caret from offset five to zero. The foreground Command+Down
 menu action moved it from five to nine. The covered editor recorded the
 same range after one AX write, with its text and sibling unchanged.
+The foreground Command+Up menu action collapsed an eight-unit selection
+across a non-BMP character and a line break to offset zero in a three-line
+editor. It did the same for a caret on the last line. The covered editor
+recorded both ranges after one AX write each, with the text unchanged.
 The covering app samples order and pointer position through settling
 and records focus loss and unexpected keys.
 
@@ -335,7 +345,9 @@ Accessibility. A drag from page content onto native controls is refused
 before mouse-down. The [gesture probes](../research/2026-12-macos-gestures.md)
 verified a covered page menu and an in-document token drag. The AppKit
 fixture required foreground input for its context menu and native drag.
-Hover required foreground input in all three apps. Activating a covered
+Hover required foreground input in all three apps, and the [covered
+alternatives](../research/2026-12-macos-gestures.md#other-covered-routes)
+tried since have not changed either result. Activating a covered
 window can raise it and change hover under the old pointer even before the
 physical move arrives.
 

@@ -33,6 +33,28 @@ produced no AppKit drag callbacks. None of those probes established a
 pointer-preserving native route. The service chooses the physical route
 before dispatch and never repeats a posted gesture through another route.
 
+## Other covered routes
+
+[#145](https://github.com/becksclair/sky-cua/issues/145) looked for a
+different trigger under full cover on the same macOS version. Each trial
+compared the app's own callbacks with the cover's samples. None of these
+routes is enabled.
+
+| Route to the covered window | Independent effect | Why it stays off |
+| --- | --- | --- |
+| AppKit hover: a posted move, bare or after activation notices, a priming click, a drag type or a scroll event | `sendEvent` received the move. No tracking callback ran. | No hover |
+| AppKit hover: a window enter event, then a move | With the window's own tracking number, one `mouseEntered` and its moves arrived. Order and pointer stayed unchanged. With zero in a fresh window, neither an entry nor the moves arrived. An adjacent number, tried after a successful entry, added no second entry. | The number changed on each launch. Only the target process saw it, in an earlier physical hover. |
+| Brave and Electron hover: the same moves and a window enter event with number zero | The page title showed no new entry during these trials, before or after a physical hover. A posted secondary click in the same trial did reach it. In an earlier Electron trial one move arrived after that click had already set the hover state. The last click also logged an entry and a move before its press, and the trace cannot show which input caused them. | No hover confirmed |
+| AppKit context menu: posted secondary click or `AXShowMenu` | Every route that opened the menu also raised a window of the app over the cover. `AXShowMenu` raised the sibling. | Order changed |
+| AppKit drag on a plain view or slider: window-addressed drag after balanced activation notices | Most trials delivered one press, its moves and one release with order unchanged. One plain-view trial lost all of them, and an earlier slider trial had no effect. | Inconsistent |
+| AppKit drag session: the same events | The session started and then ended as cancelled, with no drop. | No drop |
+
+The AppKit result fits its tracking code. A window ignores moves until an
+enter event carries the private region number that the window server gave
+it. Without the balanced notices, the same drag raised the target over the
+cover. Sky cannot tell from outside whether a view runs its own drag loop
+or starts a drag session, so a covered native drag stays physical.
+
 Background delivery requires an inactive Chromium engine, window-local
 event support and both endpoints inside one measured document. The suite
 checks refusal of a drag onto browser chrome before mouse-down. Electron

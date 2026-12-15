@@ -20,6 +20,11 @@ final class Editor: NSTextView {
         record(sender is NSMenuItem ? "end" : "responder-end")
     }
 
+    override func moveToBeginningOfDocument(_ sender: Any?) {
+        super.moveToBeginningOfDocument(sender)
+        record(sender is NSMenuItem ? "start" : "responder-start")
+    }
+
     override func selectAll(_ sender: Any?) {
         super.selectAll(sender)
         record("menu")
@@ -61,6 +66,8 @@ bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
 let select = edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 let arrow = String(UnicodeScalar(NSDownArrowFunctionKey)!)
 let end = edit.addItem(withTitle: "Document End", action: #selector(NSResponder.moveToEndOfDocument(_:)), keyEquivalent: arrow)
+let upArrow = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+let start = edit.addItem(withTitle: "Document Start", action: #selector(NSResponder.moveToBeginningOfDocument(_:)), keyEquivalent: upArrow)
 app.mainMenu = bar
 var windows: [NSWindow] = []
 var editors: [Editor] = []
@@ -114,6 +121,18 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     case "end-duplicate": edit.addItem(withTitle: "Other", action: end.action, keyEquivalent: arrow)
     case "end-custom": end.action = #selector(NSResponder.moveToBeginningOfDocument(_:))
     case "end-modifier": end.keyEquivalentModifierMask = .option
+    case "start-disabled": start.isEnabled = false
+    case "start-duplicate": edit.addItem(withTitle: "Other", action: start.action, keyEquivalent: upArrow)
+    case "start-custom": start.action = #selector(NSResponder.moveToEndOfDocument(_:))
+    case "start-modifier": start.keyEquivalentModifierMask = .option
+    case "start-missing": edit.removeItem(start)
+    case "protected": editors[2].setAccessibilitySubrole(.secureTextField)
+    case "multiline", "multiline-caret":
+        editors[2].string = "one 🌙\ntwo\nthree"
+        // The selection spans a surrogate pair and a line break.
+        let selected = command == "multiline" ? NSRange(location: 2, length: 8) : NSRange(location: 13, length: 0)
+        editors[2].setSelectedRange(selected)
+    case "at-start": editors[2].setSelectedRange(NSRange(location: 0, length: 0))
     case "at-end": editors[2].setSelectedRange(NSRange(location: 9, length: 0))
     case "redirect", "reselect", "rebind", "deactivate-item":
         editors[2].setSelectedRange(NSRange(location: 2, length: 1))
@@ -144,7 +163,13 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         end.isEnabled = true
         end.action = #selector(NSResponder.moveToEndOfDocument(_:))
         end.keyEquivalentModifierMask = .command
-        for item in edit.items where item !== select && item !== end { edit.removeItem(item) }
+        start.isEnabled = true
+        start.action = #selector(NSResponder.moveToBeginningOfDocument(_:))
+        start.keyEquivalentModifierMask = .command
+        for item in edit.items where item !== select && item !== end && item !== start { edit.removeItem(item) }
+        if start.menu == nil { edit.addItem(start) }
+        editors[2].setAccessibilitySubrole(nil)
+        editors[2].string = "sky🌙text"
         windows[1].makeFirstResponder(editors[2])
         editors[2].setSelectedRange(NSRange(location: 5, length: 0))
     default: fatalError("Unknown fixture command")

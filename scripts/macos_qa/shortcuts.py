@@ -51,6 +51,7 @@ def exercise(
     error: str | None = None,
     foreground: bool = False,
     change: str | None = None,
+    strict: bool = False,
 ) -> None:
     bring_forward("Cover", cover, "full")
     shot = d.observe(window)
@@ -69,7 +70,7 @@ def exercise(
     assert window in order and peer in order and window_state(before, order[0])["pid"] == cover
     if label == "sheet":
         assert len(order) == 4, "Expected the attached sheet beside the three fixture windows"
-    if label == "blocked":
+    if label.endswith("blocked"):
         assert any(w["pid"] == pid and w["title"] == "Blocking dialog" for w in before["windows"])
     start = time.time()
     try:
@@ -79,6 +80,7 @@ def exercise(
             key=key,
             expected_error=error,
             **appshot_action_fences(shot),
+            **({"background_only": True} if strict else {}),
         )
     finally:
         returned = time.time()
@@ -106,7 +108,7 @@ def exercise(
         if title and not foreground:
             effect = json.loads((EVIDENCE / "Shortcuts.log").read_text().splitlines()[-1])
             assert effect["time"] >= start
-            assert (effect["time"] > returned) == (label == "timeout")
+            assert (effect["time"] > returned) == label.endswith("timeout")
             assert effect["window"] == window and effect["front"] == cover
             assert effect["pointer"] == before["pointer"]
             assert [w for w in effect["order"] if w in order] == order
@@ -126,6 +128,8 @@ def exercise(
                 '"resigned"' in line and json.loads(line)["time"] >= start for line in log
             )
             verify_trace(trace, order, before["pointer"], returned=returned, settling=returned)
+    if strict:
+        assert "Only an AX slider value" in result["message"], result
     if not error:
         codes = {item["code"] for item in result["diagnostics"]}
         assert ("ProcessTargetedInputUnavailable" in codes) == foreground, result
@@ -151,7 +155,85 @@ def run_shortcuts() -> None:
         assert service_pid() == peer
 
 
+def editor_effects() -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (EVIDENCE / "Shortcuts.log").read_text().splitlines()]
+
+
+def check_document_start(d: Desktop) -> None:
+    """Compare Command+Up on multiline text with the foreground menu command."""
+    with fixture("Shortcuts") as pid:
+        bring_forward("Shortcuts", pid)
+        window = d.window(pid, "Editor ")
+        for n, case in enumerate(("multiline", "multiline-caret"), 1):
+            configure("reset")
+            configure(case)
+            shot = d.observe(window)
+            assert sample()["front"] == pid
+            d.call(
+                "desktop_keyboard",
+                operation="press_key",
+                key="cmd+up",
+                **appshot_action_fences(shot),
+            )
+            title = f"Editor {n} 0:0"
+            wait_for(lambda t=title: window_state(sample(), window)["title"] == t, title)
+        reference = editor_effects()
+        assert [e["action"] for e in reference] == ["start", "start"], reference
+        assert all(e["front"] == pid and e["range"] == [0, 0] for e in reference), reference
+        assert {e["text"] for e in reference} == {"one 🌙\ntwo\nthree"}
+    (EVIDENCE / "Shortcuts.log").rename(EVIDENCE / "start-foreground.log")
+
+    with fixture("Shortcuts") as pid, fixture("Cover", "partial", str(pid)) as cover:
+        window = d.window(pid, "Editor ")
+        peer = d.window(pid, "Peer ")
+        check = partial(exercise, d, pid, cover, window, peer, "cmd+up")
+        for n, case in enumerate(("multiline", "multiline-caret"), 1):
+            configure("reset")
+            configure(case)
+            # The same editor refuses strict input, then accepts the ordinary chord.
+            effects = editor_effects()
+            refusal = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
+            check(f"start-strict-{case}", error=refusal, strict=True)
+            assert editor_effects() == effects
+            check("start-" + case, f"Editor {n} 0:0")
+        assert [(e["range"], e["text"]) for e in editor_effects()] == [
+            (e["range"], e["text"]) for e in reference
+        ]
+
+        for case in ("at-start", "start-disabled", "start-duplicate", "start-custom", "protected"):
+            configure("reset")
+            configure(case)
+            check(case, error=None if case == "at-start" else "ActionUnsupportedForEnvironment")
+
+        for change in ("start-modifier", "start-disabled", "selected", "focus", "protected"):
+            configure("reset")
+            error = "ActionUnsupportedForEnvironment" if change == "protected" else "SnapshotStale"
+            check("start-late-" + change, error=error, change=change)
+
+        configure("reset")
+        (CONTROL / "delay").touch()
+        check("start-timeout", "Editor 3 0:0", "CuaActionOutcomeUnknown")
+        (CONTROL / "delay").unlink()
+
+        # Without a menu equivalent, the responder handles the key in front.
+        configure("reset")
+        configure("start-missing")
+        check("start-missing", "Editor 5 0:0", foreground=True)
+        configure("reset")
+        configure("modal")
+        check("start-blocked", error="ActionRequiresPhysicalInput")
+        assert [e["action"] for e in editor_effects()] == [
+            "select",
+            "select",
+            "select",
+            "responder-start",
+            "moveToBeginningOfDocument:",
+        ]
+    (EVIDENCE / "Shortcuts.log").rename(EVIDENCE / "start-covered.log")
+
+
 def check_shortcuts(d: Desktop) -> None:
+    check_document_start(d)
     with fixture("Shortcuts") as pid, fixture("Cover", "partial", str(pid)) as cover:
         window = d.window(pid, "Editor ")
         peer = d.window(pid, "Peer ")
@@ -292,7 +374,7 @@ def check_shortcuts(d: Desktop) -> None:
     with engine_app("electron") as pid, fixture("Cover", "partial", str(pid)) as cover:
         window = d.window(pid, "SkySibling ")
         peer = d.window(pid, "SkyTarget ")
-        for n, key in enumerate(["cmd+j", "ctrl+j", "cmd+down"], 1):
+        for n, key in enumerate(["cmd+j", "ctrl+j", "cmd+down", "cmd+up"], 1):
             exercise(
                 d,
                 pid,
@@ -301,6 +383,6 @@ def check_shortcuts(d: Desktop) -> None:
                 peer,
                 key,
                 "electron-" + key,
-                f"SkySibling {key.replace('down', 'ArrowDown')} {n}",
+                f"SkySibling {key.replace('down', 'ArrowDown').replace('up', 'ArrowUp')} {n}",
                 foreground=True,
             )
