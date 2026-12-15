@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import WebKit
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let args = CommandLine.arguments
@@ -41,9 +42,9 @@ final class Editor: NSTextView {
     }
 
     func delaySelection() {
-        if FileManager.default.fileExists(atPath: control.appendingPathComponent("delay").path) {
+        if let mode = try? String(contentsOf: control.appendingPathComponent("delay"), encoding: .utf8) {
             try! Data().write(to: control.appendingPathComponent("selection-started"), options: .atomic)
-            Thread.sleep(forTimeInterval: 1.6)
+            Thread.sleep(forTimeInterval: mode == "interrupt" ? 0.5 : 1.6)
         }
     }
 
@@ -123,10 +124,35 @@ _ = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiv
     }
     log(["activated": change])
 }
+// Only the strict WebKit refusal control creates a web view.
+var web: WKWebView?
 let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     let request = control.appendingPathComponent("Shortcuts")
     guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
     switch command {
+    case "web":
+        let host = windows[1].contentView!
+        let view = WKWebView(frame: host.bounds)
+        web = view
+        host.addSubview(view)
+        windows[1].makeFirstResponder(view)
+        view.loadHTMLString("""
+            <textarea id="test" aria-label="Web editor" autofocus>sample</textarea>
+            <script>
+              test.focus()
+              test.setSelectionRange(2, 2)
+              window.changed = false
+              document.onselectionchange = () => {
+                if (test.selectionStart !== 2 || test.selectionEnd !== 2) window.changed = true
+              }
+            </script>
+        """, baseURL: nil)
+    case "web-check":
+        web!.evaluateJavaScript("document.activeElement === test && test.selectionStart === 2 && test.selectionEnd === 2 && !window.changed") { result, _ in
+            if result as? Bool == true {
+                try! Data().write(to: control.appendingPathComponent("web-unchanged"), options: .atomic)
+            }
+        }
     case "read-timeout":
         try! FileManager.default.removeItem(at: request)
         Thread.sleep(forTimeInterval: 2)

@@ -102,6 +102,29 @@ pub(super) fn descends_from(
     Ok(find_ancestor(element, guard, |node| (node == root).then_some(()))?.is_some())
 }
 
+/// WebKit text controls can report the same AX role and writable selection
+/// as an AppKit editor. Require a complete native path to this exact root.
+pub(super) fn native_editor_path(
+    editor: &AxElement,
+    root: &AxElement,
+    guard: &JobGuard<'_>,
+) -> Result<bool, BackendError> {
+    Ok(find_ancestor(editor, guard, |node| {
+        if node == root {
+            return Some(true);
+        }
+        let role = node
+            .copy_attribute(&cf_string("AXRole"))
+            .ok()
+            .as_deref()
+            .and_then(as_string);
+        match role.as_deref() {
+            None | Some("AXWebArea" | "AXWindow" | "AXApplication") => Some(false),
+            Some(_) => None,
+        }
+    })? == Some(true))
+}
+
 fn find_ancestor<T>(
     element: &AxElement,
     guard: &JobGuard<'_>,

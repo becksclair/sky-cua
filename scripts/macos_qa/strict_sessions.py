@@ -45,21 +45,18 @@ class Session:
         dispatch: Callable[[], Payload],
         *,
         strict: bool,
-        point: tuple[float, ...] = (),
     ) -> Payload:
         peer = service_pid()
         self.desktop.call("session_presence", operation="release")
         presence.record(label + "-before", peer, [])
-        before = sample(*point)
+        before = sample()
         if strict:
             assert before["front"] == self.shield
-            if point:
-                assert before["hit"] == self.shield
         start = time.time()
         result = dispatch()
         returned = time.time()
         time.sleep(2.2)
-        after = sample(*point)
+        after = sample()
         trace = lines(EVIDENCE / "Shield.log")
         baseline = next(row for row in reversed(trace) if "order" in row and row["time"] <= start)
         ticks = [baseline, *(row for row in trace if "order" in row and row["time"] > start)]
@@ -103,7 +100,6 @@ class Session:
         strict: bool,
         mcp: Payload,
         js: Payload,
-        point: tuple[float, ...] = (),
         expected: str | None = None,
         interrupt: Path | None = None,
     ) -> Payload:
@@ -137,7 +133,7 @@ class Session:
                 }}"""
             return self.cell(label, call)
 
-        record = self.measure(label, send, strict=strict, point=point)
+        record = self.measure(label, send, strict=strict)
         result = record["result"]
         if expected:
             assert result["code"] == expected and result["message"]

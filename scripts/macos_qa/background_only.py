@@ -44,8 +44,7 @@ from macos_qa.probes import (
     wait_for,
 )
 from macos_qa.strict_editor import editor_keys
-
-REFUSAL = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
+from macos_qa.strict_sessions import REFUSAL
 
 
 def values(command_name: str = "read") -> list[float]:

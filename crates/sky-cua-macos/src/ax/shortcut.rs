@@ -17,7 +17,7 @@ use super::element::{
     AxElement, AxErr, as_bool, as_elements_capped, as_range, as_string, cf_string, cf_strings,
 };
 use super::lane::{JobGuard, LaneContext};
-use super::ownership::{Scope, optional_element};
+use super::ownership::{Scope, native_editor_path, optional_element};
 use super::target::stale;
 use super::tree::ax_error;
 use super::{AxRuntime, hosts_chromium_engine, vocab};
@@ -497,12 +497,8 @@ impl AxRuntime {
                 let post = (key == Shortcut::ControlA)
                     .then(|| input::control_a(pid))
                     .transpose()?;
-                // A menu scan may take longer than a focus check. Validate the
-                // live responder, window and dialog scope after the final scan.
-                if strict {
-                    observed
-                        .shortcut
-                        .recheck(context, guard, &observed.scope.root)?;
+                if strict && !native_editor_path(focus, &observed.scope.root, guard)? {
+                    return Ok(None);
                 }
                 check_permissions(permissions::status())?;
                 if observed.validate(context, guard, Some(focus), None)? != Some(pid)
@@ -516,9 +512,6 @@ impl AxRuntime {
                 }
                 ax.observation(&request)?
                     .ok_or_else(|| stale("shortcut observation expired"))?;
-                if strict {
-                    check_permissions(permissions::status())?;
-                }
                 if before.range == destination {
                     return Ok(Some(verified(
                         "Selection already at shortcut destination. No input sent.",

@@ -4,7 +4,7 @@ import time
 
 from macos_qa.delivery import Desktop, Payload
 from macos_qa.packaging import Cell
-from macos_qa.probes import CONTROL, Results, bring_forward, fixture
+from macos_qa.probes import CONTROL, Results, bring_forward, fixture, wait_for
 from macos_qa.shortcuts import configure, editor_effects
 from macos_qa.strict_sessions import REFUSAL, Session
 
@@ -73,7 +73,7 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                 label = f"{caller}-cancel-{key}"
                 shot = session.observe(caller, label)
                 delay = CONTROL / "delay"
-                delay.touch()
+                delay.write_text("interrupt")
                 try:
                     record = session.action(
                         caller,
@@ -91,6 +91,7 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                     )
                 finally:
                     delay.unlink()
+                assert "could not be verified" not in record["result"]["message"]
                 events = [e for e in editor_effects() if e["time"] >= record["start"]]
                 assert len(events) == 1 and events[0]["shieldKey"] and events[0]["window"] == target
                 assert events[0]["editor"] == "Editor"
@@ -162,6 +163,38 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                 events = [e for e in editor_effects() if e["time"] >= record["start"]]
                 assert events and all(e["window"] == target and e["front"] == pid for e in events)
                 report.record(label, "ORDINARY FOREGROUND FALLBACK")
+
+        configure("reset")
+        bring_forward("Shortcuts", pid)
+        configure("web")
+        time.sleep(1)
+        check_web_caret()
+        bring_forward("Shield", shield)
+        time.sleep(0.5)
+        for caller in ("mcp", "js"):
+            label = f"{caller}-webkit-refusal"
+            shot = session.observe(caller, label)
+            record = session.action(
+                caller,
+                label,
+                shot,
+                "desktop_keyboard",
+                "press_key",
+                strict=True,
+                mcp={"operation": "press_key", "key": "cmd+a"},
+                js={"key": "cmd+a"},
+                expected=REFUSAL,
+            )
+            check_web_caret()
+            assert not [e for e in editor_effects() if e["time"] >= record["start"]]
+            report.record(label, "REFUSED, WEB CARET UNCHANGED")
+
+
+def check_web_caret() -> None:
+    marker = CONTROL / "web-unchanged"
+    marker.unlink(missing_ok=True)
+    configure("web-check")
+    wait_for(marker.is_file, "unchanged WebKit caret")
 
 
 def check_callback(session: Session, record: Payload, event: Payload) -> None:
