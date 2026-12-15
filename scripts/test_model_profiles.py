@@ -109,7 +109,15 @@ def test_only_terra_can_be_requested() -> None:
 
 def test_deny_conflicting_overrides_and_unsupported_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
     terra = _model_profiles.TERRA_MODEL
-    for bad in ("", "jev-1.13", " " + terra, terra + "-fast", f"other/{terra}"):
+    for bad in (
+        "",
+        "jev-1.13",
+        " " + terra,
+        terra + "-fast",
+        terra + "#variant",
+        terra + ":thinking",
+        f"other/{terra}",
+    ):
         with pytest.raises(_model_profiles.ModelPolicyError):
             _model_profiles.resolve_model("codex", terra, bad)
     for host in ("claude", "unknown"):
@@ -131,8 +139,45 @@ def test_identity_requires_independent_evidence_and_sanitizes_unknown_values() -
             "verified": True,
             "reason": None,
         }
-        for effective, provider in [(None, None), ("private", "openai"), (terra, "private")]:
+        for effective, provider in [
+            (None, None),
+            (terra, None),
+            ("private", "openai"),
+            (terra, "private"),
+        ]:
             identity = _model_profiles.model_identity(host, effective, provider=provider)
             assert not identity["verified"] and identity["reason"]
             assert "private" not in json.dumps(identity)
     assert not _model_profiles.model_identity("claude", terra, provider="openai")["verified"]
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "codex_exec",
+        "performance_judge",
+        "codex_cua",
+        "opencode_mcp",
+        "pi_mcp",
+        "claude_mcp",
+        "fallback_anchor",
+    ],
+)
+def test_profile_drift_blocks_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    raw = json.loads(_model_profiles.MODEL_PROFILES_PATH.read_text())
+    target = raw["harnesses"][profile]
+    if "candidates" in target:
+        target["candidates"].append("stale")
+    else:
+        target["model"] = "stale"
+    path = tmp_path / "model_profiles.yaml"
+    path.write_text(json.dumps(raw))
+    monkeypatch.setattr(_model_profiles, "MODEL_PROFILES_PATH", path)
+    _model_profiles._load_harnesses.cache_clear()
+    try:
+        with pytest.raises(_model_profiles.ModelPolicyError):
+            _model_profiles.model_profile("codex_exec")
+    finally:
+        _model_profiles._load_harnesses.cache_clear()

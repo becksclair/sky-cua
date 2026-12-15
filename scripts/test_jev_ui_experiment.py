@@ -92,3 +92,38 @@ def test_image_probe_obeys_vendor_minimum_dimensions(
         assert 280 <= image.width <= 1568 and 280 <= image.height <= 1568
         assert image.width * image.height >= 78400
         assert image.getpixel((0, 279)) == (255, 255, 255)
+
+
+def test_new_terra_comparisons_and_read_only_luna_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    import jev_browser_pilot
+    import jev_ui_experiment
+
+    for module in (jev_ui_experiment, jev_browser_pilot):
+        out = tmp_path / module.__name__
+        out.mkdir()
+        module.freeze(out)
+        path = out / "frozen.json"
+        manifest = json.loads(path.read_text())
+        assert manifest["terra_model"] == "gpt-6.1-terra"
+        assert manifest["terra_effort"] == "medium"
+        assert "luna" not in path.read_text().lower()
+        del manifest["terra_model"]
+        manifest["luna_model"] = "gpt-5.6-luna"
+        path.write_text(json.dumps(manifest))
+        (out / "frozen.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+        client = Mock(side_effect=AssertionError("unexpected paid client"))
+        monkeypatch.setattr(module, "jev_client", client)
+        with pytest.raises(ValueError, match="read-only"):
+            if module is jev_browser_pilot:
+                jev_browser_pilot.Decisions(out, manifest)
+            else:
+                jev_ui_experiment.run(out)
+        client.assert_not_called()
+        if module is jev_ui_experiment:
+            (out / "records.json").write_text('[{"route":"luna","ids":[],"elapsed_ms":15}]')
+            jev_ui_experiment.summarize(out)
+            assert json.loads((out / "summary.json").read_text())["timing"]["luna"]["batches"] == 1
