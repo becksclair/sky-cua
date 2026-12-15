@@ -100,6 +100,12 @@ impl<H: Clone> RefStore<H> {
             .rev()
             .find(|read| read.pid == reference.pid && read.generation == reference.generation)
             .and_then(|read| read.handles.get(reference.index))
+            .inspect(|_| {
+                sky_cua_platform::effect_trace::record(
+                    0,
+                    sky_cua_platform::effect_trace::Event::CacheHit,
+                )
+            })
             .cloned()
     }
 

@@ -1,5 +1,6 @@
 use sky_cua_overlay_host::OverlayArrivalOutcome;
 use sky_cua_platform::backend::ActionTargeting;
+use sky_cua_platform::effect_trace::{Event as Mark, record};
 use sky_cua_platform::model::{
     AppShotCapture, AppShotRejectionReason, AppShotRequired, AppShotTrigger,
 };
@@ -40,6 +41,7 @@ impl ServiceDaemon {
             }
             None => self.desktop_lane.lock().await,
         };
+        record(0, Mark::Queue);
         let background_only = matches!(
             &request,
             ServiceRequest::McpAction {
@@ -475,6 +477,7 @@ impl ServiceDaemon {
             }
             ServiceRequest::McpAction { request, .. }
             | ServiceRequest::ExecuteAction { request } => {
+                record(0, Mark::Writer);
                 let mut request = *request;
                 // The policy belongs on the closed wire envelope. Do not let a
                 // misplaced flag in the open argument map silently downgrade.
@@ -504,6 +507,7 @@ impl ServiceDaemon {
                     Ok(request) => request,
                     Err((code, message)) => return error_response(code, message),
                 };
+                record(0, Mark::Validation);
                 if background_only {
                     if !self.backend.supports_mac_cua() || !request.arguments.is_object() {
                         return error_response(
@@ -590,6 +594,7 @@ impl ServiceDaemon {
                         }
                     }
                 }
+                record(0, Mark::Dispatch);
                 let mut outcome = route_action(self.backend.as_ref(), dispatch, peer).await;
                 outcome.diagnostics.extend(pre_dispatch_diagnostics);
                 let cursor_diagnostics = self

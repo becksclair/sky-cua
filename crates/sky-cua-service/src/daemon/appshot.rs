@@ -1,3 +1,4 @@
+use sky_cua_platform::effect_trace::{Event as Mark, record};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -86,7 +87,9 @@ impl ServiceDaemon {
             include_ax_text = flags.include_ax_text,
             "handling appshot_capture request"
         );
+        record(0, Mark::BarrierStart);
         let guard = self.overlay.lock().await.prepare_for_capture();
+        record(0, Mark::BarrierEnd);
         let capture = self
             .with_desktop_deadline_until(
                 deadline,
@@ -323,7 +326,9 @@ pub(crate) fn persist_image(
     let destination = root.join(format!("{artifact_id}.{extension}"));
     let temporary = root.join(format!(".{artifact_id}.tmp"));
     let _cleanup = PersistedArtifactGuard::new(temporary.clone());
+    record(0, Mark::CopyStart);
     let size = fs::copy(source, &temporary)?;
+    record(0, Mark::CopyEnd);
     if size == 0 || size > MAX_ARTIFACT_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

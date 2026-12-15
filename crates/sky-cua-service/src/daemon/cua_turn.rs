@@ -67,6 +67,7 @@ impl ServiceDaemon {
             )),
             lane = self.desktop_lane.lock() => lane,
         };
+        sky_cua_platform::effect_trace::record(0, sky_cua_platform::effect_trace::Event::Queue);
         Ok((turn, lane))
     }
 }

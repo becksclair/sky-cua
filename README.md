@@ -108,6 +108,10 @@ binaries. The smoke sends a real MCP request to render and decode a PNG
 without a global Node installation. On Mac, [register both the desktop client and the REPL](runtime/cua-node/README.md#mac-host-registration)
 in your MCP host. A working REPL alone can still have the older Mac placeholder.
 
+The [macOS app-effect benchmark](docs/runtime/macos-effect-benchmark.md)
+replays both installed clients in Sky Box and measures verified window changes
+without inference.
+
 On Linux x64, the build keeps its generated inputs in durable checkout paths so
 repeat builds reuse precompiled artifacts: `dist/plugin/sky-cua`,
 `out/components/cua-node-linux-x64-glibc`, and

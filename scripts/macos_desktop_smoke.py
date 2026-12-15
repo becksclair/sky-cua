@@ -53,6 +53,7 @@ def main() -> None:
             "background_only",
             "chromium",
             "electron",
+            "effects",
             "overlay",
             "menu",
             "cold",
@@ -80,6 +81,10 @@ def main() -> None:
     parser.add_argument(
         "--phase", action="append", help="Run only matching panel-recovery phases. Repeatable"
     )
+    parser.add_argument("--block", type=int, default=0)
+    parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--trace-stages", action="store_true")
+    parser.add_argument("--repetitions", type=int, default=3)
     args = parser.parse_args()
     if args.manual_lock and args.suite != "display-recovery":
         parser.error("--manual-lock requires display-recovery")
@@ -121,6 +126,7 @@ def main() -> None:
         return
     if suite in (
         "packaging",
+        "effects",
         "launch",
         "browse",
         "exclusion",
@@ -130,6 +136,19 @@ def main() -> None:
         from macos_qa.packaging import record_archive
 
         record_archive()
+    if suite == "effects":
+        from macos_qa.effects import run_effects
+
+        if args.repetitions < 1 or args.block < 0:
+            parser.error("effects needs a nonnegative block and at least one warm repetition")
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_effects(
+                args.repetitions, stages=args.trace_stages, paired=args.paired, block=args.block
+            )
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite == "display-recovery":
         from macos_qa.display_recovery import guest
 

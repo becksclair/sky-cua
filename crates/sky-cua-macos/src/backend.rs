@@ -532,6 +532,10 @@ impl DesktopBackend for MacosDesktopBackend {
                 "macOS input focus changed before dispatch, observe again",
             ));
         }
+        sky_cua_platform::effect_trace::record(
+            0,
+            sky_cua_platform::effect_trace::Event::FinalValidation,
+        );
         // Dropping the request cannot abort a running blocking task. Signal
         // the owner of a held gesture so it stops moving and releases once.
         let (cancel, _request) = tokio::sync::oneshot::channel::<()>();

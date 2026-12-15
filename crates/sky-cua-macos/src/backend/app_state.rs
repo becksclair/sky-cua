@@ -5,6 +5,7 @@
 //! neither waits for the other.
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
+use sky_cua_platform::effect_trace::{Event as Mark, record};
 use sky_cua_platform::model::{
     AppSelector, AppStateSnapshot, CaptureInfo, CaptureScope, CaptureScreenMode, ElementNode,
     SemanticBackendKind, WindowInfo,
@@ -263,6 +264,7 @@ async fn read_tree_with_retry(
     require_same_frame: bool,
 ) -> TreeRead {
     let budget = TreeBudget::default();
+    record(0, Mark::AxStart);
     let first = ax
         .read_window_tree(
             window,
@@ -271,6 +273,7 @@ async fn read_tree_with_retry(
             Some(inventory),
         )
         .await;
+    record(0, Mark::AxEnd);
     let error = match first {
         Err(error) if is_correlation_failure(&error) => error,
         result => {
@@ -287,6 +290,8 @@ async fn read_tree_with_retry(
             retried_after: None,
         };
     };
+    record(0, Mark::Retry);
+    record(0, Mark::AxStart);
     let result = ax
         .read_window_tree(
             fresh_window,
@@ -295,6 +300,7 @@ async fn read_tree_with_retry(
             Some(inventory),
         )
         .await;
+    record(0, Mark::AxEnd);
     TreeRead {
         result,
         retried_after: Some(error),

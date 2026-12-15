@@ -212,7 +212,14 @@ class Cell(Protocol):
 
 
 @contextmanager
-def installed_repl(launcher: Path, node: Path, cwd: Path, env: dict[str, str]) -> Iterator[Cell]:
+def installed_repl(
+    launcher: Path,
+    node: Path,
+    cwd: Path,
+    env: dict[str, str],
+    *,
+    payload_size: Callable[[int], None] | None = None,
+) -> Iterator[Cell]:
     """Exercise the install's real persistent JS tool over newline-delimited JSON-RPC."""
     with subprocess.Popen(
         [launcher], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
@@ -227,7 +234,8 @@ def installed_repl(launcher: Path, node: Path, cwd: Path, env: dict[str, str]) -
             nonlocal index
             index += 1
             message = {"jsonrpc": "2.0", "id": index, "method": method, "params": params}
-            print(json.dumps(message), file=writer, flush=True)
+            encoded = json.dumps(message)
+            print(encoded, file=writer, flush=True)
             if cancel_when is not None:
                 cancel_when(params["_meta"]["turn_id"])
                 print(
@@ -242,7 +250,10 @@ def installed_repl(launcher: Path, node: Path, cwd: Path, env: dict[str, str]) -
                     flush=True,
                 )
             assert select.select([reader], [], [], 40)[0], "node_repl response timed out"
-            reply = json.loads(reader.readline())
+            line = reader.readline()
+            if payload_size:
+                payload_size(len(encoded) + len(line.rstrip("\n").encode()))
+            reply = json.loads(line)
             assert reply["id"] == index and "result" in reply, reply
             return reply["result"]
 
