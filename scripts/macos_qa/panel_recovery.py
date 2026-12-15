@@ -107,8 +107,30 @@ def misplaced(tick: Row, expect: Expect) -> list[str]:
     return found + [f"{c} is not on the display" for c in expect.covers if c not in order]
 
 
+def surroundings(seen: list[Row]) -> Row:
+    """Keep global window enumeration separate from order on a common display."""
+
+    def changes(key: str) -> int:
+        return seen[-1][key] - seen[0][key] if seen else 0
+
+    return {
+        "foreground": sorted({t["front"] for t in seen}),
+        "pointer_moved": any(t["pointer_moved"] for t in seen),
+        "unrelated_reorders": changes("others_reordered"),
+        "same_display_reorders": changes("same_display_reorders"),
+        "hidden_titlebar_samples": sum(bool(t["hidden_titlebars"]) for t in seen),
+    }
+
+
 def judge(
-    ticks: list[Row], calls: list[float], expect: Expect, started: float, held: float, ended: float
+    ticks: list[Row],
+    calls: list[float],
+    expect: Expect,
+    started: float,
+    held: float,
+    ended: float,
+    *,
+    after_display_change: bool = False,
 ) -> Row:
     """One case. `started` to `held` may be out of order, `held` to `ended` may not."""
     seen = [t for t in ticks if started <= t["time"] <= ended]
@@ -120,8 +142,17 @@ def judge(
     problems = sorted({p for at, found in bad if at >= held for p in found})
     if late:
         problems.append(f"{len(late)} ordering requests after settling")
-    if any(t["front"] == "host" for t in seen):
+    context = surroundings(seen)
+    if "host" in context["foreground"]:
         problems.append("the overlay host took the foreground")
+    reorders = context["same_display_reorders"]
+    if after_display_change:
+        # macOS can move unrelated windows between displays on detach.
+        # Retain the whole count, but only judge order once the layout settles.
+        reorders = surroundings(hold)["same_display_reorders"]
+        context["settled_reorders"] = reorders
+    if reorders:
+        problems.append("unrelated windows changed order on the same display")
     touched = any(t["input_idle"] < t["time"] - started for t in seen)
     sampled = len(hold) >= 5 and gap <= MAX_GAP_S
     row = {
@@ -134,12 +165,8 @@ def judge(
         "order_calls_after_settle": len(late),
         "samples": len(hold),
         "longest_gap_ms": round(gap * 1000),
-        "foreground": sorted({t["front"] for t in seen}),
-        "pointer_moved": any(t["pointer_moved"] for t in seen),
+        **context,
         "physical_input": touched,
-        "unrelated_reorders": seen[-1]["others_reordered"] - seen[0]["others_reordered"]
-        if seen
-        else 0,
     }
     # Someone using the Mac can cover or raise anything, so such a failure says nothing.
     if not sampled or (problems and touched):
@@ -204,6 +231,9 @@ def transitions(ticks: list[Row]) -> list[Row]:
         shown = [t for t in part if t["panels"]]
         bad = [t for t in shown if misplaced(t, Expect("target"))]
         settled = recovered(part)
+        # A later test may move the target again. Also report the original
+        # deadline plus hold, without removing later failures from the verdict.
+        early = recovered([t for t in part if t["time"] - start <= RECOVERY_S + HOLD_S])
         row = {
             "display_changes": len(event),
             "displays_before": len(ticks[event[0] - 1]["displays"]),
@@ -212,6 +242,7 @@ def transitions(ticks: list[Row]) -> list[Row]:
             "samples_with_panel": len(shown),
             "samples_without_panel": len(part) - len(shown),
             "recovered_ms": None if settled is None else round((settled - start) * 1000),
+            "recovery_window_ms": None if early is None else round((early - start) * 1000),
             # Seen at any time, so a pass can have some from before it recovered.
             "problems_seen": sorted({p for t in bad for p in misplaced(t, Expect("target"))}),
         }
@@ -319,8 +350,9 @@ def seam(left: Row, right: Row) -> tuple[float, float]:
 
 def straddling(left: Row, right: Row) -> dict[str, Place]:
     edge, top = seam(left, right)
-    # Mostly on the left display, which separate Spaces then shows it on.
-    target = (edge - 340, top + 200, 560.0, 380.0)
+    # Keep 220 points on the right for the pixel probe. With a narrower
+    # fixture macOS 27 can pull the window back onto a single display.
+    target = (edge - 980, top + 200, 1200.0, 380.0)
     return {
         name: place(target, (edge + dx, top + 390))
         for name, dx in (("left", -140), ("right", 120), ("seam", 0))
@@ -547,9 +579,9 @@ class Session:
         *,
         cursor: Point | None = None,
         settle: float = SETTLE_S,
-        started: float | None = None,
+        layout_changed_at: float | None = None,
     ) -> Row:
-        started = started or time.time()
+        started = time.time() if layout_changed_at is None else layout_changed_at
         act()
         if cursor:
             self.arrive(cursor)
@@ -560,7 +592,16 @@ class Session:
         wait_for(lambda: lines(self.watch)[-1]["time"] > ended, "a later window sample")
         calls = [c["time"] for c in lines(self.trace)]
         assert calls, "the order trace recorded nothing, so silence would prove nothing"
-        return self.record(name, judge(lines(self.watch), calls, expect, started, held, ended))
+        row = judge(
+            lines(self.watch),
+            calls,
+            expect,
+            started,
+            held,
+            ended,
+            after_display_change=layout_changed_at is not None,
+        )
+        return self.record(name, row)
 
     def stack(self, prefix: str, at: Place) -> None:
         """The order of every fixture around one resting cursor."""
@@ -747,16 +788,22 @@ class Session:
         moving = [t for t in lines(self.watch) if started <= t["time"] <= ended]
         worst = longest_misplacement(moving, Expect("target"))
         touched = any(t["input_idle"] < t["time"] - started for t in moving)
-        late = worst > MOTION_GAP_MS
+        context = surroundings(moving)
+        failed = (
+            worst > MOTION_GAP_MS
+            or context["same_display_reorders"]
+            or "host" in context["foreground"]
+        )
         places = len({tuple(t["frames"].get("target", ())) for t in moving})
-        unsure = len(moving) < 20 or places < 10 or (late and touched)
+        unsure = len(moving) < 20 or places < 10 or (failed and touched)
         row = {
-            "verdict": "inconclusive" if unsure else "fail" if late else "pass",
+            "verdict": "inconclusive" if unsure else "fail" if failed else "pass",
             "longest_misplacement_ms": worst,
             "order_calls": sum(started <= c["time"] <= ended for c in lines(self.trace)),
             "samples": len(moving),
             "places": places,
             "physical_input": touched,
+            **context,
         }
         self.record(f"{name}: moving", row)
         arrived = Expect("target", frame=to.target)
@@ -775,7 +822,12 @@ class Session:
         stops = {"within the display": near}
         if other:
             stops["to the second display"] = within(other, display)
-            stops["onto the edge"] = self.seam_places()["left"]
+            # Sliding preserves the 560 pt width. Leave 80 pt across the edge.
+            left, right = sorted((display, other), key=lambda d: d["bounds"][0])
+            edge, top = seam(left, right)
+            stops["onto the edge"] = place(
+                (edge - w + 80, top + 200, w, h), (edge - 140, top + 390)
+            )
             stops["back to the main display"] = start
         with self.fixtures(bystander=False):
             self.arrange(start)
@@ -867,7 +919,9 @@ class Session:
                     # The system may have moved the window, and it stays the target.
                     budget = RECOVERY_S - (time.time() - changed)
                     name = f"reconnect: after {step}"
-                    self.case(name, Expect("target"), settle=max(budget, 0), started=changed)
+                    self.case(
+                        name, Expect("target"), settle=max(budget, 0), layout_changed_at=changed
+                    )
                 main, other = self.external()
                 restored = [d["bounds"] for d in before] == [main["bounds"], other["bounds"]]
                 self.cases[-1]["layout_restored"] = restored

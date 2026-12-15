@@ -59,9 +59,9 @@ def test_one_live_panel_per_screen_after_detach_and_reconnect() -> None:
     assert panels_match({"screens": [PRIMARY, EXTERNAL], "panels": [e, p]})
 
 
-@pytest.mark.parametrize("event,settled", [(320, 172), (330, 320)])
+@pytest.mark.parametrize("event,down,settled", [(320, 320, 172), (330, 320, 320), (320, 182, 320)])
 def test_click_records_delivery_before_rejecting_pointer_mismatch(
-    monkeypatch: pytest.MonkeyPatch, event: int, settled: int
+    monkeypatch: pytest.MonkeyPatch, event: int, down: int, settled: int
 ) -> None:
     run = Mock(count=4, pid=11, ids=iter([10]))
     run.observe.return_value = ({}, (320, 592))
@@ -71,7 +71,7 @@ def test_click_records_delivery_before_rejecting_pointer_mismatch(
         {
             **before,
             "pointer": [settled, 592],
-            "down": {"event": [event, 592], "pointer": [320, 592]},
+            "down": {"event": [event, 592], "pointer": [down, 592]},
             "order": ["Target"],
         },
     ]
@@ -91,8 +91,17 @@ def test_click_records_delivery_before_rejecting_pointer_mismatch(
     assert run.record.call_args.args == ("click-mismatch",)
     fields = run.record.call_args.kwargs
     assert (fields["target"], fields["decoy"]) == (5, 0)
-    assert fields["down"] == {"event": [event, 592], "pointer": [320, 592]}
+    assert fields["down"] == {"event": [event, 592], "pointer": [down, 592]}
     assert fields["pointer"] == [settled, 592]
+
+
+def test_pointer_moved_during_observe_stops_before_click() -> None:
+    run = Mock()
+    run.observe.return_value = ({}, (320, 592))
+    run.target.hit.return_value = {"pointer": [182, 511]}
+    with pytest.raises(AssertionError, match=r"pointer moved.*187, 510.*182, 511"):
+        display_recovery.Run.click(run, PRIMARY, handoff=[187, 510])
+    run.client.tools_call.assert_not_called()
 
 
 def test_reconnect_waits_for_saved_arrangement(tmp_path: Path) -> None:
@@ -170,6 +179,8 @@ def test_manual_return_waits_for_unlock_and_continue(
     )
     rpc = Mock(return_value=reply)
     monkeypatch.setattr(display_recovery, "rpc", rpc)
+    handoff = Mock(return_value=[172, 509])
+    monkeypatch.setattr(display_recovery, "wait_for_handoff", handoff)
     display_recovery.manual_return(run, PRIMARY)
     rpc.assert_called_once_with(
         run.socket,
@@ -184,8 +195,41 @@ def test_manual_return_waits_for_unlock_and_continue(
         call("locked", fixture_capture=capture, input="withheld"),
         call("ready-continue"),
     ]
-    run.click.assert_called_once_with(PRIMARY)
-    assert run.mock_calls[-1] == call.click(PRIMARY)
+    handoff.assert_called_once_with(run)
+    run.click.assert_called_once_with(PRIMARY, handoff=[172, 509])
+    assert run.mock_calls[-1] == call.click(PRIMARY, handoff=[172, 509])
+
+
+@pytest.mark.parametrize("keeps_moving", [False, True])
+def test_manual_handoff_needs_continuous_stillness(
+    monkeypatch: pytest.MonkeyPatch, keeps_moving: bool
+) -> None:
+    now = 0.0
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: now
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def sample() -> dict[str, Any]:
+        x = now if keeps_moving or now < 0.75 else 2
+        return {"active": True, "locked": False, "pointer": [x, 509], "buttons": 0, "modifiers": 0}
+
+    clock.sleep.side_effect = advance
+    monkeypatch.setattr(display_recovery, "time", clock)
+    monkeypatch.setattr(probes, "time", clock)
+    run = Mock()
+    run.target.read.side_effect = sample
+    if keeps_moving:
+        with pytest.raises(TimeoutError, match="still pointer"):
+            display_recovery.wait_for_handoff(run)
+        assert now < 16
+    else:
+        assert display_recovery.wait_for_handoff(run) == [2, 509]
+        assert 1.75 <= now < 2
+    run.observe.assert_not_called()
+    run.click.assert_not_called()
 
 
 def test_absent_guest_operator_times_out_without_capture_or_input(

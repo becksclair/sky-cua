@@ -45,6 +45,8 @@ def tick(time: float = 0, order: str = "panel target other", **more: Any) -> Row
         "front": "other",
         "front_changes": 0,
         "others_reordered": 0,
+        "same_display_reorders": 0,
+        "hidden_titlebars": 0,
         "pointer_moved": False,
         "input_idle": 1000.0,
         **more,
@@ -67,6 +69,34 @@ def test_a_settled_panel_passes_and_reports_how_long_it_took() -> None:
     row = case(ticks("target panel", "target panel", *[GOOD] * 18))
     assert row["verdict"] == "pass" and row["settled_ms"] == 50
     assert row["orders"]["2"] == ["panel", "target", "other"]
+
+
+def test_detach_keeps_initial_window_migration_distinct_from_settled_reorders() -> None:
+    rows = ticks(*[GOOD] * 25)
+    for row in rows[1:]:
+        row.update(others_reordered=1, same_display_reorders=1)
+    assert case(rows)["verdict"] == "fail"
+
+    def detach() -> Row:
+        return judge(
+            rows, [], Expect("target"), 0, 0.25, rows[-1]["time"], after_display_change=True
+        )
+
+    result = detach()
+    assert result["verdict"] == "pass" and result["same_display_reorders"] == 1
+    assert result["settled_reorders"] == 0
+    rows[-1].update(others_reordered=2, same_display_reorders=2)
+    assert detach()["verdict"] == "fail"
+
+
+def test_order_on_a_shared_display_is_distinct_from_global_enumeration() -> None:
+    rows = ticks(*[GOOD] * 20)
+    rows[-1].update(others_reordered=2, hidden_titlebars=1)
+    row = case(rows)
+    assert row["unrelated_reorders"] == 2 and row["same_display_reorders"] == 0
+    assert row["hidden_titlebar_samples"] == 1 and row["verdict"] == "pass"
+    rows[-1]["same_display_reorders"] = 1
+    assert case(rows)["verdict"] == "fail"
 
 
 @pytest.mark.parametrize(
@@ -176,6 +206,15 @@ def test_an_observed_detach_is_timed_from_the_display_change() -> None:
     assert (row["display_changes"], row["displays_before"], row["displays_after"]) == (2, 2, 1)
 
 
+def test_recovery_window_does_not_clear_a_later_observer_failure() -> None:
+    before = [tick(i / 10) for i in range(10)]
+    (row,) = transitions(before + moved(1, 8, stranded=0.5) + moved(8, 9, stranded=1))
+    assert row["verdict"] == "fail" and row["recovered_ms"] is None
+    assert row["recovery_window_ms"] == 500
+    (row,) = transitions(before + moved(1, 8, stranded=RECOVERY_S + 0.2))
+    assert row["verdict"] == "fail" and row["recovery_window_ms"] is None
+
+
 def test_the_parts_of_a_cursor_are_judged_against_the_whole_one() -> None:
     whole, none = {"left": 120.0, "right": 110.0}, {"left": 0.0, "right": 0.0}
     clipped = {"left": 0.0, "right": 108.0}
@@ -210,6 +249,7 @@ def test_places_fit_a_negative_origin_and_its_shared_edge() -> None:
     assert at.cover[0] + at.cover[2] == at.cursor[0]
     places = straddling(SECOND, MAIN)
     assert [places[k].cursor[0] for k in ("left", "right", "seam")] == [-140, 120, 0]
+    assert places["left"].target == (-980, 200, 1200, 380)
     assert places["seam"].target[0] < 0 < places["seam"].target[0] + places["seam"].target[2]
     with pytest.raises(Unavailable):
         straddling({**SECOND, "bounds": [-2560.0, -1440.0, 2560.0, 1440.0]}, MAIN)
