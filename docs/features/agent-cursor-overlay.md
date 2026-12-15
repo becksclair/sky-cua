@@ -427,18 +427,23 @@ The window server keeps a target's sheets and attached child windows between
 it and the panels, so the panels end up above them (observed on macOS 26.6).
 Windows still between the target and the panels after a re-order made for
 them stay there, and the host stops re-ordering until that set changes.
-With several displays, the panel on the display holding most of the target
-decides. The window server does not keep a panel next to a window on another
+With several displays, the panel on the display showing the target decides.
+If the displays share a Space or the host cannot determine visibility, the
+display holding most of the frame decides the order. The window server
+does not keep a panel next to a window on another
 display, so a host that waited for that would re-order as long as the cursor
 was shown. If the target reaches a second display and the list puts that
 display's panel below it, the host re-orders once and then accepts it: the
 list can read that way after a correct order, and no further order changes it.
 
 When displays have separate Spaces, a window's reported frame can span the
-edge even though macOS clips the window to one display. The host draws the
-window's cursor and gesture feedback only on the display with the largest
-intersection in points. If that choice is tied or the bounds are missing on
-a multi-display desktop, it omits both until the next unambiguous check.
+edge even though macOS clips the window to one display. After a title-bar
+drag, the visible part can be the smaller one. For a spanning frame the
+host asks AppKit which window would receive a click at the center of each
+part, looking through up to seven covering windows without sending input.
+Only a unique match gets the cursor and gesture feedback. Missing bounds,
+a click-through center, or a deeper stack can leave the cursor hidden
+until the next unambiguous check.
 The host still updates every panel to clear old pixels. A cursor without a
 window target and the ambient edge glow keep their desktop-wide behavior.
 
@@ -935,6 +940,9 @@ macOS verification:
     target there. Before the fix the cursor changed 583 square points over
     that sibling. After the fix the same comparison found zero at both
     scales. These measurements used separate Spaces.
+  - A separate guest check dragged the title bar in each direction and
+    released it on the smaller side. The window was visible on that side
+    both times. The cursor changed pixels only over the visible target.
 - Cursor pixels in captures, 2026-12-15, `exclusion` suite, disposable guests
   with one 1440 × 900 display, at scale 2 on macOS 27 and scale 1 on 26. The service and overlay were
   installed from the v0.12.11 archive. Captures used ScreenCaptureKit, and the

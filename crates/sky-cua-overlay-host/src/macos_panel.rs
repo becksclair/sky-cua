@@ -263,7 +263,9 @@ impl MacosPanelPlatform {
             .iter()
             .filter_map(|entry| Some((entry.window_id?, entry.geometry)))
             .collect();
-        let Some(placement) = display::placement_above(target, &panels) else {
+        let Some(placement) =
+            display::placement_above(target, &panels, self.separate_spaces, self.mtm)
+        else {
             if !ordered_out {
                 // No transparent frame was presented. Retire the old image
                 // so it can't flash when another target becomes available.
@@ -274,7 +276,7 @@ impl MacosPanelPlatform {
             return false;
         };
         self.stacking_checked = Some(Instant::now());
-        self.target_panel = placement.unique_panel;
+        self.target_panel = placement.cursor_panel;
         if !ordered_out && self.stacking_repair.needs_order(placement.order) {
             self.order_in();
         }
