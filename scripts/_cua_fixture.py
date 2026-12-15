@@ -19,6 +19,8 @@ def write_cua_node(root: Path, target: str) -> Path:
         "bin/node",
         "bin/node_repl",
         "lib/node_repl/cli.js",
+        "lib/node_modules/@heliasar/sky-cua/package.json",
+        "lib/node_modules/@heliasar/sky-cua/dist/index.js",
         "lib/node_modules/@heliasar/browser-use/package.json",
         "lib/node_modules/@heliasar/browser-use/build/browser-client.mjs",
         "lib/node_modules/package/index.js",

@@ -9,7 +9,8 @@ overlay was ported and tested on the Retina Mac on 2026-11-13. It is
 documented in [`agent-cursor-overlay.md`](agent-cursor-overlay.md).
 The backend supports [opt-in app launch](macos-app-launch.md) by bundle
 identifier and [session presence](session-presence.md) through idle sleep
-assertions. The CUA action surface is still unavailable on macOS.
+assertions. The [installed JavaScript REPL](../../packages/sky-cua-js/README.md#macos)
+can capture and act on a specific window.
 
 ## Summary
 
@@ -276,8 +277,14 @@ an unknown outcome. Observe before further input. Cancelling an MCP call or
 disconnecting the client does not abort an accepted desktop drag. Both
 macOS drag paths use fixed pacing and ignore `duration_ms`.
 
+For an unfocused window, the backend can scroll an AppKit scroll bar or
+reveal a clipped Chromium or Electron row through Accessibility. It reads
+back the effect. At a known boundary it sends nothing. If no suitable
+route is found, `BackgroundScrollUnavailable` explains the foreground
+fallback. An uncertain write is never retried.
+
 Other secondary clicks and drags use the HID tap, as do pointer moves,
-scrolling, the `set_value` fallback and foreground-only chords. Posted moves did
+physical scrolling, the `set_value` fallback and foreground-only chords. Posted moves did
 not trigger hover in the covered fixtures. Keyboard input that names no
 window goes to the current focus. Bringing an unfocused window forward is
 reported with `ProcessTargetedInputUnavailable`.
@@ -458,8 +465,9 @@ it would mark every replacement daemon stale as well. The daemon exits after
   bundle in the Accessibility picker with approval, then run
   `just verify-macos-smokes cua`. Each run restarts the service, checks the
   executable and grants, and uses the installed Node process. To reuse an
-  identical archive for all three runs set `MACOS_QA_CUA_ARCHIVE` to its
-  absolute path. A changed ad hoc binary needs a fresh grant check.
+  identical archive for all three runs set `MACOS_QA_ARCHIVE` to its
+  absolute path. This takes precedence over `MACOS_QA_CUA_ARCHIVE` and
+  also covers the [two-server upgrade check](../../runtime/cua-node/README.md#disposable-mac-upgrade-check). A changed ad hoc binary needs a fresh grant check.
   The positive run checks a covered window and its sibling, physical
   fallback, AX readback, movement and service restart. It also checks
   explicit abort and actual MCP cancellation during a drag, cancellation of
@@ -555,12 +563,12 @@ service binary into place with a rename, not an in-place overwrite.
   read the lock state, unlock a session or relock it.
 - [`desktop_launch_app`](macos-app-launch.md) is off by default. It accepts
   one installed bundle identifier. Apps can activate themselves.
-- The CUA action surface remains unavailable. See
-  [OpenCode Browse](opencode-browse.md) for external Chromium.
-- The agent cursor overlay shows where the agent acts but cannot hide the
-  system pointer, and by a deliberate decision it is left out of every screen
-  capture, the user's own screenshots and recordings included. Both are
-  described in [`agent-cursor-overlay.md`](agent-cursor-overlay.md).
+- [Window actions](../../packages/sky-cua-js/README.md#macos) require a
+  fresh observation. [OpenCode Browse](opencode-browse.md) controls a
+  paired Chromium profile separately.
+- The [agent cursor](agent-cursor-overlay.md#macos-panel-host) cannot hide
+  the system pointer. On macOS before 27 the service hides the overlay for
+  its own captures. Other applications can still record it.
 - [Dialog capture](../research/2026-12-macos-dialogs.md) supports one
   verified sheet or popover on the same display as its owner. Multiple
   attachments or ambiguous ownership prevent window-scoped actions.
@@ -601,8 +609,8 @@ service binary into place with a rename, not an in-place overwrite.
   window visible during initialization. A fully obscured window can lack
   web content or actions on its first observation.
 - Multiple displays, mixed display scale factors and grant continuity for
-  Developer ID upgrades remain unverified. The denial checks above do not
-  establish recovery after granting, revoking or restoring access.
+  Developer ID upgrades remain unverified. A changed ad hoc build can
+  require a fresh grant even if System Settings shows both switches on.
 - Bare development daemons retain the first launching host’s permissions.
   Installed builds use the app launch path described above.
 - Rebuild staleness is not detected when `SKY_CUA_SERVICE_PATH` points at a
@@ -611,7 +619,8 @@ service binary into place with a rename, not an in-place overwrite.
   Linux. A daemon running from a binary with another name is never judged
   stale by a rebuild and the client refuses to signal it, so replacing it is
   manual.
-- There is no hosted macOS CI job.
+- [Hosted macOS CI](../../.github/workflows/rust.yml) runs Rust checks.
+  The interactive suites require a Sky Box guest.
 
 ## Related
 

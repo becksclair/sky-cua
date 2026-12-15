@@ -229,6 +229,8 @@ def test_desktop_build_and_reinstall(
         assert service.stat().st_mtime_ns > 1_000_000_000
         if attempt == 0:
             service.write_bytes(b"old service")
+            # The original Darwin desktop archive predated the browser skill.
+            shutil.rmtree(installed / "skills/browser-use")
     assert not (home / ".config").exists()
 
 
@@ -245,6 +247,8 @@ def test_desktop_build_and_reinstall(
         "seal",
         "node",
         "host",
+        "desktop-skill",
+        "facade",
     ],
 )
 def test_failed_upgrade_keeps_installed_runtime(
@@ -265,6 +269,10 @@ def test_failed_upgrade_keeps_installed_runtime(
         (payload / "bin/node").write_bytes(b"intel")
     elif damage == "host":
         (payload / "lib/node_repl/cli.js").unlink()
+    elif damage == "desktop-skill":
+        (payload / "skills/computer-use/SKILL.md").write_text("stale")
+    elif damage == "facade":
+        (payload / "lib/node_modules/@heliasar/sky-cua/dist/index.js").unlink()
     elif damage == "missing":
         service.unlink()
     elif damage == "linux":
@@ -425,3 +433,82 @@ def test_darwin_rejects_unlisted_native_addon(tmp_path: Path) -> None:
     manifest.write_text(json.dumps(data))
     with pytest.raises(ValueError, match=r"incompatible cua-node native file: .*addon\.node"):
         standalone._validate_cua_node(component, DARWIN)
+
+
+def test_upgrade_node_only_preserves_user_files(
+    desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = tmp_path / "payload"
+    standalone.assemble_payload(
+        payload,
+        core_root=desktop_core,
+        cua_node_root=write_cua_node(tmp_path / "component", DARWIN),
+    )
+    home = tmp_path / "home"
+    root = write_cua_node(home / ".local/share/sky-cua", DARWIN)
+    launcher = home / ".local/bin/node_repl"
+    launcher.parent.mkdir(parents=True)
+    launcher.symlink_to(root / "bin/node_repl")
+    original = launcher.read_bytes()
+    for name in ("computer-use", "browser-use"):
+        old = root / "skills" / name / "SKILL.md"
+        old.parent.mkdir(parents=True)
+        old.write_text("obsolete")
+    personal = [
+        root / "skills/phone-use/SKILL.md",
+        root / "skills/custom/SKILL.md",
+        root / "notes",
+        home / ".agents/skills/other/SKILL.md",
+        home / ".codex/config.toml",
+        home / ".config/sky-cua/sky-cua.toml.browse-Brave-Default.json",
+    ]
+    for file in personal:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("preserve")
+    for folder in (".codex", ".config/opencode", ".hermes"):
+        link = home / folder / "skills/phone-use"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(root / "skills/phone-use")
+        personal.append(link / "SKILL.md")
+    conflict = launcher.parent / "sky-cua-client"
+    conflict.write_text("personal")
+    with pytest.raises(ValueError, match="unmanaged launcher"):
+        standalone.install_payload(payload, home=home, env={})
+    assert conflict.read_text() == "personal"
+    conflict.unlink()
+    conflict.symlink_to(home / "unrelated")
+    with pytest.raises(ValueError, match="unmanaged launcher"):
+        standalone.install_payload(payload, home=home, env={})
+    assert conflict.readlink() == home / "unrelated"
+    conflict.unlink()
+    with monkeypatch.context() as patch:
+
+        def fail_stamp(_: Path) -> None:
+            raise OSError("staging failed")
+
+        patch.setattr(bundle, "mark_darwin_service_installed", fail_stamp)
+        with pytest.raises(OSError, match="staging failed"):
+            standalone.install_payload(payload, home=home, env={})
+    with monkeypatch.context() as patch:
+        rename = Path.rename
+
+        def interrupt_swap(source: Path, destination: Path) -> Path:
+            result = rename(source, destination)
+            if source == root:
+                raise KeyboardInterrupt
+            return result
+
+        patch.setattr(Path, "rename", interrupt_swap)
+        with pytest.raises(KeyboardInterrupt):
+            standalone.install_payload(payload, home=home, env={})
+    assert launcher.read_bytes() == original
+    assert not (root / "RELEASE.json").exists()
+    for _ in range(2):
+        standalone.install_payload(payload, home=home, env={})
+        for file in personal:
+            assert file.read_text() == "preserve"
+        for name in ("computer-use", "browser-use"):
+            skill = home / ".agents/skills" / name / "SKILL.md"
+            assert skill.resolve() == root / "skills" / name / "SKILL.md"
+            assert skill.read_bytes() == (payload / "skills" / name / "SKILL.md").read_bytes()
+        assert "macOS" in (root / "skills/computer-use/SKILL.md").read_text().split("---")[1]

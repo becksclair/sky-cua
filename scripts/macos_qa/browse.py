@@ -383,6 +383,15 @@ def verify_browse() -> None:
                 finally:
                     stop_service(service, pid)
 
+        def upgrade():
+            from macos_qa.upgrade import seed_repl
+
+            # Setup used the complete archive to create real disposable bindings.
+            # Put the old standalone component at the same path for the upgrade.
+            install.rename(root / "setup-runtime")
+            seed_repl(install)
+            install_payload(root)
+
         browser = verify_profiles(
             root,
             env,
@@ -397,6 +406,7 @@ def verify_browse() -> None:
             url,
             profile,
             js,
+            upgrade if (BUILD / "node-only.tar.gz").exists() else None,
         )
         subprocess.run(
             [*launch, url + "/foreground"], cwd=root, check=True, timeout=10, capture_output=True

@@ -3,7 +3,10 @@ set -euo pipefail
 
 stage=target/macos-qa
 mkdir -p "$stage/bin" "$stage/lib"
-if [[ ${MACOS_QA_SUITE:-} != browse ]]; then
+suite=${MACOS_QA_SUITE:-}
+if [[ $suite == upgrade* || $suite == cua* ]]; then
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
+elif [[ $suite != browse && $suite != packaging ]]; then
     cargo nextest archive --locked -p sky-cua-macos --lib --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
     cargo build --locked -p sky-cua-client -p sky-cua-service -p sky-cua-overlay-host
@@ -49,15 +52,27 @@ if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
     cp "$browse" "$stage/bin/browse"
     COPYFILE_DISABLE=1 tar -cf "$stage/Browse.tar" -C "$MACOS_QA_BROWSE_EXTENSION" .
 fi
-if [[ ${MACOS_QA_SUITE:-} =~ ^(packaging|browse|launch|cua|cua-denied|cua-screen-only)$ ]]; then
-    if [[ ${MACOS_QA_SUITE:-} == browse && -n ${MACOS_QA_BROWSE_ARCHIVE:-} ]]; then
-        cp "$MACOS_QA_BROWSE_ARCHIVE" "$stage/sky-cua-darwin-arm64.tar.gz"
-    elif [[ ${MACOS_QA_SUITE:-} == cua* && -n ${MACOS_QA_CUA_ARCHIVE:-} ]]; then
-        cp "$MACOS_QA_CUA_ARCHIVE" "$stage/sky-cua-darwin-arm64.tar.gz"
-    else
-        SKY_CUA_MACOS_SIGNING_IDENTITY=- "$python" install.py build
-        cp dist/sky-cua-darwin-arm64.tar.gz "$stage/"
+rm -f "$stage/bin/codex" "$stage/node-only.tar.gz"
+if [[ $suite == upgrade* ]]; then
+    codex=${MACOS_QA_CODEX_BINARY:-$(command -v codex)}
+    /usr/bin/lipo -verify_arch arm64 "$codex"
+    cp -L "$codex" "$stage/bin/codex"
+fi
+if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:-} ) ]]; then
+    cp "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" "$stage/node-only.tar.gz"
+fi
+if [[ $suite =~ ^(packaging|browse|launch|cua|cua-denied|cua-screen-only|upgrade|upgrade-denied)$ ]]; then
+    archive=${MACOS_QA_ARCHIVE:-}
+    if [[ -z $archive && $suite == browse ]]; then
+        archive=${MACOS_QA_BROWSE_ARCHIVE:-}
+    elif [[ -z $archive && $suite == cua* ]]; then
+        archive=${MACOS_QA_CUA_ARCHIVE:-}
     fi
+    if [[ -z $archive ]]; then
+        SKY_CUA_MACOS_SIGNING_IDENTITY=- "$python" install.py build
+        archive=dist/sky-cua-darwin-arm64.tar.gz
+    fi
+    cp "$archive" "$stage/sky-cua-darwin-arm64.tar.gz"
 fi
 if [[ -n ${MACOS_QA_CHROMIUM_APP:-} ]]; then
     [[ "$MACOS_QA_CHROMIUM_APP" == *.app && -f "$MACOS_QA_CHROMIUM_APP/Contents/Info.plist" ]]

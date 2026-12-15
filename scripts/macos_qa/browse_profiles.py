@@ -67,7 +67,20 @@ def verify_brave_launch(root, url):
 
 
 def verify_profiles(
-    root, env, config, sky, service, launch, browser, start, relay_status, desktop, url, profile, js
+    root,
+    env,
+    config,
+    sky,
+    service,
+    launch,
+    browser,
+    start,
+    relay_status,
+    desktop,
+    url,
+    profile,
+    js,
+    upgrade,
 ):
     assert os.environ["SKY_BOX"] == "1"
     home = Path(env["HOME"])
@@ -109,23 +122,21 @@ def verify_profiles(
     def connected():
         return [b["id"] for b in relay_status()["extension"]["browsers"] if b["connected"]]
 
-    def offline():
-        wait_for(lambda: connected() == [second["id"]], "expected work only")
+    def refuse():
+        active = set(connected())
 
-        # The relay can drop the disconnected profile's rows asynchronously.
-        # Check the surviving targets and independently count any navigation.
-        def work_state():
+        def state():
             return (
-                [
-                    (t["targetId"], t["url"])
+                sorted(
+                    (t["browser"], t["targetId"], t["url"])
                     for t in relay_status()["tabs"]
-                    if t["browser"] == second["id"]
-                ],
+                    if t["browser"] in active
+                ),
                 Fixture.profile_loads,
                 len(Fixture.profile_clicks),
             )
 
-        before = work_state()
+        before = state()
         with closing(
             McpClient([str(sky), "mcp"], base_env=env, cwd=root, gate_deploy=False)
         ) as client:
@@ -134,10 +145,14 @@ def verify_profiles(
                 result = client.tools_call(
                     3, "browser_open", {"target": "user_chrome", "url": url + "/profile-counter"}
                 )
-                assert result.get("isError"), "work-only relay accepted a Default request"
-                assert work_state() == before, "work profile changed during refusal"
+                assert result.get("isError"), "missing or mismatched profile accepted"
+                assert state() == before, "profile changed during refusal"
             finally:
                 stop_service(service, service_pid(service))
+
+    def offline():
+        wait_for(lambda: connected() == [second["id"]], "expected work only")
+        refuse()
         print("PASS work alone received no tab", flush=True)
 
     offline()
@@ -191,6 +206,21 @@ def verify_profiles(
         + f"browse_id = {json.dumps(second['id'])}\nbrowse_name = {json.dumps(second['name'])}\n"
     )
     click(second, "work")
+    if upgrade:
+        pin = Path(f"{config}.browse-Brave-Default.json")
+        override = Path(f"{config}.browse-override-{second['id']}.json")
+        before = {path: path.read_bytes() for path in (config, pin, override)}
+        upgrade()
+        assert all(path.read_bytes() == data for path, data in before.items())
+        click(second, "work")
+        config.write_text(default)
+        binding = json.loads(before[pin])
+        binding["fingerprint"] = "0" * 64
+        pin.write_text(json.dumps(binding))
+        refuse()
+        pin.write_bytes(before[pin])
+        click(profile, "personal")
+        print("PASS upgraded #112, reused both bindings and rejected changed pairing", flush=True)
     config.write_text(default)
     browser.terminate()
     browser.wait(timeout=15)

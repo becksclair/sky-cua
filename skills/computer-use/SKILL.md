@@ -1,6 +1,6 @@
 ---
 name: computer-use
-description: "Use sky-cua desktop tools for native apps, windows, OS dialogs, and physical browser-chrome UI on Linux or Windows. Do not use for browser page content or tasks explicitly using browser_input, observe(surface=browser), browser screenshots/CSS coordinates, or phone/Android control."
+description: "Use sky-cua desktop tools for native apps, windows, OS dialogs, and physical browser-chrome UI on macOS, Linux or Windows. Do not use for browser page content or tasks explicitly using browser_input, observe(surface=browser), browser screenshots/CSS coordinates, or phone/Android control."
 ---
 
 # Computer Use
@@ -11,6 +11,14 @@ requires a disabled surface. Browser CSS pixels and desktop screenshot pixels ar
 unrelated; never reuse coordinates between them.
 
 Load `references/platform-linux.md` only for Linux, KDE/KWin, XWayland, or native Wayland behavior.
+
+On Apple Silicon Macs, run `doctor` to check Sky CUA Service permissions.
+Screen Recording controls images. Accessibility controls the tree and input.
+Choose a specific window by PID and window ID, then observe it again after each
+action. A successful input request alone cannot prove which window changed.
+If using the installed Node REPL, start the service through the desktop client
+first and use `const {sky} = await import('@heliasar/sky-cua')` with a fresh
+`sky.get_app_state` observation. Report missing access before continuing.
 
 ## Mandatory plan fields
 
