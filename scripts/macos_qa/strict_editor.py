@@ -1,11 +1,14 @@
 """Observe editor callbacks independently of the installed action response."""
 
+import json
+import subprocess
 import time
 from functools import partial
 
-from macos_qa.delivery import Desktop, Payload, control
+from macos_qa.delivery import Desktop, Payload, control, save, window_state
 from macos_qa.packaging import Cell
 from macos_qa.probes import (
+    BUILD,
     CONTROL,
     Results,
     bring_forward,
@@ -190,6 +193,21 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
 
         for caller in ("mcp", "js"):
             report.check(f"{caller}-ctrl-getter", partial(ctrl_redirect, session, caller))
+            for key in ("cmd+a", "ctrl+a"):
+                for mode in ("protect", "protect-on-read"):
+                    label = f"{caller}-{key}-{mode}"
+                    report.check(
+                        label, partial(protected_editor, session, caller, key, mode, label)
+                    )
+
+        # A foreground shortcut goes through ordinary key delivery after
+        # the shortcut candidate has declined the background route.
+        for caller in ("mcp", "js"):
+            for key in ("cmd+a", "ctrl+a", "cmd+up", "cmd+down"):
+                label = f"{caller}-{key}-foreground-guard"
+                report.check(
+                    label, partial(protected_editor, session, caller, key, "foreground", label)
+                )
 
         configure("reset")
         bring_forward("Shortcuts", pid)
@@ -202,6 +220,25 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             shot = session.observe(caller, label)
             if caller == "mcp":
                 control(shot, "text", "Web editor")
+            # This proves a covered refusal, not which guard stopped the request.
+            flag = json.loads(
+                subprocess.check_output(
+                    [BUILD / "Shortcuts", "web-protection", str(pid), str(target)], timeout=4
+                )
+            )
+            focus = flag.pop("applicationFocus")
+            catalog = flag.pop("attributeCatalog")
+            save(label + "-focus", focus)
+            save(label + "-catalog", catalog)
+            save(label + "-flag", flag)
+            assert catalog["status"] == 0 and catalog["count"] > 0 and catalog["listsRole"]
+            if flag["state"] == "empty":
+                # Covered WebKit can omit both values. This is only a negative
+                # control. A missing flag never establishes safe input.
+                assert flag["status"] == -25212 and not catalog["listsProtection"]
+                assert focus == {"status": -25212, "sameEditor": False}
+            else:
+                assert flag["state"] in ("unsupported", "unprotected")
             record = session.action(
                 caller,
                 label,
@@ -216,7 +253,72 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             check_web_caret()
             assert not [e for e in editor_effects() if e["time"] >= record["start"]]
             report.record(label, "REFUSED, WEB CARET UNCHANGED")
-        assert all(report.results[f"{caller}-ctrl-getter"] == "PASS" for caller in ("mcp", "js"))
+        assert not any(result.startswith("FAIL") for result in report.results.values())
+
+
+def editor_protection(pid: int) -> Payload:
+    return json.loads(
+        subprocess.check_output([BUILD / "Shortcuts", "protection", str(pid)], timeout=4)
+    )
+
+
+def protected_editor(session: Session, caller: str, key: str, mode: str, label: str) -> None:
+    configure("reset")
+    foreground = mode == "foreground"
+    if foreground:
+        bring_forward("Shortcuts", session.pid)
+    else:
+        bring_forward("Shield", session.shield)
+    time.sleep(0.35)
+    shot = session.observe(caller, label)
+    initial = editor_protection(session.pid)
+    assert initial["state"] in ("unsupported", "unprotected"), initial
+    configure("protect-on-read" if foreground else mode)
+    before = editor_protection(session.pid)
+    assert before["state"] == ("protected" if mode == "protect" else initial["state"]), before
+    try:
+        record = session.action(
+            caller,
+            label,
+            shot,
+            "desktop_keyboard",
+            "press_key",
+            strict=not foreground,
+            mcp={"operation": "press_key", "key": key},
+            js={"key": key},
+            expected="ActionUnsupportedForEnvironment" if foreground else REFUSAL,
+        )
+    finally:
+        configure("protection-state")
+        status = json.loads((CONTROL / "protection-state.json").read_bytes())
+        after = editor_protection(session.pid)
+        save(
+            label + "-guard",
+            {"initial": initial, "before": before, "after": after, "editor": status},
+        )
+    assert record["result"]["message"] == (
+        "Cannot verify that the macOS editor is unprotected. No input sent."
+    )
+    assert after["state"] == "protected"
+    assert status == {
+        "protected": True,
+        "focused": True,
+        "unchanged": True,
+        "lineReads": 0 if mode == "protect" else 2,
+    }
+    assert not [e for e in editor_effects() if e["time"] >= record["start"]]
+    if foreground:
+        first, last = record["before"], record["after"]
+        assert first["front"] == last["front"] == session.pid and not record["events"]
+        assert first["pointer"] == last["pointer"]
+        for window in (session.target, session.sibling, session.cover):
+            assert window_state(first, window) == window_state(last, window)
+        order = record["ticks"][0]["order"]
+        assert order[0] == session.target and {session.sibling, session.cover} <= set(order)
+        for tick in record["ticks"]:
+            assert tick["front"] == session.pid and not tick["active"] and tick["key"] == -1
+            assert tick["buttons"] == tick["modifiers"] == 0
+            assert tick["pointer"] == first["pointer"] and tick["order"] == order
 
 
 def ctrl_redirect(session: Session, caller: str) -> None:

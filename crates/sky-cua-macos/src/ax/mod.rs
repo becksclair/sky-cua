@@ -38,13 +38,43 @@ use sky_cua_platform::model::{ActionOutcome, ActionRequest, ElementNode};
 use crate::types::MacWindow;
 use actions::Executed;
 pub(crate) use background::background_unavailable;
-use element::AxElement;
+use element::{AxElement, AxErr};
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 pub(crate) use ownership::Inventory;
 use refs::RefStore;
 pub use scroll::BackgroundScroll;
 use sky_cua_platform::process::darwin::process_generation;
 use tree::{Names, WalkOutput};
+
+/// AppKit's protected-content flag also applies to ordinary text views.
+pub(crate) fn protected_content_attribute() -> &'static str {
+    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        // SAFETY: AppKit exports this immutable attribute name for the process lifetime.
+        unsafe { objc2_app_kit::NSAccessibilityContainsProtectedContentAttribute }.to_string()
+    });
+    &NAME
+}
+
+/// Only an explicit false flag or an unsupported attribute permits access.
+/// An existing attribute with no value does not establish that it is safe.
+pub(crate) fn unprotected_content(
+    value: Result<&objc2_core_foundation::CFType, AxErr>,
+) -> Result<bool, BackendError> {
+    match value {
+        Ok(v) => Ok(v
+            .downcast_ref::<objc2_core_foundation::CFBoolean>()
+            .is_some_and(|flag| !flag.as_bool())),
+        Err(AxErr::ATTRIBUTE_UNSUPPORTED) => Ok(true),
+        Err(AxErr::NO_VALUE) => Ok(false),
+        Err(error) => Err(tree::ax_error(error, "protected content")),
+    }
+}
+
+/// A single read distinguishes unsupported attributes from empty batch slots.
+pub(crate) fn unprotected_element(element: &AxElement) -> Result<bool, BackendError> {
+    let flag = element.copy_attribute(&element::cf_string(protected_content_attribute()));
+    unprotected_content(flag.as_deref().map_err(|error| *error))
+}
 
 /// Limits for one tree read.
 #[derive(Debug, Clone, Copy)]

@@ -91,9 +91,7 @@ impl AxRuntime {
                     "The inactive editor and shortcut have no verified selection route",
                 )),
                 Err(e) if e.code == BackendErrorCode::ActionUnsupportedForEnvironment.as_str() => {
-                    Err(background_unavailable(
-                        "Cannot verify a unique, enabled editor binding and an unprotected selection",
-                    ))
+                    Err(background_unavailable(&e.message))
                 }
                 Err(e) => Err(e),
             };

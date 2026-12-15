@@ -271,6 +271,24 @@ Missing or ambiguous bindings, protected editors and cases needing activation
 refuse before input. Changed observations remain stale. After a possible
 write, an interrupted or unverified selection has an unknown outcome.
 
+An ordinary AppKit text view can mark its content as protected without
+changing its role. The shortcut path checks `AXContainsProtectedContent`
+when identifying the editor and again after reading its selection.
+Before ordinary key delivery, it rechecks the flag after the last
+selection and menu reads, then confirms the focused editor and window.
+A true, empty or malformed flag blocks the shortcut. A false flag or an
+explicitly unsupported attribute permits the remaining checks.
+
+This guard applies to both ordinary and background-only shortcuts.
+In a foreground WKWebView test, the focused textarea omitted the flag
+from its attribute list and returned `kAXErrorNoValue` when queried.
+Ordinary Command+A previously selected all six characters. It now
+refuses and leaves the caret at position two. The same missing flag
+also occurred on a WebKit password input. Its absence cannot establish
+that a field is unprotected. In the covered test, both clients refused
+the shortcut and the caret stayed put. Application focus was also
+unavailable there, so the test cannot identify which check stopped it.
+
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
 disabled, duplicate or unrecognized bindings and incomplete AX reads.
