@@ -530,9 +530,10 @@ The watcher counts changes to the global list in `unrelated_reorders`. A
 reversed pair that shared a display in either sample also counts toward
 `same_display_reorders` and fails the placement or motion check. On detach and
 reattach, macOS can move unrelated windows while it rearranges the displays.
-Those two cases keep the full counts but judge `settled_reorders` during the
-hold after the recovery deadline. A full-screen
-fixture can leave a transparent title bar above its own window. The watcher
+Those two cases keep the full counts. They measure `settled_reorders` from the
+last sample before the hold through the last sample in it. A missing baseline
+or a gap longer than 300 ms across the boundary makes the run inconclusive.
+A full-screen fixture can leave a transparent title bar above its own window. The watcher
 counts those samples separately in `hidden_titlebar_samples`. A visible bar
 or a window from another process still counts in the stack.
 

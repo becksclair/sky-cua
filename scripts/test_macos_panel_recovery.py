@@ -72,7 +72,8 @@ def test_a_settled_panel_passes_and_reports_how_long_it_took() -> None:
     assert row["orders"]["2"] == ["panel", "target", "other"]
 
 
-def test_detach_keeps_initial_window_migration_distinct_from_settled_reorders() -> None:
+@pytest.mark.parametrize("first_changed", [5, 24])
+def test_detach_keeps_initial_migration_distinct_from_settled_reorders(first_changed: int) -> None:
     rows = ticks(*[GOOD] * 25)
     for row in rows[1:]:
         row.update(others_reordered=1, same_display_reorders=1)
@@ -86,8 +87,17 @@ def test_detach_keeps_initial_window_migration_distinct_from_settled_reorders() 
     result = detach()
     assert result["verdict"] == "pass" and result["same_display_reorders"] == 1
     assert result["settled_reorders"] == 0
-    rows[-1].update(others_reordered=2, same_display_reorders=2)
-    assert detach()["verdict"] == "fail"
+    for row in rows[first_changed:]:
+        row.update(others_reordered=2, same_display_reorders=2)
+    result = detach()
+    assert result["verdict"] == "fail" and result["settled_reorders"] == 1
+
+
+@pytest.mark.parametrize("baseline", [[], [tick(0)]])
+def test_detach_needs_a_recent_baseline_before_the_hold(baseline: list[Row]) -> None:
+    rows = baseline + ticks(*[GOOD] * 30)[10:]
+    result = judge(rows, [], Expect("target"), 0, 0.5, rows[-1]["time"], after_display_change=True)
+    assert result["verdict"] == "inconclusive"
 
 
 def test_order_on_a_shared_display_is_distinct_from_global_enumeration() -> None:

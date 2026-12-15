@@ -148,13 +148,18 @@ def judge(
     reorders = context["same_display_reorders"]
     if after_display_change:
         # macOS can move unrelated windows between displays on detach.
-        # Retain the whole count, but only judge order once the layout settles.
-        reorders = surroundings(hold)["same_display_reorders"]
+        # The running counter can already have advanced on the first hold sample.
+        prior = next((t for t in reversed(seen) if t["time"] < held), None)
+        if prior is not None and hold:
+            gap = max(gap, hold[0]["time"] - prior["time"])
+            reorders = hold[-1]["same_display_reorders"] - prior["same_display_reorders"]
+        else:
+            reorders = None
         context["settled_reorders"] = reorders
     if reorders:
         problems.append("unrelated windows changed order on the same display")
     touched = any(t["input_idle"] < t["time"] - started for t in seen)
-    sampled = len(hold) >= 5 and gap <= MAX_GAP_S
+    sampled = reorders is not None and len(hold) >= 5 and gap <= MAX_GAP_S
     row = {
         "verdict": "fail" if problems else "pass",
         "problems": problems,
