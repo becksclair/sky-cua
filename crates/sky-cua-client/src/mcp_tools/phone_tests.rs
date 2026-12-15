@@ -1186,7 +1186,7 @@ fn app_response(kind: PhoneAppResponseKind) -> PhoneAppResponse {
     }
 }
 
-fn screenshot_response(data_base64: Option<String>) -> PhoneScreenshotResponse {
+pub(super) fn screenshot_response(data_base64: Option<String>) -> PhoneScreenshotResponse {
     let inline_image = data_base64.map(|data_base64| PhoneImage {
         mime_type: "image/png".to_string(),
         data_base64,

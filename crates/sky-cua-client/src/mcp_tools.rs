@@ -4992,6 +4992,68 @@ mod tests {
     }
 
     #[test]
+    fn terra_turn_controls_grouped_image_delivery_with_a_fixed_text_only_registry() {
+        let registry = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+        let heuristics = HeuristicsRegistry::load_from_repo().unwrap();
+        let path = std::env::temp_dir().join(format!("appshot-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"hello").unwrap();
+
+        for (metadata, images) in [
+            (json!({"model":"gpt-6.1-terra"}), true),
+            (
+                json!({"model":"gpt-6.1-terra","modelCapabilities":{"images":false}}),
+                false,
+            ),
+            (json!({"model":"gpt-6.1-terra-copy"}), false),
+            (json!({"model":"openai/gpt-6.1-terra"}), true),
+        ] {
+            let model = crate::mcp_server::model_for_test_turn(metadata);
+            // Even a service that always sends pixels must leave text-only results clean.
+            let phone = super::phone_tests::screenshot_response(Some("aGVsbG8=".into()));
+            for (name, args, response) in [
+                (
+                    "observe",
+                    json!({"surface":"desktop"}),
+                    desktop_appshot_response(&path),
+                ),
+                (
+                    "capture_screen",
+                    json!({"surface":"browser","tab_id":"123"}),
+                    super::browser_tests::screenshot_service_response(),
+                ),
+                (
+                    "capture_screen",
+                    json!({"surface":"phone","session_id":"sess-1"}),
+                    ServiceResponse::Phone {
+                        response: sky_cua_platform::model::PhoneResponse::Screenshot(phone),
+                    },
+                ),
+            ] {
+                let result = handle_session_tool_call(
+                    &FakeService::with_response(response),
+                    &heuristics,
+                    &model,
+                    &registry,
+                    name,
+                    args,
+                )
+                .unwrap();
+                assert_eq!(result["isError"], false, "{result}");
+                let blocks = result["content"].as_array().unwrap();
+                assert_eq!(blocks[0]["type"], "text");
+                assert_eq!(blocks.len(), if images { 2 } else { 1 });
+                if images {
+                    assert_eq!(blocks[1]["type"], "image");
+                    assert_eq!(blocks[1]["data"], "aGVsbG8=");
+                } else {
+                    assert!(!result.to_string().contains("aGVsbG8="));
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn desktop_observe_only_attaches_appshot_for_supported_models() {
         let image_file = std::env::temp_dir().join(format!(
             "sky-cua-desktop-appshot-delivery-{}.png",

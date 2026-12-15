@@ -1801,7 +1801,7 @@ fn browser_list_tabs_marks_unsupported_bridge_as_mcp_error() {
     );
 }
 
-fn screenshot_service_response() -> ServiceResponse {
+pub(super) fn screenshot_service_response() -> ServiceResponse {
     browser_service_response!(Screenshot {
         response: sky_cua_platform::model::BrowserScreenshotResponse {
             target: BrowserTargetKind::UserChrome,

@@ -1212,9 +1212,18 @@ def test_testing_vm_syncs_checkout_with_excludes(
     assert "skycua@testing-vm:/workspace/" in command_text
 
 
+@pytest.mark.parametrize("custom_target", [False, True])
 def test_testing_vm_runner_builds_runtimes_on_host(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    custom_target: bool,
 ) -> None:
+    target = run_gui_testing_vm_smoke.REPO_ROOT / "target"
+    if custom_target:
+        target = tmp_path / "custom"
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    else:
+        monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
     commands: list[list[str]] = []
     stamps: list[Path] = []
 
@@ -1233,7 +1242,7 @@ def test_testing_vm_runner_builds_runtimes_on_host(
 
     run_gui_testing_vm_smoke.build_host_runtime_artifacts()
 
-    assert stamps == [run_gui_testing_vm_smoke.REPO_ROOT / "target" / "release" / "sky-cua-client"]
+    assert stamps == [target / "release" / "sky-cua-client"]
     assert commands == [
         [
             "cargo",
@@ -1340,7 +1349,9 @@ def test_codex_cua_profile_requires_browse() -> None:
     assert "command -v browse" in profile
     assert "--plugin-bundle" in profile
     assert "target/codex-cua-plugin" in profile
-    args = run_gui_testing_vm_smoke.checkout_rsync("test", 22, [], Path("/workspace"), verify=False)
+    args = run_gui_testing_vm_smoke.checkout_transfers(
+        "test", 22, [], Path("/workspace"), verify=False
+    )[0]
     assert args.index("--include=/target/codex-cua-plugin/***") < args.index("dist/")
 
 
