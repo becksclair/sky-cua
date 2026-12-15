@@ -15,6 +15,11 @@ final class Editor: NSTextView {
     var label = ""
     var effects = 0
 
+    override func moveToEndOfDocument(_ sender: Any?) {
+        super.moveToEndOfDocument(sender)
+        record(sender is NSMenuItem ? "end" : "responder-end")
+    }
+
     override func selectAll(_ sender: Any?) {
         super.selectAll(sender)
         record("menu")
@@ -42,6 +47,7 @@ final class Editor: NSTextView {
         let point = CGEvent(source: nil)!.location
         let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
         log(["time": time, "action": action, "editor": label, "count": effects, "window": window!.windowNumber,
+             "range": [range.location, range.length], "text": string,
              "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
              "pointer": [point.x, point.y], "order": rows.compactMap { $0["kCGWindowNumber"] as? Int }])
     }
@@ -53,6 +59,8 @@ edit.autoenablesItems = false
 bar.addItem(withTitle: "Shortcuts", action: nil, keyEquivalent: "").submenu = NSMenu()
 bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
 let select = edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+let arrow = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+let end = edit.addItem(withTitle: "Document End", action: #selector(NSResponder.moveToEndOfDocument(_:)), keyEquivalent: arrow)
 app.mainMenu = bar
 var windows: [NSWindow] = []
 var editors: [Editor] = []
@@ -74,13 +82,19 @@ for (name, x) in [("Peer", 215), ("Editor", 115)] {
     windows.append(win)
 }
 app.activate()
-var redirect = false
+var changeOnActivation: String?
 _ = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                             object: app, queue: nil) { _ in
-    if redirect {
-        precondition(windows[1].makeFirstResponder(editors[3]))
-        log(["redirected": true])
+    guard let change = changeOnActivation else { return }
+    changeOnActivation = nil
+    switch change {
+    case "redirect": precondition(windows[1].makeFirstResponder(editors[3]))
+    case "reselect": editors[2].setSelectedRange(NSRange(location: 0, length: 1))
+    case "rebind": end.keyEquivalentModifierMask = .option
+    case "deactivate-item": end.isEnabled = false
+    default: fatalError("Unknown activation change")
     }
+    log(["activated": change])
 }
 let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     let request = control.appendingPathComponent("Shortcuts")
@@ -96,18 +110,41 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         let item = edit.addItem(withTitle: "Custom", action: select.action, keyEquivalent: "a")
         item.keyEquivalentModifierMask = .control
     case "focus": windows[1].makeFirstResponder(editors[3])
-    case "redirect":
+    case "end-disabled": end.isEnabled = false
+    case "end-duplicate": edit.addItem(withTitle: "Other", action: end.action, keyEquivalent: arrow)
+    case "end-custom": end.action = #selector(NSResponder.moveToBeginningOfDocument(_:))
+    case "end-modifier": end.keyEquivalentModifierMask = .option
+    case "at-end": editors[2].setSelectedRange(NSRange(location: 9, length: 0))
+    case "redirect", "reselect", "rebind", "deactivate-item":
         editors[2].setSelectedRange(NSRange(location: 2, length: 1))
-        redirect = true
+        changeOnActivation = command
     case "large":
         for i in 0..<520 { edit.addItem(withTitle: "Extra \(i)", action: nil, keyEquivalent: "") }
     case "selected": editors[2].setSelectedRange(NSRange(location: 0, length: 9))
     case "rename": select.title = "Other"
-    case "sheet": windows[1].beginSheet(NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 110), styleMask: .titled, backing: .buffered, defer: false))
+    case "sheet", "modal":
+        let panel = NSPanel(contentRect: NSRect(x: 150, y: 310, width: 240, height: 110),
+                            styleMask: .titled, backing: .buffered, defer: false)
+        if command == "sheet" {
+            let editor = Editor(frame: panel.contentView!.bounds)
+            editor.label = "Sheet"
+            editor.string = "sky🌙text"
+            panel.contentView = editor
+            windows[1].beginSheet(panel)
+            precondition(panel.makeFirstResponder(editor))
+        } else {
+            panel.title = "Blocking dialog"
+            panel.makeKeyAndOrderFront(nil)
+            DispatchQueue.main.async { app.runModal(for: panel) }
+        }
+    case "sheet-focus": precondition(windows[1].attachedSheet?.firstResponder is Editor)
     case "normal", "reset":
         select.title = "Select All"
         select.isEnabled = true
-        for item in edit.items where item !== select && item.keyEquivalent == "a" { edit.removeItem(item) }
+        end.isEnabled = true
+        end.action = #selector(NSResponder.moveToEndOfDocument(_:))
+        end.keyEquivalentModifierMask = .command
+        for item in edit.items where item !== select && item !== end { edit.removeItem(item) }
         windows[1].makeFirstResponder(editors[2])
         editors[2].setSelectedRange(NSRange(location: 5, length: 0))
     default: fatalError("Unknown fixture command")

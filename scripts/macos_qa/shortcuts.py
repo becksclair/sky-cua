@@ -2,11 +2,33 @@
 
 import json
 import time
+from contextlib import closing
+from functools import partial
 from typing import Any
 
 from live_desktop_smoke import appshot_action_fences
+from macos_qa.app_launch import (
+    RUNTIME,
+    SERVICE,
+    environment,
+    install,
+    installed_client,
+    restart_service,
+    service_pid,
+)
+from macos_qa.cua import start_service
 from macos_qa.delivery import Desktop, daemon, engine_app, save, verify_trace, window_state
-from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
+from macos_qa.packaging import record_archive
+from macos_qa.probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    bring_forward,
+    fixture,
+    process,
+    sample,
+    wait_for,
+)
 
 
 def configure(command: str) -> None:
@@ -28,12 +50,13 @@ def exercise(
     title: str | None = None,
     error: str | None = None,
     foreground: bool = False,
+    change: str | None = None,
 ) -> None:
     bring_forward("Cover", cover, "full")
     shot = d.observe(window)
     d.point(shot, next(e for e in shot["elements"] if e.get("bounds") and e["bounds"]["width"] > 0))
-    if label in ("focus", "rename", "sheet", "disabled-late", "selection", "read-timeout"):
-        configure({"disabled-late": "disable", "selection": "selected"}.get(label, label))
+    if change:
+        configure(change)
         time.sleep(0.35)
     before = sample()
     save(label + "-before", before)
@@ -46,6 +69,8 @@ def exercise(
     assert window in order and peer in order and window_state(before, order[0])["pid"] == cover
     if label == "sheet":
         assert len(order) == 4, "Expected the attached sheet beside the three fixture windows"
+    if label == "blocked":
+        assert any(w["pid"] == pid and w["title"] == "Blocking dialog" for w in before["windows"])
     start = time.time()
     try:
         result = d.call(
@@ -109,30 +134,58 @@ def exercise(
 
 
 def run_shortcuts() -> None:
-    with daemon() as d:
-        check_shortcuts(d)
+    if not (BUILD / "sky-cua-darwin-arm64.tar.gz").exists():
+        with daemon() as d:
+            check_shortcuts(d)
+        return
+
+    record_archive()
+    install()
+    restart_service()
+    env = environment()
+    with process("daemon", [str(SERVICE), "daemon"], env=env, cwd=RUNTIME) as peer:
+        wait_for((RUNTIME / "service.sock").is_socket, "installed service socket")
+        assert start_service("cua") == peer
+        with closing(installed_client(env)) as client:
+            check_shortcuts(Desktop(client, env))
+        assert service_pid() == peer
 
 
 def check_shortcuts(d: Desktop) -> None:
     with fixture("Shortcuts") as pid, fixture("Cover", "partial", str(pid)) as cover:
         window = d.window(pid, "Editor ")
         peer = d.window(pid, "Peer ")
-        bring_forward("Cover", cover, "full")
-        configure("redirect")
+        # A nonempty selection requires foreground delivery. Mutate the
+        # observed recipient during activation, before any key can be sent.
+        changes = [
+            ("ctrl+a", "redirect"),
+            ("cmd+down", "redirect"),
+            ("cmd+down", "reselect"),
+            ("cmd+down", "rebind"),
+            ("cmd+down", "deactivate-item"),
+        ]
+        for key, change in changes:
+            bring_forward("Cover", cover, "full")
+            configure("reset")
+            configure(change)
+            exercise(
+                d,
+                pid,
+                cover,
+                window,
+                peer,
+                key,
+                key + "-" + change,
+                error="SnapshotStale",
+                foreground=True,
+            )
+        configure("modal")
         exercise(
-            d,
-            pid,
-            cover,
-            window,
-            peer,
-            "ctrl+a",
-            "redirect",
-            error="SnapshotStale",
-            foreground=True,
+            d, pid, cover, window, peer, "cmd+down", "blocked", error="ActionRequiresPhysicalInput"
         )
         assert [
             json.loads(line) for line in (EVIDENCE / "Shortcuts.log").read_text().splitlines()
-        ] == [{"redirected": True}]
+        ] == [{"activated": change} for _, change in changes]
     (EVIDENCE / "Shortcuts.log").rename(EVIDENCE / "redirect.log")
 
     with fixture("Shortcuts") as pid:
@@ -141,10 +194,11 @@ def check_shortcuts(d: Desktop) -> None:
         for key, title in (
             ("cmd+a", "Editor 1 0:9"),
             ("ctrl+a", "Editor 2 0:0"),
-            ("cmd+a", "Editor 3 0:9"),
+            ("cmd+down", "Editor 3 9:0"),
+            ("cmd+a", "Editor 4 0:9"),
         ):
             configure("reset")
-            if title == "Editor 3 0:9":
+            if title == "Editor 4 0:9":
                 configure("large")
             window = d.window(pid, "Editor ")
             shot = d.observe(window)
@@ -156,47 +210,89 @@ def check_shortcuts(d: Desktop) -> None:
                 item["code"] == "ShortcutEffectVerified" for item in result.get("diagnostics", [])
             )
             wait_for(lambda w=window, t=title: window_state(sample(), w)["title"] == t, title)
+        reference = json.loads((EVIDENCE / "Shortcuts.log").read_text().splitlines()[2])
+        assert reference["action"] == "end" and reference["front"] == pid, reference
+        assert reference["range"] == [9, 0] and reference["text"] == "sky🌙text"
         print("Foreground editor reference passed", flush=True)
     (EVIDENCE / "Shortcuts.log").rename(EVIDENCE / "foreground.log")
 
     with fixture("Shortcuts") as pid, fixture("Cover", "partial", str(pid)) as cover:
         window = d.window(pid, "Editor ")
         peer = d.window(pid, "Peer ")
-        for key, label, title, error in (
-            ("cmd+a", "select", "Editor 1 0:9", None),
-            ("ctrl+a", "caret", "Editor 2 0:0", None),
-            ("cmd+a", "selected", None, None),
-            ("cmd+a", "disable", None, "ActionUnsupportedForEnvironment"),
-            ("cmd+a", "duplicate", None, "ActionUnsupportedForEnvironment"),
-            ("ctrl+a", "custom", None, "ActionUnsupportedForEnvironment"),
-            ("cmd+a", "rename", None, "SnapshotStale"),
-            ("ctrl+a", "focus", None, "SnapshotStale"),
-            ("cmd+a", "selection", None, "SnapshotStale"),
-            ("cmd+a", "disabled-late", None, "SnapshotStale"),
-            ("ctrl+a", "read-timeout", None, "DesktopRequestDeadlineExceeded"),
-            ("cmd+a", "timeout", "Editor 3 0:9", "CuaActionOutcomeUnknown"),
-            ("cmd+a", "sheet", None, "SnapshotStale"),
+        check = partial(exercise, d, pid, cover, window, peer)
+        for key, label, title in (
+            ("cmd+a", "select", "Editor 1 0:9"),
+            ("ctrl+a", "caret", "Editor 2 0:0"),
+            ("cmd+down", "end", "Editor 3 9:0"),
         ):
             configure("reset")
-            if label in ("disable", "duplicate", "custom", "selected"):
-                configure(label)
-            if label == "timeout":
-                (CONTROL / "delay").touch()
-            exercise(d, pid, cover, window, peer, key, label, title, error)
-            if label == "timeout":
-                (CONTROL / "delay").unlink()
-        effects = [
-            json.loads(line) for line in (EVIDENCE / "Shortcuts.log").read_text().splitlines()
-        ]
+            check(key, label, title)
+
+        for key, label in (
+            ("cmd+a", "selected"),
+            ("cmd+down", "at-end"),
+            ("cmd+a", "disable"),
+            ("cmd+a", "duplicate"),
+            ("ctrl+a", "custom"),
+            ("cmd+down", "end-disabled"),
+            ("cmd+down", "end-duplicate"),
+            ("cmd+down", "end-custom"),
+            ("cmd+down", "large"),
+        ):
+            configure("reset")
+            configure(label)
+            error = None if label in ("selected", "at-end") else "ActionUnsupportedForEnvironment"
+            check(key, label, error=error)
+
+        for key, change in (
+            ("cmd+a", "rename"),
+            ("ctrl+a", "focus"),
+            ("cmd+a", "selected"),
+            ("cmd+a", "disable"),
+            ("cmd+down", "end-modifier"),
+            ("cmd+down", "selected"),
+            ("cmd+down", "focus"),
+            ("cmd+down", "end-disabled"),
+        ):
+            configure("reset")
+            check(key, key + "-late-" + change, error="SnapshotStale", change=change)
+
+        configure("reset")
+        check(
+            "cmd+down",
+            "read-timeout",
+            error="DesktopRequestDeadlineExceeded",
+            change="read-timeout",
+        )
+        (CONTROL / "delay").touch()
+        check("cmd+down", "timeout", "Editor 4 9:0", "CuaActionOutcomeUnknown")
+        (CONTROL / "delay").unlink()
+        configure("reset")
+        check("cmd+down", "sheet", error="SnapshotStale", change="sheet")
+        # A fresh observation of the focused sheet permits ordinary foreground keys.
+        bring_forward("Shortcuts", pid, "sheet-focus")
+        shot = d.observe(window)
+        assert any(e["role"] == "dialog" for e in shot["elements"])
+        d.call(
+            "desktop_keyboard", operation="press_key", key="cmd+down", **appshot_action_fences(shot)
+        )
+        events = EVIDENCE / "Shortcuts.log"
+        wait_for(lambda: len(events.read_text().splitlines()) >= 5, "sheet command")
+        effects = [json.loads(line) for line in events.read_text().splitlines()]
         assert [(e["editor"], e["count"], e["action"]) for e in effects] == [
             ("Editor", 1, "select"),
             ("Editor", 2, "moveToBeginningOfParagraph:"),
             ("Editor", 3, "select"),
+            ("Editor", 4, "select"),
+            ("Sheet", 1, "end"),
         ]
+        assert effects[-1]["front"] == pid
+        for effect in effects[2:]:
+            assert effect["range"] == reference["range"] and effect["text"] == reference["text"]
     with engine_app("electron") as pid, fixture("Cover", "partial", str(pid)) as cover:
         window = d.window(pid, "SkySibling ")
         peer = d.window(pid, "SkyTarget ")
-        for n, key in enumerate(["cmd+j", "ctrl+j"], 1):
+        for n, key in enumerate(["cmd+j", "ctrl+j", "cmd+down"], 1):
             exercise(
                 d,
                 pid,
@@ -205,6 +301,6 @@ def check_shortcuts(d: Desktop) -> None:
                 peer,
                 key,
                 "electron-" + key,
-                f"SkySibling {key} {n}",
+                f"SkySibling {key.replace('down', 'ArrowDown')} {n}",
                 foreground=True,
             )

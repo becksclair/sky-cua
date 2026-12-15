@@ -205,8 +205,8 @@ foreground path, each with a `ProcessTargetedInputUnavailable` diagnostic:
 - Accessibility could not confirm that, for example because the grant is
   missing or the window could not be correlated.
 
-For Command and Control, only two text operations have a background
-route. Both require the observed app's exact key window and a focused,
+Three Command and Control shortcuts have a background route. They
+require the observed app's exact key window and a focused,
 nonsecure native `AXTextArea` with a writable, single selection. The
 backend compares the editor, range, character count and menu bindings
 against the observation, then checks window ownership, dialogs, focus
@@ -216,29 +216,45 @@ and permissions again before sending input.
 | --- | --- |
 | Command+A | A unique enabled A equivalent with the `selectAll:` identifier permits setting `AXSelectedTextRange` to the full UTF-16 range. This changes the selection directly. It does not run the menu handler or send a key. |
 | Control+A | With a caret on the first line and no matching menu equivalent, post one A down/up pair with Control flags to the process. The AppKit fixture moved the caret to offset zero. |
-| Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handled Command+J and Control+J as application bindings after activation. |
+| Command+Down | With a caret and a unique enabled `moveToEndOfDocument:` menu equivalent, set `AXSelectedTextRange` to a caret at the UTF-16 character count. This bypasses the menu handler. |
+| Other chords, Chromium and Electron | Retain foreground delivery. The Electron fixture handles Command+J, Control+J and Command+Down as application bindings after activation. |
+
+Command+Down requires the AppKit Down Arrow character (U+F701), virtual
+key 125, glyph 106 and Command alone. In a native editor, a partial,
+remapped, disabled or duplicate equivalent refuses the chord even in
+the foreground. An absent equivalent, nonempty selection or focused
+sheet keeps the guarded foreground path. The background effect covers
+the caret position only. It promises no scrolling or other responder
+side effects.
 
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
 disabled, duplicate or unrecognized bindings and incomplete AX reads.
-If the menu exceeds the scan budget, only an already foreground editor
-can keep its ordinary keyboard path. Even on fallback, a change to the
-observed editor, binding or selection during activation requires a fresh
-observation. A failure after dispatch, including an unexpected selection
-or timeout, returns `CuaActionOutcomeUnknown`. Observe again and do not
-repeat the chord. A custom responder can interpret Control+A differently.
+If the menu exceeds the scan budget (512 children or 220 ms), only an
+already foreground editor can keep its ordinary keyboard path. Even on
+fallback, a change to the observed editor, binding or selection during
+activation requires a fresh observation. A failure after dispatch,
+including an unexpected selection or timeout, returns
+`CuaActionOutcomeUnknown`. Observe again and do not repeat the chord.
+A custom responder can interpret Control+A differently.
 The readback verifies the range only. App state can change between the
 last check and dispatch.
 
 The inactive AppKit fixture ignored a process-posted Command+A and
 showed no selection change after a menu press. Its foreground reference
 selected all nine UTF-16 units, including a non-BMP character. Control+A
-instead moved the caret from offset five to zero. To check both routes,
-set `MACOS_QA_ELECTRON_ZIP` to an Electron macOS arm64 archive and run
-`just verify-macos-smokes shortcuts` in Sky Box. The fixture records
-editor callbacks and Electron key effects independently of the MCP
-response. A separate covering application samples order and pointer
-position through settling and records focus loss and unexpected keys.
+moved the caret from offset five to zero. The foreground Command+Down
+menu action moved it from five to nine. The covered editor recorded the
+same range after one AX write, with its text and sibling unchanged.
+The covering app samples order and pointer position through settling
+and records focus loss and unexpected keys.
+
+Set `MACOS_QA_ELECTRON_ZIP` to an Electron macOS arm64 archive and run
+`just verify-macos-smokes shortcuts` in Sky Box for the debug build.
+Also set `MACOS_QA_ARCHIVE` to a Darwin standalone archive to run the same
+suite through the installed launcher. The guest runner starts the installed
+service executable directly and checks the socket peer, executable path,
+manifest hash and existing grants. This does not test service autostart.
 
 A left click on a window that is not focused, single or multiple, is posted
 to the window's process as mouse events addressed to that window: its window

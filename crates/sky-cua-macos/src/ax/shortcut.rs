@@ -1,6 +1,6 @@
-//! Two background text operations. AppKit does not consult the inactive
+//! Verified background text operations. AppKit does not consult the inactive
 //! menu bar for a posted Command-A. A menu press can also silently do nothing.
-//! Never activate or replay after attempting either operation.
+//! Never activate or replay after attempting a write.
 
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -28,14 +28,15 @@ use crate::{input, permissions, windows};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shortcut {
     SelectAll,
+    DocumentEnd,
     ControlA,
 }
 
 fn shortcut(keys: &[String]) -> Result<Option<Shortcut>, BackendError> {
     let chord = keymap::parse_chord(keys)?;
-    if chord.key != Some(KeyTarget::VirtualKey(vk::ANSI_A)) {
+    let Some(KeyTarget::VirtualKey(key)) = chord.key else {
         return Ok(None);
-    }
+    };
     let Modifiers {
         command,
         control,
@@ -43,9 +44,10 @@ fn shortcut(keys: &[String]) -> Result<Option<Shortcut>, BackendError> {
         option,
         function,
     } = chord.modifiers;
-    Ok(match (command, control, shift || option || function) {
-        (true, false, false) => Some(Shortcut::SelectAll),
-        (false, true, false) => Some(Shortcut::ControlA),
+    Ok(match (key, command, control, shift || option || function) {
+        (vk::ANSI_A, true, false, false) => Some(Shortcut::SelectAll),
+        (vk::DOWN_ARROW, true, false, false) => Some(Shortcut::DocumentEnd),
+        (vk::ANSI_A, false, true, false) => Some(Shortcut::ControlA),
         _ => None,
     })
 }
@@ -64,42 +66,63 @@ pub(super) enum Snapshot {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Bindings {
-    select_all: Option<(AxElement, String)>,
-    blocked: bool,
+    select_all: Binding,
+    document_end: Binding,
     control: bool,
     capped: bool,
 }
 
-impl Bindings {
-    fn allows(&self, key: Shortcut, stayed_foreground: bool) -> Result<bool, BackendError> {
-        match key {
-            Shortcut::SelectAll if self.blocked => Err(unsupported()),
-            Shortcut::ControlA if self.control => Err(unsupported()),
-            // A bounded scan cannot authorize background input. Preserve
-            // normal HID handling only in the already active editor.
-            _ if self.capped && !stayed_foreground => Err(unsupported()),
-            _ if self.capped => Ok(false),
-            Shortcut::SelectAll => Ok(self.select_all.is_some()),
-            Shortcut::ControlA => Ok(true),
-        }
-    }
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Binding {
+    #[default]
+    Missing,
+    Enabled(AxElement, String),
+    Blocked,
+}
 
-    fn record_command(
+impl Binding {
+    fn record(
         &mut self,
         element: AxElement,
         enabled: bool,
         identifier: Option<String>,
+        expected: &str,
         title: Option<String>,
     ) {
         if enabled
-            && identifier.as_deref() == Some("selectAll:")
-            && self.select_all.is_none()
+            && identifier.as_deref() == Some(expected)
+            && *self == Self::Missing
             && let Some(title) = title.filter(|s| !s.is_empty())
         {
-            self.select_all = Some((element, title));
+            *self = Self::Enabled(element, title);
         } else {
-            self.blocked = true;
+            *self = Self::Blocked;
         }
+    }
+
+    fn allows(&self) -> Result<bool, BackendError> {
+        match self {
+            Self::Missing => Ok(false),
+            Self::Blocked => Err(unsupported()),
+            Self::Enabled(..) => Ok(true),
+        }
+    }
+}
+
+impl Bindings {
+    fn allows(&self, key: Shortcut, stayed_foreground: bool) -> Result<bool, BackendError> {
+        let allowed = match key {
+            Shortcut::SelectAll => self.select_all.allows()?,
+            Shortcut::DocumentEnd => self.document_end.allows()?,
+            Shortcut::ControlA if self.control => return Err(unsupported()),
+            Shortcut::ControlA => true,
+        };
+        // A bounded scan cannot authorize background input. Preserve
+        // normal HID handling only in the already active editor.
+        if self.capped && !stayed_foreground {
+            return Err(unsupported());
+        }
+        Ok(!self.capped && allowed)
     }
 }
 
@@ -146,6 +169,7 @@ fn bindings(app: &AxElement, guard: &JobGuard<'_>) -> Result<Bindings, BackendEr
         "AXMenuItemCmdVirtualKey",
         "AXIdentifier",
         "AXTitle",
+        "AXMenuItemCmdGlyph",
     ]);
     let mut pending = vec![(bar, true)];
     let mut left = 512;
@@ -189,22 +213,44 @@ fn bindings(app: &AxElement, guard: &JobGuard<'_>) -> Result<Bindings, BackendEr
         let key = get(5)?
             .map(|v| integer(v).ok_or_else(unsupported))
             .transpose()?;
+        let glyph = get(8)?
+            .map(|v| integer(v).ok_or_else(unsupported))
+            .transpose()?;
         let a = letter
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("a"));
-        if !a && key != Some(0) {
+        let down = letter.as_deref() == Some("\u{f701}");
+        let down_key = key == Some(vk::DOWN_ARROW as isize);
+        let down_glyph = glyph == Some(0x6a); // HIToolbox kMenuDownArrowGlyph
+        // Partial matches count as competitors. Require all three AppKit
+        // attributes from the foreground reference to authorize a move.
+        let arrow = down || down_key || down_glyph;
+        if !a && key != Some(0) && !arrow {
             continue;
         }
-        match get(4)?.and_then(integer).ok_or_else(unsupported)? {
-            // AXMenuItem modifiers imply Command unless NoCommand (8) is set.
-            0 => found.record_command(
+        let modifiers = get(4)?.and_then(integer).ok_or_else(unsupported)?;
+        // AXMenuItem modifiers imply Command unless NoCommand (8) is set.
+        if a || key == Some(0) {
+            match modifiers {
+                0 => found.select_all.record(
+                    element.clone(),
+                    enabled && a && key.is_none_or(|k| k == 0) && !arrow,
+                    get(6)?.and_then(as_string),
+                    "selectAll:",
+                    get(7)?.and_then(as_string),
+                ),
+                12 => found.control = true,
+                _ => (),
+            }
+        }
+        if arrow && modifiers == 0 {
+            found.document_end.record(
                 element,
-                enabled && a && key.is_none_or(|k| k == 0),
+                enabled && down && down_key && down_glyph,
                 get(6)?.and_then(as_string),
+                "moveToEndOfDocument:",
                 get(7)?.and_then(as_string),
-            ),
-            12 => found.control = true,
-            _ => (),
+            );
         }
     }
     Ok(found)
@@ -264,18 +310,22 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    fn destination(&self, key: Shortcut) -> Option<(isize, &'static str)> {
+    fn destination(&self, key: Shortcut) -> Option<((isize, isize), &'static str)> {
         match key {
-            Shortcut::SelectAll => Some((self.length, "Accessibility selected all text")),
+            Shortcut::SelectAll => Some(((0, self.length), "Accessibility selected all text")),
+            Shortcut::DocumentEnd if self.range.1 == 0 => Some((
+                (self.length, 0),
+                "Accessibility moved the caret to the document end",
+            )),
             Shortcut::ControlA if self.first_line && self.range.1 == 0 => {
-                Some((0, "Process Control+A moved the caret to the start"))
+                Some(((0, 0), "Process Control+A moved the caret to the start"))
             }
-            Shortcut::ControlA => None,
+            Shortcut::ControlA | Shortcut::DocumentEnd => None,
         }
     }
 
-    fn verify(&self, after: &Self, length: isize) -> Result<(), BackendError> {
-        if after.range == (0, length) && after.length == self.length {
+    fn verify(&self, after: &Self, destination: (isize, isize)) -> Result<(), BackendError> {
+        if after.range == destination && after.length == self.length {
             Ok(())
         } else {
             Err(unknown())
@@ -414,10 +464,10 @@ impl AxRuntime {
                 {
                     return Ok(None);
                 }
-                let Some((length, message)) = before.destination(key) else {
+                let Some((destination, message)) = before.destination(key) else {
                     return Ok(None);
                 };
-                let mut range = CFRange::new(0, length);
+                let mut range = CFRange::new(destination.0, destination.1);
                 // SAFETY: AXValueCreate copies the matching CFRange during this call.
                 let value =
                     unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast()) }
@@ -437,7 +487,7 @@ impl AxRuntime {
                 }
                 ax.observation(&request)?
                     .ok_or_else(|| stale("shortcut observation expired"))?;
-                if before.range == (0, length) {
+                if before.range == destination {
                     return Ok(Some(verified(
                         "Selection already at shortcut destination. No input sent.",
                     )));
@@ -459,7 +509,7 @@ impl AxRuntime {
                     return Err(unknown());
                 }
                 let after = selection(focus)?;
-                before.verify(&after, length)?;
+                before.verify(&after, destination)?;
                 Ok(Some(verified(message)))
             })
             .await;
@@ -483,14 +533,19 @@ fn verified(message: &str) -> ActionOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Shortcut::{ControlA, SelectAll};
+    use Shortcut::{ControlA, DocumentEnd, SelectAll};
 
     #[test]
     fn only_exact_editing_chords_are_candidates() {
         let parse = |s: &str| shortcut(&[s.into()]).unwrap();
         assert_eq!(parse("Meta+a"), Some(SelectAll));
         assert_eq!(parse("Ctrl+A"), Some(ControlA));
+        assert_eq!(parse("Command+ArrowDown"), Some(DocumentEnd));
         for other in [
+            "ctrl+down",
+            "cmd+shift+down",
+            "fn+cmd+down",
+            "cmd+up",
             "a",
             "shift+a",
             "cmd+alt+a",
@@ -509,10 +564,11 @@ mod tests {
         assert!(!menu.allows(SelectAll, false).unwrap());
         assert!(menu.allows(ControlA, false).unwrap());
         let add = |menu: &mut Bindings, enabled, action: &str| {
-            menu.record_command(
+            menu.select_all.record(
                 AxElement::application(123),
                 enabled,
                 Some(action.into()),
+                "selectAll:",
                 Some("Select All".into()),
             );
         };
@@ -529,7 +585,7 @@ mod tests {
             capped: true,
             ..Default::default()
         };
-        for key in [SelectAll, ControlA] {
+        for key in [SelectAll, ControlA, DocumentEnd] {
             assert!(capped.allows(key, false).is_err());
             assert!(!capped.allows(key, true).unwrap());
         }
@@ -546,24 +602,32 @@ mod tests {
             length: "sky🌙text".encode_utf16().count() as isize,
             first_line: true,
         };
-        assert_eq!(before.destination(SelectAll).unwrap().0, 9);
-        assert_eq!(before.destination(ControlA).unwrap().0, 0);
+        assert_eq!(before.destination(SelectAll).unwrap().0, (0, 9));
+        assert_eq!(before.destination(ControlA).unwrap().0, (0, 0));
         let mut after = Selection {
             range: (0, 9),
             ..before
         };
-        before.verify(&after, 9).unwrap();
+        before.verify(&after, (0, 9)).unwrap();
         for range in [(0, 8), (5, 0), (0, 0)] {
             after.range = range;
             assert_eq!(
-                before.verify(&after, 9).unwrap_err().code,
+                before.verify(&after, (0, 9)).unwrap_err().code,
                 "CuaActionOutcomeUnknown"
             );
         }
         before.first_line = false;
+        let end = before.destination(DocumentEnd).unwrap().0;
+        assert_eq!(end, (9, 0));
+        assert!(before.verify(&after, end).is_err());
+        after.range = end;
+        before.verify(&after, end).unwrap();
+        after.length += 1;
+        assert!(before.verify(&after, end).is_err());
         assert!(before.destination(ControlA).is_none());
         before.first_line = true;
         before.range = (0, 2);
+        assert!(before.destination(DocumentEnd).is_none());
         assert!(before.destination(ControlA).is_none());
     }
 
