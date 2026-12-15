@@ -18,12 +18,28 @@ const ACTION_VISUAL_REPLY_GRACE: Duration = Duration::from_millis(50);
 const ACTION_VISUAL_REPLY_GRACE: Duration = Duration::from_millis(25);
 
 impl ServiceDaemon {
-    pub(super) async fn handle_desktop_request(&self, request: ServiceRequest) -> ServiceResponse {
+    pub(super) async fn handle_desktop_request(
+        &self,
+        request: ServiceRequest,
+        peer: Option<CuaCancellation>,
+    ) -> ServiceResponse {
         // A launch checks its policy first, then takes the lane with a bounded wait.
         if let ServiceRequest::LaunchInstalledApplication { bundle_id } = request {
             return self.handle_launch_installed_application(bundle_id).await;
         }
-        let desktop_lane = self.desktop_lane.lock().await;
+        let desktop_lane = match &peer {
+            Some(cancel) => {
+                debug!("MCP input waiting for desktop lane");
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return error_response(
+                        "Cancelled", "desktop input cancelled while queued",
+                    ),
+                    lane = self.desktop_lane.lock() => lane,
+                }
+            }
+            None => self.desktop_lane.lock().await,
+        };
         match request {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
             ServiceRequest::MacAppShot { .. }
@@ -440,7 +456,7 @@ impl ServiceDaemon {
                     Err(error) => error_response(error.code, error.message),
                 }
             }
-            ServiceRequest::ExecuteAction { request } => {
+            ServiceRequest::McpAction { request } | ServiceRequest::ExecuteAction { request } => {
                 let mut request = *request;
                 if request.snapshot_id.is_none() && action_requires_snapshot_context(&request) {
                     request.snapshot_id = self
@@ -533,7 +549,7 @@ impl ServiceDaemon {
                         }
                     }
                 }
-                let mut outcome = route_action(self.backend.as_ref(), dispatch).await;
+                let mut outcome = route_action(self.backend.as_ref(), dispatch, peer).await;
                 outcome.diagnostics.extend(pre_dispatch_diagnostics);
                 let cursor_diagnostics = self
                     .overlay

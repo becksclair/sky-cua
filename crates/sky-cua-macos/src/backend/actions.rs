@@ -293,7 +293,7 @@ pub(super) fn perform(
             Ok(success("CGEvent text completed"))
         }
         PhysicalInput::PressKeys(chord) => {
-            input::press_keys(keys, &chord)?;
+            input::press_keys(keys, &chord, &cancelled)?;
             Ok(success(
                 "CGEvent key sequence posted. Effect unverified. Observe before further input.",
             ))
@@ -303,10 +303,14 @@ pub(super) fn perform(
                 input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
-            input::press_keys(Route::HidTap, &["Cmd".to_string(), "A".to_string()])?;
+            input::press_keys(
+                Route::HidTap,
+                &["Cmd".to_string(), "A".to_string()],
+                &cancelled,
+            )?;
             if value.is_empty() {
                 // Typing nothing would leave the old content selected.
-                input::press_keys(Route::HidTap, &["Backspace".to_string()])?;
+                input::press_keys(Route::HidTap, &["Backspace".to_string()], &cancelled)?;
             } else {
                 input::type_text(Route::HidTap, &value, &cancelled, recheck_text)?;
             }

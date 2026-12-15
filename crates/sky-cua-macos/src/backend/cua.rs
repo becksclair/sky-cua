@@ -24,20 +24,39 @@ tokio::task_local! {
 pub(crate) struct Turn {
     cancellation: CuaCancellation,
     started: Arc<AtomicBool>,
+    // JS turns pin both endpoints to a snapshot and supply their own
+    // deadline. Desktop MCP keeps the ordinary drag and typing policies.
+    pub(crate) js: bool,
 }
 
 impl Turn {
+    pub(super) fn desktop(cancellation: CuaCancellation) -> Self {
+        Self {
+            cancellation,
+            ..Default::default()
+        }
+    }
+
     pub(crate) async fn run<T>(
         cancellation: CuaCancellation,
         work: impl Future<Output = Result<T, BackendError>>,
     ) -> Result<T, BackendError> {
-        let turn = Self {
+        Self {
             cancellation,
+            js: true,
             ..Default::default()
-        };
-        turn.check()?;
-        let result = TURN.scope(turn.clone(), work).await;
-        turn.check()?;
+        }
+        .scope(work)
+        .await
+    }
+
+    pub(super) async fn scope<T>(
+        self,
+        work: impl Future<Output = Result<T, BackendError>>,
+    ) -> Result<T, BackendError> {
+        self.check()?;
+        let result = TURN.scope(self.clone(), work).await;
+        self.check()?;
         result
     }
 
@@ -57,10 +76,14 @@ impl Turn {
                     "macOS input was interrupted after dispatch began; observe again",
                 ));
             }
-            return Err(BackendError::new(
-                BackendErrorCode::InvalidRequest,
-                "CUA turn cancelled before dispatch",
-            ));
+            return Err(BackendError {
+                code: if self.js {
+                    BackendErrorCode::InvalidRequest.as_str()
+                } else {
+                    "Cancelled"
+                },
+                message: "CUA turn cancelled before dispatch".into(),
+            });
         }
         Ok(())
     }
@@ -79,7 +102,7 @@ const TYPING_BUDGET: Duration = Duration::from_secs(45);
 /// Whether typing has to bound itself: each part is checked, and no JS turn
 /// supplies a deadline and cancellation.
 pub(super) fn bounds_typing(request: &ActionRequest) -> bool {
-    focus::request_window_id(request).is_some() && Turn::current().is_none()
+    focus::request_window_id(request).is_some() && !Turn::current().is_some_and(|turn| turn.js)
 }
 
 /// Confirm typed text still goes to the observed window on the chosen route.
@@ -98,16 +121,16 @@ pub(super) fn recheck_text(
     }
     let runtime = tokio::runtime::Handle::current();
     let validate = ax.validate_action(request, None, None, None);
+    if !turn.is_some_and(|turn| turn.js) && elapsed >= TYPING_BUDGET {
+        return Err(BackendError::new(
+            BackendErrorCode::DesktopRequestDeadlineExceeded,
+            "macOS typing took too long",
+        ));
+    }
     let key_pid = match turn {
         Some(turn) => {
             turn.check()?;
             runtime.block_on(TURN.scope(turn.clone(), validate))
-        }
-        None if elapsed >= TYPING_BUDGET => {
-            return Err(BackendError::new(
-                BackendErrorCode::DesktopRequestDeadlineExceeded,
-                "macOS typing took too long",
-            ));
         }
         None => runtime.block_on(validate),
     }?;
@@ -311,7 +334,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn typing_rechecks_a_named_window_without_a_turn() {
+    fn desktop_cancellation_before_the_first_write_matches_the_queue() {
+        let cancel = CuaCancellation::new();
+        let turn = Turn::desktop(cancel.clone());
+        cancel.cancel();
+        assert_eq!(turn.begin_write().unwrap_err().code, "Cancelled");
+    }
+
+    #[test]
+    fn desktop_typing_keeps_the_recipient_check_and_budget_with_or_without_cancellation() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let ax = crate::ax::AxRuntime::new();
@@ -341,16 +372,32 @@ mod tests {
             window_title: None,
             display: None,
         });
-        for route in [DeliveryRoute::Hid, DeliveryRoute::ProcessKeys(7)] {
-            let refusal = |elapsed| {
-                recheck_text(None, &ax, &request, route, elapsed)
-                    .unwrap_err()
-                    .code
-            };
-            let expired = BackendErrorCode::DesktopRequestDeadlineExceeded.as_str();
-            // The window can no longer be confirmed.
-            assert_ne!(refusal(Duration::ZERO), expired);
-            assert_eq!(refusal(TYPING_BUDGET), expired);
+        let desktop = Turn::desktop(CuaCancellation::new());
+        runtime
+            .block_on(desktop.clone().scope(async {
+                assert!(bounds_typing(&request));
+                Ok(())
+            }))
+            .unwrap();
+        runtime
+            .block_on(Turn::run(CuaCancellation::new(), async {
+                assert!(!bounds_typing(&request));
+                Ok(())
+            }))
+            .unwrap();
+
+        for turn in [None, Some(&desktop)] {
+            for route in [DeliveryRoute::Hid, DeliveryRoute::ProcessKeys(7)] {
+                let refusal = |elapsed| {
+                    recheck_text(turn, &ax, &request, route, elapsed)
+                        .unwrap_err()
+                        .code
+                };
+                let expired = BackendErrorCode::DesktopRequestDeadlineExceeded.as_str();
+                // The window can no longer be confirmed.
+                assert_ne!(refusal(Duration::ZERO), expired);
+                assert_eq!(refusal(TYPING_BUDGET), expired);
+            }
         }
     }
 }

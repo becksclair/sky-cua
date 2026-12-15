@@ -61,7 +61,7 @@ fi
 if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:-} ) ]]; then
     cp "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" "$stage/node-only.tar.gz"
 fi
-if [[ $suite =~ ^(packaging|browse|launch|cua|cua-denied|cua-screen-only|upgrade|upgrade-denied)$ ]]; then
+if [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

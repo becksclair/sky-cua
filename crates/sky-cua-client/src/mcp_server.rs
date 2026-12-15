@@ -23,6 +23,9 @@ use tokio::io::{
 use crate::heuristics::HeuristicsRegistry;
 use crate::service_launcher::ServiceClient;
 
+#[cfg(target_os = "macos")]
+mod desktop;
+
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const SERVER_NAME: &str = "sky-cua";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -215,6 +218,8 @@ pub async fn serve(
     let mut session = ServerSession::default();
     let mut read_line_buf = Vec::with_capacity(256);
     let mut read_payload_buf = Vec::with_capacity(4096);
+    #[cfg(target_os = "macos")]
+    let desktop_calls = desktop::Calls::default();
     let in_flight_browser_calls = InFlightBrowserCalls::default();
     let mut browser_tasks = tokio::task::JoinSet::new();
 
@@ -272,6 +277,8 @@ pub async fn serve(
             // Run them on the blocking thread pool so the read loop stays
             // responsive to pings, cancellations, and new requests.
             let service = service.clone();
+            #[cfg(target_os = "macos")]
+            let service = desktop_calls.prepare(service, &message);
             let heuristics = heuristics.clone();
             let response_tx = response_tx.clone();
             let mut session = session.clone();
@@ -340,6 +347,8 @@ pub async fn serve(
                 tokio::spawn(task);
             }
         } else if method == "notifications/cancelled" {
+            #[cfg(target_os = "macos")]
+            desktop_calls.cancel(&message);
             if let Some(request) =
                 cancellation_request(&message, &session, &in_flight_browser_calls)
             {
@@ -404,7 +413,7 @@ pub async fn serve(
 }
 
 fn handle_message(
-    service: &ServiceClient,
+    service: &impl crate::mcp_tools::McpService,
     heuristics: &HeuristicsRegistry,
     session: &mut ServerSession,
     body: Value,

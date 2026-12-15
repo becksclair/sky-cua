@@ -1,0 +1,69 @@
+//! Each MCP connection has its own request IDs. Resolve an ID to the
+//! original token synchronously, before dispatching or cancelling any work.
+use super::{Arc, HashMap, JsonRpcRequestId, Mutex, Result, ServiceClient, ServiceRequest, Value};
+use crate::mcp_tools::McpService;
+use sky_cua_platform::model::{CuaCancellation, ServiceResponse};
+
+#[derive(Clone, Default)]
+pub(super) struct Calls(Arc<Mutex<HashMap<JsonRpcRequestId, Arc<CuaCancellation>>>>);
+
+impl Calls {
+    pub(super) fn prepare(&self, service: ServiceClient, message: &Value) -> Call {
+        let id = JsonRpcRequestId::from_value(message.get("id"));
+        let cancel = Arc::new(CuaCancellation::new());
+        if let Some(id) = &id {
+            self.0.lock().unwrap().insert(id.clone(), cancel.clone());
+        }
+        Call {
+            service,
+            calls: self.clone(),
+            id,
+            cancel,
+        }
+    }
+
+    pub(super) fn cancel(&self, notification: &Value) {
+        if let Some(id) = JsonRpcRequestId::from_value(notification.pointer("/params/requestId"))
+            && let Some(cancel) = self.0.lock().unwrap().get(&id)
+        {
+            cancel.cancel();
+        }
+    }
+}
+
+pub(super) struct Call {
+    service: ServiceClient,
+    calls: Calls,
+    id: Option<JsonRpcRequestId>,
+    cancel: Arc<CuaCancellation>,
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            let mut active = self.calls.0.lock().unwrap();
+            if active.get(id).is_some_and(|c| Arc::ptr_eq(c, &self.cancel)) {
+                active.remove(id);
+            }
+        }
+    }
+}
+
+impl McpService for Call {
+    fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        if let ServiceRequest::ExecuteAction { request } = request {
+            self.service.call_mcp_action(
+                &ServiceRequest::McpAction {
+                    request: request.clone(),
+                },
+                self.cancel.clone(),
+            )
+        } else {
+            self.service.call(request)
+        }
+    }
+
+    fn is_isolated(&self) -> bool {
+        self.service.is_isolated()
+    }
+}

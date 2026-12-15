@@ -367,6 +367,60 @@ impl ServiceClient {
     #[cfg(not(unix))]
     pub fn shutdown_isolated_if_ephemeral(&self) {}
 
+    /// A mutation owns its socket through the final reply. Never cache or
+    /// replay it, even when cancellation races a write or the reply is lost.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn call_mcp_action(
+        &self,
+        request: &ServiceRequest,
+        cancel: Arc<sky_cua_platform::model::CuaCancellation>,
+    ) -> Result<ServiceResponse> {
+        let stream = self.endpoint.connect()?;
+        self.check_installed_peer(&stream, false)?;
+        let EitherStream::Unix(socket) = &stream;
+        let signal = socket.try_clone()?;
+        let failure = |code: &str, message: String| ServiceResponse::Error {
+            ok: false,
+            code: code.into(),
+            message,
+            session_id: None,
+            turn_id: None,
+            retry: Some("never".into()),
+        };
+        if cancel.is_cancelled() || output_closed(libc::STDOUT_FILENO) {
+            return Ok(failure(
+                "Cancelled",
+                "desktop input cancelled before dispatch".into(),
+            ));
+        }
+        let watch = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => break,
+                    () = tokio::time::sleep(Duration::from_millis(10)) => {
+                        if output_closed(libc::STDOUT_FILENO) { break; }
+                    }
+                }
+            }
+            let _ = signal.shutdown(std::net::Shutdown::Write);
+        });
+        let result = self.perform_call_on_stream(
+            stream,
+            request,
+            SERVICE_READ_TIMEOUT,
+            SERVICE_WRITE_TIMEOUT,
+        );
+        watch.abort();
+        match result {
+            Ok((response, _, _)) => Ok(response),
+            Err(error @ CallFailure::AfterWrite(_)) => Ok(failure(
+                "CuaActionOutcomeUnknown",
+                ambiguous_failure_error(error.into()).to_string(),
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
         let read_timeout = read_timeout_for(request);
         match self.call_with_timeouts(request, read_timeout, SERVICE_WRITE_TIMEOUT) {
@@ -1557,6 +1611,20 @@ impl std::fmt::Display for CallFailure {
 // `anyhow::Error` while remaining downcastable via `.chain()`.
 impl std::error::Error for CallFailure {}
 
+/// Closing stdin after the last request is valid. Only loss of the reader
+/// on stdout means that the host can no longer receive our response.
+#[cfg(target_os = "macos")]
+fn output_closed(fd: std::os::fd::RawFd) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: the single initialized descriptor is live for this nonblocking poll.
+    let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
+    ready > 0 && poll.revents & (libc::POLLHUP | libc::POLLERR) != 0
+}
+
 /// Whether a request that failed with `failure` should be retried (either on
 /// a fresh connection after a stale cached stream, or via a full respawn).
 ///
@@ -1791,6 +1859,16 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     mod macos_lifecycle;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mcp_cancellation_detects_a_lost_response_reader() {
+        use std::os::fd::AsRawFd;
+        let (reader, writer) = std::io::pipe().unwrap();
+        assert!(!output_closed(writer.as_raw_fd()));
+        drop(reader);
+        assert!(output_closed(writer.as_raw_fd()));
+    }
 
     #[test]
     fn binary_change_must_follow_process_start_at_microsecond_resolution() {
@@ -2111,6 +2189,41 @@ mod tests {
             error.to_string().contains("may or may not have executed"),
             "unexpected error message: {error}"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mcp_cancellation_lost_reply_is_unknown_and_never_replayed() {
+        let dir = test_temp_dir("lost-reply");
+        let socket = dir.join("service.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).unwrap();
+            assert!(matches!(
+                serde_json::from_str::<ServiceRequest>(&line).unwrap(),
+                ServiceRequest::McpAction { .. }
+            ));
+            listener
+        });
+        let result = test_client(socket)
+            .call_mcp_action(
+                &ServiceRequest::McpAction {
+                    request: Box::new(action_request()),
+                },
+                Arc::default(),
+            )
+            .unwrap();
+        assert!(matches!(result, ServiceResponse::Error {code, retry, ..}
+            if code == "CuaActionOutcomeUnknown" && retry.as_deref() == Some("never")));
+        let listener = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub(crate) struct JobGuard<'a> {
 
 impl JobGuard<'_> {
     pub(super) fn requires_snapshot_frame(&self) -> bool {
-        self.turn.is_some()
+        self.turn.as_ref().is_some_and(|turn| turn.js)
     }
 
     #[must_use]

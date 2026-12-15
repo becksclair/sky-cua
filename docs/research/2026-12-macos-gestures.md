@@ -34,11 +34,12 @@ before further input. An interruption after mouse-down returns an unknown
 outcome and never retries the gesture through another route.
 
 The cancellation probe drops `execute_action` after the target reports a
-press. The daemon waits for accepted desktop mutations to finish even if
-the client disconnects. MCP cancellation notifications apply to browser
-operations only. In a separate Electron run a cancellation notification
-sent during mouse-down let the drag run to the destination. Both macOS
-drag paths use fixed timing regardless of `duration_ms`.
+press. At the time of this probe, MCP cancellation notifications applied
+only to browser operations. In a separate Electron run a notification sent
+during mouse-down let the drag run to the destination. For the current
+behavior, see [desktop input cancellation](../features/macos-desktop-backend.md)
+and the installed `cua-cancellation` probe. Both macOS drag paths use fixed
+timing regardless of `duration_ms`.
 
 The held-event sequence and release rules draw on
 [Cua's mouse driver](https://github.com/trycua/cua/blob/d44f3550701f4dc04322dcee43ba3e53089396fc/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs)

@@ -505,6 +505,23 @@ where
             return Ok(());
         }
         let response = match serde_json::from_str::<ServiceRequest>(line.trim_end()) {
+            Ok(request @ ServiceRequest::McpAction { .. }) => {
+                // Only this wire variant opts in to cancellation by half-close.
+                // Its socket belongs to exactly one call, so client death and
+                // explicit cancellation cannot reach a later request.
+                let peer = CuaCancellation::new();
+                let work = daemon.handle_with_peer(request, Some(peer.clone()));
+                tokio::pin!(work);
+                let response = tokio::select! {
+                    biased;
+                    _ = reader.fill_buf() => {
+                        peer.cancel();
+                        work.await
+                    }
+                    response = &mut work => response,
+                };
+                return write_response(&mut writer, &response).await;
+            }
             Ok(
                 request @ (ServiceRequest::MacAction { .. } | ServiceRequest::MacAppShot { .. }),
             ) => {
