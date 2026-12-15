@@ -17,6 +17,11 @@ final class IndexedApp: NSApplication {
 }
 let app = IndexedApp.shared as! IndexedApp
 app.setActivationPolicy(.regular)
+let menu = NSMenu()
+let edit = menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+edit.submenu = NSMenu(title: "Edit")
+edit.submenu!.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+app.mainMenu = menu
 
 func emit(_ event: String, _ window: NSWindow, _ tag: Int) {
     let row: [String: Any] = ["event": event, "window": window.windowNumber, "tag": tag,
@@ -76,6 +81,18 @@ final class Editor: NSTextView {
     var switchOnRead = false
     var switchOnPublish = false
     var protectOnFocus = false
+    var delayProtection = false
+    var delayedReads = 0
+    var clicks = 0
+    var withdraw = false
+    override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+        if withdraw && selector == #selector(setAccessibilityValue(_:)) { return false }
+        return super.isAccessibilitySelectorAllowed(selector)
+    }
+    override func mouseDown(with event: NSEvent) {
+        clicks += 1
+        super.mouseDown(with: event)
+    }
     var focusWrites = 0
     var valueWrites = 0
     override func setAccessibilityFocused(_ focused: Bool) {
@@ -89,6 +106,11 @@ final class Editor: NSTextView {
     }
     var sensitive: Bool { super.isAccessibilityProtectedContent() }
     override func isAccessibilityProtectedContent() -> Bool {
+        if delayProtection {
+            delayProtection = false
+            delayedReads += 1
+            Thread.sleep(forTimeInterval: 1.6)
+        }
         let saved = sensitive
         if switchOnRead { app.changedWindow = peer }
         if protectOnRead {
@@ -187,18 +209,23 @@ let command = directory.appendingPathComponent("Indexed")
 Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     guard let op = try? String(contentsOf: command, encoding: .utf8) else { return }
     switch op {
-    case "empty":
-        editors[2].string = ""
+    case "empty", "seed":
+        editors[2].string = op == "empty" ? "" : "test"
         editors[2].setAccessibilityLabel("Value test")
         owner.makeFirstResponder(editors[3])
         editors[2].focusWrites = 0
+        editors[2].clicks = 0
+        editors[2].delayedReads = 0
         editors.forEach { $0.valueWrites = 0 }
         slider.doubleValue = 0
     case "guard-value": editors[2].setAccessibilityProtectedContent(true)
     case "unguard-value": editors[2].setAccessibilityProtectedContent(false)
     case "guard-focus": editors[2].protectOnFocus = true
+    case "timeout": editors[2].delayProtection = true
+    case "withdraw": editors[2].withdraw = true
     case "value-state":
         let state: [String: Any] = [
+            "delayed": editors[2].delayedReads, "clicks": editors[2].clicks,
             "focusWrites": editors[2].focusWrites, "writes": editors.map { $0.valueWrites },
             "empty": editors[2].string.isEmpty, "protected": editors[2].sensitive,
             "matched": editors[2].string == "test", "slider": slider.doubleValue == 75,
@@ -262,6 +289,8 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         sheet!.orderOut(nil)
         sheet = nil
     default:
+        editors[2].withdraw = false
+        editors[2].delayProtection = false
         editors[2].protectOnFocus = false
         app.changedWindow = nil
         app.changedReads = 0

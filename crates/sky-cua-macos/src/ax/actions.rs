@@ -61,6 +61,14 @@ impl AxAction {
         )
     }
 
+    pub(super) fn must_surface_error(&self, error: &BackendError) -> bool {
+        // A timeout can precede the protection check. Only an explicit
+        // Executed::Unsupported from a verified editor permits typing.
+        matches!(self, Self::SetValue { text: true, .. })
+            || self.requires_ax_success()
+            || super::must_surface(error)
+    }
+
     pub(crate) fn primitive_name(&self) -> &'static str {
         match self {
             Self::Click => "click",
@@ -431,9 +439,9 @@ fn set_value(
         let safe_subrole = match element.copy_attribute(&cf_string("AXSubrole")) {
             Ok(value) => as_string(&value).is_some_and(|s| !vocab::is_secure(Some(&s))),
             Err(AxErr::ATTRIBUTE_UNSUPPORTED | AxErr::NO_VALUE) => true,
-            Err(_) => false,
+            Err(error) => return Err(read_error(error, "AXSubrole")),
         };
-        if !safe_subrole || !matches!(super::unprotected_element(element), Ok(true)) {
+        if !safe_subrole || !super::unprotected_element(element)? {
             return Err(super::target::stale(
                 "editor protection changed or is unverified",
             ));
@@ -834,6 +842,18 @@ mod tests {
             },
         ] {
             assert!(!action.requires_ax_success(), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn text_fallback_requires_confirmed_unsupported_not_a_failed_read() {
+        let action = AxAction::SetValue {
+            value: String::new(),
+            text: true,
+        };
+        assert!(!action.requires_ax_success());
+        for error in [AxErr::CANNOT_COMPLETE, AxErr::FAILURE] {
+            assert!(action.must_surface_error(&read_error(error, "protected content")));
         }
     }
 

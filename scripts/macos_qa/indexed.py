@@ -159,6 +159,32 @@ class Scene:
         else:
             assert result["success"] and after["matched"] and after["writes"] == [0, 0, 1, 0]
 
+    def mcp_value(self, case: str) -> None:
+        command("reset")
+        timeout = case == "timeout"
+        command("empty" if timeout else "seed")
+        shot = self.desktop.observe(self.owner)
+        field = control(shot, "text", "Value test")
+        assert "set_value" in field["semantic_actions"]
+        before = state("value-state")
+        assert before["empty"] == timeout and before["otherFocused"] and not before["protected"]
+        command(case)
+        result = self.desktop.call(
+            "desktop_set_value",
+            expected_error="DesktopRequestDeadlineExceeded" if timeout else None,
+            **appshot_action_fences(shot),
+            element_index=field["element_index"],
+            value="",
+        )
+        time.sleep(1)
+        after = state("value-state")
+        save(f"mcp-value-{case}", {"before": before, "after": after, "outcome": result})
+        if timeout:
+            assert after == {**before, "delayed": 1}
+        else:
+            assert "CGEvent" in result["message"] and after["clicks"] == 1
+            assert before["matched"] and after["empty"] and not any(after["writes"])
+
     def covered(self, pid: int) -> None:
         bring_forward("Indexed", pid, "peer")
         bring_forward("Shield", self.cover)
@@ -509,6 +535,9 @@ def run_indexed() -> None:
             run("menu", "button", "menu", action="show_menu")
             command("reset")
             scene.report.check("mcp-menu", lambda: scene.mcp(True))
+            for case in ("timeout", "withdraw"):
+                scene.report.check(f"mcp-value-{case}", lambda case=case: scene.mcp_value(case))
+            command("reset")
             scene.interrupt(pid, disconnect=False)
             assert service_pid() == peer
             failures = {k: v for k, v in scene.report.results.items() if v.startswith("FAIL")}
