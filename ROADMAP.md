@@ -10,9 +10,9 @@ Open boxes link to the active ExecPlan that owns the work.
 
 ## Phase: macOS parity
 
-The macOS backend lands in two steps: an initial desktop lane at Windows-v1
-parity, then the follow-ups below, which are deliberately outside the initial
-pass and are the first work to pick up once it is proven.
+Start with the [Apple Silicon package](README.md#build-and-install) and
+[host registration](runtime/cua-node/README.md#mac-host-registration).
+Live coverage below is for a single display unless stated otherwise.
 
 - [x] Initial macOS desktop backend (`sky-cua-macos`: Accessibility tree and
       semantic actions on non-blocking per-application worker lanes,
@@ -26,23 +26,20 @@ pass and are the first work to pick up once it is proven.
         pointer and keyboard input (2026-11-11, single Retina display)
   - [x] [Live probes and dormant Chromium/Electron trees](docs/research/2026-12-macos-desktop-probes.md)
         including a slow AX responder and obscured-window activation
-  - [ ] Live proof on multiple displays with mixed scale factors and of the
-        missing-permission guidance
-  - [ ] Dialog-aware window model: attribute sheets, popovers, and other
-        child windows to their parent (focus from Accessibility instead of
-        z-order, child windows included in the parent's capture), and
-        surface app-modal and floating panels that live above the normal
-        window layer
-  - [ ] Report pixel-space element bounds on the `observe` path, and keep a
-        deadline-truncated tree's text instead of dropping it
+  - [x] [Window AppShots, image-relative element bounds and partial
+        Accessibility text](docs/features/macos-desktop-backend.md#behavior)
+  - [x] [One verified sheet or popover on its owner's display](docs/research/2026-12-macos-dialogs.md)
+  - [ ] Broader coverage for multiple attachments, app-modal windows and
+        floating panels
+  - [ ] [Mixed scales and negative display origins](https://github.com/becksclair/sky-cua/issues/79)
+        await a multi-display setup
 - [x] macOS agent cursor overlay host — the overlay host's generic logic is
       a platform-neutral surface host with a Wayland layer-shell platform and
       a macOS panel platform (`macos_panel`: one click-through, non-shareable
       panel per screen, the shared WGPU renderer on Metal, the main run loop
-      for pacing). The panels are deliberately excluded from screen captures,
-      so the overlay does not blink for observations and does not appear in
-      the user's recordings. `macos_native` reports that the system pointer
-      cannot be hidden through public interfaces —
+      for pacing). On macOS 27 or later the host reports capture exclusion.
+      Earlier systems hide the overlay during Sky captures. The system
+      pointer remains visible —
       [`docs/features/agent-cursor-overlay.md`](docs/features/agent-cursor-overlay.md)
   - [x] Live proof on a real macOS session: the overlay appears, lands on
         the action point, passes clicks through, stays out of captures, and
@@ -68,29 +65,27 @@ pass and are the first work to pick up once it is proven.
   - [x] Left clicks on an unfocused window: window-addressed mouse events,
         with synthetic activation and a priming click at the window's
         activation point for applications that need them (2026-11-14)
-  - [ ] Secondary clicks, drags, scrolling, and pointer moves on an unfocused
-        window; scroll events addressed to a window had no effect when probed
+  - [x] [Secondary clicks and drags within one inactive Chromium or
+        Electron document](docs/research/2026-12-macos-gestures.md)
+  - [x] [Background scrolling with Accessibility readback](docs/features/macos-desktop-backend.md#behavior)
+        in supported AppKit, Chromium and Electron regions
+  - [ ] Hover without moving the system pointer and broader gesture support
   - [x] [Daemon clicks in Brave and Electron](docs/research/2026-12-macos-desktop-probes.md)
         on content, Brave Back and Electron Close. Both element presses
         and coordinate clicks kept the cover and sibling above the target.
-  - [ ] Menu shortcuts (Command and Control chords) to an unfocused window
+  - [x] [Command+A and Control+A in verified native editors](docs/features/macos-desktop-backend.md#behavior)
+  - [ ] Other background menu shortcuts
   - [x] Agent cursor overlay ordered directly above the target window, so
         windows in front of the target also cover the cursor (2026-11-15)
-- [ ] macOS session presence (idle display and system sleep assertions) —
-      sketched in [`docs/features/session-presence.md`](docs/features/session-presence.md)
-- [ ] Application launch on macOS (`desktop_launch_app`)
-- [x] Support external Chromium on macOS with [OpenCode Browse](docs/features/opencode-browse.md)
-- [ ] macOS installer, standalone release, and `cua_node` target (the build
-      and install scripts hardcode `linux-x64-glibc` and classify a Mac as
-      `linux-arm64`; the `bin/` wrappers only work from a checkout through
-      their `target/release` fallback)
-- [x] [Window-scoped CUA actions through the Darwin JavaScript facade](packages/sky-cua-js/README.md#macos)
-- [ ] Appshots on macOS (`get_app_state_for_window`; the capability is
-      Linux-gated today)
-- [ ] A sky-cua-owned permission identity (signed application bundle with a
-      stable identity) so Accessibility and Screen Recording grants belong to
-      sky-cua instead of the host application that launched it
-- [ ] Hosted macOS CI job running the macOS verification gate
+- [x] [Opt-in idle display and system sleep assertions](docs/features/session-presence.md)
+- [x] [Opt-in launch of an installed app by bundle ID](docs/features/macos-app-launch.md)
+- [x] [External Chromium through OpenCode Browse](docs/features/opencode-browse.md)
+- [x] [Apple Silicon desktop and Node REPL in one standalone archive](README.md#build-and-install)
+- [x] [Window-scoped actions through the Darwin JavaScript facade](packages/sky-cua-js/README.md#macos)
+- [x] [Sky CUA Service permission identity, denial and ad hoc re-grant](docs/features/macos-desktop-backend.md#permissions-and-signing)
+- [ ] [Grant continuity across same-team Developer ID upgrades](https://github.com/becksclair/sky-cua/issues/83)
+      is deferred
+- [x] [Hosted macOS Rust verification](.github/workflows/rust.yml)
 
 ## Phase: Linux desktop parity
 
@@ -277,9 +272,8 @@ pass and are the first work to pick up once it is proven.
       appends an installed-MCP refresh), so the helper's
       process-stop and error-scope parameterization must preserve each caller's
       behavior.
-- [ ] Extend the standalone builder beyond Linux x86-64 glibc by feeding native
-      per-platform runtime artifacts into the same flat payload contract; do
-      not reintroduce generation stores or platform-specific public installers.
+- [x] [Build native Linux x86-64 glibc and Apple Silicon archives with
+      one installer](README.md#build-and-install)
 - [ ] Detached launch breadth across more desktop/session launchers
 
 ## Phase: Android phone control (phone-use)

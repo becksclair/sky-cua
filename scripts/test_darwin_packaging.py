@@ -229,6 +229,8 @@ def test_desktop_build_and_reinstall(
         assert service.stat().st_mtime_ns > 1_000_000_000
         if attempt == 0:
             service.write_bytes(b"old service")
+            # The original Darwin desktop archive predated the browser skill.
+            shutil.rmtree(installed / "skills/browser-use")
     assert not (home / ".config").exists()
 
 
@@ -473,6 +475,11 @@ def test_upgrade_node_only_preserves_user_files(
     with pytest.raises(ValueError, match="unmanaged launcher"):
         standalone.install_payload(payload, home=home, env={})
     assert conflict.read_text() == "personal"
+    conflict.unlink()
+    conflict.symlink_to(home / "unrelated")
+    with pytest.raises(ValueError, match="unmanaged launcher"):
+        standalone.install_payload(payload, home=home, env={})
+    assert conflict.readlink() == home / "unrelated"
     conflict.unlink()
     with monkeypatch.context() as patch:
 

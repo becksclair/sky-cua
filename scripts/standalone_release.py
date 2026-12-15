@@ -741,7 +741,7 @@ def _preserve_darwin_files(source: Path, payload: Path, staged: Path) -> None:
     if (source / "manifest.json").exists() and not (source / "RELEASE.json").exists():
         _validate_cua_node(source, DARWIN_ARM64)
     else:
-        validate_public_skill_payload(source / "skills", ("computer-use", "browser-use"))
+        validate_public_skill_payload(source / "skills", ("computer-use",))
     if (source / "skills").is_symlink():
         raise ValueError(f"refusing to follow skills symlink: {source}")
     for directory in (Path("."), Path("skills")):
@@ -768,6 +768,8 @@ def _install_darwin(payload: Path, root: Path, previous: Sequence[Path]) -> None
         _plugin_bundle.mark_darwin_service_installed(staged / "bin/runtimes" / DARWIN_ARM64)
 
         for source in previous:
+            if source.exists() and not source.is_dir():
+                raise ValueError(f"refusing to replace unmanaged install root: {source}")
             if source.is_dir() and not source.is_symlink() and any(source.iterdir()):
                 _preserve_darwin_files(source, payload, staged)
 
@@ -805,7 +807,8 @@ def install_payload(
         install_root,
         public_root,
         target=target,
-        skill_names=skills_to_manage,
+        # Earlier Darwin archives shipped only the desktop skill.
+        skill_names=("computer-use",) if desktop_only else skills_to_manage,
     )
     durable_skill_names = _durable_skill_names(install_home, active_env)
     managed_skill_roots = (
@@ -828,7 +831,11 @@ def install_payload(
     if desktop_only:
         for name in (*RUNTIME_BINARY_BASE_NAMES, "node_repl"):
             link = install_home / ".local/bin" / name
-            if link.exists() and not link.is_symlink():
+            if link.is_symlink() and any(
+                link.resolve() == (root / "bin" / name).resolve() for root in topology.stop_roots
+            ):
+                continue
+            if link.exists() or link.is_symlink():
                 raise ValueError(f"refusing to replace unmanaged launcher: {link}")
         _install_darwin(payload_root, install_root, topology.stop_roots)
     else:

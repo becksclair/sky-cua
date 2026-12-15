@@ -33,6 +33,24 @@ from _plugin_bundle import (
 from macos_qa.probes import BUILD, EVIDENCE
 
 
+def record_archive() -> None:
+    package = f"sky-cua-{DARWIN_ARM64}"
+    path = BUILD / f"{package}.tar.gz"
+    with path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    with tarfile.open(path) as archive:
+        stream = archive.extractfile(f"{package}/share/provenance/SKY_CUA_BUILD_ATTESTATION.json")
+        assert stream
+        attestation = json.load(stream)
+    record = {
+        "sha256": digest,
+        "producer_commit": attestation["producer_commit"],
+        "release_eligible": attestation["release_eligible"],
+    }
+    (EVIDENCE / "archive.json").write_text(json.dumps(record))
+    print("Darwin archive", record, flush=True)
+
+
 def executable(pid: int) -> Path:
     path = ctypes.create_string_buffer(4096)
     assert ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, len(path)) > 0
@@ -212,6 +230,23 @@ def verify_node(install: Path, launcher: Path) -> None:
         )
 
 
+def reject_damaged_upgrade(payload: Path, env: dict[str, str]) -> None:
+    plist = payload / "bin/runtimes" / DARWIN_ARM64 / DARWIN_APP_METADATA[0]
+    original = plist.read_bytes()
+    try:
+        plist.write_bytes(original + b"\n")
+        rejected = subprocess.run(
+            [sys.executable, "-B", payload / "install.py", "install"],
+            cwd=payload.parent,
+            env=env,
+            capture_output=True,
+            timeout=30,
+        )
+        assert rejected.returncode and b"codesign" in rejected.stderr
+    finally:
+        plist.write_bytes(original)
+
+
 def verify_package() -> None:
     with tempfile.TemporaryDirectory(dir="/tmp") as work:
         root = Path(work).resolve()
@@ -251,17 +286,9 @@ def verify_package() -> None:
                 for attempt in ("install", "reinstall"):
                     installer = [sys.executable, "-B", payload / "install.py", "install"]
                     if attempt == "reinstall":
-                        # Corrupt only staging. The original process and installed seal must survive.
-                        plist = payload / "bin/runtimes" / DARWIN_ARM64 / DARWIN_APP_METADATA[0]
-                        original = plist.read_bytes()
-                        plist.write_bytes(original + b"\n")
-                        rejected = subprocess.run(
-                            installer, cwd=root, env=env, capture_output=True, timeout=30
-                        )
-                        assert rejected.returncode and b"codesign" in rejected.stderr
+                        reject_damaged_upgrade(payload, env)
                         assert service_pid(endpoint) == pids[0]
                         validate_darwin_runtime(runtime)
-                        plist.write_bytes(original)
                     subprocess.run(installer, cwd=root, env=env, check=True, timeout=30)
                     verify_node(install, launcher.parent / "node_repl")
                     assert not (install / "target").exists()

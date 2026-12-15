@@ -43,22 +43,44 @@ ast-grep where possible.
 
 ## Mac host registration
 
-On Apple Silicon, [build the standalone archive](../../README.md#build-and-install)
-or use an existing Darwin arm64 archive. Extract it and run
-`python3 install.py install` from the extracted directory with Python 3.12 or
-newer. The installer replaces the managed tree and creates the launcher
-symlink at `~/.local/bin/node_repl`. It leaves MCP registration to the host.
+On Apple Silicon, quit the host before upgrading. Extract a complete
+[Darwin arm64 archive](../../README.md#build-and-install) outside the install
+tree and run `python3 install.py install` there with Python 3.12 or newer.
+Use the same home and XDG data location as before. This also upgrades a
+standalone Node component without `RELEASE.json`. The installer verifies
+the replacement, links the desktop and browser skills under `~/.agents/skills`
+and adds launchers in `~/.local/bin`. It leaves MCP registration and Browse
+pairing to you.
 
-Register one stdio server named `node_repl`. Set its command to the absolute
-path of `~/.local/share/sky-cua/bin/node_repl`, expanding `~` before saving.
-Use no arguments or environment overrides. Remove any previous app-specific
-command, browser-service settings and Node paths from this entry. Keep the
-stable path even with custom XDG storage. Launch outside a project when
-checking pinned versions because local dependencies can take precedence.
+Configure two stdio servers. In Codex, edit the existing entries in
+`~/.codex/config.toml`, adding only missing entries. Replace `/Users/example`
+with your absolute home path. Keep these stable paths with custom XDG
+storage. Remove duplicate registrations from project or plugin settings
+and old Node, service or checkout overrides from these entries.
 
-Restart the host and check that discovery lists exactly `js`, `js_reset`
-and `js_add_node_module_dir`. Run `nodeRepl.write(6 * 7)` with `js` and expect
-`42`. Register project packages by passing an absolute `node_modules` directory
+```toml
+[mcp_servers.computer-use]
+command = "/Users/example/.local/share/sky-cua/bin/sky-cua-client"
+args = ["mcp"]
+
+[mcp_servers.node_repl]
+command = "/Users/example/.local/share/sky-cua/bin/node_repl"
+```
+
+Restart the host outside a checkout. In a new session verify one enabled
+`computer-use` skill mentioning macOS and the `browser-use` skill when
+enabled. Check one registration each for `computer-use` (including `doctor`,
+`observe` and `desktop_keyboard`) and `node_repl` (exactly `js`, `js_reset`
+and `js_add_node_module_dir`). Run `doctor` first to start the installed
+service and check [Mac permissions](../../docs/features/macos-desktop-backend.md#permissions-and-signing).
+In `js`, run `const {sky} = await import('@heliasar/sky-cua'); nodeRepl.write(await sky.list_apps())`.
+Arithmetic can work even when this reports `SKY_CUA_TARGET_UNAVAILABLE`
+on the old placeholder. Check the command paths, reinstall the complete
+archive and restart the host in that case. For [Browse](../../docs/features/opencode-browse.md),
+check the selected profile before opening tabs. Restore the original pairing
+if it is missing or changed.
+
+Register project packages by passing an absolute `node_modules` directory
 as `path` to `js_add_node_module_dir`. The directory survives a kernel reset.
 Register it again after restarting the server.
 
@@ -72,6 +94,50 @@ root="$HOME/.local/share/sky-cua"
 bun run acceptance:installed-transcript -- --runtime-root="$root" --json
 bun run acceptance:repl -- --runtime-root="$root" --json
 ```
+
+### Disposable Mac upgrade check
+
+From a clean checkout with the pinned seed available, run the following
+with Python 3.12 or newer. The old component comes from #112. The host
+stages the standalone arm64 Codex CLI from PATH or
+`MACOS_QA_CODEX_BINARY`. No provider login is required.
+
+```sh
+work=$(mktemp -d)
+git clone --no-hardlinks --no-checkout . "$work/legacy"
+(
+  set -e
+  cd "$work/legacy"
+  git checkout --detach 18d7115a9932a95c67edfe49e5fea2a4c7b5af6a
+  for dir in runtime/cua-node packages/browser-use packages/sky-cua-js; do
+    bun install --frozen-lockfile --cwd="$PWD/$dir"
+  done
+  python3 scripts/assemble_cua_node.py --output-root "$work/node-only"
+  COPYFILE_DISABLE=1 tar -czf "$work/node-only.tar.gz" -C "$work/node-only" .
+)
+export MACOS_QA_NODE_ONLY="$work/node-only.tar.gz"
+SKY_CUA_MACOS_SIGNING_IDENTITY=- python3 install.py build
+export MACOS_QA_ARCHIVE="$PWD/dist/sky-cua-darwin-arm64.tar.gz"
+git rev-parse HEAD
+shasum -a 256 "$MACOS_QA_ARCHIVE"
+just verify-macos-smokes packaging
+just verify-macos-smokes upgrade-denied
+```
+
+Start in a fresh Sky Box guest. Packaging checks a temporary home.
+`upgrade-denied` needs the guest's stable root empty. It checks a rejected
+upgrade, upgrades the working REPL and starts two fresh Codex hosts.
+Before granting access, verify both capture refusals and an unchanged
+fixture. With permission, grant the installed guest service Screen
+Recording, run `just verify-macos-smokes cua-screen-only`, then grant it
+Accessibility and run `just verify-macos-smokes upgrade` on the same lease.
+The two servers must share one service peer and increment only the target
+window's counter, once each. Keep `MACOS_QA_ARCHIVE` set for `launch`, all
+`cua` suites and the [Browse fixture](../../docs/features/opencode-browse.md#disposable-acceptance).
+Keeping `MACOS_QA_NODE_ONLY` set for Browse also checks both saved profile
+bindings across upgrade and restart with a mismatched identity refusal.
+Compare each guest's `evidence/archive.json` against the clean commit and
+digest and check `release_eligible` before using that archive.
 
 ## Development
 
