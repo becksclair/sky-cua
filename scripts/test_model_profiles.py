@@ -94,3 +94,45 @@ def test_runtime_scripts_do_not_duplicate_configured_model_ids() -> None:
         assert not duplicated, (
             f"{path} duplicates model ids owned by model_profiles.yaml: {duplicated}"
         )
+
+
+def test_only_terra_can_be_requested() -> None:
+    terra = "gpt-6.1-terra"
+    for harness in ("codex_exec", "codex_cua", "performance_judge"):
+        assert _model_profiles.model_profile(harness) == _model_profiles.ModelProfile(
+            terra, "medium"
+        )
+    for host in ("opencode", "pi"):
+        assert _model_profiles.model_profile(f"{host}_mcp").model == f"openai/{terra}"
+    assert _model_profiles.model_candidates("fallback_anchor") == (f"openai/{terra}",)
+
+
+def test_deny_conflicting_overrides_and_unsupported_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    terra = _model_profiles.TERRA_MODEL
+    for bad in ("", "jev-1.13", " " + terra, terra + "-fast", f"other/{terra}"):
+        with pytest.raises(_model_profiles.ModelPolicyError):
+            _model_profiles.resolve_model("codex", terra, bad)
+    for host in ("claude", "unknown"):
+        with pytest.raises(_model_profiles.ModelPolicyError):
+            _model_profiles.resolve_model(host, terra)
+    monkeypatch.setenv("SKY_CUA_SMOKE_PI_MODEL", "old-model")
+    with pytest.raises(_model_profiles.ModelPolicyError):
+        _model_profiles.resolve_model("pi", f"openai/{terra}")
+
+
+def test_identity_requires_independent_evidence_and_sanitizes_unknown_values() -> None:
+    terra = _model_profiles.TERRA_MODEL
+    for host in ("codex", "pi", "opencode"):
+        assert _model_profiles.model_identity(host, terra, provider="openai") == {
+            "host": host,
+            "provider": "openai",
+            "requested_model": terra,
+            "effective_model": terra,
+            "verified": True,
+            "reason": None,
+        }
+        for effective, provider in [(None, None), ("private", "openai"), (terra, "private")]:
+            identity = _model_profiles.model_identity(host, effective, provider=provider)
+            assert not identity["verified"] and identity["reason"]
+            assert "private" not in json.dumps(identity)
+    assert not _model_profiles.model_identity("claude", terra, provider="openai")["verified"]

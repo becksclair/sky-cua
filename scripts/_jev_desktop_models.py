@@ -13,13 +13,13 @@ from typing import Any, Literal
 
 from PIL import Image
 
-from _agent_perf_judge import prepare_judge_codex_home
+from _agent_perf_judge import DEFAULT_JUDGE_REASONING_EFFORT, prepare_judge_codex_home
 from _codex_exec import read_last_message, run_codex_exec
+from _model_profiles import TERRA_MODEL
 from jev_ui_experiment import dump, jev_client
 
 JEV_MODEL = "jev-1.13"
-TERRA_MODEL = "gpt-6.1-terra"
-TERRA_EFFORT = "medium"
+TERRA_EFFORT = DEFAULT_JUDGE_REASONING_EFFORT
 INSTRUCTION = (
     "Choose the single observed enabled visible target that fulfills the user intent. "
     "Use its label, role, surrounding context, bounds, and the screenshot when supplied. "

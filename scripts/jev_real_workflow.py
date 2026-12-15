@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from _jev_desktop_models import DesktopJudges
+from _jev_desktop_models import TERRA_EFFORT, TERRA_MODEL, DesktopJudges
 from jev_desktop_pilot import Desktop, public_candidates
 from jev_ui_experiment import dump
 from live_desktop_smoke import appshot_action_fences, grouped_structured_result
@@ -376,8 +376,8 @@ def frozen_protocol() -> dict[str, Any]:
     return {
         "steps": STEPS,
         "threshold": THRESHOLD,
-        "model": "gpt-6.1-terra",
-        "effort": "medium",
+        "model": TERRA_MODEL,
+        "effort": TERRA_EFFORT,
         "workflow": "KWrite replace main editor text; deterministic Ctrl+S; verify changed exact output bytes",
         "warmups_per_route": 1,
         "pairs": PAIR_COUNT,

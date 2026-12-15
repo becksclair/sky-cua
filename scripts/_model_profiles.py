@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -93,6 +94,20 @@ def _load_harnesses() -> dict[str, dict[str, object]]:
         if name in validated:
             raise ValueError(f"{MODEL_PROFILES_PATH}: duplicate normalized harness name: {name}")
         validated[name] = validated_profile
+    if "codex_exec" in validated:
+        terra = validated["codex_exec"].get("model")
+        qualified = f"openai/{terra}"
+        for name, profile in validated.items():
+            if name == "fallback_anchor":
+                expected = {"candidates": [qualified]}
+            elif name in ("opencode_mcp", "pi_mcp"):
+                expected = {"model": qualified}
+            elif name == "claude_mcp":
+                expected = {"model": terra}
+            else:
+                expected = {"model": terra, "reasoning_effort": "medium"}
+            if profile != expected:
+                raise ModelPolicyError(f"inconsistent Terra profile: {name}")
     return validated
 
 
@@ -126,6 +141,59 @@ def required_reasoning_effort(harness: str) -> str:
     if effort is None:
         raise ValueError(f"model harness profile {harness!r} requires reasoning_effort")
     return effort
+
+
+class ModelPolicyError(ValueError):
+    """An inference route cannot satisfy the live acceptance policy."""
+
+
+TERRA_MODEL = model_profile("codex_exec").model
+_HOST_MODELS = {
+    "codex": TERRA_MODEL,
+    "opencode": model_profile("opencode_mcp").model,
+    "pi": model_profile("pi_mcp").model,
+}
+
+
+def resolve_model(host: str, *overrides: str | None) -> str:
+    """Return the host CLI identifier. Adapters must also verify the provider route."""
+    expected = _HOST_MODELS.get(host)
+    if expected is None:
+        raise ModelPolicyError("blocked: no approved Terra route for this host")
+    env_model = os.environ.get(f"SKY_CUA_SMOKE_{host.upper()}_MODEL")
+    for value in (*overrides, env_model):
+        if value is not None and value not in (TERRA_MODEL, expected):
+            raise ModelPolicyError("blocked: conflicting Terra model override")
+    return expected
+
+
+def model_identity(
+    host: str, effective_model: str | None, *, provider: str | None = None
+) -> dict[str, str | bool | None]:
+    """Sanitize current host evidence. Never pass a request or cache as evidence."""
+    expected = _HOST_MODELS.get(host)
+    if expected is None:
+        reason = "unsupported_host"
+    elif effective_model is None:
+        reason = "missing_model"
+    elif effective_model not in (TERRA_MODEL, expected):
+        reason = "model_mismatch"
+    elif provider != "openai" and not (
+        provider is None and (host == "codex" or effective_model == expected)
+    ):
+        reason = "unverified_provider"
+    else:
+        reason = None
+    return {
+        "host": host if host in (*_HOST_MODELS, "claude") else "unknown",
+        "provider": "openai"
+        if provider == "openai" or (reason is None and host != "codex")
+        else None,
+        "requested_model": TERRA_MODEL,
+        "effective_model": TERRA_MODEL if reason is None else None,
+        "verified": reason is None,
+        "reason": reason,
+    }
 
 
 def _main() -> int:

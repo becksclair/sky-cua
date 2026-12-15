@@ -427,6 +427,8 @@ def main() -> None:
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if args.mode == "freeze":
+        from _jev_desktop_models import INSTRUCTION, TERRA_EFFORT, TERRA_MODEL
+
         if (out / "frozen.json").exists():
             raise FileExistsError("Already frozen")
         dump(
@@ -445,9 +447,9 @@ def main() -> None:
                 },
                 "baseline": "rules then Terra",
                 "hybrid": "rules then Jev then Terra",
-                "model": "gpt-6.1-terra",
-                "instruction": __import__("_jev_desktop_models").INSTRUCTION,
-                "effort": "medium",
+                "model": TERRA_MODEL,
+                "instruction": INSTRUCTION,
+                "effort": TERRA_EFFORT,
                 "lanes": ["semantic", "image"],
                 "gate": "zero wrong actions; no correctness regression; >=20% total paired wall time reduction",
                 "scope": "actual sky-cua desktop MCP; ranking with prescribed operation, not autonomous planning; image-assisted uses same semantics plus screenshot",
