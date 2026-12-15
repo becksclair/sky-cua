@@ -90,13 +90,17 @@ export class NdjsonConnection {
     });
   }
 
+  get disconnected(): boolean {
+    return this.closed || this.broken;
+  }
+
   async request(request: TransportRequest, onWrite?: () => void): Promise<TransportResponse>;
   async request<TResponse extends { type: string }>(request: { type: string }): Promise<TResponse>;
   async request<TResponse extends { type: string } = TransportResponse>(
     request: { type: string },
     onWrite?: () => void
   ): Promise<TResponse> {
-    if (this.closed || this.broken) {
+    if (this.disconnected) {
       throw new NdjsonDisconnectError("Sky-cua service socket is already closed.", {
         connected: this.connected,
         wrote: false
@@ -469,6 +473,10 @@ export class SkyCuaTransport {
   }
 
   private async ensureHealth(state: RequestState): Promise<ReturnType<typeof validateHealth>> {
+    // A cached refusal can prevent the write that would otherwise detect a dead peer.
+    if (this.actionConnection?.disconnected) {
+      this.dropActionConnection();
+    }
     if (this.actionConnection !== undefined && this.health !== undefined) {
       return this.health;
     }
