@@ -511,15 +511,33 @@ fn text_too_long_to_type_in_one_request_is_refused_before_any_input() {
     }
     // 100,000 characters of prose is 5,000 events and fits.
     let prose = "a".repeat(100_000);
-    assert!(
-        plan_action(&action_request(
-            ActionName::TypeText,
-            serde_json::json!({ "text": prose }),
-            None,
-            None,
-        ))
-        .is_ok()
+    let mut request = action_request(
+        ActionName::TypeText,
+        serde_json::json!({ "text": prose }),
+        None,
+        None,
     );
+    assert!(plan_action(&request).is_ok());
+    // Checking the window before each event makes that too slow.
+    request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {
+        app_id: "app".to_string(),
+        name: "App".to_string(),
+        pid: Some(7),
+        desktop_file_id: None,
+        app_user_model_id: None,
+        window_handle: Some("30".to_string()),
+        toolkit_guess: None,
+        window_title: None,
+        display: None,
+    });
+    let mut fits = |events: usize| {
+        request.arguments = serde_json::json!({ "text": "\n".repeat(events) });
+        plan_action(&request)
+            .map(|_| ())
+            .map_err(|error| error.code)
+    };
+    assert_eq!(fits(1_000), Ok(()));
+    assert_eq!(fits(1_001), Err("InvalidRequest"));
 }
 
 #[test]

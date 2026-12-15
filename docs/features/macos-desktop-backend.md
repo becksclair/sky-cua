@@ -358,9 +358,20 @@ empty value deletes the selected content.
 Physical typing goes through the system text-input path, so application
 features such as automatic capitalisation and autocorrection apply to it.
 One request types at most 6250 key events (each line break, tab, and run of
-up to 20 characters is one, about 25 s of typing); longer text is an
+up to 20 characters is one, about 25 s of typing), or 1000 when an ordinary
+call names a window, because each part is then checked. Longer text is an
 `InvalidRequest` before any input is posted, because posting cannot be
 cancelled once the request's deadline has passed.
+
+When the request names a window, each part after the first is posted only
+while that window and its dialog are unchanged and still receive keys on the
+route chosen for the request. Otherwise typing stops with
+`CuaActionOutcomeUnknown`. The earlier parts were delivered, so observe again
+before continuing. The backend does not refocus the window, switch routes or
+retry the text. An ordinary call also stops this way after 45 s, before its
+client stops waiting. If the client exits sooner, typing into the confirmed
+window can continue until then. The recipient check applies to ordinary
+desktop MCP calls, JavaScript actions and the `set_value` fallback.
 
 ### Permissions and signing
 
@@ -472,6 +483,9 @@ it would mark every replacement daemon stale as well. The daemon exits after
   fallback, AX readback, movement and service restart. It also checks
   explicit abort and actual MCP cancellation during a drag, cancellation of
   a queued key and a Return that redirects input to the other window.
+  Before installing the package, the run also sends ordinary MCP typing
+  through the QA daemon. It checks multi-part text, the same redirect on
+  both key routes and a sheet opened after the observation.
   It samples the stack independently. A targeted click that raises its
   window must report `WindowOrderChanged` even if the foreground app and
   pointer stayed put. The fixture also verifies exact activation,
@@ -596,10 +610,10 @@ service binary into place with a rename, not an in-place overwrite.
   window open in an application that has been told it is inactive again.
 - The MCP `desktop_pointer` tool exposes no click count, so a multiple
   click is reachable only through the service's action request.
-- Ordinary desktop MCP typing confirms the key window once. Focus changes
-  can redirect later parts of the text. JavaScript window actions recheck
-  the key window between parts. A focus change after a check and before
-  the application handles the posted key can still redirect that key.
+- Window-scoped typing rechecks the key window between parts. A focus
+  change after a check and before the application handles the posted key can
+  still redirect that key. Text that names no window follows the current
+  focus and is not rechecked.
 - `expand` and `collapse` are advertised from an element's reported state,
   without probing whether its expansion attribute is settable (one more
   round trip per element on every read). An element that reports a state

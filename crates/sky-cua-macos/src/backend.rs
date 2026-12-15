@@ -476,14 +476,12 @@ impl DesktopBackend for MacosDesktopBackend {
             if let Some(turn) = &turn {
                 turn.begin_write()?;
             }
+            let began = std::time::Instant::now();
             actions::perform(
                 input,
                 route,
                 || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                || {
-                    turn.as_ref()
-                        .map_or(Ok(()), |turn| turn.recheck_text(&ax, &request, route))
-                },
+                || cua::recheck_text(turn.as_ref(), &ax, &request, route, began.elapsed()),
             )
         })
         .await
