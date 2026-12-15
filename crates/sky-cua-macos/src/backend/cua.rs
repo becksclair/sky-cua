@@ -97,8 +97,8 @@ impl Turn {
     }
 }
 
-/// Longest an ordinary call keeps typing into a window. It ends before the
-/// MCP client's 60 s read, which can also cover an 8 s cursor wait.
+/// Stop ordinary typing in time to return the outcome within the MCP
+/// client's 60 s service read timeout.
 const TYPING_BUDGET: Duration = Duration::from_secs(45);
 
 /// Only a scoped call also walks the complete window and dialog inventory
