@@ -319,3 +319,27 @@ def test_indexed_receipts_detect_wrong_duplicate_and_unexpected_writes() -> None
             verify_events(rows, 21, "press")
     with pytest.raises(AssertionError):
         verify_events([press], 21, None)
+
+
+def test_dispatch_failure_survives_failed_presence_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from macos_qa import strict_sessions as session
+
+    save = Mock()
+    monkeypatch.setattr(session, "save", save)
+    monkeypatch.setattr(session, "service_pid", lambda: 10)
+    monkeypatch.setattr(session, "sample", lambda: {"front": 20})
+    monkeypatch.setattr(session.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        session.presence, "record", Mock(side_effect=[None, RuntimeError("no hold")])
+    )
+    dispatch = Mock(side_effect=AssertionError("request failed"))
+    trial = session.Session(Mock(), Mock(), 1, 2, 3, 4, 20)
+    with pytest.raises(RuntimeError, match="no hold"):
+        trial.measure("control", dispatch, strict=False)
+    dispatch.assert_called_once()
+    label, record = save.call_args.args
+    assert label == "control-failure"
+    assert record["before"] == {"front": 20}
+    assert "request failed" in record["result"]["failed"]

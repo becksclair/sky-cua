@@ -33,6 +33,7 @@ class Session:
     pid: int
     shield: int
     verify_web_events: bool = False
+    strip_command: str = "strip"
 
     def observe(self, caller: str, label: str) -> Payload:
         if caller == "mcp":
@@ -41,7 +42,7 @@ class Session:
             label,
             f"""shot=await sky.get_app_state({{target:{{pid:{self.pid},window_id:'{self.target}'}},request_id:'check'}});
             show({{bounds:shot.appshot.bounds,elements:shot.appshot.semantic_projection.elements
-                .filter(e=>['Inner list','Page row 001','Two columns','Clipped list','Partial row','Stacked lists','Nested rows'].includes(e.name)),
+                .filter(e=>['Inner list','Page row 001','Two columns','Clipped list','Partial row','Stacked lists','Nested rows','Increment fixture','Page check','Inner check','Gesture track'].includes(e.name)),
                   size:shot.image.dimensions}})""",
         )
 
@@ -70,22 +71,30 @@ class Session:
         *,
         strict: bool,
         point: tuple[float, ...] = (),
+        require_cover: bool = False,
     ) -> Payload:
         peer = service_pid()
         self.desktop.call("session_presence", operation="release")
         presence.record(label + "-before", peer, [])
         before = sample(*point)
-        if strict:
+        if require_cover:
+            latest = next(t for t in reversed(lines(EVIDENCE / "Shield.log")) if "order" in t)
+            assert latest["active"] and latest["key"] == self.cover
+            assert latest["buttons"] == latest["modifiers"] == 0
+            assert latest["order"][0] == self.cover
+        if strict or require_cover:
             assert before["front"] == self.shield, "cover is not active"
             if point:
                 assert before["hit"] == self.shield, "covered point failed hit test"
         start = time.time()
-        failure = None
+        failure: AssertionError | RuntimeError | None = None
         try:
             result = dispatch()
-        except RuntimeError as error:
+        except (AssertionError, RuntimeError) as error:
             failure = error
-            result = {"failed": True}
+            result = {"failed": repr(error)}
+            # A second failure during readback must not erase the dispatch error.
+            save(label + "-failure", {"before": before, "start": start, "result": result})
         returned = time.time()
         time.sleep(2.2)
         after = sample(*point)
@@ -97,7 +106,7 @@ class Session:
             # Only change the fixture bounds, never repeat a scroll.
             covered_read = self.desktop.observe(self.target)
             self.desktop.call("session_presence", operation="release")
-            self.shield_command("strip")
+            self.shield_command(self.strip_command)
             time.sleep(2.2)
             published = sample(*point)
             self.shield_command("full")
@@ -120,7 +129,7 @@ class Session:
         verify_sampling(ticks, baseline["time"], returned)
         assert ticks[-1]["time"] >= returned + 2
         assert before["buttons"] == after["buttons"] == 0
-        if strict:
+        if strict or require_cover:
             assert not events
             assert baseline["order"][0] == self.cover and {self.target, self.sibling} <= set(
                 baseline["order"]
@@ -149,6 +158,7 @@ class Session:
         mcp: Payload,
         js: Payload,
         point: tuple[float, ...] = (),
+        require_cover: bool = False,
         expected: str | None = None,
         interrupt: Path | None = None,
     ) -> Payload:
@@ -186,7 +196,7 @@ class Session:
                 }}"""
             return self.cell(label, call)
 
-        record = self.measure(label, send, strict=strict, point=point)
+        record = self.measure(label, send, strict=strict, point=point, require_cover=require_cover)
         if interrupt:
             assert interrupt.is_file(), "missing cancellation marker"
         result = record["result"]
