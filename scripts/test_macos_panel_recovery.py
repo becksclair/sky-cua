@@ -64,6 +64,12 @@ def case(rows: list[Row], calls: list[float] | None = None, covers: tuple[str, .
 
 
 GOOD = "panel target other"
+RENDERING = {
+    "active_output_count": 2,
+    "rendered_output_count": 2,
+    "coverage": "full",
+    "visible_overlay": True,
+}
 
 
 def test_a_settled_panel_passes_and_reports_how_long_it_took() -> None:
@@ -81,7 +87,7 @@ def test_detach_keeps_initial_migration_distinct_from_settled_reorders(first_cha
 
     def detach() -> Row:
         return judge(
-            rows, [], Expect("target"), 0, 0.25, rows[-1]["time"], after_display_change=True
+            rows, [], Expect("target"), 0, 0.25, rows[-1]["time"], recovery_capabilities=RENDERING
         )
 
     result = detach()
@@ -96,8 +102,34 @@ def test_detach_keeps_initial_migration_distinct_from_settled_reorders(first_cha
 @pytest.mark.parametrize("baseline", [[], [tick(0)]])
 def test_detach_needs_a_recent_baseline_before_the_hold(baseline: list[Row]) -> None:
     rows = baseline + ticks(*[GOOD] * 30)[10:]
-    result = judge(rows, [], Expect("target"), 0, 0.5, rows[-1]["time"], after_display_change=True)
+    result = judge(
+        rows, [], Expect("target"), 0, 0.5, rows[-1]["time"], recovery_capabilities=RENDERING
+    )
     assert result["verdict"] == "inconclusive"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"rendered_output_count": 1},
+        {"active_output_count": 1, "rendered_output_count": 1},
+        {"coverage": "none"},
+        {"visible_overlay": False},
+    ],
+)
+def test_correct_order_cannot_hide_missing_surfaces_after_reconnect(change: Row) -> None:
+    rows = ticks(*[GOOD] * 25)
+    row = judge(
+        rows,
+        [],
+        Expect("target"),
+        0,
+        0.25,
+        rows[-1]["time"],
+        recovery_capabilities=RENDERING | change,
+    )
+    assert row["verdict"] == "fail"
+    assert row["problems"] == ["the renderer has not recovered on all 2 displays"]
 
 
 def test_order_on_a_shared_display_is_distinct_from_global_enumeration() -> None:

@@ -109,6 +109,11 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// wgpu surfaces. The platform may still replace its native surfaces.
     fn take_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) -> SurfaceChange;
 
+    /// Native surfaces changed while the renderer was still using the old ones.
+    fn surface_replacement_pending(&self) -> bool {
+        false
+    }
+
     /// Called once per frame before any surface is prepared. `visible` is
     /// whether the overlay holds a visible state. Returns whether the host
     /// should render this frame.

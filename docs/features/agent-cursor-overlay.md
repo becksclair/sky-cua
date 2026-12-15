@@ -537,6 +537,14 @@ A full-screen fixture can leave a transparent title bar above its own window. Th
 counts those samples separately in `hidden_titlebar_samples`. A visible bar
 or a window from another process still counts in the stack.
 
+After each display change, `reconnect` also checks that the renderer reports
+full coverage and as many drawable outputs as the watcher sees displays.
+After reattachment it moves the target to the primary display and back
+before sending another cursor command. Each time, the panels must be in
+order for the hold starting 300 ms after the fixture acknowledges the move.
+The continuous `move` test measures the interval from the first misplaced
+sample to the first correctly placed one.
+
 Keep the observed target stationary until the observer finishes.
 `recovery_window_ms` reports the start of a verified hold using only the
 first 5.9 s after the layout change. `recovered_ms` and the verdict cover
@@ -664,8 +672,11 @@ the agent cursor shows where the agent acts and does not follow the user's
 pointer.
 
 **Screen changes.** When a display is attached, detached, rearranged, or
-changes mode, the host replaces every panel and its WGPU surface before the
-next frame and keeps its renderer.
+changes mode, the host replaces the panels and keeps its renderer. If Metal
+is still acquiring a frame, the old panels stay alive off screen until that
+acquire finishes. A visible cursor keeps checking for the replacement even
+at rest, so the host can bind the new WGPU surfaces and resume drawing on
+every display without another cursor command.
 
 ## Source paths
 
@@ -973,8 +984,15 @@ macOS verification:
     876 ms. The full passive trace failed both intervals. A sample just
     before the display list updated on return and a later deliberate target
     move both showed misplaced panels. After that move, the target stayed
-    above its panel for 1.08 s. The cause is unknown. The first 5.9 s after each change
-    showed at least 5 s of stable placement after recovery.
+    above its panel for 1.08 s. The first 5.9 s after each change showed
+    at least 5 s of stable placement after recovery.
+  - In a separate macOS 26.6.2 guest, a test build delayed one Metal frame
+    acquisition across reattachment. With the old renderer and a resting
+    cursor, only one of two displays had a drawable surface until the next
+    cursor command. The new renderer resumed drawing on both displays
+    without a command, at 1× and 2× external scale. This reproduces a cause
+    of delayed ordering. The physical trace lacks frame acquisition timing,
+    so it cannot establish that the same thing happened there.
 - Cursor pixels in captures, 2026-12-15, `exclusion` suite, disposable guests
   with one 1440 × 900 display, at scale 2 on macOS 27 and scale 1 on 26. The service and overlay were
   installed from the v0.12.11 archive. Captures used ScreenCaptureKit, and the

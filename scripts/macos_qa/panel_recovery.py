@@ -130,7 +130,7 @@ def judge(
     held: float,
     ended: float,
     *,
-    after_display_change: bool = False,
+    recovery_capabilities: Row | None = None,
 ) -> Row:
     """One case. `started` to `held` may be out of order, `held` to `ended` may not."""
     seen = [t for t in ticks if started <= t["time"] <= ended]
@@ -146,7 +146,7 @@ def judge(
     if "host" in context["foreground"]:
         problems.append("the overlay host took the foreground")
     reorders = context["same_display_reorders"]
-    if after_display_change:
+    if recovery_capabilities is not None:
         # macOS can move unrelated windows between displays on detach.
         # The running counter can already have advanced on the first hold sample.
         prior = next((t for t in reversed(seen) if t["time"] < held), None)
@@ -156,6 +156,19 @@ def judge(
         else:
             reorders = None
         context["settled_reorders"] = reorders
+        # A panel can be ordered correctly without a surface to draw on.
+        if hold:
+            count = len(hold[-1]["displays"])
+            expected = {
+                "active_output_count": count,
+                "rendered_output_count": count,
+                "coverage": "full",
+                "visible_overlay": True,
+            }
+            outputs = {key: recovery_capabilities.get(key) for key in expected}
+            context.update(outputs)
+            if outputs != expected:
+                problems.append(f"the renderer has not recovered on all {count} displays")
     if reorders:
         problems.append("unrelated windows changed order on the same display")
     touched = any(t["input_idle"] < t["time"] - started for t in seen)
@@ -604,7 +617,9 @@ class Session:
             started,
             held,
             ended,
-            after_display_change=layout_changed_at is not None,
+            recovery_capabilities=self.ping()["capabilities"]
+            if layout_changed_at is not None
+            else None,
         )
         return self.record(name, row)
 
@@ -931,6 +946,15 @@ class Session:
                 restored = [d["bounds"] for d in before] == [main["bounds"], other["bounds"]]
                 self.cases[-1]["layout_restored"] = restored
                 at = within(other, main)
+                # Showing the cursor again can repair a stalled host. Move
+                # the target both ways before sending another state update.
+                for side, dest in (("primary", within(main, other)), ("external", at)):
+                    self.case(
+                        f"reconnect: move to {side}",
+                        Expect("target", frame=dest.target),
+                        lambda dest=dest: self.frame("target", dest.target),
+                        settle=MOTION_GAP_MS / 1000,
+                    )
                 self.stack("reconnect", at)
                 self.full("reconnect full screen", at, separate=self.separate())
 
