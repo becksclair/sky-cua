@@ -489,6 +489,18 @@ def test_upgrade_node_only_preserves_user_files(
         patch.setattr(bundle, "mark_darwin_service_installed", fail_stamp)
         with pytest.raises(OSError, match="staging failed"):
             standalone.install_payload(payload, home=home, env={})
+    with monkeypatch.context() as patch:
+        rename = Path.rename
+
+        def interrupt_swap(source: Path, destination: Path) -> Path:
+            result = rename(source, destination)
+            if source == root:
+                raise KeyboardInterrupt
+            return result
+
+        patch.setattr(Path, "rename", interrupt_swap)
+        with pytest.raises(KeyboardInterrupt):
+            standalone.install_payload(payload, home=home, env={})
     assert launcher.read_bytes() == original
     assert not (root / "RELEASE.json").exists()
     for _ in range(2):

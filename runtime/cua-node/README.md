@@ -46,11 +46,15 @@ ast-grep where possible.
 On Apple Silicon, quit the host before upgrading. Extract a complete
 [Darwin arm64 archive](../../README.md#build-and-install) outside the install
 tree and run `python3 install.py install` there with Python 3.12 or newer.
-Use the same home and XDG data location as before. This also upgrades a
-standalone Node component without `RELEASE.json`. The installer verifies
-the replacement, links the desktop and browser skills under `~/.agents/skills`
-and adds launchers in `~/.local/bin`. It leaves MCP registration and Browse
-pairing to you.
+Use the same home and XDG data location as before. A standalone Node
+component without `RELEASE.json` can upgrade in place at the default
+`~/.local/share/sky-cua` directory. A symlink to a Node-only root,
+a raw MCP install or a launcher pointing into a checkout can be refused.
+Inspect the reported path, move it aside as a backup and retry.
+
+The installer verifies the replacement, links the desktop and browser
+skills under `~/.agents/skills` and adds launchers in `~/.local/bin`.
+It leaves MCP registration and Browse pairing to you.
 
 Configure two stdio servers. In Codex, edit the existing entries in
 `~/.codex/config.toml`, adding only missing entries. Replace `/Users/example`

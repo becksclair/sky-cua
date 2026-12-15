@@ -84,7 +84,7 @@ From a checkout, `install` runs the same durable build used by
 `out/components/`, and `dist/`. From an extracted archive, the packaged payload
 is already complete and no source build occurs.
 
-The installer validates the payload, validates any distinct public rendezvous,
+On Linux the installer validates the payload and any distinct public rendezvous,
 removes the physical destination, and copies the payload directly into its
 place before projecting integrations. Before replacement it stops current-user
 sky-cua runtime processes executing from the physical root or a prior managed
@@ -93,6 +93,11 @@ install converges to the same tree and byte-identical shared skill-link text.
 Replacing the payload also removes files that existed only in the previous
 physical install, so stale contents cannot accumulate. An unrelated object at a
 custom-XDG public rendezvous is refused rather than overwritten.
+
+On [Apple Silicon Macs](../../runtime/cua-node/README.md#mac-host-registration),
+quit the host first. The installer verifies a staged replacement beside
+the install directory and carries over unrelated top-level entries and
+skills. It replaces managed runtime directories in full.
 
 The OpenClaw policy projection is intentionally convenience-first and applies
 to the whole native Codex runtime, not only Computer Use calls. This is the

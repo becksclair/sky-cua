@@ -774,12 +774,13 @@ def _install_darwin(payload: Path, root: Path, previous: Sequence[Path]) -> None
                 _preserve_darwin_files(source, payload, staged)
 
         backup = Path(work) / "previous"
-        if root.exists() or root.is_symlink():
-            root.rename(backup)
         try:
+            if root.exists() or root.is_symlink():
+                root.rename(backup)
             staged.rename(root)
-        except OSError:
-            if backup.exists() or backup.is_symlink():
+        except BaseException:
+            # An interrupt can arrive immediately after either rename.
+            if not root.exists() and (backup.exists() or backup.is_symlink()):
                 backup.rename(root)
             raise
 
