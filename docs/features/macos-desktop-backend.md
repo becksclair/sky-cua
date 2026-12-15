@@ -375,6 +375,11 @@ requires observation to confirm the effect. Never retry an uncertain gesture.
 Both drag routes use [fixed pacing](../research/2026-12-macos-gestures.md#pacing-and-interruption)
 and ignore `duration_ms`.
 
+Use [`drag_between`](../research/2026-12-macos-cross-drag.md) for a transfer
+between two visible apps. It requires two consecutive exact-window observations,
+a clear physical path and the `mac.drag_between.v1` capability. The original
+`drag` still binds both points to a single observation.
+
 For ordinary desktop MCP input, `notifications/cancelled` withdraws only
 the matching call on that connection. Killing the MCP client or closing its
 response reader also stops work. A caller can still end its request input

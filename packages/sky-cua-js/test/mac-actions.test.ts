@@ -67,6 +67,8 @@ test("all negotiated Mac methods send the frozen Rust frames and preserve exact 
   await client.activate_window(observed);
   await client.click({ ...observed, x: 12, y: 12.5, mouse_button: "right", click_count: 1 });
   await client.drag({ ...observed, from_x: 1, from_y: 2, to_x: 4, to_y: 6 });
+  await client.drag_between({ ...observed, from_x: 1, from_y: 2, to_x: 4, to_y: 6,
+    destination: { pid: 88, window_id: "35", appshot_id: "dest", snapshot_id: "next" } });
   await client.move({ ...observed, x: 2.5, y: 3 });
   await client.press_key({ ...observed, key: "Cmd+A" });
   await client.scroll({ ...observed, x: 4, y: 5, direction: "down" });
@@ -93,9 +95,26 @@ test("stale service negotiates per method before dispatch, including on reconnec
   daemon.connectionIds[0]!.destroy();
   await closed;
   await new Promise(resolve => setTimeout(resolve, 10));
+  await rejects(client.drag_between({ observation, from_x: 1, from_y: 1, to_x: 2, to_y: 2,
+    destination: { pid: 88, window_id: "35", appshot_id: "dest", snapshot_id: "next" } }), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.click({ observation, x: 1, y: 2 }), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.appshot_capture({ request_id: "shot", frontmost: true }), "SKY_CUA_CAPABILITY_MISSING");
   expect(daemon.requests.map(r => r.type)).toEqual(["health", "list_windows", "health"]);
+});
+
+test("cross-window drag refuses strict mode locally and cannot use a single-window peer", async () => {
+  const client = await start(({ request }) => request.type === "health" ? {
+    type: "health", ok: true, service_socket: path, service_version: "0.1.0", protocol_version: 1,
+    capabilities: SERVICE_PROTOCOL.mac.capabilities.filter(c => c !== "mac.drag_between.v1")
+  } : undefined);
+  const destination = { pid: 88, window_id: "35", appshot_id: "dest", snapshot_id: "next" };
+  const drag = { observation, destination, from_x: 1, from_y: 2, to_x: 4, to_y: 6 };
+  await rejects(client.drag_between({ ...drag, background_only: true }), "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
+  await rejects(client.drag_between({ ...drag, destination: { ...destination, pid: 0 } }), "SKY_CUA_INVALID_ARGUMENT");
+  expect(daemon.requests).toEqual([]);
+  await rejects(client.drag_between(drag), "SKY_CUA_CAPABILITY_MISSING");
+  await rejects(client.drag_between({ ...drag, background_only: false }), "SKY_CUA_CAPABILITY_MISSING");
+  expect(daemon.requests.map(r => r.type)).toEqual(["health"]);
 });
 
 test("unsupported options, invalid targets, missing context and pre-abort send nothing", async () => {

@@ -39,6 +39,7 @@ stage = [
     "scripts/macos_qa/page.html",
     "scripts/macos_qa/gestures.js",
     "scripts/macos_qa/gestures.py",
+    "scripts/macos_qa/cross_drag.py",
     "scripts/macos_qa/installed_gestures.py",
     "scripts/macos_qa/background_only.py",
     "scripts/macos_qa/scroll.html",

@@ -1,5 +1,6 @@
 //! CoreGraphics window enumeration, app listing, and target resolution.
 
+pub(crate) mod cross_drag;
 mod gesture;
 mod list;
 mod process;

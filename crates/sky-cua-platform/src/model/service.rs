@@ -36,6 +36,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.activate_window",
     "mac.click",
     "mac.drag",
+    "mac.drag_between.v1",
     "mac.move",
     "mac.press_key",
     "mac.scroll",
@@ -422,6 +423,13 @@ pub struct MacWindowTarget {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MacOperation {
+    DragBetween {
+        from_x: f64,
+        from_y: f64,
+        destination: MacDragDestination,
+        to_x: f64,
+        to_y: f64,
+    },
     ActivateWindow {},
     Click {
         x: f64,
@@ -458,10 +466,25 @@ pub enum MacOperation {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MacDragDestination {
+    pub window_id: String,
+    pub pid: u32,
+    pub appshot_id: String,
+    pub snapshot_id: String,
+}
+
 /// Only the daemon can attach a snapshot. Never deserialize resolved
 /// Accessibility references, window ownership or coordinate transforms.
 #[derive(Debug)]
 pub enum CuaBackendRequest {
+    DragBetween {
+        source: Box<AppStateSnapshot>,
+        from: (f64, f64),
+        destination: Box<AppStateSnapshot>,
+        to: (f64, f64),
+    },
     Desktop(CuaActionRequest),
     Window {
         operation: MacOperation,

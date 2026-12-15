@@ -9,6 +9,7 @@
 
 mod actions;
 mod app_state;
+mod cross_drag;
 pub(crate) mod cua;
 mod delivery;
 pub(crate) mod focus;

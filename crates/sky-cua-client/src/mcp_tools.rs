@@ -24,6 +24,7 @@ mod app_state;
 mod browser;
 mod browser_ranking;
 mod definitions;
+mod drag_between;
 mod phone;
 mod semantic_text;
 
@@ -46,6 +47,10 @@ mod phone_tests;
 
 pub(crate) trait McpService {
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse>;
+
+    fn mac_session(&self) -> Option<String> {
+        None
+    }
     /// Whether the backing client drives the private isolated desktop. Tools
     /// scoped to the isolated desktop (e.g. `desktop_launch_app`) gate on this.
     /// Defaults to `false` so non-isolated harnesses need not override it.
@@ -239,6 +244,7 @@ fn grouped_handler_call(tool_name: &str, arguments: Value) -> Result<GroupedHand
             "click" => ("click", "click".to_string()),
             "secondary_click" => ("perform_secondary_action", "secondary_click".to_string()),
             "drag" => ("drag", "drag".to_string()),
+            "drag_between" => ("drag_between", "drag_between".to_string()),
             operation => {
                 return Err(anyhow!(
                     "unsupported desktop_pointer operation: {operation}"
@@ -839,6 +845,7 @@ fn handle_tool_call_with_browser_eval_policy(
             handle_action_call(service, ActionName::PerformSecondaryAction, arguments)
         }
         "scroll" => handle_action_call(service, ActionName::Scroll, arguments),
+        "drag_between" => drag_between::handle(service, arguments),
         "drag" => handle_action_call(service, ActionName::Drag, arguments),
         "type_text" => handle_action_call(service, ActionName::TypeText, arguments),
         "press_key" => handle_action_call(service, ActionName::PressKey, arguments),
@@ -2007,6 +2014,36 @@ mod tests {
             args["background_only"] = json!("true");
             assert!(mac.validate_arguments(name, &args).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn mac_drag_between_requires_two_exact_endpoints() {
+        let mac = macos_launch_registry(false);
+        let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+        let name = "desktop_pointer";
+        let args = json!({"operation":"drag_between", "pid":77, "window_id":"34",
+            "appshot_id":"source", "snapshot_id":"state","from_x":1,"from_y":2,"to_x":4,"to_y":6,
+            "destination":{"pid":88,"window_id":"35","snapshot_id":"next","appshot_id":"dest"}});
+        assert!(ordinary.validate_arguments(name, &args).is_err());
+        assert!(mac.validate_arguments(name, &args).is_ok());
+        let tool = advertised_tool(&mac, name).unwrap();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["destination"]["type"],
+            "object"
+        );
+        for flag in [true, false] {
+            let mut action = args.clone();
+            action["background_only"] = json!(flag);
+            assert!(mac.validate_arguments(name, &action).is_ok());
+            action["destination"]
+                .as_object_mut()
+                .unwrap()
+                .remove("snapshot_id");
+            assert!(mac.validate_arguments(name, &action).is_err());
+        }
+        let mut single = args;
+        single["operation"] = json!("drag");
+        assert!(mac.validate_arguments(name, &single).is_err());
     }
 
     #[test]

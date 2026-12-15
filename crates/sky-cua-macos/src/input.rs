@@ -31,6 +31,7 @@
 //! process ignores a mouse event that is not addressed to one of its windows.
 //! `window_events` builds window-addressed pointer events.
 
+pub(crate) mod cross_drag;
 mod plan;
 pub mod window_events;
 

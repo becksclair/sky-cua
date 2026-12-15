@@ -62,10 +62,13 @@ impl DesktopBackend for WindowBackend {
         &self,
         target: &WindowTarget,
     ) -> Result<WindowInfo, BackendError> {
-        assert_eq!(target.window_id.as_deref(), Some("34"));
-        assert_eq!(target.pid, Some(42));
+        assert!(matches!(
+            (target.window_id.as_deref(), target.pid),
+            (Some("34"), Some(42)) | (Some("35"), Some(43))
+        ));
         Ok(WindowInfo {
-            window_id: "34".into(),
+            window_id: target.window_id.clone().unwrap(),
+            pid: target.pid,
             focused: false,
             ..fake_window()
         })
@@ -81,10 +84,16 @@ impl DesktopBackend for WindowBackend {
 
     async fn screenshot(
         &self,
-        _: Option<WindowTarget>,
+        target: Option<WindowTarget>,
         _: Option<DisplayTarget>,
     ) -> Result<AppStateSnapshot, BackendError> {
-        Ok(self.image())
+        let mut shot = self.image();
+        if target.and_then(|t| t.window_id).as_deref() == Some("35") {
+            let app = shot.focused_app.as_mut().unwrap();
+            app.pid = Some(43);
+            app.window_handle = Some("35".into());
+        }
+        Ok(shot)
     }
 
     async fn get_app_state_for_window(
@@ -104,6 +113,17 @@ impl DesktopBackend for WindowBackend {
         action: CuaBackendRequest,
         cancel: CuaCancellation,
     ) -> Result<CuaBackendResponse, BackendError> {
+        if let CuaBackendRequest::DragBetween {
+            source,
+            destination,
+            ..
+        } = &action
+        {
+            assert_eq!(source.focused_app.as_ref().unwrap().pid, Some(42));
+            assert_eq!(destination.focused_app.as_ref().unwrap().pid, Some(43));
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(CuaBackendResponse::Window(Box::new(success_outcome())));
+        }
         let CuaBackendRequest::Window {
             operation,
             snapshot,
@@ -356,4 +376,87 @@ async fn mac_cua_kernel_exit_cancels_queued_input() {
 #[tokio::test]
 async fn mac_cua_kernel_exit_releases_held_drag() {
     disconnect_kernel(false).await;
+}
+
+async fn pair(daemon: &ServiceDaemon, owner: &str) -> serde_json::Value {
+    let mut action = observe(daemon).await;
+    let mut capture = capture();
+    let ServiceRequest::MacAppShot {
+        context, target, ..
+    } = &mut capture
+    else {
+        unreachable!()
+    };
+    context.session_id = owner.into();
+    *target = Some(MacWindowTarget {
+        pid: 43,
+        window_id: "35".into(),
+    });
+    let reply = daemon.handle(capture).await;
+    let ServiceResponse::AppShotCapture { result } = reply else {
+        panic!("{reply:?}")
+    };
+    let shot = result.appshot.unwrap();
+    action["operation"] = json!({
+        "kind":"drag_between", "from_x":1,"from_y":2,"to_x":4,"to_y":6,
+        "destination":{"pid":43,"window_id":"35","snapshot_id":shot.action_snapshot.snapshot_id,"appshot_id":shot.appshot_id}
+    });
+    action
+}
+
+#[tokio::test]
+async fn cross_window_requires_two_owned_consecutive_observations_and_consumes_them_once() {
+    crate::snapshot_manager::DRAG_CALLER
+        .scope(Some((15, 1)), Box::pin(check_drag_pair()))
+        .await;
+}
+
+async fn check_drag_pair() {
+    let backend = WindowBackend::new();
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let foreign = pair(&daemon, "other").await;
+    refusal(daemon.handle(request(&foreign)).await, "SnapshotStale");
+    let intervened = pair(&daemon, "ours").await;
+    observe(&daemon).await;
+    refusal(daemon.handle(request(&intervened)).await, "SnapshotStale");
+    let valid = pair(&daemon, "ours").await;
+    let mut strict = valid.clone();
+    strict["background_only"] = json!(true);
+    refusal(
+        daemon.handle(request(&strict)).await,
+        "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
+    );
+    strict["context"]["session_id"] = json!("stranger");
+    refusal(daemon.handle(request(&strict)).await, "SnapshotStale");
+    for (field, value) in [
+        ("/context/session_id", json!("stranger")),
+        ("/window/pid", json!(43)),
+        ("/operation/destination/window_id", json!("34")),
+        (
+            "/operation/destination/appshot_id",
+            valid["context"]["appshot_id"].clone(),
+        ),
+        (
+            "/operation/destination/snapshot_id",
+            valid["snapshot_id"].clone(),
+        ),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(field).unwrap() = value;
+        refusal(daemon.handle(request(&invalid)).await, "SnapshotStale");
+    }
+    let other = crate::snapshot_manager::DRAG_CALLER
+        .scope(Some((15, 2)), Box::pin(daemon.handle(request(&valid))))
+        .await;
+    refusal(other, "SnapshotStale");
+    let fresh = daemon_with_backend(Box::new(backend.clone()));
+    refusal(fresh.handle(request(&valid)).await, "SnapshotStale");
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+    let response = daemon.handle(request(&valid)).await;
+    assert!(
+        matches!(response, ServiceResponse::MacAction { .. }),
+        "{response:?}"
+    );
+    refusal(daemon.handle(request(&valid)).await, "SnapshotStale");
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
 }

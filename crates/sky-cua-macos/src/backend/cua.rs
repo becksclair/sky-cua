@@ -154,6 +154,22 @@ pub(super) async fn execute(
     request: CuaBackendRequest,
     cancellation: CuaCancellation,
 ) -> Result<CuaBackendResponse, BackendError> {
+    if let CuaBackendRequest::DragBetween {
+        source,
+        from,
+        destination,
+        to,
+    } = request
+    {
+        let outcome = Turn::run(
+            cancellation,
+            super::cross_drag::dispatch(backend, *source, from, *destination, to),
+        )
+        .await?;
+        return Ok(CuaBackendResponse::Window(Box::new(
+            backend.report_raises(outcome),
+        )));
+    }
     let CuaBackendRequest::Window {
         operation,
         background_only,
@@ -275,6 +291,7 @@ pub(super) fn window_action(
     };
     let mut resolved_element = None;
     let (action, arguments) = match operation {
+        MacOperation::DragBetween { .. } => return Err(invalid("missing paired observations")),
         MacOperation::ActivateWindow {} => return Err(invalid("activation is not input")),
         MacOperation::Click {
             x,
