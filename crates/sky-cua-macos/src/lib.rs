@@ -54,3 +54,6 @@ pub fn default_http_browser() -> Option<(String, std::path::PathBuf)> {
         ))
     })
 }
+
+#[cfg(target_os = "macos")]
+pub use ax::revision as accessibility;

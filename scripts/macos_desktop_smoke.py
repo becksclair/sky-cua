@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from macos_qa.delivery import run_delivery
-from macos_qa.dialogs import run_dialogs
+from macos_qa.dialogs import recycled_row, run_dialogs
 from macos_qa.menu import run_menu
 from macos_qa.observation import observation
 from macos_qa.overlay import stacking
@@ -46,6 +46,7 @@ def main() -> None:
             "preview",
             "native",
             "appshot",
+            "ax-revisions",
             "observation",
             "signed-observation",
             "engines",
@@ -284,7 +285,7 @@ def main() -> None:
             run_cold(report, missing)
         elif suite == "overlay":
             report.check("overlay_stacking", stacking)
-        elif suite != "observation":
+        elif suite not in ("observation", "ax-revisions"):
             with fixture("Target") as target:
                 bring_forward("Target", target)
                 if suite in ("probes", "all"):
@@ -295,6 +296,14 @@ def main() -> None:
                     run_scroll(report, missing)
                 elif suite not in ("probes", "dialogs"):
                     run_delivery(report, suite, target, missing)
+        if suite in ("ax-revisions", "dialogs"):
+            with fixture("Revisions", binary="Revisions") as pid:
+                report.check("recycled-row", lambda: recycled_row(pid), ", ".join(sorted(missing)))
+                env = {"REVISION_PID": str(pid), "REVISION_DIR": str(CONTROL)}
+                for name in ("ax_revisions", "ax_surfaces"):
+                    report.check(
+                        name, lambda name=name: probe(name, **env), ", ".join(sorted(missing))
+                    )
         if suite in ("observation", "all"):
             report.check("observation", observation, ", ".join(sorted(missing)))
     finally:

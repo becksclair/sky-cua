@@ -12,9 +12,12 @@ mod background;
 mod chromium;
 mod element;
 mod gesture;
+mod identity;
 mod lane;
+mod observer;
 mod ownership;
 mod refs;
+pub mod revision;
 mod scroll;
 mod shortcut;
 mod target;
@@ -40,6 +43,7 @@ use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 pub(crate) use ownership::Inventory;
 use refs::RefStore;
 pub use scroll::BackgroundScroll;
+use sky_cua_platform::process::darwin::process_generation;
 use tree::{Names, WalkOutput};
 
 /// Limits for one tree read.
@@ -120,6 +124,12 @@ struct Inner {
     activation_attempted: Mutex<chromium::ActivationAttempts>,
 }
 
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.lanes.clear();
+    }
+}
+
 impl std::fmt::Debug for AxRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let retained = self.inner.refs.lock().map(|refs| refs.len()).unwrap_or(0);
@@ -156,6 +166,7 @@ impl AxRuntime {
         let deadline = started + budget.deadline;
         let generation = self.inner.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let pid = window.pid;
+        let owner = process_generation(pid as u32);
         let request = TreeRequest {
             window: window.clone(),
             app_windows: app_windows.to_vec(),
@@ -169,7 +180,7 @@ impl AxRuntime {
             }),
             budget,
             deadline,
-            generation,
+            output: tree::Output::Snapshot(generation),
         };
         let inner = Arc::clone(&self.inner);
         let mut output = self
@@ -195,8 +206,11 @@ impl AxRuntime {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "macOS Accessibility tree read"
         );
+        let owner = owner
+            .filter(|p| process_generation(p.pid) == Some(*p))
+            .ok_or_else(|| target::stale("process changed during tree read"))?;
         if let Ok(mut refs) = self.inner.refs.lock() {
-            refs.insert(pid, generation, output.handles);
+            refs.insert(owner, generation, output.handles, output.stamps);
         }
         Ok(output.tree)
     }
@@ -212,18 +226,16 @@ impl AxRuntime {
         let Some(call) = actions::action_for_request(request)? else {
             return Ok(None);
         };
-        let Some(element) = self
+        let (element, stamp, owner) = self
             .inner
             .refs
             .lock()
             .ok()
-            .and_then(|refs| refs.get(&call.target))
-        else {
-            // The reference was issued by this runtime but its read has been
-            // evicted or reset: no live element to act on.
-            return Ok(None);
-        };
-        let observed = self.observation(request)?;
+            .and_then(|refs| refs.bound(&call.target))
+            .ok_or_else(|| target::stale("element reference expired"))?;
+        let observed = self
+            .observation(request)?
+            .ok_or_else(|| target::stale("missing window observation"))?;
         let mutating = Arc::new(AtomicBool::new(false));
         let lane_mutating = Arc::clone(&mutating);
         let action = call.action.clone();
@@ -231,8 +243,10 @@ impl AxRuntime {
             .inner
             .lanes
             .run(call.target.pid, ACTION_WAIT, move |context, guard| {
-                if let Some(observed) = observed {
-                    observed.validate(context, guard, Some(&element), None)?;
+                observed.validate(context, guard, Some(&element), None)?;
+                stamp.verify(&element)?;
+                if process_generation(owner.pid) != Some(owner) {
+                    return Err(target::stale("process incarnation changed"));
                 }
                 actions::execute(&element, &action, &lane_mutating, guard)
             })
@@ -401,7 +415,7 @@ struct TreeRequest {
     attachments: Option<Vec<AxElement>>,
     budget: TreeBudget,
     deadline: Instant,
-    generation: u64,
+    output: tree::Output,
 }
 
 /// Records one walk of a Chromium window, so a cold start can be judged from
@@ -443,12 +457,23 @@ fn read_on_lane(
         &request.window,
         &request.app_windows,
     )?;
+    walk_root(context, guard, request, inner, &names, &root)
+}
+
+fn walk_root(
+    context: &LaneContext,
+    guard: &JobGuard<'_>,
+    request: &TreeRequest,
+    inner: &Inner,
+    names: &Names,
+    root: &AxElement,
+) -> Result<WalkOutput, BackendError> {
     let walk = |deadline: Instant| {
         tree::walk(
-            &names,
-            &root,
+            names,
+            root,
             context.pid,
-            request.generation,
+            request.output,
             deadline,
             request.budget,
             request.attachments.as_deref(),

@@ -10,6 +10,7 @@ use super::element::{
     self, AxElement, AxErr, as_bool, as_elements_capped, as_f64, as_point, as_range, as_size,
     as_string, cf_string, cf_strings,
 };
+use super::identity::{RowMember, Stamp};
 use super::refs::AxRef;
 use super::vocab::{self, RawAttrs, RawValue};
 use super::{AxTree, TreeBudget};
@@ -128,6 +129,7 @@ struct Visited {
     parent: Option<usize>,
     children: Vec<usize>,
     draft: vocab::NodeDraft,
+    stamp: Stamp,
 }
 
 /// Per-walk measurements, for diagnostics and live probes.
@@ -135,6 +137,9 @@ struct Visited {
 pub(crate) struct WalkStats {
     /// The root is an ordinary window rather than a dialog or panel.
     pub standard_window: bool,
+    /// Missing structure cannot confirm removal, but is not a traversal cap.
+    pub incomplete: bool,
+    pub identity_gap: bool,
     pub read: usize,
     pub round_trips: usize,
     pub web_areas: usize,
@@ -151,7 +156,16 @@ pub(crate) struct WalkStats {
 pub(crate) struct WalkOutput {
     pub tree: AxTree,
     pub handles: Vec<AxElement>,
+    pub(super) stamps: Vec<Stamp>,
     pub stats: WalkStats,
+}
+
+/// Snapshots prune empty wrappers. Revisions must compare the exact
+/// ordered children of each refreshed node, including those wrappers.
+#[derive(Clone, Copy)]
+pub(super) enum Output {
+    Snapshot(u64),
+    Structure,
 }
 
 /// Breadth-first walk from `root` within `budget`, emitted in pre-order.
@@ -164,7 +178,7 @@ pub(crate) fn walk(
     names: &Names,
     root: &AxElement,
     pid: i32,
-    generation: u64,
+    output: Output,
     deadline: Instant,
     budget: TreeBudget,
     attachments: Option<&[AxElement]>,
@@ -203,7 +217,10 @@ pub(crate) fn walk(
                 return Err(ax_error(error, "failed to read the AX window element"));
             }
             // The element vanished between listing and reading.
-            Err(_) => continue,
+            Err(_) => {
+                stats.incomplete = true;
+                continue;
+            }
         };
         // The AX walk can discover a new or replaced surface after the
         // capture filter was chosen. Keep the rest of the document, but
@@ -230,8 +247,11 @@ pub(crate) fn walk(
             stats.empty_web_areas += usize::from(children.is_empty());
         }
         let draft = vocab::draft(&attrs, window_frame);
-        if parent.is_none() || draft.is_informative() {
+        let informative = parent.is_none() || draft.is_informative();
+        if informative || matches!(output, Output::Structure) {
             kept += 1;
+        }
+        if informative {
             stats.web_elements += usize::from(in_web_area);
             if in_web_area
                 && attrs.enabled != Some(false)
@@ -254,6 +274,7 @@ pub(crate) fn walk(
             element,
             parent,
             children: Vec::new(),
+            stamp: Stamp::from_attrs(&attrs),
             draft,
         });
         if !children.is_empty() {
@@ -285,7 +306,15 @@ pub(crate) fn walk(
         truncated = true;
     }
 
-    let (elements, handles) = emit_pre_order(visited, pid, generation, budget.max_elements);
+    if matches!(output, Output::Snapshot(_))
+        && !truncated
+        && !timed_out
+        && !stats.incomplete
+        && !stats.identity_gap
+    {
+        bind_identified_rows(&mut visited);
+    }
+    let (elements, handles, stamps) = emit_pre_order(visited, pid, output, budget.max_elements);
     Ok(WalkOutput {
         tree: AxTree {
             elements,
@@ -294,33 +323,126 @@ pub(crate) fn walk(
             web_gap: None,
         },
         handles,
+        stamps,
         stats,
     })
+}
+
+// Retain a bounded, complete subtree for a direct row action. Strip
+// descendant paths so the evidence never owns nested observations.
+fn row_members(nodes: &[Visited], row: usize) -> Option<Vec<RowMember>> {
+    let mut members = Vec::new();
+    let mut pending = vec![row];
+    while let Some(index) = pending.pop() {
+        let node = &nodes[index];
+        if members.len() + pending.len() + node.children.len() >= 32
+            || members.iter().any(|m: &RowMember| m.handle == node.element)
+        {
+            return None;
+        }
+        pending.extend(&node.children);
+        members.push(RowMember {
+            handle: node.element.clone(),
+            stamp: node.stamp.bare(),
+            children: node
+                .children
+                .iter()
+                .map(|&i| nodes[i].element.clone())
+                .collect(),
+        });
+    }
+    Some(members)
+}
+
+// Record unpruned ancestry only for one-shot writes. Walking backwards
+// keeps ancestors free of nested paths and bounds retained data per target.
+fn bind_identified_rows(nodes: &mut [Visited]) {
+    if !nodes.iter().any(|n| n.stamp.is_row()) {
+        return;
+    }
+    let unique = |nodes: &[Visited], row: usize| {
+        let Some(parent) = nodes[row].parent else {
+            return false;
+        };
+        let siblings = &nodes[parent].children;
+        siblings.len() <= 32
+            && siblings.iter().all(|&j| {
+                j == row
+                    || (nodes[j].element != nodes[row].element
+                        && !nodes[row].stamp.conflicts_with(&nodes[j].stamp))
+            })
+    };
+    'targets: for i in (1..nodes.len()).rev() {
+        let mut path = Vec::new();
+        let mut parent = nodes[i].parent;
+        let mut identified = nodes[i].stamp.is_row();
+        if identified && (!nodes[i].stamp.labeled_row() || !unique(nodes, i)) {
+            continue;
+        }
+        while let Some(p) = parent {
+            let node = &nodes[p];
+            if path.len() == 8 || node.children.len() > 32 {
+                continue 'targets;
+            }
+            if !node.stamp.reusable() {
+                if !node.stamp.labeled_row() || node.stamp.row_id().is_none() || !unique(nodes, p) {
+                    continue 'targets;
+                }
+                identified = true;
+            }
+            path.push((node.element.clone(), node.stamp.clone()));
+            parent = node.parent;
+        }
+        if identified {
+            if nodes[i].stamp.is_row() {
+                let Some(members) = row_members(nodes, i) else {
+                    continue;
+                };
+                nodes[i].stamp.row = Some(members.into());
+            }
+            path.reverse();
+            nodes[i].stamp.bind_path(path);
+        }
+    }
 }
 
 fn emit_pre_order(
     mut visited: Vec<Visited>,
     pid: i32,
-    generation: u64,
+    output: Output,
     max_elements: usize,
-) -> (Vec<sky_cua_platform::model::ElementNode>, Vec<AxElement>) {
+) -> (
+    Vec<sky_cua_platform::model::ElementNode>,
+    Vec<AxElement>,
+    Vec<Stamp>,
+) {
     let mut elements = Vec::new();
     let mut handles = Vec::new();
-    // (visited index, nearest kept ancestor's output index)
-    let mut stack: Vec<(usize, Option<usize>)> = vec![(0, None)];
-    while let Some((index, parent_out)) = stack.pop() {
+    let mut stamps = Vec::new();
+    // Carry row/cell ancestry even through wrappers omitted from the output.
+    let mut stack = vec![(0usize, None, false)];
+    while let Some((index, parent_out, virtualized_parent)) = stack.pop() {
         let node = &mut visited[index];
-        let keep = node.parent.is_none() || node.draft.is_informative();
+        node.stamp.virtualized_parent = virtualized_parent;
+        let unstable = !node.stamp.reusable();
+        let keep = matches!(output, Output::Structure)
+            || node.parent.is_none()
+            || node.draft.is_informative();
         let child_parent = if keep && elements.len() < max_elements {
             let out = elements.len();
             let draft = std::mem::replace(&mut node.draft, empty_draft());
-            let reference = AxRef {
-                pid,
-                generation,
-                index: out,
+            let reference = match output {
+                Output::Snapshot(generation) => AxRef {
+                    pid,
+                    generation,
+                    index: out,
+                }
+                .format(),
+                Output::Structure => String::new(),
             };
-            elements.push(draft.into_node(out, parent_out, reference.format()));
+            elements.push(draft.into_node(out, parent_out, reference));
             handles.push(node.element.clone());
+            stamps.push(std::mem::take(&mut node.stamp));
             Some(out)
         } else if keep {
             // Over the emission cap: drop this subtree.
@@ -329,10 +451,10 @@ fn emit_pre_order(
             parent_out
         };
         for &child in node.children.iter().rev() {
-            stack.push((child, child_parent));
+            stack.push((child, child_parent, unstable));
         }
     }
-    (elements, handles)
+    (elements, handles, stamps)
 }
 
 fn empty_draft() -> vocab::NodeDraft {
@@ -360,7 +482,7 @@ fn empty_draft() -> vocab::NodeDraft {
 /// deadline by at most one message, which is what the lane's
 /// `DEADLINE_GRACE` allows for; without the check a slow application could
 /// hold the lane past the caller's wait and lose the partial tree.
-fn read_element(
+pub(super) fn read_element(
     names: &Names,
     element: &AxElement,
     deadline: Instant,
@@ -402,9 +524,39 @@ fn read_element(
         expanded: flag(Slot::Expanded),
         ..RawAttrs::default()
     };
-    let (children, children_capped) = slot(Slot::Children)
-        .map(|value| as_elements_capped(value, MAX_CHILDREN_PER_NODE))
-        .unwrap_or_default();
+    // AppKit can fail AXIdentifier on a sibling NSTextView. Only rows
+    // compete for a row ID. A failed read on a peer row still bars a write.
+    let unreadable = |slot: Slot| match values.get(slot as usize) {
+        Some(Ok(value)) => value.downcast_ref::<CFString>().is_none(),
+        Some(Err(error)) => !error.is_unsupported(),
+        None => true,
+    };
+    stats.identity_gap |= match attrs.role.as_deref() {
+        Some("AXRow") => [
+            Slot::Identifier,
+            Slot::Title,
+            Slot::Description,
+            Slot::Subrole,
+        ]
+        .into_iter()
+        .any(unreadable),
+        Some("AXList") => unreadable(Slot::Subrole),
+        _ => false,
+    };
+    let (children, children_capped) = match values.get(Slot::Children as usize) {
+        Some(Ok(value)) => as_elements_capped(value, MAX_CHILDREN_PER_NODE),
+        Some(Err(AxErr::ATTRIBUTE_UNSUPPORTED | AxErr::NO_VALUE)) => (Vec::new(), false),
+        Some(Err(error)) if error.is_timeout() || *error == AxErr::API_DISABLED => {
+            return Err(*error);
+        }
+        _ => {
+            stats.incomplete = true;
+            (Vec::new(), false)
+        }
+    };
+    stats.incomplete |=
+        attrs.role.is_none() || (children_capped && children.len() < MAX_CHILDREN_PER_NODE);
+    let children_capped = children_capped && children.len() == MAX_CHILDREN_PER_NODE;
 
     let role = attrs.role.clone().unwrap_or_default();
     match vocab::value_kind(&role, attrs.subrole.as_deref()) {
@@ -523,9 +675,120 @@ mod tests {
                 parent: *parent,
                 children: Vec::new(),
                 draft: named(*name),
+                stamp: Stamp::default(),
             });
         }
         visited
+    }
+
+    #[test]
+    fn structure_keeps_the_direct_child_lists_needed_for_targeted_refresh() {
+        let nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
+        let (rows, _, _) = emit_pre_order(nodes, 42, Output::Structure, 100);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2].parent_index, Some(1));
+    }
+
+    #[test]
+    fn only_a_unique_labeled_row_can_bind_the_unpruned_path() {
+        let stamp = |role: &str, id: &str| {
+            Stamp::from_attrs(&RawAttrs {
+                role: Some(role.into()),
+                identifier: Some(id.into()),
+                description: Some("Folder".into()),
+                ..Default::default()
+            })
+        };
+        for (role, peer_id, allowed) in [
+            ("AXRow", "b", true),
+            ("AXRow", "a", false),
+            ("AXCell", "b", false),
+        ] {
+            let mut nodes = visited(&[
+                (None, None),
+                (Some(0), None),
+                (Some(0), None),
+                (Some(1), None),
+                (Some(3), Some("Details")),
+            ]);
+            for (index, node) in nodes.iter_mut().enumerate() {
+                node.element = AxElement::application(-10 - index as i32);
+            }
+            nodes[0].stamp = stamp("AXWindow", "w");
+            nodes[1].stamp = stamp(role, "a");
+            nodes[2].stamp = stamp("AXRow", peer_id);
+            nodes[3].stamp = stamp("AXUnknown", "wrapper");
+            nodes[4].stamp = stamp("AXButton", "details");
+            let mut expected = nodes[4].stamp.clone();
+            if allowed {
+                expected.bind_path(
+                    [0, 1, 3]
+                        .map(|i| (nodes[i].element.clone(), nodes[i].stamp.clone()))
+                        .into(),
+                );
+            }
+            let mut direct = nodes[1].stamp.clone();
+            if allowed {
+                direct.bind_path(vec![(nodes[0].element.clone(), nodes[0].stamp.clone())]);
+                direct.row = Some(row_members(&nodes, 1).unwrap().into());
+            }
+            bind_identified_rows(&mut nodes);
+            assert!(
+                nodes[1].stamp == direct,
+                "direct {role} with peer {peer_id}"
+            );
+            assert!(nodes[4].stamp == expected, "{role} with peer {peer_id}");
+        }
+    }
+
+    #[test]
+    fn anonymous_row_requires_distinguishing_evidence_and_cannot_bind_a_button() {
+        for (label, allowed) in [
+            (None, false),
+            (Some("Other"), false),
+            (Some("Folder"), true),
+        ] {
+            let mut nodes = visited(&[
+                (None, None),
+                (Some(0), None),
+                (Some(0), None),
+                (Some(1), None),
+            ]);
+            nodes[0].stamp = Stamp::from_attrs(&RawAttrs {
+                role: Some("AXTable".into()),
+                ..Default::default()
+            });
+            for (index, node) in nodes.iter_mut().enumerate() {
+                node.element = AxElement::application(-10 - index as i32);
+            }
+            for (index, title) in [(1, label), (2, Some("Other"))] {
+                nodes[index].stamp = Stamp::from_attrs(&RawAttrs {
+                    role: Some("AXRow".into()),
+                    title: title.map(String::from),
+                    ..Default::default()
+                });
+            }
+            let direct = nodes[1].stamp.clone();
+            let child = nodes[3].stamp.clone();
+            bind_identified_rows(&mut nodes);
+            assert_eq!(nodes[1].stamp != direct, allowed);
+            assert!(nodes[3].stamp == child);
+        }
+    }
+
+    #[test]
+    fn pruning_a_recycled_wrapper_does_not_make_its_child_stable() {
+        let mut nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
+        for (node, role) in nodes.iter_mut().zip(["AXWindow", "AXRow", "AXButton"]) {
+            node.stamp = Stamp::from_attrs(&RawAttrs {
+                role: Some(role.into()),
+                ..Default::default()
+            });
+        }
+        let (_, _, stamps) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
+        assert_eq!(stamps.len(), 2);
+        assert!(stamps[0].reusable());
+        assert!(!stamps[1].reusable());
     }
 
     #[test]
@@ -541,7 +804,7 @@ mod tests {
             (Some(1), Some("Back")),
             (Some(2), Some("Content")),
         ]);
-        let (elements, handles) = emit_pre_order(nodes, 42, 9, 100);
+        let (elements, handles, stamps) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
         let summary: Vec<(usize, Option<usize>, Option<&str>)> = elements
             .iter()
             .map(|node| (node.element_index, node.parent_index, node.name.as_deref()))
@@ -557,6 +820,7 @@ mod tests {
             ]
         );
         assert_eq!(handles.len(), elements.len());
+        assert_eq!(stamps.len(), elements.len());
         assert_eq!(
             elements[3].backend_ref.as_deref(),
             Some("ax:pid=42;gen=9;idx=3")
@@ -571,7 +835,7 @@ mod tests {
             (Some(0), Some("B")),
             (Some(1), Some("A1")),
         ]);
-        let (elements, _) = emit_pre_order(nodes, 1, 1, 2);
+        let (elements, _, _) = emit_pre_order(nodes, 1, Output::Snapshot(1), 2);
         let names: Vec<Option<&str>> = elements.iter().map(|node| node.name.as_deref()).collect();
         assert_eq!(names, vec![None, Some("A")]);
     }

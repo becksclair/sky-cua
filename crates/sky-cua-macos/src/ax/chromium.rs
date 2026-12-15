@@ -250,6 +250,7 @@ mod tests {
                 web_gap: None,
             },
             handles: Vec::new(),
+            stamps: Vec::new(),
             stats: WalkStats {
                 read,
                 web_areas,

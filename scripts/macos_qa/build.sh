@@ -42,6 +42,9 @@ elif [[ $suite == signed-observation ]]; then
 elif [[ $suite == exclusion ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ExclusionFixture.swift -o "$stage/ExclusionFixture"
 elif [[ $suite != browse && $suite != packaging && $suite != panel-recovery ]]; then
+    if [[ $suite == ax-revisions || $suite == dialogs ]]; then
+        xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 scripts/macos_qa/Revisions.swift -o "$stage/Revisions"
+    fi
     cargo nextest archive --locked -p sky-cua-macos --lib --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
     cargo build --locked -p sky-cua-client -p sky-cua-service -p sky-cua-overlay-host

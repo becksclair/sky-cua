@@ -318,7 +318,7 @@ fn live_ax_walk_pid() {
             &names,
             &root,
             pid,
-            1,
+            tree::Output::Snapshot(1),
             started + TreeBudget::default().deadline,
             TreeBudget::default(),
             None,

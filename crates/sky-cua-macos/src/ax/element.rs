@@ -103,6 +103,15 @@ impl PartialEq for AxElement {
     }
 }
 
+impl Eq for AxElement {}
+
+impl std::hash::Hash for AxElement {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let value: &CFType = &self.0;
+        value.hash(state);
+    }
+}
+
 impl AxElement {
     /// The application element for `pid`. Local; no IPC.
     pub(crate) fn application(pid: i32) -> Self {
@@ -111,7 +120,10 @@ impl AxElement {
         Self(unsafe { AXUIElement::new_application(pid) })
     }
 
-    #[cfg(test)]
+    pub(super) fn native(&self) -> &AXUIElement {
+        &self.0
+    }
+
     pub(crate) fn from_retained(element: CFRetained<AXUIElement>) -> Self {
         Self(element)
     }
@@ -316,17 +328,19 @@ pub(crate) fn as_elements(value: &CFType, cap: usize) -> Vec<AxElement> {
 /// array held more than `cap` items.
 pub(crate) fn as_elements_capped(value: &CFType, cap: usize) -> (Vec<AxElement>, bool) {
     let Some(array) = value.downcast_ref::<CFArray>() else {
-        return (Vec::new(), false);
+        return (Vec::new(), true);
     };
     // SAFETY: CFArray<Opaque> and CFArray<CFType> have the same layout; every
     // element of a CF array is a CFType.
     let array: &CFArray<CFType> = unsafe { &*ptr::from_ref(array).cast::<CFArray<CFType>>() };
     let (items, dropped) = take_at_most(array.iter(), cap);
-    let elements = items
+    let expected = items.len();
+    let elements: Vec<_> = items
         .into_iter()
         .filter_map(|item| item.downcast::<AXUIElement>().ok().map(AxElement))
         .collect();
-    (elements, dropped)
+    let incomplete = dropped || elements.len() != expected;
+    (elements, incomplete)
 }
 
 /// The first `cap` items, and whether any item past them was dropped.

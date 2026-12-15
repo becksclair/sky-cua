@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use tokio::sync::{Semaphore, oneshot};
@@ -48,6 +48,7 @@ pub(crate) struct LaneContext {
     pub pid: i32,
     /// The application element, with `MESSAGING_TIMEOUT` set.
     pub app: AxElement,
+    pub(super) tracker: std::cell::RefCell<Option<super::revision::Tracker>>,
 }
 
 /// Lets a running job see that its caller has stopped waiting for it.
@@ -130,6 +131,42 @@ impl std::fmt::Debug for Lanes {
 }
 
 impl Lanes {
+    /// Queue time counts against validation. An AX read already in flight
+    /// may finish during grace, but its result can never authorize input.
+    pub(super) async fn run_validation<T, F>(
+        &self,
+        pid: i32,
+        deadline: Instant,
+        grace: Duration,
+        job: F,
+    ) -> Result<T, BackendError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&LaneContext, &JobGuard<'_>) -> Result<T, BackendError> + Send + 'static,
+    {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let result = self
+            .run(pid, wait + grace, move |context, guard| {
+                let expired = || guard.is_abandoned() || Instant::now() >= deadline;
+                let validation = JobGuard {
+                    abandoned: &expired,
+                    turn: guard.turn.clone(),
+                };
+                validation.ensure_wanted()?;
+                let result = job(context, &validation);
+                validation.ensure_wanted()?;
+                result
+            })
+            .await?;
+        if Instant::now() >= deadline {
+            return Err(BackendError::new(
+                BackendErrorCode::DesktopRequestDeadlineExceeded,
+                "the macOS Accessibility validation expired before input was sent",
+            ));
+        }
+        Ok(result)
+    }
+
     /// Runs `job` on the lane for `pid` and waits up to `wait` for its answer
     /// without blocking the calling task's thread. On expiry the lane is
     /// abandoned and the request fails with `DesktopRequestDeadlineExceeded`.
@@ -364,12 +401,37 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
     });
     let app = AxElement::application(pid);
     let _ = app.set_messaging_timeout(MESSAGING_TIMEOUT.as_secs_f32());
-    let context = LaneContext { pid, app };
+    let context = LaneContext {
+        pid,
+        app,
+        tracker: Default::default(),
+    };
+    let mut last_pump = std::time::Instant::now();
     loop {
-        match receiver.recv_timeout(IDLE_EXIT) {
+        // Housekeeping also runs on a busy lane. Unrelated jobs must not
+        // prolong the observer or leave revoked handles alive indefinitely.
+        if last_pump.elapsed() >= Duration::from_millis(250) {
+            let mut tracker = context.tracker.borrow_mut();
+            if tracker.as_ref().is_some_and(|t| t.expired()) {
+                *tracker = None;
+            } else if let Some(t) = tracker.as_ref() {
+                t.pump();
+            }
+            last_pump = std::time::Instant::now();
+        }
+        let watching = context.tracker.borrow().is_some();
+        let wait = if watching {
+            Duration::from_millis(250)
+        } else {
+            IDLE_EXIT
+        };
+        match receiver.recv_timeout(wait) {
             Ok(job) => job(&context),
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
+                if watching {
+                    continue;
+                }
                 // Senders only send while holding the map lock, so checking
                 // the queue and removing ourselves under the same lock cannot
                 // lose a job.
@@ -396,7 +458,49 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn validation_grace_preserves_the_lane_but_never_authorizes_late_input() {
+        let lanes = Lanes::default();
+        let (started, ready) = oneshot::channel();
+        let (unblock, paused) = mpsc::channel();
+        let budget = Duration::from_millis(40);
+        let slow = lanes.run_validation(
+            -107,
+            Instant::now() + budget,
+            DEADLINE_GRACE,
+            move |_, _| {
+                started.send(std::thread::current().id()).unwrap();
+                paused.recv_timeout(Duration::from_secs(2)).unwrap();
+                Ok(())
+            },
+        );
+        let queued = async {
+            let first = ready.await.unwrap();
+            let late = lanes.run_validation::<(), _>(
+                -107,
+                Instant::now() + budget,
+                DEADLINE_GRACE,
+                |_, _| panic!("queued job expired"),
+            );
+            let release = async {
+                tokio::time::sleep(budget * 2).await;
+                let _ = unblock.send(());
+            };
+            let (late, ()) = tokio::join!(late, release);
+            assert_eq!(late.unwrap_err().code, "DesktopRequestDeadlineExceeded");
+            first
+        };
+        let (result, first) = tokio::join!(slow, queued);
+        assert_eq!(result.unwrap_err().code, "DesktopRequestDeadlineExceeded");
+        let next = lanes
+            .run(-107, Duration::from_secs(1), |_, _| {
+                Ok(std::thread::current().id())
+            })
+            .await
+            .unwrap();
+        assert_eq!(next, first);
+    }
 
     #[tokio::test]
     async fn cancelled_probes_stay_bounded_per_lane_without_limiting_actions() {

@@ -133,13 +133,30 @@ fn find_ancestor<T>(
     guard: &JobGuard<'_>,
     identify: impl Fn(&AxElement) -> Result<Option<T>, BackendError>,
 ) -> Result<Option<T>, BackendError> {
-    let mut node = element.clone();
-    for _ in 0..32 {
-        guard.ensure_wanted()?;
+    walk_parents(
+        element.clone(),
+        |node| {
+            guard.ensure_wanted()?;
+            identify(node)
+        },
+        |node| optional_element(node, "AXParent"),
+    )
+}
+
+fn walk_parents<N: PartialEq, T>(
+    mut node: N,
+    identify: impl Fn(&N) -> Result<Option<T>, BackendError>,
+    parent_of: impl Fn(&N) -> Result<Option<N>, BackendError>,
+) -> Result<Option<T>, BackendError> {
+    let max_depth = super::TreeBudget::default().max_depth;
+    for depth in 0..=max_depth {
         if let Some(found) = identify(&node)? {
             return Ok(Some(found));
         }
-        let Some(parent) = optional_element(&node, "AXParent")? else {
+        if depth == max_depth {
+            break;
+        }
+        let Some(parent) = parent_of(&node)? else {
             return Ok(None);
         };
         if parent == node {
@@ -149,7 +166,7 @@ fn find_ancestor<T>(
     }
     Err(BackendError::new(
         BackendErrorCode::AccessibilityCoverageLimited,
-        "could not verify AXParent ancestry within 32 steps",
+        format!("could not verify AXParent ancestry within {max_depth} steps"),
     ))
 }
 
@@ -537,6 +554,23 @@ impl AxRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_ancestry_covers_the_entire_tree_budget_and_stops_at_its_limit() {
+        let depth = crate::ax::TreeBudget::default().max_depth;
+        let walk = |start| {
+            walk_parents(
+                start,
+                |n| Ok((*n == 0).then_some(())),
+                |n: &usize| Ok(n.checked_sub(1)),
+            )
+        };
+        assert_eq!(walk(depth).unwrap(), Some(()));
+        assert_eq!(
+            walk(depth + 1).unwrap_err().code,
+            "AccessibilityCoverageLimited"
+        );
+    }
 
     #[test]
     fn editor_ancestry_preserves_ax_read_errors() {
