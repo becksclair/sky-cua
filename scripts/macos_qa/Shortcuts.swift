@@ -26,20 +26,36 @@ func webEditor(_ owner: AXUIElement, _ pid: Int32, _ number: Int) -> AXUIElement
           let windows = read(owner, "AXWindows") as? [AXUIElement], windows.count == 2 else { exit(7) }
     let matches = windows.filter { read($0, "AXTitle") as? String == title }
     guard matches.count == 1 else { exit(8) }
-    var parent = matches[0]
-    for role in ["AXGroup", "AXScrollArea", "AXWebArea", "AXTextArea"] {
-        guard let children = read(parent, "AXChildren") as? [AXUIElement],
-              (1...16).contains(children.count) else { exit(9) }
-        let nodes = children.filter { read($0, "AXRole") as? String == role }
-        guard nodes.count == 1 else {
-            FileHandle.standardError.write(Data("Expected one \(role), found \(nodes.count)\n".utf8))
-            exit(10)
+    // The projected tree can omit raw WebKit containers. Search the
+    // complete window, counting documents separately from native editors.
+    var visited = 0, documents = 0
+    var editors: [AXUIElement] = []
+    func visit(_ node: AXUIElement, _ depth: Int, inPage: Bool) {
+        visited += 1
+        guard visited <= 64, depth <= 12,
+              let role = read(node, "AXRole") as? String else { exit(9) }
+        let document = role == "AXWebArea"
+        if document { documents += 1 }
+        if inPage && role == "AXTextArea" { editors.append(node) }
+        var object: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(node, "AXChildren" as CFString, &object)
+        if status == .attributeUnsupported { return }
+        guard status == .success, let children = object as? [AXUIElement],
+              children.count <= 64 - visited else {
+            FileHandle.standardError.write(Data("Incomplete WebKit children at depth \(depth), status \(status.rawValue)\n".utf8))
+            exit(9)
         }
-        parent = nodes[0]
+        for child in children { visit(child, depth + 1, inPage: inPage || document) }
     }
-    guard read(parent, "AXFocused") as? Bool == true,
-          read(parent, "AXEnabled") as? Bool == true else { exit(11) }
-    return parent
+    visit(matches[0], 0, inPage: false)
+    guard documents == 1, editors.count == 1 else {
+        FileHandle.standardError.write(Data("Found \(documents) documents and \(editors.count) text areas in \(visited) nodes\n".utf8))
+        exit(10)
+    }
+    let editor = editors[0]
+    guard read(editor, "AXFocused") as? Bool == true,
+          read(editor, "AXEnabled") as? Bool == true else { exit(11) }
+    return editor
 }
 
 if args[1] == "protection" || args[1] == "web-protection" {
