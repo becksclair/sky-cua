@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import tarfile
 import threading
 from pathlib import Path
@@ -38,12 +39,35 @@ from _cua_node_tree import (
     _tree_hash,
 )
 from assemble_cua_node import (
+    _assert_producer_sources,
     _compose,
     _producer_commit,
     _recover_publication,
     assemble,
     main,
 )
+
+
+def test_darwin_release_requires_clean_desktop_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = Path(__file__).resolve().parents[1]
+    subprocess.run(["git", "clone", "--quiet", "--shared", repo, tmp_path], check=True)
+    monkeypatch.setattr("assemble_cua_node.REPO_ROOT", tmp_path)
+    monkeypatch.setattr("assemble_cua_node.DARWIN", True)
+
+    assert _assert_producer_sources("HEAD", allow_development_dirty=True)
+    source = tmp_path / "crates/sky-cua-service/src/local.rs"
+    source.write_text("// local development\n")
+    assert not _assert_producer_sources("HEAD", allow_development_dirty=True)
+    source.unlink()
+    (tmp_path / "Cargo.toml").write_text("# local changes\n")
+    assert not _assert_producer_sources("HEAD", allow_development_dirty=True)
+    with pytest.raises(AssemblyError, match="differ"):
+        _assert_producer_sources("HEAD", allow_development_dirty=False)
+
+    monkeypatch.setattr("assemble_cua_node.DARWIN", False)
+    assert _assert_producer_sources("HEAD", allow_development_dirty=False)
 
 
 def test_assembler_sources_cover_every_assembly_module() -> None:

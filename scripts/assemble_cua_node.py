@@ -654,18 +654,12 @@ def _assert_producer_sources(commit: str, *, allow_development_dirty: bool) -> b
             if allow_development_dirty:
                 return False
             raise AssemblyError(f"producer commit does not contain required source: {path}")
+    inputs = [*ASSEMBLER_SOURCES, "runtime/cua-node", "packages/browser-use", "packages/sky-cua-js"]
+    if DARWIN:
+        # The standalone desktop archive shares this component's eligibility flag.
+        inputs.extend(("crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"))
     clean = subprocess.run(
-        [
-            "git",
-            "diff",
-            "--quiet",
-            commit,
-            "--",
-            *ASSEMBLER_SOURCES,
-            "runtime/cua-node",
-            "packages/browser-use",
-            "packages/sky-cua-js",
-        ],
+        ["git", "diff", "--quiet", commit, "--", *inputs],
         cwd=REPO_ROOT,
         check=False,
     )
@@ -674,17 +668,7 @@ def _assert_producer_sources(commit: str, *, allow_development_dirty: bool) -> b
             return False
         raise AssemblyError("producer source paths differ from the bound producer commit")
     status = subprocess.run(
-        [
-            "git",
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--",
-            *ASSEMBLER_SOURCES,
-            "runtime/cua-node",
-            "packages/browser-use",
-            "packages/sky-cua-js",
-        ],
+        ["git", "status", "--porcelain", "--untracked-files=all", "--", *inputs],
         cwd=REPO_ROOT,
         check=True,
         capture_output=True,
