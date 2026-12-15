@@ -1017,8 +1017,16 @@ fn model_image_capability_for_tool_call(
     turn_capability
         .or(initialized_explicit)
         .or(env_override)
-        .or_else(|| turn_model.and_then(infer_image_support_from_model_name))
-        .or(initialized_capability)
+        // An unknown replacement model must not inherit another model's inferred support.
+        .or_else(|| turn_model.map_or(initialized_capability, infer_image_support_from_model_name))
+}
+
+#[cfg(test)]
+pub(crate) fn model_for_test_turn(metadata: Value) -> ModelSessionInfo {
+    let call = json!({"params":{"_meta":{"x-codex-turn-metadata":metadata}}});
+    ModelSessionInfo {
+        supports_images: model_image_capability_for_tool_call(&call, None, false, None),
+    }
 }
 
 fn codex_turn_metadata(body: &Value) -> Option<Value> {
@@ -1042,8 +1050,7 @@ fn model_name_from_turn_metadata(metadata: &Value) -> Option<String> {
         metadata
             .pointer(pointer)
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.trim().is_empty())
             .map(ToOwned::to_owned)
     })
 }
@@ -1081,8 +1088,7 @@ fn model_name_from_initialize(body: &Value) -> Option<String> {
     .find_map(|pointer| {
         body.pointer(pointer)
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.trim().is_empty())
             .map(ToOwned::to_owned)
     })
 }
@@ -1138,8 +1144,9 @@ fn parse_bool_like(value: &Value) -> Option<bool> {
 }
 
 fn infer_image_support_from_model_name(name: String) -> Option<bool> {
-    let normalized = name.to_ascii_lowercase();
-    if normalized.contains("gpt-5.6") {
+    if matches!(name.as_str(), "gpt-6.1-terra" | "openai/gpt-6.1-terra")
+        || name.to_ascii_lowercase().contains("gpt-5.6")
+    {
         return Some(true);
     }
     None
@@ -1939,6 +1946,86 @@ mod tests {
             );
         });
         assert_eq!(current_browser_request_context(), None);
+    }
+
+    #[test]
+    fn terra_initialize_infers_only_supported_identities_and_advertises_capture() {
+        for (name, expected) in [
+            ("gpt-6.1-terra", true),
+            ("openai/gpt-6.1-terra", true),
+            ("GPT-6.1-TERRA", false),
+            (" gpt-6.1-terra", false),
+            ("gpt-5.6", true),
+            ("openai/gpt-5.6-luna", true),
+            ("other/gpt-6.1-terra", false),
+            ("openai/other/gpt-6.1-terra", false),
+            ("gpt-6.1-terra-preview", false),
+            ("my-gpt-6.1-terra", false),
+            ("gpt-6.1", false),
+        ] {
+            let model = parse_model_session_info(&json!({"params":{"model":name}}), None);
+            assert_eq!(model.can_receive_images(), expected, "{name}");
+            let tools = tool_definitions(&model);
+            let properties = |tool: &str| {
+                &tools
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["name"] == tool)
+                    .unwrap()["inputSchema"]["properties"]
+            };
+            assert_eq!(
+                properties("capture_desktop")
+                    .get("screenshot_delivery")
+                    .is_some(),
+                expected
+            );
+            assert_eq!(
+                properties("observe")["surface"]["enum"],
+                json!(["desktop", "browser", "phone"])
+            );
+            assert_eq!(
+                properties("capture_screen")["surface"]["enum"],
+                json!(["browser", "phone"])
+            );
+        }
+    }
+
+    #[test]
+    fn terra_turn_changes_do_not_reuse_inferred_support_for_unknown_models() {
+        let turn = |meta: Value| json!({"params":{"_meta":{"x-codex-turn-metadata":meta}}});
+        let terra = turn(json!({"model":"gpt-6.1-terra"}));
+        let qualified = turn(json!(r#"{"model":{"id":"openai/gpt-6.1-terra"}}"#));
+        for call in [&terra, &qualified] {
+            assert_eq!(
+                model_image_capability_for_tool_call(call, None, false, None),
+                Some(true)
+            );
+            assert_eq!(
+                model_image_capability_for_tool_call(call, Some(false), true, None),
+                Some(false)
+            );
+            assert_eq!(
+                model_image_capability_for_tool_call(call, None, false, Some(false)),
+                Some(false)
+            );
+        }
+        let refused = turn(json!({"model":"gpt-6.1-terra","modelCapabilities":{"images":false}}));
+        assert_eq!(
+            model_image_capability_for_tool_call(&refused, Some(true), true, Some(true)),
+            Some(false)
+        );
+        for name in ["gpt-6.1-terra-copy", "gpt-6.1-terra "] {
+            let unknown = turn(json!({"model":name}));
+            assert_eq!(
+                model_image_capability_for_tool_call(&unknown, Some(true), false, None),
+                None
+            );
+        }
+        assert_eq!(
+            model_image_capability_for_tool_call(&json!({}), Some(true), false, None),
+            Some(true)
+        );
     }
 
     #[test]

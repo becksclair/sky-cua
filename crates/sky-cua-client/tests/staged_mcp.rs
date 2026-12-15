@@ -78,14 +78,15 @@ impl Host {
             stdout,
             next_id: 1,
         };
-        let init = host.request(
-            "initialize",
-            json!({
-                "protocolVersion":"2025-06-18", "capabilities":{},
-                "clientInfo":{"name":"fixture","version":"1"},
-                "modelCapabilities":{"supportsImages":images}
-            }),
-        );
+        let mut params = json!({
+            "protocolVersion":"2025-06-18", "capabilities":{},
+            "clientInfo":{"name":"fixture","version":"1"},
+            "model":"gpt-6.1-terra"
+        });
+        if !images {
+            params["modelCapabilities"] = json!({"supportsImages":false});
+        }
+        let init = host.request("initialize", params);
         assert_eq!(init["serverInfo"]["name"], "sky-cua");
         writeln!(
             host.client.stdin.as_mut().unwrap(),
