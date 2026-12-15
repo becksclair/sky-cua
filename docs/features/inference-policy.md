@@ -66,14 +66,17 @@ paths:
 | --- | --- | --- |
 | OpenCode | A separate small model writes session titles | Title agent disabled |
 | OpenCode | User agents, plugins and other providers | Per-run configuration pins built-in agents and denies the rest |
+| OpenCode | Code-mode scripts choose their own output | The runner disables code mode for Sky CUA and denies `execute` |
 | Pi | User extensions | Only the built-in MCP client loads |
 | Pi | Scripts that can call models | sky-cua tools are exposed directly and no others are declared |
 
 After the run, identity comes from every assistant message the host recorded.
 Pi reports it in its event stream. OpenCode leaves it out, so the runner reads
 the exported session. A missing or different provider or model on any message
-fails the run. Tool evidence is the host's own record of a completed sky-cua
-call, never the agent's prose.
+fails the run. Each accepted tool call needs a direct host record, a successful
+status and a returned result without a declared error. OpenCode script output
+cannot prove what a nested call returned. The fallback check reads the
+direct observe result in a temporary directory and saves only the verdict.
 
 Pi offers Terra under both `openai` and `openai-codex`. Only `openai` is approved.
 

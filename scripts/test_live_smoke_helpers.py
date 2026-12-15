@@ -245,12 +245,23 @@ def _pi_result(text: str, *, tool: str = "observe", failed: bool = False) -> dic
 def _opencode_result(
     text: str, *, tool: str = "observe", status: str = "completed"
 ) -> dict[str, Any]:
-    calls = [{"tool": f"sky_cua.{tool}", "status": status}]
+    return {
+        "type": "tool_use",
+        "part": {"tool": f"sky_cua_{tool}", "state": {"output": text, "status": status}},
+    }
+
+
+def _opencode_script(status: str) -> dict[str, Any]:
+    calls = [{"tool": "sky_cua.observe", "status": "completed", "output": "no anchor"}]
     return {
         "type": "tool_use",
         "part": {
             "tool": "execute",
-            "state": {"output": text, "metadata": {"metadata": {"toolCalls": calls}}},
+            "state": {
+                "status": status,
+                "output": FALLBACK_SUMMARY,
+                "metadata": {"metadata": {"toolCalls": calls}},
+            },
         },
     }
 
@@ -266,6 +277,18 @@ def _opencode_result(
         ("pi", _pi_result(FALLBACK_SUMMARY, failed=True), False),
         ("pi", _pi_result(FALLBACK_SUMMARY, tool="doctor"), False),
         ("opencode", _opencode_result(FALLBACK_SUMMARY, status="error"), False),
+        ("opencode", _opencode_script("completed"), False),
+        ("opencode", _opencode_script("error"), False),
+        (
+            "opencode",
+            _opencode_result(
+                json.dumps({"elements": [{"role": "button", "name": FALLBACK_SUMMARY}]})
+            ),
+            False,
+        ),
+        ("pi", _pi_result(json.dumps({"elements": [], "title": FALLBACK_SUMMARY})), False),
+        ("pi", _pi_result(json.dumps({"input": FALLBACK_PAYLOAD})), False),
+        ("pi", _pi_result(json.dumps({"result": FALLBACK_PAYLOAD, "ok": False})), False),
         ("opencode", {"type": "text", "part": {"type": "text", "text": FALLBACK_SUMMARY}}, False),
         (
             "pi",
@@ -383,6 +406,7 @@ def test_run_fallback_anchor_smoke_passes_when_fallback_proved(
     result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
     assert result["fallback_proved"] is True
     assert result["ok"] is True
+    assert not (tmp_path / "pi.stdout.log").exists()
 
 
 def test_run_fallback_anchor_smoke_fails_without_fallback_evidence(

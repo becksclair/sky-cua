@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +31,12 @@ class AgentRoute:
 
     host: str
     model: str
-    extra_env: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def extra_env(self) -> dict[str, str]:
+        if self.host == "opencode":
+            return {"OPENCODE_CONFIG_CONTENT": json.dumps(opencode_run_config(self.model))}
+        return {}
 
 
 @dataclass(frozen=True)
@@ -57,7 +62,7 @@ def opencode_run_config(model: str) -> dict[str, object]:
         {"action": "*", "resource": "*", "effect": "deny"},
         *(
             {"action": action, "resource": "*", "effect": "allow"}
-            for action in ("execute", "skill", f"{OPENCODE_SERVER}_*")
+            for action in ("skill", f"{OPENCODE_SERVER}_*")
         ),
     ]
     provider = model.split("/", 1)[0]
@@ -65,6 +70,9 @@ def opencode_run_config(model: str) -> dict[str, object]:
         "model": model,
         "small_model": model,
         "default_agent": "build",
+        # A code-mode script chooses its own output. Require the host's
+        # direct MCP tool records, including the returned result.
+        "mcp": {"servers": {OPENCODE_SERVER: {"codemode": False}}},
         "permissions": permissions,
         "policies": [
             {"action": "plugin.use", "resource": "*", "effect": "deny"},
@@ -105,13 +113,10 @@ def prepare_agent_route(
     selected = resolve_model(host, model)
     if shutil.which(host) is None:
         raise _blocked(host, "CLI not found on PATH")
+    route = AgentRoute(host, selected)
     if host == "opencode":
-        route = AgentRoute(
-            host, selected, {"OPENCODE_CONFIG_CONTENT": json.dumps(opencode_run_config(selected))}
-        )
         check = _check_opencode
     elif host == "pi":
-        route = AgentRoute(host, selected)
         check = _check_pi
     else:
         raise _blocked(host, "no agent adapter")
@@ -257,10 +262,12 @@ def observed_identity(
     """
     if route.host == "pi":
         observed = [
-            (message.get("provider"), message.get("responseModel") or message.get("model"))
+            (message.get("provider"), message.get(field))
             for event in _events(stdout_path)
             if event.get("type") == "message_end"
             and (message := _as_dict(event.get("message"))).get("role") == "assistant"
+            for field in ("model", "responseModel")
+            if field == "model" or message.get(field) is not None
         ]
     else:
         observed = _opencode_session_models(route, stdout_path, env, cwd)
@@ -285,81 +292,122 @@ def _opencode_session_models(
         for event in _events(stdout_path)
         if isinstance(session := event.get("sessionID"), str)
     )
+    if len(sessions) != 1:
+        return []
+    session = next(iter(sessions))
+    if not session:
+        return []
+    try:
+        record = _query_json(
+            route.host,
+            ["opencode", "session", "export", "--standalone", session],
+            env,
+            cwd,
+        )
+    except ModelPolicyError:
+        return []
+    messages = _as_dict(record).get("messages")
     observed: list[tuple[object, object]] = []
-    for session in sessions:
-        try:
-            record = _query_json(
-                route.host,
-                ["opencode", "session", "export", "--standalone", session],
-                env,
-                cwd,
-            )
-        except ModelPolicyError:
-            return []
-        messages = _as_dict(record).get("messages")
-        for message in messages if isinstance(messages, list) else []:
-            info = _as_dict(_as_dict(message).get("info") or message)
-            if info.get("type") == "assistant":
-                model = _as_dict(info.get("model"))
-                observed.append((model.get("providerID"), model.get("id")))
+    for message in messages if isinstance(messages, list) else []:
+        info = _as_dict(_as_dict(message).get("info") or message)
+        if info.get("type") == "assistant":
+            model = _as_dict(info.get("model"))
+            observed.append((model.get("providerID"), model.get("id")))
     return observed
 
 
-def sky_tool_calls(host: str, stdout_path: Path) -> tuple[SkyToolCall, ...]:
-    """sky-cua calls the host ran to completion, in order, with their outcome."""
-    calls: list[SkyToolCall] = []
-    started: dict[object, object] = {}
+TOOL_FAILURE_STATUSES = {"canceled", "cancelled", "error", "failed", "failure", "timeout"}
+RESULT_PAYLOAD_KEYS = (
+    "result",
+    "content",
+    "output",
+    "structuredContent",
+    "structured_content",
+    "toolResult",
+    "tool_result",
+)
+
+
+def payload_declares_failure(value: object) -> bool:
+    """Check result envelopes, including MCP JSON encoded as text."""
+    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return False
+    if isinstance(value, list):
+        return any(payload_declares_failure(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if value.get("is_error") is True or value.get("isError") is True or value.get("error"):
+        return True
+    if value.get("success") is False or value.get("ok") is False:
+        return True
+    for key in ("status", "phase", "state", "result"):
+        item = value.get(key)
+        if isinstance(item, str) and item.lower() in TOOL_FAILURE_STATUSES:
+            return True
+    return any(
+        payload_declares_failure(value.get(key))
+        for key in (*RESULT_PAYLOAD_KEYS, "details", "text")
+    )
+
+
+def _tool_records(host: str, stdout_path: Path) -> Iterator[tuple[SkyToolCall, object]]:
+    """Only direct host calls can bind a particular result to a sky-cua tool."""
+    started: dict[tuple[str, str], object] = {}
     for event in _events(stdout_path):
         if host == "pi":
             name = event.get("toolName")
             if not isinstance(name, str) or not name.startswith(PI_TOOL_PREFIX):
                 continue
+            tool = name.removeprefix(PI_TOOL_PREFIX)
+            key = (tool, str(event.get("toolCallId")))
             if event.get("type") == "tool_execution_start":
-                started[event.get("toolCallId")] = event.get("args")
-            elif event.get("type") == "tool_execution_end":
-                arguments = started.pop(event.get("toolCallId"), None)
-                calls.append(
-                    _tool_call(
-                        name.removeprefix(PI_TOOL_PREFIX), arguments, event.get("isError") is False
-                    )
-                )
-        elif host == "opencode":
-            calls.extend(_opencode_calls(event))
-    return tuple(calls)
+                started[key] = event.get("args")
+                continue
+            if event.get("type") != "tool_execution_end":
+                continue
+            arguments = started.pop(key, None)
+            output = event.get("result")
+            result = _as_dict(output)
+            succeeded = (
+                event.get("isError") is False
+                and any(result.get(key) for key in RESULT_PAYLOAD_KEYS)
+                and not payload_declares_failure(event)
+            )
+        elif host == "opencode" and event.get("type") == "tool_use":
+            part = _as_dict(event.get("part"))
+            name = part.get("tool")
+            prefix = f"{OPENCODE_SERVER}_"
+            if not isinstance(name, str) or not name.startswith(prefix):
+                continue
+            tool = name.removeprefix(prefix)
+            state = _as_dict(part.get("state"))
+            arguments = state.get("input")
+            output = state.get("output")
+            succeeded = (
+                state.get("status") == "completed"
+                and isinstance(output, str)
+                and bool(output.strip())
+                and not payload_declares_failure(state)
+                and not payload_declares_failure(_as_dict(state.get("metadata")).get("content"))
+            )
+        else:
+            continue
+        operation = _as_dict(arguments).get("operation")
+        yield (
+            SkyToolCall(tool, operation if isinstance(operation, str) else None, succeeded),
+            output,
+        )
+
+
+def sky_tool_calls(host: str, stdout_path: Path) -> tuple[SkyToolCall, ...]:
+    """Record the outcome and operation without retaining input or output."""
+    return tuple(call for call, _ in _tool_records(host, stdout_path))
 
 
 def sky_tool_results(host: str, stdout_path: Path, tool: str) -> Iterator[object]:
-    """Results the host returned for successful calls of one sky-cua tool.
-
-    OpenCode runs MCP calls from a script and records only the script's output, so
-    that output stands in for every call the script made.
-    """
-    for event in _events(stdout_path):
-        if host == "pi":
-            if (
-                event.get("type") == "tool_execution_end"
-                and event.get("toolName") == f"{PI_TOOL_PREFIX}{tool}"
-                and event.get("isError") is False
-            ):
-                yield event.get("result")
-        elif any(call.succeeded and call.tool == tool for call in _opencode_calls(event)):
-            yield _as_dict(_as_dict(event.get("part")).get("state")).get("output")
-
-
-def _opencode_calls(event: dict[str, Any]) -> list[SkyToolCall]:
-    part = _as_dict(event.get("part"))
-    if event.get("type") != "tool_use" or part.get("tool") != "execute":
-        return []
-    metadata = _as_dict(_as_dict(part.get("state")).get("metadata"))
-    recorded = _as_dict(metadata.get("metadata")).get("toolCalls")
-    prefix = f"{OPENCODE_SERVER}."
-    return [
-        _tool_call(name.removeprefix(prefix), call.get("input"), call.get("status") == "completed")
-        for call in (recorded if isinstance(recorded, list) else [])
-        if isinstance(name := _as_dict(call).get("tool"), str) and name.startswith(prefix)
-    ]
-
-
-def _tool_call(tool: str, arguments: object, succeeded: bool) -> SkyToolCall:
-    operation = _as_dict(arguments).get("operation")
-    return SkyToolCall(tool, operation if isinstance(operation, str) else None, succeeded)
+    for call, result in _tool_records(host, stdout_path):
+        if call.succeeded and call.tool == tool:
+            yield result

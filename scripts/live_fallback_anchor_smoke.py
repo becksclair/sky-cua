@@ -33,13 +33,8 @@ Fixture flow:
    distinctive `--title` value, not just the `mpv` binary name, so an
    unrelated mpv instance is left alone) and let the window close.
 
-This fixture requires the raw (unredacted) agent stdout log to inspect tool
-result payloads for `vision_anchor` evidence, since
-`_agent_mcp_smoke.redact_pi_json_stdout` strips tool result content by
-default to avoid persisting screenshot/observe payloads to disk. It sets
-`SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG=1` for the duration of its own agent run
-(restoring the previous value afterward) rather than weakening redaction
-for every fixture.
+The fixture checks the direct observe result in a temporary directory.
+The retained receipt contains the verdict without screenshot or window data.
 """
 
 from __future__ import annotations
@@ -52,6 +47,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -194,34 +190,29 @@ def observe_results_prove_fallback(agent: str, stdout_path: Path) -> bool:
     sky-cua's text summary.
     """
     return any(
-        any(observe_payload_proves_fallback(candidate) for candidate in _iter_json_like(result))
-        or text_proves_fallback(json.dumps(result))
-        for result in sky_tool_results(agent, stdout_path, "observe")
+        _recorded_observation(result) for result in sky_tool_results(agent, stdout_path, "observe")
     )
 
 
-def _iter_json_like(value: object) -> list[object]:
-    found: list[object] = []
-    _collect_json_like(value, found)
-    return found
-
-
-def _collect_json_like(value: object, found: list[object]) -> None:
-    if isinstance(value, dict):
-        found.append(value)
-        for item in value.values():
-            _collect_json_like(item, found)
-    elif isinstance(value, list):
-        for item in value:
-            _collect_json_like(item, found)
-    elif isinstance(value, str):
-        stripped = value.strip()
-        if stripped[:1] in "{[":
+def _recorded_observation(value: object) -> bool:
+    """Prefer structured observations. A nested title or input is not a result."""
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
             try:
-                parsed = json.loads(stripped)
+                return _recorded_observation(json.loads(value))
             except json.JSONDecodeError:
-                return
-            _collect_json_like(parsed, found)
+                return False
+        return text_proves_fallback(value)
+    if isinstance(value, list):
+        return any(_recorded_observation(block) for block in value)
+    if not isinstance(value, dict):
+        return False
+    if "elements" in value:
+        return observe_payload_proves_fallback(value)
+    for key in ("structuredContent", "structured_content", "result", "content"):
+        if key in value:
+            return _recorded_observation(value[key])
+    return value.get("type") == "text" and _recorded_observation(value.get("text"))
 
 
 def kill_fallback_anchor_mpv() -> None:
@@ -270,16 +261,15 @@ def run_fallback_anchor_smoke(*, agent: str, model: str | None = None) -> int:
     launch_argv = build_launch_argv()
     launch_proc = subprocess.Popen(launch_argv)
 
-    previous_keep_raw_log = os.environ.get("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG")
-    os.environ["SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG"] = "1"
     try:
         time.sleep(WINDOW_WAIT_SECONDS)
 
         prompt = build_fallback_anchor_prompt(agent)
-        proc = run_agent(agent, prompt, artifact_dir, route=route)
-
-        stdout_path = artifact_dir / f"{agent}.stdout.log"
-        fallback_proved = observe_results_prove_fallback(agent, stdout_path)
+        with tempfile.TemporaryDirectory(prefix="sky-cua-observe-") as work:
+            proc = run_agent(agent, prompt, Path(work), route=route, keep_raw_log=True)
+            fallback_proved = observe_results_prove_fallback(
+                agent, Path(work) / f"{agent}.stdout.log"
+            )
         ok = proc.returncode == 0 and fallback_proved
 
         result = write_result(
@@ -303,10 +293,6 @@ def run_fallback_anchor_smoke(*, agent: str, model: str | None = None) -> int:
         print(json.dumps(result, indent=2))
         return 0
     finally:
-        if previous_keep_raw_log is None:
-            os.environ.pop("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG", None)
-        else:
-            os.environ["SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG"] = previous_keep_raw_log
         if launch_proc.poll() is None:
             launch_proc.terminate()
         kill_fallback_anchor_mpv()

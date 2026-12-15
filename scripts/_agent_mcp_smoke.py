@@ -14,19 +14,20 @@ from pathlib import Path
 from typing import Any
 
 from _agent_route import (
+    RESULT_PAYLOAD_KEYS,
     AgentRoute,
     SkyToolCall,
     agent_argv,
     observed_identity,
+    payload_declares_failure,
     prepare_agent_route,
     sky_tool_calls,
 )
-from _model_profiles import model_identity
+from _model_profiles import ModelPolicyError, model_identity, resolve_model
 from _smoke_config import env_flag
 from deploy_freshness import assert_runtime_fresh, deployed_client_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TOOL_FAILURE_STATUSES = {"canceled", "cancelled", "error", "failed", "failure", "timeout"}
 SKY_CUA_CTX_EXECUTE_MCP_WRAPPER_MARKERS = (
     "pi_mcp_wrapper.sh",
     "/sky-cua/bin/sky-cua-client",
@@ -40,15 +41,6 @@ SKY_CUA_CTX_EXECUTE_TOOL_RE = re.compile(
         \b(?:name|tool)\s*:\s*["'](?P<bare>[A-Za-z0-9_-]+)["']
     )
     """
-)
-RESULT_PAYLOAD_KEYS = (
-    "result",
-    "content",
-    "output",
-    "structuredContent",
-    "structured_content",
-    "toolResult",
-    "tool_result",
 )
 NESTED_EVENT_KEYS = (
     "arguments",
@@ -167,6 +159,7 @@ def run_agent(
     model: str | None = None,
     route: AgentRoute | None = None,
     gate_deploy: bool = True,
+    keep_raw_log: bool = False,
 ) -> AgentRun:
     """Invoke an agent CLI with a prompt and capture output.
 
@@ -177,6 +170,8 @@ def run_agent(
         route = prepare_route(agent, model)
     elif route.host != agent:
         raise ValueError(f"route for {route.host} cannot run {agent}")
+    elif route.model != resolve_model(agent, model, route.model):
+        raise ModelPolicyError("blocked: expected a provider-qualified Terra route")
     # Deploy-freshness gate: the agent reaches sky-cua through its own MCP config,
     # which points at the locally deployed runtime — refuse to run against a stale
     # deploy. gate_deploy=False for unit tests that
@@ -188,7 +183,7 @@ def run_agent(
     argv = agent_argv(route, prompt)
     env = {**agent_environment(), **route.extra_env}
 
-    keep_raw_agent_log = env_flag("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG")
+    keep_raw_agent_log = keep_raw_log or env_flag("SKY_CUA_SMOKE_KEEP_RAW_AGENT_LOG")
     capture_path = stdout_path
     if not keep_raw_agent_log:
         with tempfile.NamedTemporaryFile(
@@ -233,14 +228,13 @@ def run_agent(
             identity=observed_identity(route, capture_path, env, run_cwd),
             tool_calls=sky_tool_calls(agent, capture_path),
         )
+        if capture_path != stdout_path:
+            redact_pi_json_stdout(capture_path, stdout_path)
+        return run
     finally:
         shutil.rmtree(run_cwd, ignore_errors=True)
-
-    if capture_path != stdout_path:
-        redact_pi_json_stdout(capture_path, stdout_path)
-        capture_path.unlink(missing_ok=True)
-
-    return run
+        if capture_path != stdout_path:
+            capture_path.unlink(missing_ok=True)
 
 
 def prepare_pi_smoke_cwd() -> Path:
@@ -316,9 +310,7 @@ def redacted_pi_event(event: dict[str, Any]) -> dict[str, Any] | None:
         redacted["dismissed"] = dismissed
     if any(key in event and event[key] is not None for key in RESULT_PAYLOAD_KEYS):
         redacted["result"] = {"redacted": True}
-        if any(payload_declares_failure(event.get(key)) for key in RESULT_PAYLOAD_KEYS):
-            redacted["result_declares_failure"] = True
-    if event_declares_failure(event):
+    if payload_declares_failure(event):
         redacted["result_declares_failure"] = True
     message = redacted_assistant_message(event.get("message"))
     if message is not None:
@@ -468,46 +460,6 @@ def tool_base_name(value: str) -> str:
         if token.startswith(prefix):
             return token[len(prefix) :]
     return token
-
-
-def payload_declares_failure(value: object) -> bool:
-    if isinstance(value, list):
-        return any(payload_declares_failure(item) for item in value)
-    if not isinstance(value, dict):
-        return False
-    if value.get("is_error") is True or value.get("isError") is True:
-        return True
-    error = value.get("error")
-    if isinstance(error, str) and error.strip():
-        return True
-    if isinstance(error, (dict, list)) and error:
-        return True
-    for key in ("status", "phase", "state", "result"):
-        item = value.get(key)
-        if isinstance(item, str) and item.lower() in TOOL_FAILURE_STATUSES:
-            return True
-    return any(
-        payload_declares_failure(value.get(key))
-        for key in (*RESULT_PAYLOAD_KEYS, *NESTED_EVENT_KEYS)
-    )
-
-
-def event_declares_failure(event: dict[str, Any]) -> bool:
-    if event.get("is_error") is True or event.get("isError") is True:
-        return True
-    error = event.get("error")
-    if isinstance(error, str) and error.strip():
-        return True
-    if isinstance(error, (dict, list)) and error:
-        return True
-    for key in ("status", "phase", "state", "result"):
-        item = event.get(key)
-        if isinstance(item, str) and item.lower() in TOOL_FAILURE_STATUSES:
-            return True
-    return any(
-        payload_declares_failure(event.get(key))
-        for key in (*RESULT_PAYLOAD_KEYS, *NESTED_EVENT_KEYS)
-    )
 
 
 def redacted_assistant_message(message: object) -> dict[str, Any] | None:

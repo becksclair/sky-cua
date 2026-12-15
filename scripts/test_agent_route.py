@@ -139,19 +139,23 @@ def pi_tool(name: str, *, call: str = "1", failed: bool = False, **args: Any) ->
 
 def opencode_run(*calls: dict[str, Any]) -> str:
     return jsonl(
-        {
-            "type": "tool_use",
-            "sessionID": "ses_1",
-            "part": {
-                "type": "tool",
-                "tool": "execute",
-                "state": {
-                    "status": "completed",
-                    "output": "private window text",
-                    "metadata": {"metadata": {"toolCalls": list(calls)}},
+        *(
+            {
+                "type": "tool_use",
+                "sessionID": "ses_1",
+                "part": {
+                    "type": "tool",
+                    "tool": call["tool"],
+                    "state": {
+                        "status": call["status"],
+                        "input": call.get("input", {}),
+                        "output": call.get("output", "private window text"),
+                    },
                 },
-            },
-        }
+            }
+            for call in calls
+        ),
+        {"type": "step_finish", "sessionID": "ses_1"},
     )
 
 
@@ -183,6 +187,8 @@ def test_opencode_command_and_config_leave_no_second_model(hosts: FakeHosts) -> 
     assert config["agents"].pop("title") == {"disabled": True}
     assert {agent["model"] for agent in config["agents"].values()} == {TERRA}
     assert config["permissions"][0] == {"action": "*", "resource": "*", "effect": "deny"}
+    assert config["mcp"]["servers"]["sky_cua"]["codemode"] is False
+    assert not any(rule["action"] == "execute" for rule in config["permissions"])
     assert {"action": "plugin.use", "resource": "*", "effect": "deny"} in config["policies"]
     assert hosts.prompts() == []
 
@@ -356,9 +362,9 @@ def test_opencode_run_reads_identity_from_the_session_record(
     hosts: FakeHosts, tmp_path: Path
 ) -> None:
     transcript = opencode_run(
-        {"tool": "sky_cua.observe", "status": "completed", "input": {"surface": "desktop"}},
-        {"tool": "sky_cua.desktop_pointer", "status": "error", "input": {"operation": "click"}},
-        {"tool": "other.observe", "status": "completed", "input": {}},
+        {"tool": "sky_cua_observe", "status": "completed", "input": {"surface": "desktop"}},
+        {"tool": "sky_cua_desktop_pointer", "status": "error", "input": {"operation": "click"}},
+        {"tool": "other_observe", "status": "completed", "input": {}},
     )
     hosts.install(
         "opencode",
@@ -413,6 +419,97 @@ def test_opencode_unconfirmed_session_fails(
 def test_route_for_another_host_is_refused(hosts: FakeHosts, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="cannot run opencode"):
         smoke.run_agent("opencode", "PROMPT", tmp_path, route=agent_route.AgentRoute("pi", TERRA))
+
+
+@pytest.mark.parametrize("host", ["pi", "opencode"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        "",
+        {},
+        {"content": []},
+        {"isError": True},
+        {"success": False},
+        {"result": {"error": {"code": "denied"}}},
+        {"structuredContent": {"ok": False}},
+        {"content": [{"type": "text", "text": '{"success":false}'}]},
+    ],
+)
+def test_failed_results_never_prove_a_tool_call(tmp_path: Path, host: str, payload: object) -> None:
+    log = tmp_path / "call.jsonl"
+    if host == "pi":
+        name = "mcp__sky_cua__observe"
+        text = jsonl(
+            {"type": "tool_execution_start", "toolName": name, "toolCallId": "c1", "args": {}},
+            {
+                "type": "tool_execution_end",
+                "toolName": name,
+                "toolCallId": "c1",
+                "isError": False,
+                "result": payload,
+            },
+        )
+    else:
+        text = opencode_run({"tool": "sky_cua_observe", "status": "completed", "output": payload})
+    log.write_text(text)
+    calls = agent_route.sky_tool_calls(host, log)
+    assert calls == (agent_route.SkyToolCall("observe", None, False),)
+    assert list(agent_route.sky_tool_results(host, log, "observe")) == []
+
+
+@pytest.mark.parametrize("source", ["route", "argument", "environment"])
+def test_prepared_route_never_overrides_model_policy(
+    hosts: FakeHosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    hosts.install("opencode", opencode_answers())
+    route = smoke.prepare_route("opencode")
+    if source == "route":
+        route = agent_route.AgentRoute("opencode", "openai/other")
+    if source == "environment":
+        monkeypatch.setenv("SKY_CUA_SMOKE_OPENCODE_MODEL", "other")
+    with pytest.raises(ModelPolicyError):
+        smoke.run_agent(
+            "opencode",
+            "PROMPT",
+            tmp_path,
+            model="other" if source == "argument" else None,
+            route=route,
+            gate_deploy=False,
+        )
+    assert hosts.prompts() == []
+
+
+def test_contradictory_pi_identity_fails(hosts: FakeHosts, tmp_path: Path) -> None:
+    message = pi_message("different")
+    message["message"]["responseModel"] = TERRA_MODEL
+    hosts.install("pi", pi_answers(run=jsonl(message)))
+    assert run("pi", tmp_path).identity["verified"] is False
+
+
+def test_extra_opencode_session_fails(hosts: FakeHosts, tmp_path: Path) -> None:
+    hosts.install(
+        "opencode",
+        opencode_answers(
+            run=opencode_run() + jsonl({"type": "step_finish", "sessionID": "ses_2"}),
+            export=opencode_export(("openai", TERRA_MODEL)),
+        ),
+    )
+    assert run("opencode", tmp_path).identity["verified"] is False
+
+
+def test_log_cleanup_on_evidence_error(
+    hosts: FakeHosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hosts.install("pi", pi_answers(run=jsonl(pi_message())))
+
+    def broken(*_args: object) -> None:
+        raise ValueError("malformed evidence")
+
+    monkeypatch.setattr(smoke, "observed_identity", broken)
+    with pytest.raises(ValueError, match="malformed evidence"):
+        run("pi", tmp_path)
+    assert not list(tmp_path.glob("*.raw.jsonl"))
 
 
 # --- Callers -------------------------------------------------------------------
