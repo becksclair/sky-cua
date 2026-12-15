@@ -43,6 +43,7 @@ def main() -> None:
             "dialogs-installed",
             "display-recovery",
             "probes",
+            "preview",
             "native",
             "appshot",
             "observation",
@@ -259,7 +260,11 @@ def main() -> None:
 
             run_takeover()
             return
-        if suite == "dialogs-installed":
+        if suite == "preview":
+            from macos_qa.preview import preview
+
+            report.check("preview", preview, ", ".join(sorted(missing - {"post_event"})))
+        elif suite == "dialogs-installed":
             from macos_qa.attachments import installed
 
             report.check("dialogs-installed", lambda: installed(report), ", ".join(sorted(missing)))

@@ -47,6 +47,26 @@ def picture(tick: int, *, glyph: bool = False, glow: bool = False) -> bytes:
     return bytes(rgb)
 
 
+def test_preview_needs_both_visible_cover_and_glyph(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import json
+
+    from macos_qa import preview
+
+    def check(pixels: bytes, colour: tuple[int, int, int]) -> None:
+        crop = json.dumps({"cover": colour, "rgb": base64.b64encode(pixels).decode()})
+        monkeypatch.setattr(preview.subprocess, "check_output", lambda *args, **kwargs: crop)
+        preview.witness("sample-1")
+
+    blue = (0, 136, 255)
+    both = picture(1234, glyph=True, glow=True)
+    check(both, blue)
+    with pytest.raises(AssertionError):
+        check(picture(1234, glow=True), blue)
+    with pytest.raises(AssertionError):
+        check(both, GREEN)
+
+
 def shot(cursor: str, *, capture: str = "display", visible: bool = False) -> dict[str, object]:
     row = measure(picture(1000, glyph=visible, glow=visible))
     return {"capture": capture, "cursor": cursor, "started": 49.9, "ended": 50.1, **row}

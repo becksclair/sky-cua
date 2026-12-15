@@ -24,6 +24,8 @@ case "crop":
     // Every capture is scaled to display points, so one detector reads them all.
     let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil)!
     let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    // The preview probe saves only a 1200 x 140 strip of synthetic pixels.
+    let preview = args.count == 4 && args[3] == "preview"
     let width = Int(region.width), height = Int(region.height)
     var pixels = [UInt8](repeating: 0, count: width * height * 4)
     let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
@@ -31,11 +33,18 @@ case "crop":
                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     context.interpolationQuality = .high
     // CoreGraphics counts up from the bottom edge.
-    context.draw(image, in: CGRect(x: -region.minX, y: region.maxY - display.height,
-                                   width: display.width, height: display.height))
+    let frame = preview ? CGRect(x: 0, y: 0, width: 1200, height: 140)
+                        : CGRect(x: -region.minX, y: region.maxY - display.height,
+                                 width: display.width, height: display.height)
+    context.draw(image, in: frame)
     var rgb = Data(capacity: width * height * 3)
     for index in stride(from: 0, to: pixels.count, by: 4) { rgb.append(contentsOf: pixels[index..<index + 3]) }
-    emit(["width": image.width, "height": image.height, "rgb": rgb.base64EncodedString()])
+    var result: [String: Any] = ["width": image.width, "height": image.height, "rgb": rgb.base64EncodedString()]
+    if preview {
+        context.draw(image, in: frame.offsetBy(dx: -1100, dy: 0))
+        result["cover"] = Array(pixels[(70 * width * 4)...].prefix(3))
+    }
+    emit(result)
     exit(0)
 
 case "watch":
@@ -71,16 +80,18 @@ final class Anchor: NSView {
 
 final class Stage: NSView {
     var tick = 0
+    var frozen = false
     override var isFlipped: Bool { true }
 
     override func draw(_ dirty: NSRect) {
         NSColor(srgbRed: 0.10, green: 0.55, blue: 0.35, alpha: 1).setFill()
         bounds.fill()
+        let top = args.count == 3 ? 610 : 480
         let check = (tick >> 8 ^ tick ^ 0xA5) & 0xFF
         let bits = tick << 8 | check
         for index in 0..<24 {
             (bits >> (23 - index) & 1 == 1 ? NSColor.white : .black).setFill()
-            NSRect(x: 280 + index % 8 * 24, y: 480 + index / 8 * 24, width: 24, height: 24).fill()
+            NSRect(x: 280 + index % 8 * 24, y: top + index / 8 * 24, width: 24, height: 24).fill()
         }
     }
 }
@@ -99,7 +110,30 @@ window.orderFrontRegardless()
 emit(["window": window.windowNumber, "pid": ProcessInfo.processInfo.processIdentifier,
       "scale": window.backingScaleFactor])
 Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in
+    if args.count == 3, let command = try? String(contentsOfFile: args[2], encoding: .utf8) {
+        switch command {
+        case "freeze":
+            stage.frozen = true
+            stage.tick = 0xC0DE
+            stage.needsDisplay = true
+        case "resume": stage.frozen = false
+        case "busy": break
+        case "resize": window.setContentSize(NSSize(width: 1200, height: 800))
+        case "reset": window.setFrame(NSRect(origin: .zero, size: display), display: true)
+        case "sheet":
+            let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 130),
+                                 styleMask: [.titled], backing: .buffered, defer: false)
+            sheet.title = "Preview sheet"
+            window.beginSheet(sheet)
+        case "dismiss": window.endSheet(window.attachedSheet!)
+        case "withdraw": window.orderOut(nil)
+        default: return
+        }
+        emit(["command": command, "width": window.frame.width])
+        try! FileManager.default.removeItem(atPath: args[2])
+        if command == "busy" { usleep(650_000) }
+    }
     let tick = Int(Date().timeIntervalSince1970 * 20) & 0xFFFF
-    if tick != stage.tick { stage.tick = tick; stage.needsDisplay = true }
+    if !stage.frozen && tick != stage.tick { stage.tick = tick; stage.needsDisplay = true }
 }
 app.run()

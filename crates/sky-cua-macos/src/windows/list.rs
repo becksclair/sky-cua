@@ -44,7 +44,18 @@ pub(super) struct RawWindow {
 pub(super) fn read_window_list() -> Vec<RawWindow> {
     let options =
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
+    read(options, kCGNullWindowID)
+}
+
+/// Validate the exact window without repeatedly enumerating the desktop.
+pub(crate) fn preview_window_matches(pid: i32, id: u32, bounds: [f64; 4]) -> bool {
+    let rows = read(CGWindowListOption::OptionIncludingWindow, id);
+    matches!(rows.as_slice(), [w] if w.on_screen && w.pid == pid && w.window_id == id
+        && w.bounds == bounds && is_application_window(w))
+}
+
+fn read(options: CGWindowListOption, id: u32) -> Vec<RawWindow> {
+    let Some(list) = CGWindowListCopyWindowInfo(options, id) else {
         return Vec::new();
     };
     // SAFETY: CGWindowListCopyWindowInfo returns an array of dictionaries

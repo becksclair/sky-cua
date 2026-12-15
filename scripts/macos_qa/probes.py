@@ -128,7 +128,7 @@ def probe(name: str, **env: str) -> str:
             stdout=log,
             stderr=subprocess.STDOUT,
             env={**os.environ, **env},
-            timeout=60,
+            timeout=175 if name == "preview_authority" else 60,
             check=True,
         )
     output = path.read_text()

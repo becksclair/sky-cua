@@ -10,7 +10,7 @@ mod tests;
 use std::collections::HashMap;
 
 pub(crate) use gesture::ForegroundGesture;
-pub(crate) use list::is_document;
+pub(crate) use list::{is_document, preview_window_matches};
 
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
@@ -44,11 +44,17 @@ pub(crate) fn matches_gesture_window(pid: i32, id: u32, bounds: [f64; 4]) -> boo
 
 /// Server evidence before grouping transient windows with their AX owners.
 pub(crate) fn candidates() -> Vec<MacWindow> {
+    candidates_for(None)
+}
+
+/// Filter before resolving bundle and executable metadata on scoped reads.
+pub(crate) fn candidates_for(pid: Option<i32>) -> Vec<MacWindow> {
     let raw = list::read_window_list();
     let mut processes: HashMap<i32, process::ProcessInfo> = HashMap::new();
     raw.into_iter()
         .filter(list::is_candidate)
         .enumerate()
+        .filter(|(_, row)| pid.is_none_or(|pid| row.pid == pid))
         .map(|(z_index, raw)| {
             let info = processes
                 .entry(raw.pid)

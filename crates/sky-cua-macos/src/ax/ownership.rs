@@ -424,6 +424,61 @@ impl AxRuntime {
             .await
     }
 
+    #[cfg(test)]
+    pub(crate) async fn hold_preview_lane(&self, pid: i32, ms: u64) -> tokio::task::JoinHandle<()> {
+        let lanes = self.inner.lanes.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let first = lanes
+                .run(pid, Duration::from_secs(2), move |_, _| {
+                    tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(ms));
+                    Ok(std::thread::current().id())
+                })
+                .await
+                .unwrap();
+            let next = lanes
+                .run(pid, Duration::from_secs(2), |_, _| {
+                    Ok(std::thread::current().id())
+                })
+                .await
+                .unwrap();
+            assert_eq!(first, next, "preview detached a busy action lane");
+        });
+        rx.await.unwrap();
+        task
+    }
+
+    /// Inspect ownership without registering an observation. Refuse even a
+    /// verified sheet or popover.
+    pub(crate) async fn preview_root(
+        &self,
+        pid: i32,
+        id: u32,
+    ) -> Result<Option<AxElement>, BackendError> {
+        self.inner
+            .lanes
+            .probe(pid, move |context, guard| {
+                let rows = windows::candidates_for(Some(pid));
+                if !rows
+                    .iter()
+                    .any(|w| w.window_id == id && windows::is_document(w))
+                {
+                    return Ok(None);
+                }
+                let mut app = inspect(context, guard, &rows)?;
+                if let Some(error) = app.failures.remove(&id) {
+                    return Err(error);
+                }
+                Ok(app
+                    .scopes
+                    .remove(&id)
+                    .filter(|s| !s.modal && !s.blocked && s.attachments().next().is_none())
+                    .map(|s| s.root))
+            })
+            .await
+    }
+
     /// Probe each candidate process on its own lane, under one shared bound.
     /// Without AX, normal windows stay visible but focus remains unknown.
     pub(crate) async fn windows(&self) -> Inventory {
