@@ -16,6 +16,24 @@ def test_guest_checks_refuse_a_personal_desktop(monkeypatch: pytest.MonkeyPatch)
         macos_desktop_smoke.main()
 
 
+def test_typing_waits_for_the_installed_service_grants(monkeypatch: pytest.MonkeyPatch) -> None:
+    from macos_qa import cua
+
+    def missing_grant(suite: str) -> int:
+        assert suite == "cua"
+        raise PermissionError("missing Accessibility")
+
+    def unexpected_typing(*args: object) -> None:
+        pytest.fail("attempted typing before the installed service preflight")
+
+    monkeypatch.setattr(cua, "install", lambda: None)
+    monkeypatch.setattr(cua, "restart_service", lambda: None)
+    monkeypatch.setattr(cua, "start_service", missing_grant)
+    monkeypatch.setattr(cua, "desktop_typing", unexpected_typing)
+    with pytest.raises(PermissionError, match="missing Accessibility"):
+        cua.run_cua("cua")
+
+
 @pytest.mark.parametrize(
     ("space", "x", "y", "width", "height"),
     [("desktop_logical", -70, 50, 20, 20), ("stream_pixels", 45, 45, 30, 30)],

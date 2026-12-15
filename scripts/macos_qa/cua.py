@@ -19,10 +19,11 @@ from macos_qa.app_launch import (
     environment,
     executable,
     install,
+    installed_client,
     restart_service,
     service_pid,
 )
-from macos_qa.delivery import control, coordinates, daemon, save, verify_trace, window_state
+from macos_qa.delivery import Desktop, control, coordinates, save, verify_trace, window_state
 from macos_qa.packaging import Cell, installed_repl
 from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
 
@@ -414,10 +415,10 @@ def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     print("Return changed key window and no suffix was posted", flush=True)
 
 
-def desktop_typing() -> None:
+def desktop_typing(desktop: Desktop) -> None:
     """Hold ordinary desktop MCP typing to the same recipient as a JS turn."""
     marker = CONTROL / "redirect"
-    with daemon() as desktop, fixture("Repl") as pid, fixture("Cover", "full") as cover:
+    with fixture("Repl") as pid, fixture("Cover", "full") as cover:
         owner, sibling = desktop.window(pid, "Repl 0"), desktop.window(pid, "Sibling 0")
 
         def type_text(shot: Payload, text: str, expected_error: str | None = None) -> None:
@@ -431,13 +432,17 @@ def desktop_typing() -> None:
 
         bring_forward("Repl", pid)
         shot = desktop.observe(owner)
-        _, pixels = desktop.point(shot, control(shot, "text", "Edit Repl"), offset=(0.8, 0.5))
+        # The installed app owns its capture files. The projected field is
+        # already in the image coordinates accepted by desktop_pointer.
+        field = control(shot, "text", "Edit Repl")["bounds"]
+        assert field["space"] == "stream_pixels" and field["width"] > 0 and field["height"] > 0
         desktop.call(
             "desktop_pointer",
             operation="click",
             expected_error=None,
             **appshot_action_fences(shot),
-            **pixels,
+            x=field["x"] + 0.8 * field["width"],
+            y=field["y"] + 0.5 * field["height"],
         )
         # A key event carries up to 20 characters, so this text needs several.
         text = " and typed in several parts by the desktop tool"
@@ -482,12 +487,17 @@ def desktop_typing() -> None:
 
 
 def run_cua(suite: str) -> None:
-    if suite == "cua":
-        desktop_typing()
     install()
     restart_service()
     try:
         peer = start_service(suite)
+        if suite == "cua":
+            env = environment()
+            with closing(installed_client(env)) as client:
+                desktop = Desktop(client, env)
+                assert service_pid() == peer
+                desktop_typing(desktop)
+                assert service_pid() == peer
         launcher = LAUNCHER.parent / "node_repl"
         assert launcher.resolve() == INSTALL / "bin/node_repl"
         with (

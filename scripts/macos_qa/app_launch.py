@@ -137,6 +137,10 @@ def set_opt_in(enabled: bool | None) -> None:
     CONFIG.write_text(f"macos_app_launch = {str(enabled).lower()}\n")
 
 
+def installed_client(env: dict[str, str]) -> McpClient:
+    return McpClient([str(LAUNCHER), "mcp"], cwd=RUNTIME, base_env=env, gate_deploy=False)
+
+
 class Session:
     """One installed MCP client process; tools/list is fixed at its start."""
 
@@ -146,9 +150,7 @@ class Session:
         env = environment()
         if model_width is not None:
             env["SKY_CUA_MODEL_SCREENSHOT_MAX_WIDTH"] = str(model_width)
-        self.client = McpClient(
-            [str(LAUNCHER), "mcp"], cwd=RUNTIME, base_env=env, gate_deploy=False
-        )
+        self.client = installed_client(env)
         self.client.initialize()
         self.tools = {tool["name"]: tool for tool in self.client.tools_list()}
         save(f"{label}-tools", sorted(self.tools))
