@@ -11,6 +11,8 @@ if [[ $suite == upgrade* || $suite == cua* || $suite == gestures ]]; then
         : "${MACOS_QA_ELECTRON_ZIP:?Set the Electron archive path}"
         xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Gestures.swift -o "$stage/Gestures"
     fi
+elif [[ $suite == display-recovery ]]; then
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/DisplayRecovery.swift -o "$stage/DisplayRecovery"
 elif [[ $suite == signed-observation ]]; then
     cp scripts/macos_qa/Fixture.swift "$stage/main.swift"
     xcrun swiftc -target arm64-apple-macosx14.0 -D SIGNED_OBSERVATION "$stage/main.swift" \
@@ -73,7 +75,7 @@ if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:
     cp "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" "$stage/node-only.tar.gz"
 fi
 if [[ $suite == shortcuts && -n ${MACOS_QA_ARCHIVE:-} ]] ||
-   [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
+   [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|display-recovery|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}
