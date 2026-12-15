@@ -5,7 +5,15 @@ from functools import partial
 
 from macos_qa.delivery import Desktop, Payload, control
 from macos_qa.packaging import Cell
-from macos_qa.probes import CONTROL, Results, bring_forward, fixture, wait_for
+from macos_qa.probes import (
+    CONTROL,
+    Results,
+    bring_forward,
+    fixture,
+    sample,
+    stable_target,
+    wait_for,
+)
 from macos_qa.shortcuts import configure, editor_effects
 from macos_qa.strict_sessions import REFUSAL, Session
 
@@ -23,6 +31,13 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             shield,
         )
         (CONTROL / "shield-pid").write_text(str(shield))
+        # First capture on a new guest can bring Notification Center forward.
+        # Discard its fences before setting up the first foreground reference.
+        desktop.observe(target)
+        desktop.call("session_presence", operation="release")
+        time.sleep(5)
+        assert not editor_effects()
+
         for caller in ("mcp", "js"):
             for key, destination in (
                 ("cmd+a", [0, 9]),
@@ -39,6 +54,14 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                     else:
                         bring_forward("Shield", shield)
                     time.sleep(0.5)
+                    if caller == "mcp" and foreground and key == "cmd+a":
+                        bounds = next(w["bounds"] for w in sample()["windows"] if w["id"] == target)
+                        stable_target(
+                            pid,
+                            bounds["X"] + bounds["Width"] / 2,
+                            bounds["Y"] + bounds["Height"] / 3,
+                        )
+                        assert not editor_effects()
                     if key == "cmd+up":
                         configure("multiline")
                     label = f"{caller}-{mode}-{key}"

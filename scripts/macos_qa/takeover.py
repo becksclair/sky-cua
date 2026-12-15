@@ -9,7 +9,17 @@ import subprocess
 import time
 from typing import Any
 
-from .probes import BUILD, CONTROL, EVIDENCE, bring_forward, fixture, probe, sample, wait_for
+from .probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    bring_forward,
+    fixture,
+    probe,
+    sample,
+    stable_target,
+    wait_for,
+)
 
 
 def verify(rows: list[dict[str, Any]]) -> None:
@@ -34,19 +44,6 @@ def snapshot(name: str, length: int, released: int) -> None:
     rows = (EVIDENCE / "Takeover.log").read_text().splitlines()
     state = next(json.loads(row) for row in reversed(rows) if '"snapshot"' in row)
     assert state == {"snapshot": name, "active": True, "length": length, "released": released}
-
-
-def stable_target(pid: int, x: float, y: float) -> None:
-    # A single front sample missed late guest activation after capture.
-    # Do not reactivate the target or interact with whatever displaced it.
-    until = time.monotonic() + 5
-    while True:
-        state = sample(x, y)
-        assert state["front"] == pid and state["hit"] == pid, "focus lost before arming"
-        assert state["buttons"] == state["modifiers"] == 0
-        if time.monotonic() >= until:
-            return
-        time.sleep(0.25)
 
 
 def run_takeover() -> None:

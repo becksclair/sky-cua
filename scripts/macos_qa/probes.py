@@ -82,6 +82,19 @@ def fixture(role: str, *args: str, binary: str | None = None) -> Iterator[int]:
         yield pid
 
 
+def stable_target(pid: int, x: float, y: float) -> None:
+    # A single front sample missed late guest activation after capture.
+    # Do not reactivate the target or interact with whatever displaced it.
+    until = time.monotonic() + 5
+    while True:
+        state = sample(x, y)
+        assert state["front"] == pid and state["hit"] == pid, "focus lost before arming"
+        assert state["buttons"] == state["modifiers"] == 0
+        if time.monotonic() >= until:
+            return
+        time.sleep(0.25)
+
+
 def bring_forward(role: str, pid: int, level: str = "normal") -> None:
     command = CONTROL / role
     command.write_text(level)
