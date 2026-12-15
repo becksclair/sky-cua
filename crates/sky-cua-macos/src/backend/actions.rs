@@ -14,6 +14,7 @@ use sky_cua_platform::model::{
 };
 
 use super::delivery::{self, DeliveryRoute};
+use super::focus::request_window_id;
 use crate::coords::{action_point_to_desktop, desktop_rect};
 use crate::input::window_events::Gesture;
 use crate::input::{self, Route, window_events};
@@ -164,7 +165,7 @@ pub(super) fn plan_action(request: &ActionRequest) -> Result<ActionPlan, Backend
         },
         ActionName::TypeText => {
             let text = required_text_arg(request, "text", "type_text requires text")?;
-            input::ensure_text_fits(text)?;
+            input::ensure_text_fits(text, request_window_id(request).is_some())?;
             PhysicalInput::TypeText(text.to_owned())
         }
         ActionName::PressKey => PhysicalInput::PressKeys(parse_keys(request)?),
@@ -181,7 +182,7 @@ pub(super) fn plan_action(request: &ActionRequest) -> Result<ActionPlan, Backend
                 ));
             }
             let value = required_text_arg(request, "value", "set_value requires value")?;
-            input::ensure_text_fits(value)?;
+            input::ensure_text_fits(value, request_window_id(request).is_some())?;
             PhysicalInput::SetValue {
                 value: value.to_owned(),
                 at: optional_action_point(request)?,

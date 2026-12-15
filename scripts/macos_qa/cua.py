@@ -9,6 +9,7 @@ import time
 from contextlib import closing
 from typing import Any
 
+from live_desktop_smoke import appshot_action_fences
 from macos_qa.app_launch import (
     INSTALL,
     LAUNCHER,
@@ -21,7 +22,7 @@ from macos_qa.app_launch import (
     restart_service,
     service_pid,
 )
-from macos_qa.delivery import control, coordinates, save, verify_trace, window_state
+from macos_qa.delivery import control, coordinates, daemon, save, verify_trace, window_state
 from macos_qa.packaging import Cell, installed_repl
 from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
 
@@ -385,9 +386,15 @@ def queued_cancellation(cell: Cell, owner: int) -> None:
     print("MCP cancellation withdrew a registered, queued key", flush=True)
 
 
+def redirects() -> list[Payload]:
+    log = (EVIDENCE / "Repl.log").read_text()
+    return [json.loads(row) for row in log.splitlines() if '"redirect"' in row]
+
+
 def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     # Return changes the key window synchronously. A stray suffix 'k' would
     # increment the new recipient's independent counter.
+    prior = len(redirects())
     (CONTROL / "redirect").touch()
     target = {"pid": pid, "window_id": str(owner)}
     result = cell(
@@ -398,12 +405,8 @@ def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
         "nodeRepl.write(JSON.stringify(code));",
     )
     time.sleep(0.5)
-    redirects = [
-        json.loads(row)
-        for row in (EVIDENCE / "Repl.log").read_text().splitlines()
-        if '"redirect"' in row
-    ]
-    assert len(redirects) == 1 and redirects[0]["keyWindow"] == sibling, redirects
+    seen = redirects()[prior:]
+    assert len(seen) == 1 and seen[0]["keyWindow"] == sibling, seen
     assert result == "SKY_CUA_ACTION_OUTCOME_UNKNOWN", result
     readback(5, "verified reply")
     state = sample()
@@ -411,7 +414,70 @@ def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     print("Return changed key window and no suffix was posted", flush=True)
 
 
+def desktop_typing() -> None:
+    """Hold ordinary desktop MCP typing to the same recipient as a JS turn."""
+    marker = CONTROL / "redirect"
+    with daemon() as desktop, fixture("Repl") as pid, fixture("Cover", "full") as cover:
+        owner, sibling = desktop.window(pid, "Repl 0"), desktop.window(pid, "Sibling 0")
+
+        def type_text(shot: Payload, text: str, expected_error: str | None = None) -> None:
+            desktop.call(
+                "desktop_keyboard",
+                operation="type_text",
+                text=text,
+                expected_error=expected_error,
+                **appshot_action_fences(shot),
+            )
+
+        bring_forward("Repl", pid)
+        shot = desktop.observe(owner)
+        _, pixels = desktop.point(shot, control(shot, "text", "Edit Repl"), offset=(0.8, 0.5))
+        desktop.call("desktop_pointer", operation="click", **appshot_action_fences(shot), **pixels)
+        # A key event carries up to 20 characters, so this text needs several.
+        text = " and typed in several parts by the desktop tool"
+        value = "Repl original" + text
+        type_text(desktop.observe(owner), text)
+        time.sleep(0.5)
+        readback(0, value)
+
+        # Cover both key routes: the HID tap, then the inactive process.
+        for front in (pid, cover):
+            bring_forward("Repl", pid)
+            if front == cover:
+                bring_forward("Cover", cover)
+            prior = len(redirects())
+            shot = desktop.observe(owner)
+            marker.touch()
+            type_text(shot, "\nk", "CuaActionOutcomeUnknown")
+            time.sleep(0.5)
+            readback(0, value)
+            seen = redirects()[prior:]
+            assert len(seen) == 1 and seen[0]["redirect"] == sibling, seen
+            assert sample()["front"] == front
+
+            # Nothing may replay once the partial write has settled.
+            time.sleep(1.5)
+            readback(0, value)
+            assert len(redirects()) == prior + 1
+            marker.unlink()
+
+        # A sheet opened after the observation would take the keys.
+        bring_forward("Repl", pid)
+        shot = desktop.observe(owner)
+        (CONTROL / "Repl").write_text("sheet")
+        wait_for(lambda: len([w for w in sample()["windows"] if w["pid"] == pid]) == 3, "sheet")
+        type_text(shot, "k", "SnapshotStale")
+        time.sleep(0.5)
+        readback(0, value)
+        assert '"key":' not in (EVIDENCE / "Repl.log").read_text()
+        state = sample()
+        assert state["buttons"] == state["modifiers"] == 0
+    print("Desktop typing completed, stopped at both redirects and refused stale input", flush=True)
+
+
 def run_cua(suite: str) -> None:
+    if suite == "cua":
+        desktop_typing()
     install()
     restart_service()
     try:

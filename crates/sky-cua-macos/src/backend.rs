@@ -480,10 +480,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 input,
                 route,
                 || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                || {
-                    turn.as_ref()
-                        .map_or(Ok(()), |turn| turn.recheck_text(&ax, &request, route))
-                },
+                || cua::recheck_text(turn.as_ref(), &ax, &request, route),
             )
         })
         .await

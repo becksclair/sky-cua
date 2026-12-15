@@ -64,31 +64,42 @@ impl Turn {
         Ok(())
     }
 
-    /// Called only from the blocking input worker. Re-enter the turn so the
-    /// AX lane enforces the same snapshot frame and cancellation as at entry.
-    pub(super) fn recheck_text(
-        &self,
-        ax: &crate::ax::AxRuntime,
-        request: &ActionRequest,
-        route: super::delivery::DeliveryRoute,
-    ) -> Result<(), BackendError> {
-        self.check()?;
-        let key_pid = tokio::runtime::Handle::current()
-            .block_on(TURN.scope(self.clone(), ax.validate_action(request, None, None, None)))?;
-        if !route.accepts_focus(key_pid, crate::windows::front_process_pid()) {
-            return Err(BackendError::new(
-                BackendErrorCode::SnapshotStale,
-                "macOS key window changed during typing",
-            ));
-        }
-        Ok(())
-    }
-
     pub(crate) fn begin_write(&self) -> Result<(), BackendError> {
         self.check()?;
         self.started.store(true, Ordering::SeqCst);
         self.check()
     }
+}
+
+/// Confirm typed text still goes to the observed window on the chosen route.
+/// Called only from the blocking input worker. A JS turn is re-entered so the
+/// AX lane enforces the same snapshot frame and cancellation as at entry.
+pub(super) fn recheck_text(
+    turn: Option<&Turn>,
+    ax: &crate::ax::AxRuntime,
+    request: &ActionRequest,
+    route: super::delivery::DeliveryRoute,
+) -> Result<(), BackendError> {
+    // Text that names no window follows the current focus.
+    if focus::request_window_id(request).is_none() {
+        return Ok(());
+    }
+    let runtime = tokio::runtime::Handle::current();
+    let validate = ax.validate_action(request, None, None, None);
+    let key_pid = match turn {
+        Some(turn) => {
+            turn.check()?;
+            runtime.block_on(TURN.scope(turn.clone(), validate))
+        }
+        None => runtime.block_on(validate),
+    }?;
+    if !route.accepts_focus(key_pid, crate::windows::front_process_pid()) {
+        return Err(BackendError::new(
+            BackendErrorCode::SnapshotStale,
+            "macOS key window changed during typing",
+        ));
+    }
+    Ok(())
 }
 
 fn invalid(message: &'static str) -> BackendError {
@@ -274,4 +285,47 @@ pub(super) fn window_action(
         resolved_focused_app: snapshot.focused_app,
         environment: Some(snapshot.environment),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::delivery::DeliveryRoute;
+    use super::*;
+
+    #[test]
+    fn typing_rechecks_a_named_window_without_a_turn() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let ax = crate::ax::AxRuntime::new();
+        let mut request = ActionRequest {
+            action: ActionName::TypeText,
+            appshot_id: None,
+            snapshot_id: Some("gone".to_string()),
+            element_index: None,
+            arguments: json!({"text": "\nk"}),
+            resolved_element: None,
+            resolved_target_element: None,
+            resolved_capture: None,
+            resolved_focused_app: None,
+            environment: None,
+        };
+        // No window was named, so the text follows the current focus.
+        recheck_text(None, &ax, &request, DeliveryRoute::Hid).unwrap();
+
+        request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {
+            app_id: "app".to_string(),
+            name: "App".to_string(),
+            pid: Some(7),
+            desktop_file_id: None,
+            app_user_model_id: None,
+            window_handle: Some("30".to_string()),
+            toolkit_guess: None,
+            window_title: None,
+            display: None,
+        });
+        for route in [DeliveryRoute::Hid, DeliveryRoute::ProcessKeys(7)] {
+            recheck_text(None, &ax, &request, route)
+                .expect_err("the window can no longer be confirmed");
+        }
+    }
 }

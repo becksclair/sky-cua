@@ -201,6 +201,13 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
                 to: control.appendingPathComponent("readback"), options: .atomic)
             return
         }
+        if command == "sheet" {
+            let sheet = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 120),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+            sheet.label = "Sheet"
+            main.beginSheet(sheet)
+            return
+        }
         if command == "shift" {
             main.setFrameOrigin(NSPoint(x: main.frame.minX + 35, y: main.frame.minY))
             return

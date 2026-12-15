@@ -74,6 +74,9 @@ const KEY_EVENT_GAP: Duration = Duration::from_millis(4);
 /// refused up front; otherwise it would keep typing into whatever the next
 /// request brings to the front.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
+/// The same bound for text addressed to a window. Confirming the recipient
+/// before each event took about 23 ms in the guest, so this is about 46 s.
+const MAX_WINDOW_TEXT_KEY_EVENTS: usize = 2_000;
 
 pub fn move_pointer(x: f64, y: f64) -> Result<(), BackendError> {
     let poster = Poster::new(Route::HidTap)?;
@@ -191,16 +194,21 @@ pub fn scroll(
 
 /// Fails when typing `text` would post more key events than one request
 /// may. Call before any input of the request is posted.
-pub fn ensure_text_fits(text: &str) -> Result<(), BackendError> {
-    text_fits(plan::text_segments(text).len())
+pub fn ensure_text_fits(text: &str, names_window: bool) -> Result<(), BackendError> {
+    let limit = if names_window {
+        MAX_WINDOW_TEXT_KEY_EVENTS
+    } else {
+        MAX_TEXT_KEY_EVENTS
+    };
+    text_fits(plan::text_segments(text).len(), limit)
 }
 
-fn text_fits(key_events: usize) -> Result<(), BackendError> {
-    if key_events > MAX_TEXT_KEY_EVENTS {
+fn text_fits(key_events: usize, limit: usize) -> Result<(), BackendError> {
+    if key_events > limit {
         return Err(BackendError::new(
             BackendErrorCode::InvalidRequest,
             format!(
-                "the text needs {key_events} key events and one request may post {MAX_TEXT_KEY_EVENTS} (each line break, tab, and run of up to {} characters is one); send it in smaller parts",
+                "the text needs {key_events} key events and one request may post {limit} (each line break, tab, and run of up to {} characters is one); send it in smaller parts",
                 plan::MAX_UTF16_PER_EVENT
             ),
         ));
@@ -243,7 +251,7 @@ pub fn type_text(
         return Ok(());
     }
     let segments = plan::text_segments(text);
-    text_fits(segments.len())?;
+    text_fits(segments.len(), MAX_TEXT_KEY_EVENTS)?;
     let poster = Poster::new(route)?;
     post_text_segments(segments, recheck, |segment| {
         let (key_code, units, implied) = match &segment {
@@ -487,6 +495,27 @@ mod tests {
         .expect_err("must not type in the new key window");
         assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
         assert!(matches!(posted.as_slice(), [TextSegment::Key(_)]));
+    }
+
+    #[test]
+    fn text_rechecks_the_recipient_before_each_later_part() {
+        let segments = plan::text_segments("first\tsecond\nthird");
+        let steps = std::cell::RefCell::new(Vec::new());
+        post_text_segments(
+            segments.clone(),
+            || {
+                steps.borrow_mut().push(None);
+                Ok(())
+            },
+            |segment| {
+                steps.borrow_mut().push(Some(segment));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let mut expected: Vec<_> = segments.into_iter().flat_map(|s| [None, Some(s)]).collect();
+        expected.remove(0);
+        assert_eq!(steps.into_inner(), expected);
     }
 
     #[test]
