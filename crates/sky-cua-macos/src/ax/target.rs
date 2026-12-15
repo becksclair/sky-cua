@@ -1,6 +1,6 @@
 //! Bind an action to the exact window and transient surfaces in its observation.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{ActionRequest, ElementNode};
@@ -194,11 +194,21 @@ impl AxRuntime {
             .map(super::shortcut::is_candidate)
             .transpose()?
             .unwrap_or(false);
+        let check_path = [&target, &destination]
+            .into_iter()
+            .flatten()
+            .any(|(_, stamp, _)| stamp.needs_path());
+        let deadline = Instant::now() + Duration::from_millis(500);
         self.inner
             .lanes
-            .run(
+            .run_validation(
                 observed.window.pid,
-                Duration::from_millis(500),
+                deadline,
+                if check_path {
+                    super::lane::DEADLINE_GRACE
+                } else {
+                    Duration::ZERO
+                },
                 move |context, guard| {
                     let recipient =
                         observed.validate(context, guard, target.as_ref().map(|t| &t.0), point)?;
@@ -206,7 +216,8 @@ impl AxRuntime {
                         let Some((element, stamp, owner)) = bound else {
                             continue;
                         };
-                        stamp.verify(&element)?;
+                        guard.ensure_wanted()?;
+                        stamp.verify_until(&element, deadline)?;
                         if super::process_generation(owner.pid) != Some(owner) {
                             return Err(stale("process incarnation changed"));
                         }

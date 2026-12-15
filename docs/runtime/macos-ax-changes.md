@@ -17,15 +17,25 @@ A one-shot snapshot omits those wrappers. Each index belongs only to its
 own read. A reparent includes the full new row. Bounds are desktop points.
 There is no backend reference.
 
-Actions still require a current one-shot observation and live recipient
-checks. For a control inside a row, the full retained path must still
-match. Each row needs a label and an identifier unique among its siblings
-both at capture and at commit. A changed label rejects a reused identifier.
-The live check permits up to eight ancestors and 32 children per parent
+Actions require a current one-shot observation and a live recipient check.
+For a control inside a row, the full retained path must still match. Each
+ancestor row needs a label and an identifier unique among its siblings at
+capture and at commit. A changed label rejects a reused identifier.
+
+Acting on a row itself also requires the same retained row, parent chain
+and complete subtree (up to 32 nodes). The row must have a label. If the
+app exposes a row identifier, it must be unique among peer rows. Without
+an identifier, another row with the same title and description blocks the
+action. These comparisons can reject a target but never locate a new one.
+If the app silently reuses every exposed field and object, the change in
+its backing model is undetectable.
+
+The live path check permits eight ancestors and 32 children per parent
 within 150 ms. Incomplete evidence, unidentifiable rows, cells and
-collection containers prevent a retained descendant write. These checks
-cannot distinguish models if the app silently reuses every exposed field
-and object, including the unique row identifier and label.
+collection containers prevent a retained descendant write. Physical
+validation has 500 ms including queue time. For a row check, an in-flight
+AX message can drain after expiry without authorizing input. Hit testing
+follows AXParent up to the tree's default depth limit.
 
 `dirty` reports hints in the base revision. Pass a known target to probe its
 subtree even when the app sends no signal. When `refreshed` lists identities,

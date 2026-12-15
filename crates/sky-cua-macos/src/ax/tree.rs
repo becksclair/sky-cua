@@ -10,7 +10,7 @@ use super::element::{
     self, AxElement, AxErr, as_bool, as_elements_capped, as_f64, as_point, as_range, as_size,
     as_string, cf_string, cf_strings,
 };
-use super::identity::Stamp;
+use super::identity::{RowMember, Stamp};
 use super::refs::AxRef;
 use super::vocab::{self, RawAttrs, RawValue};
 use super::{AxTree, TreeBudget};
@@ -328,31 +328,64 @@ pub(crate) fn walk(
     })
 }
 
+// Retain a bounded, complete subtree for a direct row action. Strip
+// descendant paths so the evidence never owns nested observations.
+fn row_members(nodes: &[Visited], row: usize) -> Option<Vec<RowMember>> {
+    let mut members = Vec::new();
+    let mut pending = vec![row];
+    while let Some(index) = pending.pop() {
+        let node = &nodes[index];
+        if members.len() + pending.len() + node.children.len() >= 32
+            || members.iter().any(|m: &RowMember| m.handle == node.element)
+        {
+            return None;
+        }
+        pending.extend(&node.children);
+        members.push(RowMember {
+            handle: node.element.clone(),
+            stamp: node.stamp.bare(),
+            children: node
+                .children
+                .iter()
+                .map(|&i| nodes[i].element.clone())
+                .collect(),
+        });
+    }
+    Some(members)
+}
+
 // Record unpruned ancestry only for one-shot writes. Walking backwards
 // keeps ancestors free of nested paths and bounds retained data per target.
 fn bind_identified_rows(nodes: &mut [Visited]) {
-    if !nodes.iter().any(|n| n.stamp.labeled_row()) {
+    if !nodes.iter().any(|n| n.stamp.is_row()) {
         return;
     }
+    let unique = |nodes: &[Visited], row: usize| {
+        let Some(parent) = nodes[row].parent else {
+            return false;
+        };
+        let siblings = &nodes[parent].children;
+        siblings.len() <= 32
+            && siblings.iter().all(|&j| {
+                j == row
+                    || (nodes[j].element != nodes[row].element
+                        && !nodes[row].stamp.conflicts_with(&nodes[j].stamp))
+            })
+    };
     'targets: for i in (1..nodes.len()).rev() {
         let mut path = Vec::new();
         let mut parent = nodes[i].parent;
-        let mut identified = false;
+        let mut identified = nodes[i].stamp.is_row();
+        if identified && (!nodes[i].stamp.labeled_row() || !unique(nodes, i)) {
+            continue;
+        }
         while let Some(p) = parent {
             let node = &nodes[p];
             if path.len() == 8 || node.children.len() > 32 {
                 continue 'targets;
             }
             if !node.stamp.reusable() {
-                let Some(container) = node.parent else {
-                    continue 'targets;
-                };
-                if !node.stamp.labeled_row()
-                    || nodes[container]
-                        .children
-                        .iter()
-                        .any(|&j| j != p && nodes[j].stamp.row_id() == node.stamp.row_id())
-                {
+                if !node.stamp.labeled_row() || node.stamp.row_id().is_none() || !unique(nodes, p) {
                     continue 'targets;
                 }
                 identified = true;
@@ -361,6 +394,12 @@ fn bind_identified_rows(nodes: &mut [Visited]) {
             parent = node.parent;
         }
         if identified {
+            if nodes[i].stamp.is_row() {
+                let Some(members) = row_members(nodes, i) else {
+                    continue;
+                };
+                nodes[i].stamp.row = Some(members.into());
+            }
             path.reverse();
             nodes[i].stamp.bind_path(path);
         }
@@ -672,6 +711,9 @@ mod tests {
                 (Some(1), None),
                 (Some(3), Some("Details")),
             ]);
+            for (index, node) in nodes.iter_mut().enumerate() {
+                node.element = AxElement::application(-10 - index as i32);
+            }
             nodes[0].stamp = stamp("AXWindow", "w");
             nodes[1].stamp = stamp(role, "a");
             nodes[2].stamp = stamp("AXRow", peer_id);
@@ -685,8 +727,52 @@ mod tests {
                         .into(),
                 );
             }
+            let mut direct = nodes[1].stamp.clone();
+            if allowed {
+                direct.bind_path(vec![(nodes[0].element.clone(), nodes[0].stamp.clone())]);
+                direct.row = Some(row_members(&nodes, 1).unwrap().into());
+            }
             bind_identified_rows(&mut nodes);
+            assert!(
+                nodes[1].stamp == direct,
+                "direct {role} with peer {peer_id}"
+            );
             assert!(nodes[4].stamp == expected, "{role} with peer {peer_id}");
+        }
+    }
+
+    #[test]
+    fn anonymous_row_requires_distinguishing_evidence_and_cannot_bind_a_button() {
+        for (label, allowed) in [
+            (None, false),
+            (Some("Other"), false),
+            (Some("Folder"), true),
+        ] {
+            let mut nodes = visited(&[
+                (None, None),
+                (Some(0), None),
+                (Some(0), None),
+                (Some(1), None),
+            ]);
+            nodes[0].stamp = Stamp::from_attrs(&RawAttrs {
+                role: Some("AXTable".into()),
+                ..Default::default()
+            });
+            for (index, node) in nodes.iter_mut().enumerate() {
+                node.element = AxElement::application(-10 - index as i32);
+            }
+            for (index, title) in [(1, label), (2, Some("Other"))] {
+                nodes[index].stamp = Stamp::from_attrs(&RawAttrs {
+                    role: Some("AXRow".into()),
+                    title: title.map(String::from),
+                    ..Default::default()
+                });
+            }
+            let direct = nodes[1].stamp.clone();
+            let child = nodes[3].stamp.clone();
+            bind_identified_rows(&mut nodes);
+            assert_eq!(nodes[1].stamp != direct, allowed);
+            assert!(nodes[3].stamp == child);
         }
     }
 

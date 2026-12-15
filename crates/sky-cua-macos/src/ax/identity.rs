@@ -8,10 +8,18 @@ use super::tree::{self, Names, WalkStats};
 use super::vocab::RawAttrs;
 use sky_cua_platform::diagnostics::BackendError;
 
+#[derive(PartialEq)]
+pub(super) struct RowMember {
+    pub(super) handle: AxElement,
+    pub(super) stamp: Stamp,
+    pub(super) children: Vec<AxElement>,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Stamp {
     pub(super) virtualized_parent: bool,
     path: Option<Arc<[(AxElement, Stamp)]>>,
+    pub(super) row: Option<Arc<[RowMember]>>,
     role: Option<String>,
     subrole: Option<String>,
     identifier: Option<String>,
@@ -24,6 +32,7 @@ impl Stamp {
         Self {
             virtualized_parent: false,
             path: None,
+            row: None,
             role: attrs.role.clone(),
             subrole: attrs.subrole.clone(),
             identifier: attrs.identifier.clone(),
@@ -40,18 +49,44 @@ impl Stamp {
             && !matches!(self.role.as_deref(), None | Some("AXRow" | "AXCell"))
     }
 
+    pub(super) fn needs_path(&self) -> bool {
+        self.virtualized_parent || self.is_row()
+    }
+
+    pub(super) fn is_row(&self) -> bool {
+        self.role.as_deref() == Some("AXRow")
+    }
+
     pub(super) fn row_id(&self) -> Option<&str> {
-        (self.role.as_deref() == Some("AXRow"))
+        self.is_row()
             .then_some(self.identifier.as_deref()?)
             .filter(|s| !s.trim().is_empty())
+    }
+
+    // Never use a peer to find the target. An indistinguishable row is
+    // negative evidence even when the retained handle still works.
+    pub(super) fn conflicts_with(&self, peer: &Self) -> bool {
+        peer.is_row()
+            && match self.row_id() {
+                Some(id) => peer.row_id() == Some(id),
+                None => self.title == peer.title && self.description == peer.description,
+            }
+    }
+
+    pub(super) fn bare(&self) -> Self {
+        Self {
+            path: None,
+            row: None,
+            ..self.clone()
+        }
     }
 
     pub(super) fn bind_path(&mut self, path: Vec<(AxElement, Stamp)>) {
         self.path = Some(path.into());
     }
 
-    // Only a complete, retained path through identified rows qualifies.
-    // Cells, collection items and unlabeled or ambiguous rows stay unbound.
+    // Every link must still name exactly one retained child, including
+    // the final target when the action selects a row directly.
     fn matches_path(
         &self,
         target: &AxElement,
@@ -71,18 +106,29 @@ impl Stamp {
             if &live != expected || children.len() > 32 {
                 return None;
             }
-            let next = path.get(i + 1);
-            let child = next.map_or(target, |(h, _)| h);
+            let (child, stamp) = path.get(i + 1).map_or((target, self), |(h, s)| (h, s));
             if children.iter().filter(|h| *h == child).count() != 1 {
                 return None;
             }
-            if let Some((_, row)) = next
-                && let Some(id) = row.row_id()
-            {
+            if stamp.is_row() {
                 for peer in children.iter().filter(|h| *h != child) {
-                    if read(peer)?.0.row_id() == Some(id) {
+                    if stamp.conflicts_with(&read(peer)?.0) {
                         return None;
                     }
+                }
+            }
+        }
+        // A direct selection can act on a different record even when
+        // the table retained the original row view and identifier.
+        if self.is_row() {
+            let members = self.row.as_deref()?;
+            if &members.first()?.handle != target {
+                return None;
+            }
+            for member in members {
+                let (live, children) = read(&member.handle)?;
+                if live != member.stamp || children != member.children {
+                    return None;
                 }
             }
         }
@@ -90,16 +136,24 @@ impl Stamp {
     }
 
     pub(super) fn labeled_row(&self) -> bool {
-        self.row_id().is_some()
+        self.is_row()
             && [&self.title, &self.description]
                 .iter()
                 .any(|s| s.as_ref().is_some_and(|s| !s.trim().is_empty()))
     }
 
     pub(super) fn verify(&self, element: &AxElement) -> Result<(), BackendError> {
-        if self.virtualized_parent {
+        self.verify_until(element, Instant::now() + Duration::from_millis(150))
+    }
+
+    pub(super) fn verify_until(
+        &self,
+        element: &AxElement,
+        deadline: Instant,
+    ) -> Result<(), BackendError> {
+        if self.needs_path() {
             let names = Names::new();
-            let deadline = Instant::now() + Duration::from_millis(150);
+            let deadline = deadline.min(Instant::now() + Duration::from_millis(150));
             let mut stats = WalkStats::default();
             self.matches_path(element, deadline, |handle| {
                 let (attrs, children, capped) =
@@ -123,6 +177,7 @@ impl Stamp {
         let current = Self {
             virtualized_parent: self.virtualized_parent,
             path: self.path.clone(),
+            row: self.row.clone(),
             role: get(0).and_then(as_string),
             subrole: get(1).and_then(as_string),
             identifier: get(2).and_then(as_string),
@@ -142,7 +197,7 @@ impl Stamp {
     ) -> Result<(), BackendError> {
         // The same live button can now act on a different row. Matching the
         // button itself cannot establish continuity of its backing model.
-        if self.virtualized_parent && self.path.is_none() {
+        if self.needs_path() && self.path.is_none() {
             return Err(stale("cannot verify a recycled ancestor of the target"));
         }
         if self.role.is_none() || self != current || !allows_action(enabled) {
@@ -272,6 +327,102 @@ fn unchanged_identifiable_row_accepts_a_fresh_button() {
                     },
                 ))
             });
+        assert_eq!(result.is_some(), case == "unchanged", "{case}");
+    }
+}
+
+#[test]
+fn direct_row_must_remain_unique_and_attached_to_the_original_parent() {
+    let root = AxElement::application(20);
+    let row = AxElement::application(21);
+    let peer = AxElement::application(22);
+    let parent = Stamp {
+        role: Some("AXTable".into()),
+        ..Default::default()
+    };
+    let model = Stamp {
+        role: Some("AXRow".into()),
+        identifier: Some("record".into()),
+        title: Some("Folder A".into()),
+        ..Default::default()
+    };
+    let enabled = Some(Ok(Some(true)));
+    assert!(model.verify_live(&model, enabled).is_err());
+    let mut stamp = model.clone();
+    stamp.bind_path(vec![(root.clone(), parent.clone())]);
+    let child = AxElement::application(23);
+    let detail = Stamp {
+        role: Some("AXStaticText".into()),
+        title: Some("Folder A".into()),
+        ..Default::default()
+    };
+    stamp.row = Some(Arc::from([
+        RowMember {
+            handle: row.clone(),
+            stamp: model.clone(),
+            children: vec![child.clone()],
+        },
+        RowMember {
+            handle: child.clone(),
+            stamp: detail.clone(),
+            children: vec![],
+        },
+    ]));
+    assert!(stamp.verify_live(&stamp, enabled).is_ok());
+    assert!(stamp.verify_live(&stamp, Some(Ok(Some(false)))).is_err());
+    let mut changed = stamp.clone();
+    changed.title = Some("Folder B".into());
+    assert!(stamp.verify_live(&changed, enabled).is_err());
+    for case in [
+        "unchanged",
+        "duplicate",
+        "replaced",
+        "partial",
+        "missing child",
+        "changed child",
+        "incomplete child",
+    ] {
+        let result = stamp.matches_path(&row, Instant::now() + Duration::from_secs(1), |node| {
+            if node == &root {
+                return Some((
+                    parent.clone(),
+                    if case == "replaced" {
+                        vec![peer.clone()]
+                    } else {
+                        vec![row.clone(), peer.clone()]
+                    },
+                ));
+            }
+            if node == &row {
+                return Some((
+                    model.clone(),
+                    if case == "missing child" {
+                        vec![]
+                    } else {
+                        vec![child.clone()]
+                    },
+                ));
+            }
+            if node == &child {
+                let mut live = detail.clone();
+                if case == "changed child" {
+                    live.title = Some("Folder B".into());
+                }
+                return (case != "incomplete child").then_some((live, vec![]));
+            }
+            assert_eq!(node, &peer);
+            match case {
+                "partial" => None,
+                "duplicate" => Some((model.clone(), vec![])),
+                _ => Some((
+                    Stamp {
+                        identifier: Some("other".into()),
+                        ..model.clone()
+                    },
+                    vec![],
+                )),
+            }
+        });
         assert_eq!(result.is_some(), case == "unchanged", "{case}");
     }
 }
