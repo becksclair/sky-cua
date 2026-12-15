@@ -59,7 +59,7 @@ fn record_window_focus(window: &crate::types::MacWindow, diagnostics: &mut Diagn
 
 #[derive(Debug, Default)]
 pub struct MacosDesktopBackend {
-    ax: AxRuntime,
+    pub(crate) ax: AxRuntime,
     power: PowerAssertionManager,
     order: window_order::WindowOrder,
 }

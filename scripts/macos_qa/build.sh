@@ -4,7 +4,15 @@ set -euo pipefail
 stage=target/macos-qa
 mkdir -p "$stage/bin" "$stage/lib"
 suite=${MACOS_QA_SUITE:-}
-if [[ $suite == cross-drag ]]; then
+if [[ $suite == preview ]]; then
+    cargo nextest archive --locked -p sky-cua-macos -p sky-cua-service --lib --bin sky-cua-service --archive-file "$stage/probes.tar.zst"
+    cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
+    cargo build --locked -p sky-cua-overlay-host
+    cp target/debug/sky-cua-overlay-host "$stage/"
+    for fixture in ExclusionFixture OverlayFixture; do
+        xcrun swiftc -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"
+    done
+elif [[ $suite == cross-drag ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/CrossDrag.swift -o "$stage/CrossDrag"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
 elif [[ $suite == background_only || $suite == background_editor ]]; then

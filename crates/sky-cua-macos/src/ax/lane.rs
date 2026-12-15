@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 
 use super::element::AxElement;
 
@@ -99,9 +99,15 @@ impl JobGuard<'_> {
 
 type Job = Box<dyn FnOnce(&LaneContext) + Send + 'static>;
 
+enum Admission {
+    Ordinary,
+    Preview,
+}
+
 struct LaneEntry {
     id: u64,
     sender: mpsc::Sender<Job>,
+    previews: Arc<Semaphore>,
 }
 
 #[derive(Default)]
@@ -144,6 +150,7 @@ impl Lanes {
         let turn = crate::backend::cua::Turn::current();
         let lane_id = self.submit(
             pid,
+            Admission::Ordinary,
             Box::new(move |context| {
                 // The caller gave up (deadline or cancellation): skip the IPC.
                 if sender.is_closed()
@@ -203,19 +210,70 @@ impl Lanes {
         }
     }
 
-    fn submit(&self, pid: i32, job: Job) -> Result<u64, BackendError> {
+    /// One cancellable preview inspection. Dropping this waiter must not
+    /// detach the lane (it might still be running an unrelated action).
+    pub(super) async fn probe<T, F>(&self, pid: i32, job: F) -> Result<T, BackendError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&LaneContext, &JobGuard<'_>) -> Result<T, BackendError> + Send + 'static,
+    {
+        let (sender, receiver) = oneshot::channel();
+        self.submit(
+            pid,
+            Admission::Preview,
+            Box::new(move |context| {
+                if !sender.is_closed() {
+                    let guard = JobGuard {
+                        abandoned: &|| sender.is_closed(),
+                        turn: None,
+                    };
+                    let result = job(context, &guard);
+                    let _ = sender.send(result);
+                }
+            }),
+        )?;
+        receiver.await.map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "the preview inspection did not answer",
+            )
+        })?
+    }
+
+    fn submit(&self, pid: i32, admission: Admission, job: Job) -> Result<u64, BackendError> {
         let mut lanes = self.map.lanes.lock().map_err(|_| poisoned())?;
+        let previews = lanes.get(&pid).map_or_else(
+            || Arc::new(Semaphore::new(2)),
+            |entry| entry.previews.clone(),
+        );
+        let job: Job = match admission {
+            Admission::Ordinary => job,
+            Admission::Preview => {
+                // A cancelled caller can release its stream permit long before
+                // the worker drains the queue. Charge the job until it drops.
+                let permit = previews.clone().try_acquire_owned().map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::DesktopRequestDeadlineExceeded,
+                        "the preview inspection queue is full",
+                    )
+                })?;
+                Box::new(move |context| {
+                    let _permit = permit;
+                    job(context);
+                })
+            }
+        };
         if let Some(entry) = lanes.get(&pid) {
             match entry.sender.send(job) {
                 Ok(()) => return Ok(entry.id),
                 // The lane thread is gone (it panicked); replace it.
                 Err(mpsc::SendError(job)) => {
                     lanes.remove(&pid);
-                    return self.spawn(&mut lanes, pid, job);
+                    return self.spawn(&mut lanes, pid, job, previews);
                 }
             }
         }
-        self.spawn(&mut lanes, pid, job)
+        self.spawn(&mut lanes, pid, job, previews)
     }
 
     fn spawn(
@@ -223,6 +281,7 @@ impl Lanes {
         lanes: &mut HashMap<i32, LaneEntry>,
         pid: i32,
         job: Job,
+        previews: Arc<Semaphore>,
     ) -> Result<u64, BackendError> {
         let id = self.map.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel::<Job>();
@@ -237,7 +296,14 @@ impl Lanes {
                     format!("failed to start a macOS Accessibility lane for pid {pid}: {error}"),
                 )
             })?;
-        lanes.insert(pid, LaneEntry { id, sender });
+        lanes.insert(
+            pid,
+            LaneEntry {
+                id,
+                sender,
+                previews,
+            },
+        );
         Ok(id)
     }
 
@@ -331,6 +397,51 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[tokio::test]
+    async fn cancelled_probes_stay_bounded_per_lane_without_limiting_actions() {
+        use std::{future::poll_fn, task::Poll};
+        async fn submit_once<T>(future: impl Future<Output = T>) -> Poll<T> {
+            tokio::pin!(future);
+            poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
+        }
+        let lanes = Lanes::default();
+        let parked = |pid| {
+            let (sender, rx) = mpsc::channel();
+            lanes.map.lanes.lock().unwrap().insert(
+                pid,
+                LaneEntry {
+                    id: 1,
+                    sender,
+                    previews: Arc::new(Semaphore::new(2)),
+                },
+            );
+            rx
+        };
+        let queue = parked(-431);
+        let other = parked(-432);
+        for _ in 0..128 {
+            let _ = submit_once(lanes.probe(-431, |_, _| Ok(()))).await;
+        }
+        assert!(
+            submit_once(lanes.probe(-432, |_, _| Ok(())))
+                .await
+                .is_pending()
+        );
+        assert_eq!(other.try_iter().count(), 1);
+        let action = lanes.run(-431, Duration::from_secs(2), |_, _| Ok(()));
+        tokio::pin!(action);
+        assert!(submit_once(&mut action).await.is_pending());
+        let queued: Vec<_> = queue.try_iter().collect();
+        assert_eq!(queued.len(), 3, "two probes plus the ordinary action");
+        drop(queued);
+        assert!(
+            submit_once(lanes.probe(-431, |_, _| Ok(())))
+                .await
+                .is_pending()
+        );
+        assert_eq!(queue.try_iter().count(), 1);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_stuck_lane_is_abandoned_and_other_processes_are_unaffected() {

@@ -136,17 +136,7 @@ pub(super) async fn capture_window(
     let content_reused = reused.is_some();
     let request = match reused {
         Some(request) => request?,
-        None => {
-            let content = shareable_content().await?;
-            autoreleasepool(|_| {
-                // SAFETY: property reads and initialisers on immutable
-                // ScreenCaptureKit objects.
-                unsafe {
-                    let window = find_window(&content.0, window_id, pid)?;
-                    window_request(&window, window_id)
-                }
-            })?
-        }
+        None => fresh_window_request(window_id, pid).await?,
     };
     finish(request, started.elapsed(), content_reused).await
 }
@@ -257,6 +247,21 @@ pub(super) async fn capture_display(display_id: u32) -> Result<CapturedFrame, Ba
     finish(request, started.elapsed(), content_reused).await
 }
 
+/// Resolve the exact window without consulting the one-shot cache.
+pub(super) async fn fresh_window_request(
+    window_id: u32,
+    pid: i32,
+) -> Result<CaptureRequest, BackendError> {
+    let content = shareable_content().await?;
+    autoreleasepool(|_| {
+        // SAFETY: immutable SCK objects retained by this content snapshot.
+        unsafe {
+            let window = find_window(&content.0, window_id, pid)?;
+            window_request(&window, window_id)
+        }
+    })
+}
+
 /// Builds the shadow-free, desktop-independent capture of `window`.
 unsafe fn window_request(
     window: &SCWindow,
@@ -309,12 +314,12 @@ unsafe fn display_request(
     }
 }
 
-struct CaptureRequest {
-    objects: Sendable<(Retained<SCContentFilter>, Retained<SCStreamConfiguration>)>,
-    logical_rect: RectF,
-    scale: f64,
-    width: usize,
-    height: usize,
+pub(super) struct CaptureRequest {
+    pub(super) objects: Sendable<(Retained<SCContentFilter>, Retained<SCStreamConfiguration>)>,
+    pub(super) logical_rect: RectF,
+    pub(super) scale: f64,
+    pub(super) width: usize,
+    pub(super) height: usize,
 }
 
 async fn finish(

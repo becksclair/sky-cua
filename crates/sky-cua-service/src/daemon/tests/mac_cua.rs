@@ -460,3 +460,6 @@ async fn check_drag_pair() {
     refusal(daemon.handle(request(&valid)).await, "SnapshotStale");
     assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(target_os = "macos")]
+mod preview;

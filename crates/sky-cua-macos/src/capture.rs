@@ -2,6 +2,7 @@
 
 mod content_cache;
 mod pixels;
+pub mod preview;
 mod sck;
 
 use sky_cua_platform::effect_trace::{Event as Mark, record};
