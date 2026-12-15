@@ -153,12 +153,21 @@ def settled(endpoint: Path) -> bool:
     )
 
 
+def installed_desktop(stack: ExitStack) -> Desktop:
+    # Match the cancellation suite's installed daemon. An auto-launched app
+    # can have different permissions from the Sky Box fixture process.
+    env = {**environment(), "SKY_CUA_SCREENSHOT_CURSOR": "off"}
+    peer = stack.enter_context(process("daemon", [str(SERVICE), "daemon"], env=env, cwd=RUNTIME))
+    wait_for((RUNTIME / "service.sock").is_socket, "installed service socket")
+    desktop = Desktop(stack.enter_context(closing(installed_client(env))), env)
+    assert service_pid() == peer and executable(peer) == str(SERVICE)
+    return desktop
+
+
 def exclusion() -> None:
     install()
     restart_service()
     watch = EVIDENCE / "exclusion-windows.jsonl"
-    # The service otherwise draws its own cursor into each returned image.
-    env = {**environment(), "SKY_CUA_SCREENSHOT_CURSOR": "off"}
     report: Payload = {
         "os": platform.mac_ver()[0],
         "build": subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip(),
@@ -166,6 +175,9 @@ def exclusion() -> None:
         "service_sha256": digest(SERVICE),
         "overlay_sha256": digest(OVERLAY),
     }
+    manifest = json.loads((INSTALL / "RELEASE.json").read_bytes())
+    for name, binary in (("service", SERVICE), ("overlay", OVERLAY)):
+        assert report[f"{name}_sha256"] == manifest["sha256"][str(binary.relative_to(INSTALL))]
     with ExitStack() as stack:
         stack.callback(restart_service)
         stack.enter_context(process("exclusion-stage", [FIXTURE, "stage"]))
@@ -173,8 +185,7 @@ def exclusion() -> None:
         wait_for(lambda: bool(lines(stage_log)), "the stage window")
         created = lines(stage_log)[0]
         stack.enter_context(process("exclusion-watch", [FIXTURE, "watch", str(watch)]))
-        desktop = Desktop(stack.enter_context(closing(installed_client(env))), env)
-        assert executable(service_pid()) == str(SERVICE)
+        desktop = installed_desktop(stack)
         readiness = desktop.call("doctor")["readiness"]
         report["grants"] = {
             k: readiness[k]

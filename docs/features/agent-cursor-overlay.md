@@ -212,9 +212,11 @@ The action reply describes the requested position. It does not confirm
 presentation or the effect in the app. Check `agent_cursor_status` for
 `AgentCursorUpdatesDropped` (service) and `OverlayFramesDropped` (host).
 With `SKY_CUA_EFFECT_TRACE` set to a private per-daemon path, `dispatch`
-marks intent to route input, `cursor_publish` marks the target and `present`
-marks the first submission on the display containing the hotspot. Measure
-the app callback and independent display pixels separately.
+marks intent to route input. Follow the same call ID from `cursor_publish`
+in the service to `cursor_receive` in the host. On the display containing
+the hotspot, `cursor_draw` marks the first drawable frame and `present`
+marks its submission. Measure the app callback and independent display
+pixels separately.
 
 Explicit cursor controls and status queries wait for their own replies on
 the visual worker. The queue holds at most one explicit request and the
@@ -479,8 +481,13 @@ pixel check. Its screenshots cannot establish normal capture exclusion.
 
 The `exclusion` suite checks that instead, with the installed service and
 overlay from `MACOS_QA_ARCHIVE` in a guest with one 1440 × 900 display.
-Accessibility and Screen Recording must be granted to the installed Sky CUA
-Service. A capture cannot show that an excluded cursor was on screen, so the
+The fixture starts the installed daemon directly from the authorized guest
+session and verifies its PID, executable and package hashes. Launching the
+app automatically can select a different permission context. The fixture
+disables the synthetic screenshot cursor so it measures the overlay alone.
+It neither changes permissions nor tests app auto-launch.
+
+A capture cannot show that an excluded cursor was on screen, so the
 presented frames are read from outside the guest, from the framebuffer that
 `tart run --vnc-experimental` serves on loopback. Sky Box does not start its
 guests that way by itself. While the suite runs, run on the host:
