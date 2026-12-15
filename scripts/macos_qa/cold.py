@@ -16,7 +16,7 @@ from typing import Any
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.delivery import Desktop, daemon, daemon_log, engine_app, save, window_state
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, process, sample, wait_for
+from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, probe, process, sample, wait_for
 
 Payload = dict[str, Any]
 # Long enough for a woken renderer to publish its actions.
@@ -239,6 +239,10 @@ def cold_engine(report: Results, desktop: Desktop, engine: str) -> None:
         during = [tick for tick in trace if tick["time"] >= began]
         verify_undisturbed(during, cover, pid, window, presses=presses, until=until)
         report.record(f"cold_{engine}_press", "BACKGROUND" if presses else f"NO INPUT {gap}")
+
+        # Subscribe only after both ordinary cold reads and the independent effect trace.
+        probe("engine_revisions", ENGINE_PID=str(pid), ENGINE_WINDOW=str(window))
+        (EVIDENCE / "live_engine_revisions.log").rename(EVIDENCE / f"{engine}-revisions.log")
 
 
 def run_cold(report: Results, missing: set[str]) -> None:

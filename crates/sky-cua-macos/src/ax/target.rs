@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
-use sky_cua_platform::model::ActionRequest;
+use sky_cua_platform::model::{ActionRequest, ElementNode};
 
 use super::element::AxElement;
 use super::lane::{JobGuard, LaneContext};
@@ -169,23 +169,27 @@ impl AxRuntime {
         drag_end: Option<(f64, f64)>,
         fallback_keys: Option<&[String]>,
     ) -> Result<Option<i32>, BackendError> {
+        let retained = |node: Option<&ElementNode>| {
+            node.and_then(|e| e.backend_ref.as_deref())
+                .and_then(super::refs::AxRef::parse)
+                .map(|reference| {
+                    self.inner
+                        .refs
+                        .lock()
+                        .ok()
+                        .and_then(|refs| refs.bound(&reference))
+                        .ok_or_else(|| stale("element reference expired"))
+                })
+                .transpose()
+        };
+        let target = retained(request.resolved_element.as_ref())?;
+        let destination = retained(request.resolved_target_element.as_ref())?;
         let Some(observed) = self.observation(request)? else {
+            if target.is_some() || destination.is_some() {
+                return Err(stale("missing window observation"));
+            }
             return Ok(None);
         };
-        let target = request
-            .resolved_element
-            .as_ref()
-            .and_then(|e| e.backend_ref.as_deref())
-            .and_then(super::refs::AxRef::parse)
-            .map(|reference| {
-                self.inner
-                    .refs
-                    .lock()
-                    .ok()
-                    .and_then(|refs| refs.get(&reference))
-                    .ok_or_else(|| stale("element reference expired"))
-            })
-            .transpose()?;
         let recheck_editor = fallback_keys
             .map(super::shortcut::is_candidate)
             .transpose()?
@@ -196,7 +200,30 @@ impl AxRuntime {
                 observed.window.pid,
                 Duration::from_millis(500),
                 move |context, guard| {
-                    let recipient = observed.validate(context, guard, target.as_ref(), point)?;
+                    let recipient =
+                        observed.validate(context, guard, target.as_ref().map(|t| &t.0), point)?;
+                    for (bound, at) in [(target, point), (destination, drag_end)] {
+                        let Some((element, stamp, owner)) = bound else {
+                            continue;
+                        };
+                        stamp.verify(&element)?;
+                        if super::process_generation(owner.pid) != Some(owner) {
+                            return Err(stale("process incarnation changed"));
+                        }
+                        if let Some((x, y)) = at {
+                            guard.ensure_wanted()?;
+                            // The process route can intentionally reach behind another
+                            // app. Check the recipient inside this app at the old point.
+                            let hit = context.app.element_at_position(x, y).map_err(|_| {
+                                stale("cannot confirm the target at the observed point")
+                            })?;
+                            if !descends_from(&hit, &element, guard)? {
+                                return Err(stale(
+                                    "another element now occupies the observed point",
+                                ));
+                            }
+                        }
+                    }
                     if let Some(end) = drag_end {
                         observed.check_dialog_point(context, guard, end)?;
                     }

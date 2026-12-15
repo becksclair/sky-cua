@@ -8,6 +8,10 @@
 
 use std::collections::VecDeque;
 
+use sky_cua_platform::process::darwin::ProcessGeneration;
+
+use super::identity::Stamp;
+
 const PREFIX: &str = "ax:";
 
 /// Tree reads retained per target process. More than one so an action can
@@ -57,16 +61,16 @@ pub(crate) fn is_ax_ref(value: &str) -> bool {
 }
 
 /// Retained handles of recent tree reads, oldest first.
-#[derive(Debug)]
 pub(crate) struct RefStore<H> {
     reads: VecDeque<RetainedRead<H>>,
 }
 
-#[derive(Debug)]
 struct RetainedRead<H> {
     pid: i32,
     generation: u64,
     handles: Vec<H>,
+    stamps: Vec<Stamp>,
+    owner: ProcessGeneration,
 }
 
 impl<H> Default for RefStore<H> {
@@ -78,11 +82,22 @@ impl<H> Default for RefStore<H> {
 }
 
 impl<H: Clone> RefStore<H> {
-    pub(crate) fn insert(&mut self, pid: i32, generation: u64, handles: Vec<H>) {
+    pub(crate) fn insert(
+        &mut self,
+        owner: ProcessGeneration,
+        generation: u64,
+        handles: Vec<H>,
+        stamps: Vec<Stamp>,
+    ) {
+        let pid = owner.pid as i32;
+        self.reads
+            .retain(|read| read.pid != pid || read.owner == owner);
         self.reads.push_back(RetainedRead {
             pid,
             generation,
             handles,
+            owner,
+            stamps,
         });
         while self.reads.iter().filter(|read| read.pid == pid).count() > READS_PER_PROCESS {
             if let Some(oldest) = self.reads.iter().position(|read| read.pid == pid) {
@@ -92,6 +107,19 @@ impl<H: Clone> RefStore<H> {
         while self.reads.len() > READS_TOTAL {
             self.reads.pop_front();
         }
+    }
+
+    pub(super) fn bound(&self, reference: &AxRef) -> Option<(H, Stamp, ProcessGeneration)> {
+        let read = self
+            .reads
+            .iter()
+            .find(|r| r.pid == reference.pid && r.generation == reference.generation)?;
+        let handle = read.handles.get(reference.index)?;
+        Some((
+            handle.clone(),
+            read.stamps.get(reference.index)?.clone(),
+            read.owner,
+        ))
     }
 
     pub(crate) fn get(&self, reference: &AxRef) -> Option<H> {
@@ -140,11 +168,42 @@ mod tests {
         assert!(!is_ax_ref("ax:pid=1;gen=2;idx=3;extra=4"));
     }
 
+    fn process(pid: u32) -> ProcessGeneration {
+        ProcessGeneration {
+            pid,
+            started_at_micros: 10,
+        }
+    }
+
+    #[test]
+    fn pid_reuse_evicts_the_previous_incarnation_even_at_the_same_index() {
+        let mut store = RefStore::default();
+        let mut owner = process(1);
+        store.insert(owner, 1, vec!["7"], vec![Stamp::default()]);
+        let mut key = AxRef {
+            pid: 1,
+            generation: 1,
+            index: 0,
+        };
+        assert_eq!(store.bound(&key).unwrap().0, "7");
+        owner.started_at_micros += 1;
+        store.insert(owner, 2, vec!["%"], vec![Stamp::default()]);
+        assert!(store.bound(&key).is_none());
+        assert!(store.get(&key).is_none());
+        key.generation = 2;
+        assert_eq!(store.bound(&key).unwrap().0, "%");
+    }
+
     #[test]
     fn store_keeps_recent_reads_per_process_and_overall() {
         let mut store = RefStore::default();
         for generation in 1..=5 {
-            store.insert(1, generation, vec![generation * 10]);
+            store.insert(
+                process(1),
+                generation,
+                vec![generation * 10],
+                vec![Stamp::default()],
+            );
         }
         assert_eq!(store.len(), READS_PER_PROCESS);
         let lookup = |store: &RefStore<u64>, pid, generation| {
@@ -159,7 +218,12 @@ mod tests {
         assert_eq!(lookup(&store, 1, 5), Some(50));
 
         for pid in 2..40 {
-            store.insert(pid, 100 + pid as u64, vec![pid as u64]);
+            store.insert(
+                process(pid),
+                100 + pid as u64,
+                vec![pid as u64],
+                vec![Stamp::default()],
+            );
         }
         assert_eq!(store.len(), READS_TOTAL);
         assert_eq!(lookup(&store, 1, 5), None);

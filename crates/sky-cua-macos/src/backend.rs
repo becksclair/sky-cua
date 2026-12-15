@@ -98,6 +98,23 @@ impl MacosDesktopBackend {
         }
     }
 
+    /// Pull read-only AX changes for one process and window. Supply the last
+    /// accepted revision and optionally a node to probe even without a signal.
+    /// Even without a target, a notification can narrow the read. Check
+    /// `refreshed` for current rows, or omit the base for a full walk.
+    /// This does not publish an AppShot or grant any action authority.
+    pub async fn accessibility_changes(
+        &self,
+        pid: i32,
+        window_id: u32,
+        base: Option<ax::revision::Revision>,
+        target: Option<ax::revision::Identity>,
+    ) -> Result<ax::revision::Delta, BackendError> {
+        self.ax
+            .changes(pid, window_id, base, target, ax::TreeBudget::default())
+            .await
+    }
+
     /// Watches `input`'s window after background input and says so when it
     /// may still come forward.
     fn follow_order(
@@ -521,7 +538,8 @@ impl DesktopBackend for MacosDesktopBackend {
         // Ordinary desktop drags may intentionally leave the source window.
         let drag_end = match &input {
             actions::PhysicalInput::Drag { to, .. }
-                if cua::Turn::current().is_some_and(|turn| turn.js) =>
+                if request.resolved_target_element.is_some()
+                    || cua::Turn::current().is_some_and(|turn| turn.js) =>
             {
                 Some(*to)
             }

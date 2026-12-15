@@ -48,6 +48,7 @@ pub(crate) struct LaneContext {
     pub pid: i32,
     /// The application element, with `MESSAGING_TIMEOUT` set.
     pub app: AxElement,
+    pub(super) tracker: std::cell::RefCell<Option<super::revision::Tracker>>,
 }
 
 /// Lets a running job see that its caller has stopped waiting for it.
@@ -364,12 +365,37 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
     });
     let app = AxElement::application(pid);
     let _ = app.set_messaging_timeout(MESSAGING_TIMEOUT.as_secs_f32());
-    let context = LaneContext { pid, app };
+    let context = LaneContext {
+        pid,
+        app,
+        tracker: Default::default(),
+    };
+    let mut last_pump = std::time::Instant::now();
     loop {
-        match receiver.recv_timeout(IDLE_EXIT) {
+        // Housekeeping also runs on a busy lane. Unrelated jobs must not
+        // prolong the observer or leave revoked handles alive indefinitely.
+        if last_pump.elapsed() >= Duration::from_millis(250) {
+            let mut tracker = context.tracker.borrow_mut();
+            if tracker.as_ref().is_some_and(|t| t.expired()) {
+                *tracker = None;
+            } else if let Some(t) = tracker.as_ref() {
+                t.pump();
+            }
+            last_pump = std::time::Instant::now();
+        }
+        let watching = context.tracker.borrow().is_some();
+        let wait = if watching {
+            Duration::from_millis(250)
+        } else {
+            IDLE_EXIT
+        };
+        match receiver.recv_timeout(wait) {
             Ok(job) => job(&context),
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
+                if watching {
+                    continue;
+                }
                 // Senders only send while holding the map lock, so checking
                 // the queue and removing ourselves under the same lock cannot
                 // lose a job.

@@ -1,0 +1,47 @@
+# Incremental macOS Accessibility reads
+
+Call `MacosDesktopBackend::accessibility_changes(pid, window_id, base, target)`
+with an already scoped process and window. Start with both options unset.
+Keep a `sky_cua_macos::accessibility::Projection` for that window. Apply each
+delta once and pass `projection.revision()` to the next call. If `apply` returns
+false, request a reset with no base. A partial reset replaces the visible
+projection, disables lookup and forces the next read to start over. Missing
+controls in a partial result have unknown state.
+
+Use `lookup(revision, identity)` against the accepted projection. The retained
+AX object anchors each identity. A new process, sibling window, changed frame
+or attachment, missing revision, or lost event breaks continuity. Rows and
+cells and their descendants get fresh identities on rescan. Index and
+parent index are local to the new projection. A reparent includes the full
+new row. Bounds are desktop points. There is no backend reference. Actions
+still require a current one-shot observation and live recipient checks.
+
+`dirty` reports hints in the base revision. Pass a known target to probe its
+subtree even when the app sends no signal. When `refreshed` lists identities,
+only those nodes were read again. Other rows are cached context. Require a
+full walk for whole-window assertions by omitting the base. A structural
+mismatch forces a full walk, as do attached surfaces and Chromium. A series
+of targeted probes resyncs at least once per second on demand. The observer
+uses one AX lane per process and retains one window per lane across up to
+16 active processes. It expires after 30 seconds without a pull.
+
+## Synthetic trace
+
+The replay in `ax/revision/tests.rs` uses object tokens, including two
+different controls with the same label.
+
+| Read | Preorder tokens | Result |
+| --- | --- | --- |
+| First | window, 7a, %, 7b, old | Reset |
+| Reorder | window, %, 7b, 7a under 7b, new | Update %, update 7b, reparent 7a, insert new, remove old |
+| Delayed first | original order | Reject without changing the view |
+| Truncated | window, % | Partial reset, no confirmed removals |
+| Recovery | full walk | Reset with new identities |
+
+Use `just verify-macos-smokes ax-revisions` in the Sky Box adapter. Its
+AppKit ledger records actual recipients. The live probe reports walker
+round trips separately from end-to-end time, notification registration
+failures, retained rows, callback-to-read latency and cleanup. Callback
+delivery on the lane can follow the app change, so this interval excludes
+time spent waiting for delivery. Run `observation`, `dialogs` and `cold` for
+the ordinary one-shot path. The cold suite needs both guest engine inputs.

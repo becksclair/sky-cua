@@ -10,6 +10,7 @@ use super::element::{
     self, AxElement, AxErr, as_bool, as_elements_capped, as_f64, as_point, as_range, as_size,
     as_string, cf_string, cf_strings,
 };
+use super::identity::Stamp;
 use super::refs::AxRef;
 use super::vocab::{self, RawAttrs, RawValue};
 use super::{AxTree, TreeBudget};
@@ -128,6 +129,7 @@ struct Visited {
     parent: Option<usize>,
     children: Vec<usize>,
     draft: vocab::NodeDraft,
+    stamp: Stamp,
 }
 
 /// Per-walk measurements, for diagnostics and live probes.
@@ -135,6 +137,8 @@ struct Visited {
 pub(crate) struct WalkStats {
     /// The root is an ordinary window rather than a dialog or panel.
     pub standard_window: bool,
+    /// Missing structure cannot confirm removal, but is not a traversal cap.
+    pub incomplete: bool,
     pub read: usize,
     pub round_trips: usize,
     pub web_areas: usize,
@@ -151,6 +155,7 @@ pub(crate) struct WalkStats {
 pub(crate) struct WalkOutput {
     pub tree: AxTree,
     pub handles: Vec<AxElement>,
+    pub(super) stamps: Vec<Stamp>,
     pub stats: WalkStats,
 }
 
@@ -203,7 +208,10 @@ pub(crate) fn walk(
                 return Err(ax_error(error, "failed to read the AX window element"));
             }
             // The element vanished between listing and reading.
-            Err(_) => continue,
+            Err(_) => {
+                stats.incomplete = true;
+                continue;
+            }
         };
         // The AX walk can discover a new or replaced surface after the
         // capture filter was chosen. Keep the rest of the document, but
@@ -254,6 +262,7 @@ pub(crate) fn walk(
             element,
             parent,
             children: Vec::new(),
+            stamp: Stamp::from_attrs(&attrs),
             draft,
         });
         if !children.is_empty() {
@@ -285,7 +294,7 @@ pub(crate) fn walk(
         truncated = true;
     }
 
-    let (elements, handles) = emit_pre_order(visited, pid, generation, budget.max_elements);
+    let (elements, handles, stamps) = emit_pre_order(visited, pid, generation, budget.max_elements);
     Ok(WalkOutput {
         tree: AxTree {
             elements,
@@ -294,6 +303,7 @@ pub(crate) fn walk(
             web_gap: None,
         },
         handles,
+        stamps,
         stats,
     })
 }
@@ -303,13 +313,20 @@ fn emit_pre_order(
     pid: i32,
     generation: u64,
     max_elements: usize,
-) -> (Vec<sky_cua_platform::model::ElementNode>, Vec<AxElement>) {
+) -> (
+    Vec<sky_cua_platform::model::ElementNode>,
+    Vec<AxElement>,
+    Vec<Stamp>,
+) {
     let mut elements = Vec::new();
     let mut handles = Vec::new();
-    // (visited index, nearest kept ancestor's output index)
-    let mut stack: Vec<(usize, Option<usize>)> = vec![(0, None)];
-    while let Some((index, parent_out)) = stack.pop() {
+    let mut stamps = Vec::new();
+    // Carry row/cell ancestry even through wrappers omitted from the output.
+    let mut stack = vec![(0usize, None, false)];
+    while let Some((index, parent_out, virtualized_parent)) = stack.pop() {
         let node = &mut visited[index];
+        node.stamp.virtualized_parent = virtualized_parent;
+        let unstable = !node.stamp.reusable();
         let keep = node.parent.is_none() || node.draft.is_informative();
         let child_parent = if keep && elements.len() < max_elements {
             let out = elements.len();
@@ -321,6 +338,7 @@ fn emit_pre_order(
             };
             elements.push(draft.into_node(out, parent_out, reference.format()));
             handles.push(node.element.clone());
+            stamps.push(std::mem::take(&mut node.stamp));
             Some(out)
         } else if keep {
             // Over the emission cap: drop this subtree.
@@ -329,10 +347,10 @@ fn emit_pre_order(
             parent_out
         };
         for &child in node.children.iter().rev() {
-            stack.push((child, child_parent));
+            stack.push((child, child_parent, unstable));
         }
     }
-    (elements, handles)
+    (elements, handles, stamps)
 }
 
 fn empty_draft() -> vocab::NodeDraft {
@@ -360,7 +378,7 @@ fn empty_draft() -> vocab::NodeDraft {
 /// deadline by at most one message, which is what the lane's
 /// `DEADLINE_GRACE` allows for; without the check a slow application could
 /// hold the lane past the caller's wait and lose the partial tree.
-fn read_element(
+pub(super) fn read_element(
     names: &Names,
     element: &AxElement,
     deadline: Instant,
@@ -402,9 +420,20 @@ fn read_element(
         expanded: flag(Slot::Expanded),
         ..RawAttrs::default()
     };
-    let (children, children_capped) = slot(Slot::Children)
-        .map(|value| as_elements_capped(value, MAX_CHILDREN_PER_NODE))
-        .unwrap_or_default();
+    let (children, children_capped) = match values.get(Slot::Children as usize) {
+        Some(Ok(value)) => as_elements_capped(value, MAX_CHILDREN_PER_NODE),
+        Some(Err(AxErr::ATTRIBUTE_UNSUPPORTED | AxErr::NO_VALUE)) => (Vec::new(), false),
+        Some(Err(error)) if error.is_timeout() || *error == AxErr::API_DISABLED => {
+            return Err(*error);
+        }
+        _ => {
+            stats.incomplete = true;
+            (Vec::new(), false)
+        }
+    };
+    stats.incomplete |=
+        attrs.role.is_none() || (children_capped && children.len() < MAX_CHILDREN_PER_NODE);
+    let children_capped = children_capped && children.len() == MAX_CHILDREN_PER_NODE;
 
     let role = attrs.role.clone().unwrap_or_default();
     match vocab::value_kind(&role, attrs.subrole.as_deref()) {
@@ -523,9 +552,25 @@ mod tests {
                 parent: *parent,
                 children: Vec::new(),
                 draft: named(*name),
+                stamp: Stamp::default(),
             });
         }
         visited
+    }
+
+    #[test]
+    fn pruning_a_recycled_wrapper_does_not_make_its_child_stable() {
+        let mut nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
+        for (node, role) in nodes.iter_mut().zip(["AXWindow", "AXRow", "AXButton"]) {
+            node.stamp = Stamp::from_attrs(&RawAttrs {
+                role: Some(role.into()),
+                ..Default::default()
+            });
+        }
+        let (_, _, stamps) = emit_pre_order(nodes, 42, 9, 100);
+        assert_eq!(stamps.len(), 2);
+        assert!(stamps[0].reusable());
+        assert!(!stamps[1].reusable());
     }
 
     #[test]
@@ -541,7 +586,7 @@ mod tests {
             (Some(1), Some("Back")),
             (Some(2), Some("Content")),
         ]);
-        let (elements, handles) = emit_pre_order(nodes, 42, 9, 100);
+        let (elements, handles, stamps) = emit_pre_order(nodes, 42, 9, 100);
         let summary: Vec<(usize, Option<usize>, Option<&str>)> = elements
             .iter()
             .map(|node| (node.element_index, node.parent_index, node.name.as_deref()))
@@ -557,6 +602,7 @@ mod tests {
             ]
         );
         assert_eq!(handles.len(), elements.len());
+        assert_eq!(stamps.len(), elements.len());
         assert_eq!(
             elements[3].backend_ref.as_deref(),
             Some("ax:pid=42;gen=9;idx=3")
@@ -571,7 +617,7 @@ mod tests {
             (Some(0), Some("B")),
             (Some(1), Some("A1")),
         ]);
-        let (elements, _) = emit_pre_order(nodes, 1, 1, 2);
+        let (elements, _, _) = emit_pre_order(nodes, 1, 1, 2);
         let names: Vec<Option<&str>> = elements.iter().map(|node| node.name.as_deref()).collect();
         assert_eq!(names, vec![None, Some("A")]);
     }

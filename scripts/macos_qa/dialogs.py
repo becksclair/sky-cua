@@ -86,6 +86,23 @@ def click(
     )
 
 
+def recycled_row(pid: int) -> None:
+    with daemon() as desktop:
+        sibling = desktop.window(pid, "Revision sibling")
+        before = desktop.observe(sibling)
+        button = control(before, "button", "Details")
+        assert control(before, "list_item", "Folder A")["element_index"] == button["parent_index"]
+        command = CONTROL / "command"
+        command.write_text("recycle-row")
+        wait_for(lambda: not command.exists(), "row model replaced")
+        click(desktop, before, "Details", "SnapshotStale")
+        after = desktop.observe(sibling)
+        same = control(after, "button", "Details")
+        assert same["bounds"] == button["bounds"]
+        assert control(after, "list_item", "Folder B")["element_index"] == same["parent_index"]
+        assert not (CONTROL / "ledger").exists()
+
+
 def pixel(desktop: Desktop, shot: Payload, x: float, y: float) -> list[int]:
     point = {"bounds": {"x": x, "y": y, "width": 1, "height": 1, "space": "desktop_logical"}}
     _, coords = desktop.point(shot, point)
