@@ -73,14 +73,24 @@ impl Bar {
         {
             return Err(unavailable());
         }
-        let number =
-            |name| as_f64(&*read(bar.copy_attribute(&cf_string(name)))?).ok_or_else(unavailable);
-        let value = number("AXValue")?;
-        if number("AXMinValue")? != 0.0
-            || number("AXMaxValue")? != 1.0
+        // AppKit's vertical NSScroller normally omits both limits. As on
+        // the ordinary route its value is a fraction. Reject contrary limits,
+        // missing values and transport errors instead of guessing a scale.
+        let limit = |name, expected| match bar.copy_attribute(&cf_string(name)) {
+            Err(e) if e.is_unsupported() || e == AxErr::NO_VALUE => Ok(true),
+            result => Ok::<_, BackendError>(as_f64(&*read(result)?) == Some(expected)),
+        };
+        let value =
+            as_f64(&*read(bar.copy_attribute(&cf_string("AXValue")))?).ok_or_else(unavailable)?;
+        if !limit("AXMinValue", 0.0)?
+            || !limit("AXMaxValue", 1.0)?
             || !(0.0..=1.0).contains(&value)
+            || as_string(&*read(bar.copy_attribute(&cf_string("AXOrientation")))?).as_deref()
+                != Some("AXVerticalOrientation")
         {
-            return Err(unavailable());
+            return Err(background_unavailable(
+                "Expected a normalized vertical scroll bar",
+            ));
         }
         Ok(Self {
             bar,

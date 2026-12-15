@@ -29,9 +29,11 @@ fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError
         ));
     }
     if !matches!(action, ActionName::SetValue | ActionName::Scroll) {
-        return Err(background_unavailable(
-            "This action has no verified inactive-window route",
-        ));
+        return Err(background_unavailable(match action {
+            ActionName::PressKey => "No verified background-only keyboard route",
+            ActionName::TypeText => "Cannot verify the inactive editor for every text segment",
+            _ => "This action has no verified inactive-window route",
+        }));
     }
     Ok(())
 }

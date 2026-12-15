@@ -129,7 +129,7 @@ def exercise(
             )
             verify_trace(trace, order, before["pointer"], returned=returned, settling=returned)
     if strict:
-        assert "Only an AX slider value" in result["message"], result
+        assert "No verified background-only keyboard route" in result["message"], result
     if not error:
         codes = {item["code"] for item in result["diagnostics"]}
         assert ("ProcessTargetedInputUnavailable" in codes) == foreground, result
