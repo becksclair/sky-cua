@@ -28,7 +28,8 @@ Disable recording and keep any agent desktop driver disconnected.
 2. Wait for `locked`. The harness checks the session flag and reports only
    the status of an exact test-window AppShot with AX text disabled. No
    display capture or input is requested. Unlock normally within 300 s.
-3. At `ready-continue`, click Continue once on the blue fixture within 120 s
+3. After unlock, the blue window must become active within 10 s. At
+   `ready-continue`, click Continue once on the blue fixture within 120 s
    and leave the pointer alone. The test accounts for that human click,
    requires no other callbacks and checks the first fresh observation and click.
 
@@ -43,6 +44,8 @@ and a second display immediately left with a negative x origin. Set different
 backing scales for `mixed`. Keep the Mac unlocked. The operator owns all mode
 changes and restores the original setup. Keep other drivers and service users
 idle, including during reconnect. Run from the checkout with Python 3.12+.
+Use a caller with existing Accessibility access for the independent hit test.
+The helper exits with status 4 if it lacks access. It never prompts for grants.
 
 ```sh
 private=$(mktemp -d)
@@ -55,6 +58,8 @@ PYTHONPATH=scripts python3 -m macos_qa.display_recovery \
 Use a new private output path per invocation. Both runs compare the service's
 display list with AppKit, move the same window and check its ID, frame, scale,
 decoded image size, blue marker, button projection, pointer and callbacks.
+The system-wide Accessibility hit must report a button in the expected
+process. WindowServer must independently show the expected window at the point.
 Coordinate the scaled partial-text check in #75 separately on this layout.
 
 For hot-plug, unplug only after `ready-disconnect.json`, then reconnect only

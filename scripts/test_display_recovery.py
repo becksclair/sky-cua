@@ -65,11 +65,13 @@ def test_manual_return_waits_for_unlock_and_continue(
         {"locked": True},  # exact-window status sampled
         {"locked": True},
         {"locked": False},
-        {},  # install Continue
+        {"active": True},
+        {"frame": [600, 150, 360, 232]},  # install Continue
         {"locked": False, "continued": False},
         {"locked": False, "continued": True},
         {"downs": 5, "presses": 4},
     ]
+    run.target.hit.return_value = {"blue": True}
     reply = (
         {
             "type": "appshot_capture",
@@ -98,11 +100,38 @@ def test_manual_return_waits_for_unlock_and_continue(
         call.target.read("session"),
         call.target.read("session"),
         call.counts(),
+        call.target.read(),
         call.target.read("resume"),
+        call.target.hit(672, 219),
         call.record("ready-continue"),
         call.target.read("session"),
         call.target.read("session"),
         call.target.read(),
         call.counts(),
         call.click(PRIMARY),
+    ]
+
+
+def test_absent_guest_operator_times_out_without_capture_or_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock, call
+
+    from macos_qa import display_recovery, probes
+
+    run = Mock()
+    run.target.read.return_value = {"locked": False}
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 299, 301]
+    monkeypatch.setattr(probes, "time", clock)
+    rpc = Mock()
+    monkeypatch.setattr(display_recovery, "rpc", rpc)
+    with pytest.raises(TimeoutError, match="manual guest lock"):
+        display_recovery.manual_return(run, PRIMARY)
+    rpc.assert_not_called()
+    assert run.mock_calls == [
+        call.cursor("hide"),
+        call.record("ready-lock"),
+        call.target.read("session"),
+        call.target.read("session"),
     ]

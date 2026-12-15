@@ -1,8 +1,9 @@
 // One throwaway window per process. Only this process receives commands. No input is posted.
 import AppKit
+import ApplicationServices
 
 let args = CommandLine.arguments
-guard args.count == 2 else { exit(2) }
+
 
 @Sendable func emit(_ object: [String: Any]) {
     var data = try! JSONSerialization.data(withJSONObject: object)
@@ -10,6 +11,21 @@ guard args.count == 2 else { exit(2) }
     FileHandle.standardOutput.write(data)
 }
 
+// A separate process can hit-test both fixtures without blocking their main loops.
+if args.count == 4 && args[1] == "hit" {
+    guard AXIsProcessTrusted() else { exit(4) }
+    var element: AXUIElement?
+    var pid: pid_t = 0
+    var role: CFTypeRef?
+    if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(args[2])!,
+                                        Float(args[3])!, &element) == .success, let element {
+        AXUIElementGetPid(element, &pid)
+        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+    }
+    emit(["pid": pid, "role": role as? String ?? "unknown"])
+    exit(0)
+}
+guard args.count == 2 else { exit(2) }
 if args[1] == "measure" {
     let bitmap = NSBitmapImageRep(data: FileHandle.standardInput.readDataToEndOfFile())!
     let w = bitmap.pixelsWide, h = bitmap.pixelsHigh
@@ -103,6 +119,8 @@ window.makeKeyAndOrderFront(nil)
         "window": window.windowNumber, "frame": [frame.minX, top - frame.maxY, frame.width, frame.height],
         "scale": window.backingScaleFactor, "screens": screens, "pointer": [point.x, point.y],
         "buttons": NSEvent.pressedMouseButtons, "active": app.isActive && window.isKeyWindow,
+        "visible": window.isVisible && window.isOnActiveSpace && window.occlusionState.contains(.visible),
+        "blue": window.backgroundColor == .blue,
         "modifiers": NSEvent.modifierFlags.intersection([.command, .control, .shift, .option]).rawValue,
         "downs": window.downs, "presses": window.presses,
         "locked": locked
@@ -121,6 +139,7 @@ window.makeKeyAndOrderFront(nil)
             continue
         }
         let own = row["kCGWindowNumber"] as? Int == window.windowNumber
+            && row["kCGWindowOwnerPID"] as? Int32 == ProcessInfo.processInfo.processIdentifier
         if own { order.append(args[1]) }
         if parts[0] == "hit", result["hit"] == nil, row["kCGWindowLayer"] as? Int == 0,
            bounds.contains(CGPoint(x: Double(parts[1])!, y: Double(parts[2])!)) {

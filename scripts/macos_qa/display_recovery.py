@@ -8,7 +8,9 @@ import hashlib
 import itertools
 import json
 import os
+import plistlib
 import select
+import shutil
 import subprocess
 import tempfile
 import time
@@ -38,8 +40,25 @@ from macos_qa.probes import BUILD, CONTROL, EVIDENCE, wait_for
 class Fixture:
     def __init__(self, stack: ExitStack, binary: Path, role: str):
         self.binary = binary
+        # Separate bundle identities let Launch Services focus exactly one fixture.
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.bundle = root / f"{role}.app"
+        contents = self.bundle / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        executable = contents / "MacOS" / role
+        shutil.copy2(binary, executable)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleName": role,
+                    "CFBundleExecutable": role,
+                    "CFBundlePackageType": "APPL",
+                    "CFBundleIdentifier": f"org.sky-cua.qa.display.{role}.{root.name}",
+                }
+            )
+        )
         self.proc = stack.enter_context(
-            subprocess.Popen([binary, role], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            subprocess.Popen([executable, role], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         )
         stack.callback(self.proc.terminate)
         self.window = self.read()["window"]
@@ -54,17 +73,37 @@ class Fixture:
         return json.loads(reader.readline())
 
     def place(self, x: int, y: int) -> None:
-        self.read(f"place {x} {y}")
+        state = self.read(f"place {x} {y}")
+        if not state["active"]:
+            subprocess.run(["/usr/bin/open", "-a", self.bundle], check=True, timeout=5)
 
         def placed() -> bool:
             sample = self.read()
             return sample["active"] and sample["frame"][:2] == [x, y]
 
         wait_for(placed, "active window at requested position", 4)
+        # Allow WindowServer and Accessibility to catch up with the new AppKit frame.
+        time.sleep(0.4)
 
     def hit(self, x: float, y: float) -> Payload:
+        assert not self.read("session")["locked"]
+        deadline = time.monotonic() + 4
+        while True:
+            hit = json.loads(
+                subprocess.check_output([self.binary, "hit", str(x), str(y)], timeout=3)
+            )
+            if hit == {"pid": self.proc.pid, "role": "AXButton"}:
+                break
+            print(json.dumps({"step": "waiting-for-hit", "hit": hit}), flush=True)
+            if time.monotonic() > deadline:
+                raise TimeoutError("system-wide AX hit on the fixture button")
+            time.sleep(0.2)
         state = self.read(f"hit {x} {y}")
-        assert state.get("hit") and state["active"] and not state["locked"], state
+        state["ax_hit"] = hit
+        assert state.get("hit") and state["active"] and state["visible"] and not state["locked"], (
+            state
+        )
+        assert state["window"] == self.window
         assert state["buttons"] == state["modifiers"] == 0, state
         return state
 
@@ -168,7 +207,7 @@ class Run:
     def observe(self, screen: Payload) -> tuple[Payload, tuple[float, float]]:
         t = self.target
         before = t.read()
-        assert not before["locked"] and before["active"]
+        assert not before["locked"] and before["active"], before
         reply = self.client.tools_call(
             next(self.ids),
             "observe",
@@ -221,7 +260,12 @@ class Run:
         assert after["frame"] == before["frame"]
         assert all(abs(a - b) <= 1 for a, b in zip(after["pointer"], point, strict=True))
         self.record(
-            "click", target=self.count, decoy=0, pointer=after["pointer"], order=after["order"]
+            "click",
+            target=self.count,
+            decoy=0,
+            pointer=after["pointer"],
+            order=after["order"],
+            hit=before["ax_hit"],
         )
         assert result["agent_cursor"]["visible"]
         wait_for(lambda: panels_match(self.target.read()), "active overlay panels", 5)
@@ -237,7 +281,14 @@ class Run:
         time.sleep(0.5)
         self.counts()
         assert self.decoy.hit(*point)["pointer"] == before["pointer"]
-        self.record("stale", code=result["code"], target=self.count, decoy=0, guarded=point)
+        self.record(
+            "stale",
+            code=result["code"],
+            target=self.count,
+            decoy=0,
+            guarded=point,
+            hit=before["ax_hit"],
+        )
 
     def transition(self, name: str, count: int, timeout: int) -> list[Payload]:
         wait_for(lambda: panels_match(self.target.read()), "active overlay panels", 5)
@@ -286,7 +337,7 @@ class Run:
         primary = screens[0]
         if phase in ("guest", "manual-lock"):
             assert len(screens) == 1
-            other, x, y = primary, 600, 150
+            other, x, y = primary, 100, 440
         else:
             assert len(screens) == 2
             other = screens[1]
@@ -296,7 +347,7 @@ class Run:
                 assert primary["scale"] != other["scale"]
             x, y = -480, top + 150
 
-        self.decoy.place(100, 440)
+        self.decoy.place(500, 440)
         self.target.place(100, 150)
         self.click(primary)
         self.target.place(x, y)
@@ -318,7 +369,7 @@ class Run:
         self.stale(stale, point)
         self.target.place(100, 150)
         self.click(primary)
-        self.decoy.place(100, 440)
+        self.decoy.place(500, 440)
         self.target.place(x, y)
         wait_for(lambda: self.target.read()["scale"] == other["scale"], "restored scale", 4)
         self.click(other)
@@ -402,7 +453,9 @@ def manual_return(test: Run, primary: Payload) -> None:
     test.record("locked", fixture_capture=reply.get("code", "available"), input="withheld")
     wait_for(lambda: not t.read("session")["locked"], "manual guest unlock", 300)
     test.counts()
-    t.read("resume")
+    wait_for(lambda: t.read()["active"], "active target after unlock", 10)
+    x, y, _, h = t.read("resume")["frame"]
+    assert t.hit(x + 72, y + h - 163)["blue"]
     test.record("ready-continue")
     wait_for(lambda: t.read("session") == {"locked": False, "continued": True}, "Continue", 120)
     # The operator's one click is on Continue, never the counter.
