@@ -1,6 +1,7 @@
 """Independent readback for covered gestures in the disposable guest."""
 
 import json
+import subprocess
 import time
 from collections.abc import Callable
 from functools import partial
@@ -18,7 +19,16 @@ from macos_qa.delivery import (
     window_state,
 )
 from macos_qa.overlay import lines
-from macos_qa.probes import CONTROL, EVIDENCE, Results, bring_forward, probe, sample, wait_for
+from macos_qa.probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    Results,
+    bring_forward,
+    probe,
+    sample,
+    wait_for,
+)
 
 
 def verify_drop(track: Payload, token: Payload) -> None:
@@ -283,6 +293,9 @@ def interrupted_drags(desktop: Desktop, window: int, sibling: int, cover: int) -
 
 
 def hover_fallback(desktop: Desktop, window: int, sibling: int, cover: int) -> None:
+    # An earlier run on this guest can leave the pointer at the destination.
+    subprocess.run([BUILD / "Fixture", "park"], check=True, timeout=5)
+    wait_for(lambda: sample()["pointer"] == [10, 10], "pointer parked before hover", 3)
     shot = desktop.observe(window)
     point, _ = desktop.point(shot, control(shot, "group", "Gesture track"))
 

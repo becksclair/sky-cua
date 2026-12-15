@@ -66,6 +66,11 @@ if args[1] == "sample" || args[1] == "front" {
     exit(0)
 }
 
+// Reused guests keep the last trial's pointer. Warping posts no input event.
+if args[1] == "park" {
+    exit(CGWarpMouseCursorPosition(CGPoint(x: 10, y: 10)) == .success ? 0 : 4)
+}
+
 let role = args[1]
 let control = URL(fileURLWithPath: args[2], isDirectory: true)
 let app = NSApplication.shared

@@ -28,6 +28,7 @@ use crate::{input, permissions, windows};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shortcut {
     SelectAll,
+    DocumentStart,
     DocumentEnd,
     ControlA,
 }
@@ -46,6 +47,7 @@ fn shortcut(keys: &[String]) -> Result<Option<Shortcut>, BackendError> {
     } = chord.modifiers;
     Ok(match (key, command, control, shift || option || function) {
         (vk::ANSI_A, true, false, false) => Some(Shortcut::SelectAll),
+        (vk::UP_ARROW, true, false, false) => Some(Shortcut::DocumentStart),
         (vk::DOWN_ARROW, true, false, false) => Some(Shortcut::DocumentEnd),
         (vk::ANSI_A, false, true, false) => Some(Shortcut::ControlA),
         _ => None,
@@ -67,6 +69,7 @@ pub(super) enum Snapshot {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Bindings {
     select_all: Binding,
+    document_start: Binding,
     document_end: Binding,
     control: bool,
     capped: bool,
@@ -113,6 +116,7 @@ impl Bindings {
     fn allows(&self, key: Shortcut, stayed_foreground: bool) -> Result<bool, BackendError> {
         let allowed = match key {
             Shortcut::SelectAll => self.select_all.allows()?,
+            Shortcut::DocumentStart => self.document_start.allows()?,
             Shortcut::DocumentEnd => self.document_end.allows()?,
             Shortcut::ControlA if self.control => return Err(unsupported()),
             Shortcut::ControlA => true,
@@ -219,12 +223,19 @@ fn bindings(app: &AxElement, guard: &JobGuard<'_>) -> Result<Bindings, BackendEr
         let a = letter
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("a"));
-        let down = letter.as_deref() == Some("\u{f701}");
-        let down_key = key == Some(vk::DOWN_ARROW as isize);
-        let down_glyph = glyph == Some(0x6a); // HIToolbox kMenuDownArrowGlyph
         // Partial matches count as competitors. Require all three AppKit
         // attributes from the foreground reference to authorize a move.
-        let arrow = down || down_key || down_glyph;
+        let matches = |character: &str, code: u16, menu_glyph: isize| {
+            [
+                letter.as_deref() == Some(character),
+                key == Some(code as isize),
+                glyph == Some(menu_glyph),
+            ]
+        };
+        // The glyphs are HIToolbox kMenuUpArrowGlyph and kMenuDownArrowGlyph.
+        let up = matches("\u{f700}", vk::UP_ARROW, 0x68);
+        let down = matches("\u{f701}", vk::DOWN_ARROW, 0x6a);
+        let arrow = up.contains(&true) || down.contains(&true);
         if !a && key != Some(0) && !arrow {
             continue;
         }
@@ -243,14 +254,19 @@ fn bindings(app: &AxElement, guard: &JobGuard<'_>) -> Result<Bindings, BackendEr
                 _ => (),
             }
         }
-        if arrow && modifiers == 0 {
-            found.document_end.record(
-                element,
-                enabled && down && down_key && down_glyph,
-                get(6)?.and_then(as_string),
-                "moveToEndOfDocument:",
-                get(7)?.and_then(as_string),
-            );
+        for (parts, binding, action) in [
+            (up, &mut found.document_start, "moveToBeginningOfDocument:"),
+            (down, &mut found.document_end, "moveToEndOfDocument:"),
+        ] {
+            if modifiers == 0 && parts.contains(&true) {
+                binding.record(
+                    element.clone(),
+                    enabled && parts == [true; 3],
+                    get(6)?.and_then(as_string),
+                    action,
+                    get(7)?.and_then(as_string),
+                );
+            }
         }
     }
     Ok(found)
@@ -313,6 +329,11 @@ impl Selection {
     fn destination(&self, key: Shortcut) -> Option<((isize, isize), &'static str)> {
         match key {
             Shortcut::SelectAll => Some(((0, self.length), "Accessibility selected all text")),
+            // The foreground command collapses any selection to the start.
+            Shortcut::DocumentStart => Some((
+                (0, 0),
+                "Accessibility moved the caret to the document start",
+            )),
             Shortcut::DocumentEnd if self.range.1 == 0 => Some((
                 (self.length, 0),
                 "Accessibility moved the caret to the document end",
@@ -533,7 +554,7 @@ fn verified(message: &str) -> ActionOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Shortcut::{ControlA, DocumentEnd, SelectAll};
+    use Shortcut::{ControlA, DocumentEnd, DocumentStart, SelectAll};
 
     #[test]
     fn only_exact_editing_chords_are_candidates() {
@@ -541,11 +562,14 @@ mod tests {
         assert_eq!(parse("Meta+a"), Some(SelectAll));
         assert_eq!(parse("Ctrl+A"), Some(ControlA));
         assert_eq!(parse("Command+ArrowDown"), Some(DocumentEnd));
+        assert_eq!(parse("Command+ArrowUp"), Some(DocumentStart));
         for other in [
             "ctrl+down",
             "cmd+shift+down",
             "fn+cmd+down",
-            "cmd+up",
+            "ctrl+up",
+            "cmd+shift+up",
+            "cmd+alt+up",
             "a",
             "shift+a",
             "cmd+alt+a",
@@ -585,7 +609,7 @@ mod tests {
             capped: true,
             ..Default::default()
         };
-        for key in [SelectAll, ControlA, DocumentEnd] {
+        for key in [SelectAll, ControlA, DocumentStart, DocumentEnd] {
             assert!(capped.allows(key, false).is_err());
             assert!(!capped.allows(key, true).unwrap());
         }
@@ -628,6 +652,14 @@ mod tests {
         before.first_line = true;
         before.range = (0, 2);
         assert!(before.destination(DocumentEnd).is_none());
+        let start = before.destination(DocumentStart).unwrap().0;
+        assert_eq!(start, (0, 0));
+        // A selection that merely begins at the start has not collapsed.
+        after.range = before.range;
+        after.length = before.length;
+        assert!(before.verify(&after, start).is_err());
+        after.range = start;
+        before.verify(&after, start).unwrap();
         assert!(before.destination(ControlA).is_none());
     }
 
