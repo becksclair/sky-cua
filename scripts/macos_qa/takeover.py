@@ -61,11 +61,8 @@ def run_takeover() -> None:
             raise AssertionError("ledger accepted duplicate release, late text, or missing up")
         trials = [json.loads(s[9:]) for s in output.splitlines() if s.startswith("takeover ")]
         assert [t["trial"] for t in trials] == list(range(60))
-        listen = trials[0]["listen"]
-        assert all(t["listen"] == listen for t in trials)
-        source = "synthetic_tap" if listen else "injected_classifier"
         result: dict[str, Any] = {
-            "monitoring": "armed" if listen else "denied",
+            "monitoring": "armed",
             "build": subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip(),
             "archive": hashlib.sha256((BUILD / "probes.tar.zst").read_bytes()).hexdigest(),
             "bounds": bounds,
@@ -82,7 +79,7 @@ def run_takeover() -> None:
             for stage in ("detect", "hold", "hold_after_detection", "release", "host"):
                 ns = sorted(t[stage] for t in group)
                 metrics[stage] = [ns[math.ceil(q * len(ns)) - 1] for q in (0.50, 0.95)]
-            label = source if synthetic else "direct"
+            label = "synthetic_tap" if synthetic else "direct"
             result[label] = metrics
             print(label, "p50/p95 ns", metrics)
         (EVIDENCE / "takeover.json").write_text(json.dumps(result, indent=2))

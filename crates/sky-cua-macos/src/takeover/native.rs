@@ -26,7 +26,7 @@ use std::sync::mpsc;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
-    pub(super) fn IsSecureEventInputEnabled() -> u8;
+    fn IsSecureEventInputEnabled() -> u8;
     fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
 }
 
@@ -82,7 +82,7 @@ fn idle_input() -> Result<(), Refusal> {
     Ok(())
 }
 
-pub(super) fn active_session() -> bool {
+fn active_session() -> bool {
     let Some(dict) = CGSessionCopyCurrentDictionary() else {
         return false;
     };
@@ -251,7 +251,7 @@ unsafe extern "C-unwind" fn tap(
     event.as_ptr()
 }
 
-pub(super) fn activity(control: &Control, kind: Kind, event: &CGEvent) {
+fn activity(control: &Control, kind: Kind, event: &CGEvent) {
     if field(event, Field::EventSourceUnixProcessID) == i64::from(std::process::id())
         && control
             .0
