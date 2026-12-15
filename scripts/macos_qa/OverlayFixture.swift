@@ -2,6 +2,8 @@
 //
 //   OverlayFixture watch <out>        samples the on-screen window order
 //   OverlayFixture Target <control>   a target window and a sibling
+//   OverlayFixture Menu <control>     a target, sibling and custom window with
+//                                     controls that log every callback
 //   OverlayFixture Cover <control>    an unrelated window over the target
 //
 // Each window process takes commands from <control>/<role>.
@@ -96,6 +98,11 @@ if role == "Cover" {
     let cover = makeWindow("Cover", NSRect(x: 40, y: 200, width: 300, height: 300))
     cover.backgroundColor = .systemBlue
     serve { command in
+        if command == "cover" {
+            cover.setFrame(NSRect(x: 20, y: 80, width: 1000, height: 700), display: true)
+            app.activate(ignoringOtherApps: true)
+            cover.makeKeyAndOrderFront(nil)
+        }
         if command == "aside" { cover.setFrameOrigin(NSPoint(x: 950, y: 200)) }
         if command == "activate" {
             cover.setFrameOrigin(NSPoint(x: 40, y: 200))
@@ -111,31 +118,116 @@ if role == "Cover" {
     }
 }
 
-let sibling = makeWindow("Sibling", NSRect(x: 700, y: 140, width: 420, height: 300))
-let target = makeWindow("Target", NSRect(x: 200, y: 160, width: 600, height: 420))
+if role == "Menu" {
+    func log(_ event: [String: Any]) {
+        emit(event.merging(["time": Date().timeIntervalSince1970]) { first, _ in first })
+    }
 
-final class MenuAction: NSObject {
-    @objc func openMenu(_ sender: NSButton) {
-        let window = sender.window!
-        window.title = "Menu opened"
-        emit(["menu": window.windowNumber, "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0])
-        // Return from the accessibility action before starting menu tracking.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            let menu = NSMenu()
-            for item in ["First action", "Second action", "Third action"] {
-                menu.addItem(withTitle: item, action: nil, keyEquivalent: "")
+    // Counts clicks and advertises nothing to Accessibility.
+    final class HitCounter: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func isAccessibilityElement() -> Bool { false }
+        override func draw(_ dirtyRect: NSRect) { NSColor.systemOrange.setFill(); bounds.fill() }
+        override func mouseDown(with event: NSEvent) { log(["effect": "hit", "window": window!.windowNumber]) }
+    }
+
+    final class Actions: NSObject {
+        @objc func count(_ sender: NSButton) { log(["effect": "count", "window": sender.window!.windowNumber]) }
+        @objc func menu(_ sender: NSButton) {
+            log(["effect": "menu", "window": sender.window!.windowNumber])
+            // Return from the accessibility action before tracking starts.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let menu = NSMenu()
+                for item in ["First action", "Second action", "Third action"] {
+                    menu.addItem(withTitle: item, action: nil, keyEquivalent: "")
+                }
+                menu.popUp(positioning: nil, at: NSPoint(x: -10, y: -10), in: sender)
             }
-            let dismiss = Timer(timeInterval: 3, repeats: false) { _ in menu.cancelTracking() }
-            RunLoop.main.add(dismiss, forMode: .common)
-            menu.popUp(positioning: nil, at: NSPoint(x: -10, y: -10), in: sender)
         }
+    }
+
+    let actions = Actions()
+    NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: nil,
+                                           queue: nil) { note in
+        let text = note.object as! NSTextView
+        log(["effect": "text", "caret": text.selectedRange().location, "window": text.window?.windowNumber ?? 0])
+    }
+    func controls(_ title: String, _ frame: NSRect, _ style: NSWindow.StyleMask) -> NSWindow {
+        let window = NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        let content = window.contentView!
+        let count = NSButton(title: "Count", target: actions, action: #selector(Actions.count))
+        count.frame = NSRect(x: 60, y: 60, width: 120, height: 40)
+        let menu = NSButton(title: "Show menu", target: actions, action: #selector(Actions.menu))
+        menu.frame = NSRect(x: 220, y: 60, width: 120, height: 40)
+        let popup = NSPopUpButton(frame: NSRect(x: 380, y: 60, width: 120, height: 40), pullsDown: false)
+        popup.addItems(withTitles: ["One", "Two", "Three"])
+        let text = NSTextView(frame: NSRect(x: 220, y: 160, width: 280, height: 80))
+        text.string = "Click places the caret"
+        text.font = .systemFont(ofSize: 24)
+        for view in [count, menu, popup, text] { content.addSubview(view) }
+        window.orderFront(nil)
+        emit(["created": title, "window": window.windowNumber, "pid": ProcessInfo.processInfo.processIdentifier])
+        return window
+    }
+    let titled: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+    // It lies above and left of the others, where a click that makes one of
+    // them key must not reach it.
+    let sibling = controls("Sibling", NSRect(x: 40, y: 610, width: 560, height: 120), titled)
+    sibling.contentView!.addSubview(HitCounter(frame: NSRect(x: 0, y: 0, width: 560, height: 120)))
+    let target = controls("Target", NSRect(x: 160, y: 200, width: 600, height: 360), titled)
+    target.contentView!.addSubview(HitCounter(frame: NSRect(x: 60, y: 160, width: 120, height: 80)))
+    // Its content reaches under the title bar, where the activation point lies.
+    let custom = controls("Custom", NSRect(x: 220, y: 240, width: 600, height: 360), titled.union(.fullSizeContentView))
+    custom.titlebarAppearsTransparent = true
+    let strip = HitCounter(frame: NSRect(x: 0, y: 300, width: 600, height: 60))
+    custom.contentView!.addSubview(strip)
+
+    _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+        log(["event": event.type == .leftMouseDown ? "down" : "up", "window": event.windowNumber,
+             "point": [event.locationInWindow.x, event.locationInWindow.y]])
+        return event
+    }
+    NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+        let menu = note.object as! NSMenu
+        log(["tracking": true])
+        let dismiss = Timer(timeInterval: 1.5, repeats: false) { _ in menu.cancelTracking() }
+        RunLoop.main.add(dismiss, forMode: .common)
+    }
+    NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { _ in
+        log(["tracking": false])
+    }
+
+    serve { command in
+        let command = command.split(separator: " ")
+        let window = command[0] == "Custom" ? custom : target
+        let buttons = window.contentView!.subviews.compactMap { $0 as? NSButton }
+        switch command[1] {
+        case "behind":
+            // Leave the other windows behind it, and the sibling above.
+            window.orderFront(nil)
+            sibling.orderFront(nil)
+        case "overlap":
+            // The application-wide AX hit test now sees the sibling at the pop-up.
+            sibling.setFrameOrigin(NSPoint(x: window.frame.minX + 80, y: window.frame.minY + 20))
+            sibling.orderFront(nil)
+        case "edge":
+            let screen = window.screen!.visibleFrame
+            window.setFrameTopLeftPoint(NSPoint(x: screen.minX, y: screen.maxY))
+        case "count": buttons[0].performClick(nil)
+        case "menu": buttons[1].performClick(nil)
+        case "popup": buttons[2].performClick(nil)
+        default: break
+        }
+        log(["command": command.joined(separator: " ")])
     }
 }
 
-let action = MenuAction()
-let button = NSButton(title: "Show menu", target: action, action: #selector(MenuAction.openMenu))
-button.frame = NSRect(x: 240, y: 190, width: 120, height: 40)
-target.contentView!.addSubview(button)
+let sibling = makeWindow("Sibling", NSRect(x: 700, y: 140, width: 420, height: 300))
+let target = makeWindow("Target", NSRect(x: 200, y: 160, width: 600, height: 420))
+
 let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 160),
                      styleMask: [.titled], backing: .buffered, defer: false)
 let child = NSWindow(contentRect: NSRect(x: 520, y: 260, width: 200, height: 140),

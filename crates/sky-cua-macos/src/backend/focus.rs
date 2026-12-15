@@ -13,6 +13,7 @@ use sky_cua_platform::model::{
     ActionRequest, CaptureScope, CoordinateSpace, DiagnosticEntry, RectF,
 };
 
+use super::window_order::WindowOrder;
 use crate::ax::AxRuntime;
 use crate::types::MacWindow;
 use crate::windows;
@@ -82,17 +83,22 @@ impl FocusReport {
 /// every other problem is reported in the result.
 pub(super) async fn focus_window(
     ax: &AxRuntime,
+    order: &WindowOrder,
     window: &MacWindow,
     windows_front_to_back: &[MacWindow],
 ) -> Result<FocusReport, BackendError> {
     if let Some(turn) = super::cua::Turn::current() {
         turn.begin_write()?;
     }
-    let activation_error = windows::activate_application(window).err();
     let app_windows = app_windows(windows_front_to_back, window.pid);
+    // This raise is requested, so earlier input must not be blamed for it.
+    let attempt = order.activating(&app_windows.iter().map(|w| w.window_id).collect::<Vec<_>>());
+    let activation_error = windows::activate_application(window).err();
     let raise_error = ax.raise_window(window, &app_windows).await.err();
     let focused = wait_until_focused(ax, window.window_id).await;
-    if !focused && let Some(error) = activation_error {
+    if focused {
+        attempt.confirm();
+    } else if let Some(error) = activation_error {
         return Err(error);
     }
     Ok(FocusReport {

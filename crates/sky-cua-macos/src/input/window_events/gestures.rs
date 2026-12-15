@@ -67,7 +67,12 @@ impl GestureTarget {
             && windows::front_process_pid().is_some_and(|pid| pid != self.address.pid)
     }
 
-    pub(crate) fn post(&self, cancelled: impl Fn() -> bool) -> Result<(), BackendError> {
+    pub(crate) fn post(
+        &self,
+        cancelled: impl Fn() -> bool,
+        sent: &Cell<bool>,
+    ) -> Result<(), BackendError> {
+        let post = sender(sent);
         let set_location = pointer_delivery()?;
         let same_process = || process_generation(self.process.pid) == Some(self.process);
         let valid = || !cancelled() && self.current() && same_process();

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from macos_qa.delivery import run_delivery
 from macos_qa.dialogs import run_dialogs
+from macos_qa.menu import run_menu
 from macos_qa.observation import observation
 from macos_qa.overlay import stacking
 from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
@@ -47,6 +48,7 @@ def main() -> None:
             "chromium",
             "electron",
             "overlay",
+            "menu",
             "scroll",
             "shortcuts",
             "launch",
@@ -155,6 +157,8 @@ def main() -> None:
             from macos_qa.shortcuts import run_shortcuts
 
             report.check("shortcuts", run_shortcuts, ", ".join(sorted(missing)))
+        elif suite == "menu":
+            report.check("menu", run_menu)
         elif suite == "overlay":
             report.check("overlay_stacking", stacking)
         elif suite != "observation":

@@ -14,12 +14,11 @@ use sky_cua_platform::model::{
 };
 
 use super::cua;
-use super::delivery::{self, DeliveryRoute};
+use super::delivery::DeliveryRoute;
 use crate::coords::{action_point_to_desktop, desktop_rect};
 use crate::input::window_events::Gesture;
 use crate::input::{self, Route, window_events};
 use crate::types::MouseButton;
-use crate::windows;
 
 /// Wheel units per notch in the shared action contract (`delta_y`, and one
 /// notch per page), the same unit the Windows and Linux backends use.
@@ -216,6 +215,7 @@ pub(super) fn perform(
     route: DeliveryRoute,
     cancelled: impl Fn() -> bool,
     recheck_text: impl Fn() -> Result<(), BackendError>,
+    sent: &std::cell::Cell<bool>,
 ) -> Result<ActionOutcome, BackendError> {
     if cancelled() {
         return Err(BackendError::new(
@@ -225,17 +225,10 @@ pub(super) fn perform(
     }
     let keys = match route {
         DeliveryRoute::WindowGesture(target) => {
-            let before = windows::application_window_order();
-            target.post(cancelled)?;
-            let after = windows::application_window_order();
-            let mut outcome =
-                success("Window gesture posted. Effect unverified. Observe before further input.");
-            outcome.diagnostics.extend(delivery::raised_after_click(
-                target.address.window_id,
-                &before,
-                &after,
+            target.post(cancelled, sent)?;
+            return Ok(success(
+                "Window gesture posted. Effect unverified. Observe before further input.",
             ));
-            return Ok(outcome);
         }
         DeliveryRoute::ProcessKeys(pid) => Route::Process(pid),
         DeliveryRoute::Hid | DeliveryRoute::WindowClick { .. } => Route::HidTap,
@@ -254,16 +247,8 @@ pub(super) fn perform(
             activation,
         } = route =>
         {
-            let before = windows::application_window_order();
-            window_events::click(&address, activation, at, count, &cancelled)?;
-            let after = windows::application_window_order();
-            let mut outcome = success("CGEvent click completed");
-            outcome.diagnostics.extend(delivery::raised_after_click(
-                address.window_id,
-                &before,
-                &after,
-            ));
-            Ok(outcome)
+            window_events::click(&address, activation, at, count, &cancelled, sent)?;
+            Ok(success("CGEvent click completed."))
         }
         PhysicalInput::Click {
             at: (x, y),

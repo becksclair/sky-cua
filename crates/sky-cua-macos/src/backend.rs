@@ -13,6 +13,7 @@ pub(crate) mod cua;
 mod delivery;
 pub(crate) mod focus;
 mod scroll;
+mod window_order;
 
 use async_trait::async_trait;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
@@ -59,6 +60,7 @@ fn record_window_focus(window: &crate::types::MacWindow, diagnostics: &mut Diagn
 pub struct MacosDesktopBackend {
     ax: AxRuntime,
     power: PowerAssertionManager,
+    order: window_order::WindowOrder,
 }
 
 impl MacosDesktopBackend {
@@ -67,7 +69,30 @@ impl MacosDesktopBackend {
         Self {
             ax: AxRuntime::new(),
             power: PowerAssertionManager::default(),
+            order: window_order::WindowOrder::default(),
         }
+    }
+
+    /// Watches `input`'s window after background input and says so when it
+    /// may still come forward.
+    fn follow_order(
+        &self,
+        input: Option<(u32, window_order::Order)>,
+        mut outcome: ActionOutcome,
+    ) -> ActionOutcome {
+        if let Some((target, before)) = input
+            && self.order.follow(target, before)
+        {
+            outcome.message.push_str(
+                " Watching window order for 2 s. The next desktop action or window capture reports any detected raise as WindowOrderChanged.",
+            );
+        }
+        self.report_raises(outcome)
+    }
+
+    fn report_raises(&self, mut outcome: ActionOutcome) -> ActionOutcome {
+        outcome.diagnostics.extend(self.order.take());
+        outcome
     }
 
     /// The environment and the grant state it was derived from, read once.
@@ -303,7 +328,8 @@ impl DesktopBackend for MacosDesktopBackend {
     async fn activate_window(&self, target: WindowTarget) -> Result<ActionOutcome, BackendError> {
         let windows_front_to_back = self.ax.windows().await.rows;
         let window = windows::resolve_window_target(&windows_front_to_back, &target)?;
-        let report = focus::focus_window(&self.ax, &window, &windows_front_to_back).await?;
+        let report =
+            focus::focus_window(&self.ax, &self.order, &window, &windows_front_to_back).await?;
         if !report.focused
             && let Some(error) = report.raise_error
         {
@@ -312,7 +338,8 @@ impl DesktopBackend for MacosDesktopBackend {
         let mut outcome =
             actions::success(&format!("Activated macOS window {}.", window.window_id));
         outcome.diagnostics = report.diagnostics();
-        Ok(outcome)
+        // Earlier input can have raised a window before this call.
+        Ok(self.report_raises(outcome))
     }
 
     async fn get_app_state(
@@ -393,7 +420,7 @@ impl DesktopBackend for MacosDesktopBackend {
             focused_app,
             capture: Some(capture),
             elements: Vec::new(),
-            diagnostics: diagnostics.finish(),
+            diagnostics: [diagnostics.finish(), self.order.take()].concat(),
             app_guidance: None,
             doctor_report: None,
             agent_cursor: None,
@@ -402,8 +429,20 @@ impl DesktopBackend for MacosDesktopBackend {
 
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
         let ax_fallback_ref = ax_backend_ref_for_fallback(&request).map(ToOwned::to_owned);
-        if let Some(outcome) = self.ax.try_semantic_action(&request).await? {
-            return Ok(outcome);
+        let target = focus::request_window_id(&request);
+        let before = target.map(|target| (target, self.order.before()));
+        match self.ax.try_semantic_action(&request).await {
+            Ok(None) => {}
+            Ok(Some(outcome)) => return Ok(self.follow_order(before, outcome)),
+            Err(error) => {
+                // The press may have opened a menu that held up its answer.
+                if error.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str()
+                    && let Some((target, before)) = before
+                {
+                    self.order.follow(target, before);
+                }
+                return Err(error);
+            }
         }
 
         let status = permissions::status();
@@ -447,17 +486,17 @@ impl DesktopBackend for MacosDesktopBackend {
             .await?;
         let fallback_keys = if let actions::PhysicalInput::PressKeys(keys) = &input {
             if let Some(outcome) = self.ax.try_shortcut(&request, keys).await? {
-                return Ok(outcome);
+                return Ok(self.report_raises(outcome));
             }
             Some(keys.as_slice())
         } else {
             None
         };
         let scroll_fallback = match scroll::background(&self.ax, &request, &input).await? {
-            scroll::Route::Done(outcome) => return Ok(outcome),
+            scroll::Route::Done(outcome) => return Ok(self.report_raises(outcome)),
             scroll::Route::Physical(reason) => reason,
         };
-        let delivery = delivery::prepare(&self.ax, &request, &input).await?;
+        let delivery = delivery::prepare(&self.ax, &self.order, &request, &input).await?;
         let route = delivery.route;
         let key_pid = self
             .ax
@@ -476,20 +515,42 @@ impl DesktopBackend for MacosDesktopBackend {
         let (cancel, _request) = tokio::sync::oneshot::channel::<()>();
         let turn = cua::Turn::current();
         let ax = self.ax.clone();
-        let mut outcome = tokio::task::spawn_blocking(move || {
-            if let Some(turn) = &turn {
-                turn.begin_write()?;
+        // Pointer routes that leave the window where it was in the stack.
+        let background = match route {
+            delivery::DeliveryRoute::WindowClick { .. }
+            | delivery::DeliveryRoute::WindowGesture(_) => {
+                target.map(|target| (target, self.order.before()))
             }
-            let began = std::time::Instant::now();
-            actions::perform(
-                input,
-                route,
-                || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                || cua::recheck_text(turn.as_ref(), &ax, &request, route, began.elapsed()),
-            )
-        })
-        .await
-        .map_err(join_error)??;
+            delivery::DeliveryRoute::Hid | delivery::DeliveryRoute::ProcessKeys(_) => None,
+        };
+        let (posted, background) =
+            tokio::task::spawn_blocking(move || -> Result<_, BackendError> {
+                if let Some(turn) = &turn {
+                    turn.begin_write()?;
+                }
+                let sent = std::cell::Cell::new(false);
+                let began = std::time::Instant::now();
+                let result = actions::perform(
+                    input,
+                    route,
+                    || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
+                    || cua::recheck_text(turn.as_ref(), &ax, &request, route, began.elapsed()),
+                    &sent,
+                );
+                Ok((result, background.filter(|_| sent.get())))
+            })
+            .await
+            .map_err(join_error)??;
+        let mut outcome = match posted {
+            Ok(outcome) => self.follow_order(background, outcome),
+            Err(error) => {
+                // A partially posted sequence can still raise a window.
+                if let Some((target, before)) = background {
+                    self.order.follow(target, before);
+                }
+                return Err(error);
+            }
+        };
         let mut diagnostics: Vec<_> = scroll_fallback.into_iter().collect();
         diagnostics.extend(delivery.diagnostics);
         diagnostics.append(&mut outcome.diagnostics);

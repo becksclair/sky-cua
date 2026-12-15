@@ -10,8 +10,8 @@
 //! For an inactive Chromium app, [`Activation::Chromium`] posts both notices
 //! before mouse-down. Other AppKit applications need to believe they are
 //! active and their window has to be key. [`Activation::Primed`]
-//! sends the application an "activated" event, clicks a point of the window
-//! that does nothing, which makes the window key, delivers the real click,
+//! sends the application an "activated" event, clicks outside the window's
+//! content, which makes the window key, delivers the real click,
 //! and then sends "deactivated". The receiving app can still raise a window
 //! independently of activation. See the macOS desktop probe report.
 
@@ -19,6 +19,7 @@ mod gestures;
 
 pub(crate) use gestures::{Gesture, GestureTarget};
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -45,6 +46,10 @@ const ACTIVATION_FLAGS: usize = 0xC0000;
 const MOUSE_SUBTYPE: i64 = 3;
 /// Wait after the activation event before the first mouse event.
 const ACTIVATION_SETTLE: Duration = Duration::from_millis(80);
+/// How far above and left of the window the priming click lands. An event
+/// that names the window makes it key wherever the click is, and out here no
+/// view receives it. Accessibility cannot show that a point inside is inert.
+const PRIMING_OFFSET: f64 = 40.0;
 /// Wait after the priming click, so the window is key before the real click.
 const PRIMING_SETTLE: Duration = Duration::from_millis(120);
 /// Wait after the last click before the application is told it is inactive.
@@ -67,8 +72,7 @@ pub enum Activation {
     /// stays behind the foreground application. No priming click.
     Chromium,
     /// The application must believe it is active and the window must be key.
-    /// `at` is a point of the window where a click does nothing.
-    Primed { at: (f64, f64) },
+    Primed,
 }
 
 type SetWindowLocation = unsafe extern "C" fn(*const CGEvent, CGPoint);
@@ -113,7 +117,9 @@ pub fn click(
     at: (f64, f64),
     count: u32,
     cancelled: &impl Fn() -> bool,
+    sent: &Cell<bool>,
 ) -> Result<(), BackendError> {
+    let post = sender(sent);
     if count == 0 {
         return Err(BackendError::new(
             BackendErrorCode::InvalidRequest,
@@ -140,11 +146,14 @@ pub fn click(
                 prepare_chromium_click(address, windows::front_process_pid, post)?;
                 None
             }
-            Activation::Primed { at: inert } => Some((
-                application_event(APPLICATION_ACTIVATED, address.window_id)?,
-                click_pair(inert, 1)?,
-                application_event(APPLICATION_DEACTIVATED, 0)?,
-            )),
+            Activation::Primed => {
+                let (x, y) = address.origin;
+                Some((
+                    application_event(APPLICATION_ACTIVATED, address.window_id)?,
+                    click_pair((x - PRIMING_OFFSET, y - PRIMING_OFFSET), 1)?,
+                    application_event(APPLICATION_DEACTIVATED, 0)?,
+                ))
+            }
         };
 
         let pid = address.pid;
@@ -206,11 +215,16 @@ fn prepare_chromium_click(
     Ok(())
 }
 
-fn post(event: Retained<CGEvent>, pid: i32) {
-    // SAFETY: plain call with a valid clock id.
-    let now = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
-    CGEvent::set_timestamp(Some(&event), now);
-    CGEvent::post_to_pid(pid, Some(&event));
+/// Track the first actual post, including an activation notice. A later
+/// failure can still leave the app reacting to an event it received.
+fn sender(sent: &Cell<bool>) -> impl Fn(Retained<CGEvent>, i32) + Copy {
+    move |event, pid| {
+        // SAFETY: plain call with a valid clock id.
+        let now = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
+        CGEvent::set_timestamp(Some(&event), now);
+        CGEvent::post_to_pid(pid, Some(&event));
+        sent.set(true);
+    }
 }
 
 unsafe extern "C" {
@@ -383,7 +397,17 @@ mod tests {
 
     #[test]
     fn a_zero_click_count_is_rejected_before_anything_is_posted() {
-        let error = click(&ADDRESS, Activation::Chromium, (0.0, 0.0), 0, &|| false).unwrap_err();
+        let sent = Cell::new(false);
+        let error = click(
+            &ADDRESS,
+            Activation::Chromium,
+            (0.0, 0.0),
+            0,
+            &|| false,
+            &sent,
+        )
+        .unwrap_err();
+        assert!(!sent.get());
         assert_eq!(error.code, "InvalidRequest");
     }
 }

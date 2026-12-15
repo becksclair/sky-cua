@@ -160,7 +160,11 @@ pub(super) async fn execute(
         return Err(invalid("macOS requires an exact window AppShot"));
     };
     let outcome = Turn::run(cancellation, dispatch(backend, operation, *snapshot)).await?;
-    Ok(CuaBackendResponse::Window(Box::new(outcome)))
+    // Activation and set_value bypass execute_action. Report any earlier
+    // raises on these successful turns too.
+    Ok(CuaBackendResponse::Window(Box::new(
+        backend.report_raises(outcome),
+    )))
 }
 
 async fn dispatch(
@@ -199,7 +203,8 @@ async fn dispatch(
             .ax
             .validate_activation(&snapshot.snapshot_id, window_id)
             .await?;
-        let report = focus::focus_window(&backend.ax, window, &inventory.rows).await?;
+        let report =
+            focus::focus_window(&backend.ax, &backend.order, window, &inventory.rows).await?;
         if !report.focused {
             return Err(BackendError::new(
                 BackendErrorCode::CuaActionOutcomeUnknown,
