@@ -463,18 +463,6 @@ pub(super) fn read_element(
     {
         return Err(*error);
     }
-    stats.identity_gap |= [
-        Slot::Identifier,
-        Slot::Title,
-        Slot::Description,
-        Slot::Subrole,
-    ]
-    .iter()
-    .any(|&slot| match values.get(slot as usize) {
-        Some(Ok(value)) => value.downcast_ref::<CFString>().is_none(),
-        Some(Err(error)) => !error.is_unsupported(),
-        None => true,
-    });
     let text = |slot_id: Slot| slot(slot_id).and_then(|value| as_string(value));
     let flag = |slot_id: Slot| slot(slot_id).and_then(|value| as_bool(value));
     let value = slot(Slot::Value).and_then(|value| {
@@ -496,6 +484,25 @@ pub(super) fn read_element(
         selected: flag(Slot::Selected),
         expanded: flag(Slot::Expanded),
         ..RawAttrs::default()
+    };
+    // AppKit can fail AXIdentifier on a sibling NSTextView. Only rows
+    // compete for a row ID. A failed read on a peer row still bars a write.
+    let unreadable = |slot: Slot| match values.get(slot as usize) {
+        Some(Ok(value)) => value.downcast_ref::<CFString>().is_none(),
+        Some(Err(error)) => !error.is_unsupported(),
+        None => true,
+    };
+    stats.identity_gap |= match attrs.role.as_deref() {
+        Some("AXRow") => [
+            Slot::Identifier,
+            Slot::Title,
+            Slot::Description,
+            Slot::Subrole,
+        ]
+        .into_iter()
+        .any(unreadable),
+        Some("AXList") => unreadable(Slot::Subrole),
+        _ => false,
     };
     let (children, children_capped) = match values.get(Slot::Children as usize) {
         Some(Ok(value)) => as_elements_capped(value, MAX_CHILDREN_PER_NODE),
