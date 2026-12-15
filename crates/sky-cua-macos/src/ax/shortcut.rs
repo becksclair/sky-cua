@@ -20,7 +20,9 @@ use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Scope, native_editor_path, optional_element};
 use super::target::stale;
 use super::tree::ax_error;
-use super::{AxRuntime, hosts_chromium_engine, vocab};
+use super::{
+    AxRuntime, hosts_chromium_engine, protected_content_attribute, unprotected_content, vocab,
+};
 use crate::keymap::{self, KeyTarget, Modifiers, vk};
 use crate::types::MacWindow;
 use crate::{input, permissions, windows};
@@ -315,7 +317,18 @@ fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
     {
         return Err(unsupported());
     }
+    check_protection(focus)?;
     Ok(true)
+}
+
+fn check_protection(focus: &AxElement) -> Result<(), BackendError> {
+    // A single read distinguishes an unsupported attribute from an empty
+    // slot in a batched response. Ordinary text views can opt in at any time.
+    let flag = focus.copy_attribute(&cf_string(protected_content_attribute()));
+    if !unprotected_content(flag.as_deref().map_err(|error| *error))? {
+        return Err(unsupported());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -423,6 +436,9 @@ fn check_recipient(
     front: i32,
 ) -> Result<(), BackendError> {
     guard.ensure_wanted()?;
+    // Reading the selection may have changed protection. Check it before
+    // confirming the final recipient, since this getter can also run app code.
+    check_protection(focus)?;
     if optional_element(&context.app, "AXFocusedWindow")?.as_ref() != Some(root)
         || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
         || process_generation(process.pid) != Some(process)
@@ -529,13 +545,7 @@ impl AxRuntime {
                 {
                     return Err(stale("shortcut recipient or selection changed"));
                 }
-                if strict {
-                    check_recipient(context, guard, &observed.scope.root, focus, process, front)?;
-                } else if windows::front_process_pid() != Some(front)
-                    || process_generation(process.pid) != Some(process)
-                {
-                    return Err(stale("shortcut recipient or selection changed"));
-                }
+                check_recipient(context, guard, &observed.scope.root, focus, process, front)?;
                 ax.observation(&request)?
                     .ok_or_else(|| stale("shortcut observation expired"))?;
                 if before.range == destination {
@@ -556,6 +566,7 @@ impl AxRuntime {
                         .set_attribute(&target, &value)
                         .map_err(|_| unknown())?;
                 }
+                check_protection(focus)?;
                 if optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus) {
                     return Err(unknown());
                 }
@@ -585,6 +596,33 @@ fn verified(message: &str) -> ActionOutcome {
 mod tests {
     use super::*;
     use Shortcut::{ControlA, DocumentEnd, DocumentStart, SelectAll};
+
+    #[test]
+    fn protected_content_requires_a_real_boolean_or_an_unsupported_attribute() {
+        use crate::ax::element::cf_number;
+        use objc2_core_foundation::CFBoolean;
+
+        assert_eq!(protected_content_attribute(), "AXContainsProtectedContent");
+        assert!(unprotected_content(Err(AxErr::ATTRIBUTE_UNSUPPORTED)).unwrap());
+        assert!(unprotected_content(Ok(CFBoolean::new(false))).unwrap());
+        assert!(!unprotected_content(Ok(CFBoolean::new(true))).unwrap());
+        assert!(!unprotected_content(Ok(&cf_string("false"))).unwrap());
+        assert!(!unprotected_content(Ok(&cf_number(0.0))).unwrap());
+        assert!(!unprotected_content(Err(AxErr::NO_VALUE)).unwrap());
+        for (error, code) in [
+            (AxErr::INVALID_ELEMENT, BackendErrorCode::SnapshotStale),
+            (
+                AxErr::CANNOT_COMPLETE,
+                BackendErrorCode::DesktopRequestDeadlineExceeded,
+            ),
+            (AxErr::FAILURE, BackendErrorCode::AccessibilityUnavailable),
+        ] {
+            assert_eq!(
+                unprotected_content(Err(error)).unwrap_err().code,
+                code.as_str()
+            );
+        }
+    }
 
     #[test]
     fn only_exact_editing_chords_are_candidates() {
