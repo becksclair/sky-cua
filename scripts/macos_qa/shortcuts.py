@@ -51,6 +51,7 @@ def exercise(
     error: str | None = None,
     foreground: bool = False,
     change: str | None = None,
+    strict: bool = False,
 ) -> None:
     bring_forward("Cover", cover, "full")
     shot = d.observe(window)
@@ -79,6 +80,7 @@ def exercise(
             key=key,
             expected_error=error,
             **appshot_action_fences(shot),
+            **({"background_only": True} if strict else {}),
         )
     finally:
         returned = time.time()
@@ -126,6 +128,8 @@ def exercise(
                 '"resigned"' in line and json.loads(line)["time"] >= start for line in log
             )
             verify_trace(trace, order, before["pointer"], returned=returned, settling=returned)
+    if strict:
+        assert "Only an AX slider value" in result["message"], result
     if not error:
         codes = {item["code"] for item in result["diagnostics"]}
         assert ("ProcessTargetedInputUnavailable" in codes) == foreground, result
@@ -186,6 +190,11 @@ def check_document_start(d: Desktop) -> None:
         for n, case in enumerate(("multiline", "multiline-caret"), 1):
             configure("reset")
             configure(case)
+            # The same editor refuses strict input, then accepts the ordinary chord.
+            effects = editor_effects()
+            refusal = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
+            check(f"start-strict-{case}", error=refusal, strict=True)
+            assert editor_effects() == effects
             check("start-" + case, f"Editor {n} 0:0")
         assert [(e["range"], e["text"]) for e in editor_effects()] == [
             (e["range"], e["text"]) for e in reference

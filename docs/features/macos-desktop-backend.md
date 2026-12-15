@@ -253,6 +253,10 @@ Command+Down with a nonempty selection. The background effect covers
 the caret position only. It promises no scrolling or other responder
 side effects.
 
+Background-only actions refuse all four shortcuts before input. The
+covered suite checks this for Command+Up and then runs the ordinary
+chord on the same editor.
+
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
 disabled, duplicate or unrecognized bindings and incomplete AX reads.
