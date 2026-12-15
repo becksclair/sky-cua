@@ -36,9 +36,9 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor,
-    NSNormalWindowLevel, NSPanel, NSScreenSaverWindowLevel, NSView, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowSharingType, NSWindowStyleMask,
+    NSNormalWindowLevel, NSPanel, NSScreen, NSScreenSaverWindowLevel, NSView,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowLevel, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSProcessInfo};
@@ -131,6 +131,8 @@ pub struct MacosPanelPlatform {
     /// The window the panels are stacked directly above, or `None` for the
     /// overlay level above every application window.
     stacking_target: Option<u32>,
+    separate_spaces: bool,
+    target_panel: Option<u32>,
     /// When the panels' place above `stacking_target` was last verified.
     stacking_checked: Option<Instant>,
     stacking_repair: StackingRepair,
@@ -205,6 +207,8 @@ impl MacosPanelPlatform {
                 SYSTEM_CURSOR_REASON,
             ),
             stacking_target: None,
+            separate_spaces: NSScreen::screensHaveSeparateSpaces(mtm),
+            target_panel: None,
             stacking_checked: None,
             stacking_repair: StackingRepair::default(),
         })
@@ -270,7 +274,8 @@ impl MacosPanelPlatform {
             return false;
         };
         self.stacking_checked = Some(Instant::now());
-        if !ordered_out && self.stacking_repair.needs_order(placement) {
+        self.target_panel = placement.unique_panel;
+        if !ordered_out && self.stacking_repair.needs_order(placement.order) {
             self.order_in();
         }
         true
@@ -446,6 +451,7 @@ impl SurfacePlatform for MacosPanelPlatform {
             return;
         }
         self.stacking_target = target;
+        self.target_panel = None;
         self.stacking_checked = None;
         self.stacking_repair.reset();
         let level = self.panel_level();
@@ -455,6 +461,18 @@ impl SurfacePlatform for MacosPanelPlatform {
         if target.is_none() && self.presence != PanelPresence::OrderedOut {
             self.order_in();
         }
+    }
+
+    fn shows_cursor_on(&self, index: usize) -> bool {
+        // With separate Spaces the window server clips a spanning window to
+        // one display. The part of its frame beyond that edge can belong to
+        // an unrelated application, even when our panel is ordered correctly.
+        self.stacking_target.is_none()
+            || !self.separate_spaces
+            || self.panels.len() == 1
+            || self
+                .target_panel
+                .is_some_and(|id| self.panels[index].window_id == Some(id))
     }
 
     fn waiting_for_target(&self) -> bool {

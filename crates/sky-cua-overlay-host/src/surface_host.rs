@@ -723,11 +723,13 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             // Use one desktop-logical motion step for all surfaces that take
             // this frame, including a cursor or gesture that spans displays.
             let motion = motion_frame.get_or_insert_with(|| self.step_motion(now_ms, visible));
-            spec.cursor = motion
-                .pos
-                .filter(|_| visible)
-                .and_then(|pos| self.cursor_for_surface(index, pos, motion.space.as_ref()));
-            spec.effect = self.feedback_scene_for_surface(index, motion);
+            if self.platform.shows_cursor_on(index) {
+                spec.cursor = motion
+                    .pos
+                    .filter(|_| visible)
+                    .and_then(|pos| self.cursor_for_surface(index, pos, motion.space.as_ref()));
+                spec.effect = self.feedback_scene_for_surface(index, motion);
+            }
             spec.cursor_rotation_deg = motion.rotation_deg;
             spec.cursor_cloud_alpha = motion.cloud_alpha;
 

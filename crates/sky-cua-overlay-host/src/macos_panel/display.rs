@@ -121,10 +121,20 @@ pub(super) enum Placement {
     Apart,
 }
 
+pub(super) struct TargetPlacement {
+    pub order: Placement,
+    /// The panel on the one display holding more of the window than any other.
+    /// A tie can decide ordering but cannot tell us where to draw.
+    pub unique_panel: Option<u32>,
+}
+
 /// Where `panels` (each window with its display) sit above `target` in the
 /// window order. `None` when `target` is not on screen or the window list is
 /// unavailable.
-pub(super) fn placement_above(target: u32, panels: &[(u32, OutputGeometry)]) -> Option<Placement> {
+pub(super) fn placement_above(
+    target: u32,
+    panels: &[(u32, OutputGeometry)],
+) -> Option<TargetPlacement> {
     // A single snapshot ties the placement to the target's presence. A
     // target can disappear between a membership check and a second query.
     let windows = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)?;
@@ -165,7 +175,7 @@ fn placement_above_in(
     target: u32,
     panels: &[(u32, OutputGeometry)],
     target_bounds: Option<CGRect>,
-) -> Option<Placement> {
+) -> Option<TargetPlacement> {
     let index = back_to_front.iter().position(|id| *id == target)?;
     let shares: Vec<(u32, f64)> = panels
         .iter()
@@ -174,11 +184,16 @@ fn placement_above_in(
     let most = shares.iter().fold(0.0, |most, (_, share)| share.max(most));
     // Equal shares still leave one panel to decide. Every panel does when the
     // target's bounds are unknown or on no display.
-    let first = shares.iter().position(|(_, share)| *share == most);
-    let alone = target_bounds.is_some() && most > 0.0;
+    let mut largest = shares
+        .iter()
+        .filter(|(_, area)| *area == most)
+        .map(|(id, _)| *id);
+    let first = largest.next();
+    let known = target_bounds.is_some() && most > 0.0;
+    let unique_panel = first.filter(|_| known && largest.next().is_none());
     let (mut deciding, mut reached, mut unreached) = (Vec::new(), Vec::new(), Vec::new());
-    for (index, (id, share)) in shares.into_iter().enumerate() {
-        if !alone || Some(index) == first {
+    for (id, share) in shares {
+        if !known || Some(id) == first {
             deciding.push(id);
         } else if share > 0.0 {
             reached.push(id);
@@ -186,12 +201,10 @@ fn placement_above_in(
             unreached.push(id);
         }
     }
-    Some(placement(
-        &back_to_front[index + 1..],
-        &deciding,
-        &reached,
-        &unreached,
-    ))
+    Some(TargetPlacement {
+        order: placement(&back_to_front[index + 1..], &deciding, &reached, &unreached),
+        unique_panel,
+    })
 }
 
 /// The area of `window` on one display.
@@ -239,12 +252,40 @@ fn placement(
 mod tests {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
-    use super::{Placement, display_geometry, placement, placement_above_in};
+    use super::{Placement, display_geometry, placement};
     use crate::macos_panel::stacking::StackingRepair;
     use crate::surface_host::geometry::{FALLBACK_PX_PER_MM, OutputGeometry};
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
         CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
+    }
+
+    fn order_above_in(
+        windows: &[u32],
+        target: u32,
+        panels: &[(u32, OutputGeometry)],
+        bounds: Option<CGRect>,
+    ) -> Option<Placement> {
+        super::placement_above_in(windows, target, panels, bounds).map(|p| p.order)
+    }
+
+    #[test]
+    fn only_a_unique_largest_intersection_places_the_cursor_on_separate_spaces() {
+        let mut left = output(-1600, 1600, 1000);
+        left.render_scale = 2.0;
+        let panels = [(10, output(0, 1440, 900)), (11, left)];
+        let panel = |bounds| {
+            super::placement_above_in(&[1, 10, 11], 1, &panels, bounds)
+                .unwrap()
+                .unique_panel
+        };
+        let window = |x| Some(rect(x, 200.0, 560.0, 380.0));
+        assert_eq!(panel(window(20.0)), Some(10));
+        assert_eq!(panel(window(-340.0)), Some(11));
+        assert_eq!(panel(window(-200.0)), Some(10));
+        assert_eq!(panel(window(-280.0)), None);
+        assert_eq!(panel(window(-2300.0)), None);
+        assert_eq!(panel(None), None);
     }
 
     #[test]
@@ -297,7 +338,7 @@ mod tests {
     fn a_missing_target_is_distinct_from_a_panel_that_needs_ordering() {
         let windows = [3, 2];
         let placed = |target, panel| {
-            placement_above_in(&windows, target, &[(panel, output(0, 1440, 900))], None)
+            order_above_in(&windows, target, &[(panel, output(0, 1440, 900))], None)
         };
         assert_eq!(placed(1, 2), None);
         assert_eq!(placed(3, 4), Some(Placement::Apart));
@@ -336,7 +377,7 @@ mod tests {
             (LEFT, output(-1600, 1600, 1000)),
         ];
         let placed = |back_to_front: &[u32], bounds| {
-            placement_above_in(back_to_front, TARGET, &panels, Some(bounds))
+            order_above_in(back_to_front, TARGET, &panels, Some(bounds))
         };
         let on_main = rect(300.0, 200.0, 560.0, 380.0);
 
@@ -378,7 +419,7 @@ mod tests {
         ];
         let across = rect(-340.0, 200.0, 560.0, 380.0);
         let placed = |back_to_front: &[u32]| {
-            placement_above_in(back_to_front, TARGET, &panels, Some(across)).unwrap()
+            order_above_in(back_to_front, TARGET, &panels, Some(across)).unwrap()
         };
         assert_eq!(
             placed(&[SIBLING, TARGET, LEFT, MAIN, COVER]),
@@ -400,7 +441,7 @@ mod tests {
         let halves = rect(-280.0, 200.0, 560.0, 380.0);
         let split = [SIBLING, LEFT, COVER, TARGET, MAIN];
         assert_eq!(
-            placement_above_in(&split, TARGET, &panels, Some(halves)),
+            order_above_in(&split, TARGET, &panels, Some(halves)),
             Some(Placement::Over(vec![LEFT]))
         );
         // The panel on the display with most of the target has to be above it.
