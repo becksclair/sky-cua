@@ -153,12 +153,7 @@ impl AxRuntime {
                     scroll_range(direction, viewport, &[before.content]).ok_or_else(unavailable)?;
                 let next = plan(direction, distance, range, before.value)?;
                 observed.validate(context, guard, Some(&area), None)?;
-                if !same_frame(frame(&area), Some(viewport))
-                    || optional_element(&area, "AXVerticalScrollBar")?.as_ref() != Some(&before.bar)
-                    || !same_frame(frame(&before.document), Some(before.content))
-                    || as_f64(&*read(before.bar.copy_attribute(&cf_string("AXValue")))?)
-                        != Some(before.value)
-                {
+                if Bar::inspect(&area, viewport, guard)? != before {
                     return Err(stale("scroll bar or content changed"));
                 }
                 if !permissions::status().accessibility {

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use sky_cua_platform::model::{
-    ActionName, CuaBackendRequest, CuaBackendResponse, CuaCancellation, CuaMouseButton,
-    MacOperation,
+    ActionName, CoordinateSpace, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
+    CuaMouseButton, MacOperation,
 };
 
 use super::*;
@@ -274,7 +274,7 @@ async fn dispatch(
 
 // Resolve strict image coordinates against the original AppShot. Ordinary
 // coordinate scrolling keeps its existing wheel behavior.
-fn scroll_pane(
+pub(super) fn scroll_pane(
     snapshot: &AppStateSnapshot,
     pixels: (f64, f64),
 ) -> Result<sky_cua_platform::model::ElementNode, BackendError> {
@@ -282,7 +282,15 @@ fn scroll_pane(
     let mut found = None;
     for node in snapshot.elements.iter().filter(|n| n.role == "pane") {
         let Some(bounds) = &node.bounds else { continue };
-        let rect = crate::coords::element_bounds(bounds, capture)?;
+        let rect = match bounds.space {
+            CoordinateSpace::DesktopLogical => crate::coords::element_bounds(bounds, capture)?,
+            CoordinateSpace::StreamPixels => bounds.clone(),
+            CoordinateSpace::StreamLogical => {
+                return Err(ax::background_unavailable(
+                    "Cannot map a logical stream to the captured window image",
+                ));
+            }
+        };
         let (x, y) = pixels;
         if x >= rect.x
             && x < rect.right()
