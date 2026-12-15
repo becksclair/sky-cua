@@ -40,7 +40,27 @@ nodeRepl.write(after.appshot.semantic_projection.elements);
 | `scroll` | Image `x`, `y` and a cardinal `direction`. No pixel-distance option. |
 | `press_key`, `type_text` | One `key` chord or literal `text`. No held keys. Command and Control shortcuts may need foreground focus. |
 | `set_value` | Exact `element_index` from this image's semantic projection and a string `value`. Requires a writable Accessibility element. Never substitutes typing. |
-| `select_text` | Range selection returns `ActionUnsupportedForEnvironment`. Use `press_key` with `Cmd+A` only when Select All is intended. |
+| `press` | Pass the observed `element_index` of an enabled control offering `click`. Invokes AXPress once. |
+| `perform_action` | Pass `element_index` and an `action` of `show_menu` (advertised as `showmenu`), `pick`, `increment` or `decrement`. A menu request invokes AXShowMenu directly. Use `perform_secondary_action` for a right mouse click at a point. |
+| `select_text` | Pass `element_index`, zero-based `offset` and `length` in UTF-16 code units, as in JS string offsets. Zero length sets a caret. Both ends must fall on composed character boundaries. |
+
+Read `appshot.semantic_projection.elements` from the same observation. Indices
+can change after any action. Choose a unique control by its observed context
+and check `semantic_actions`. For example, on a focused editor offering
+`select_text` with value `A😀é`, use
+`await sky.select_text({observation, element_index, offset: 1, length: 2})`
+to select the emoji. Selection requires a complete, unprotected editable value
+of at most 4,096 UTF-16 units and a single current selection. The service
+checks focus, text and range, sets only the selection, and verifies the range
+and unchanged value. The reply contains no selected text.
+
+These three methods require their own `mac.<method>` capability. They refuse
+`background_only: true` before input. In ordinary mode the app can raise
+itself or open a menu. Activate explicitly and reobserve if the editor needs
+focus. Acknowledgement of an action does not establish its effect. A press
+or `show_menu` can time out while a native dialog or menu remains open. After
+`SKY_CUA_ACTION_OUTCOME_UNKNOWN`, inspect the app before deciding what to
+do. Never retry automatically or substitute a point click.
 
 Supply the latest `observation` with each action. Coordinates are local to the
 returned image, including a scaled or shifted crop. Keep them unchanged.

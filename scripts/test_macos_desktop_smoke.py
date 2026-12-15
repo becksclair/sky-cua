@@ -300,3 +300,22 @@ def test_missing_callback_drains_mcp_reply_before_failing(
     assert [call[0] for call in calls.mock_calls] == ["submit", "interrupt", "response"]
     calls.interrupt.assert_called_once_with(client, "cancel")
     calls.response.assert_called_once_with(client)
+
+
+def test_indexed_receipts_detect_wrong_duplicate_and_unexpected_writes() -> None:
+    from macos_qa.indexed import verify_events
+
+    press = {"window": 21, "tag": 1, "event": "press"}
+    verify_events([press], 21, "press")
+    verify_events([], 21, None)
+    for rows in [
+        [],
+        [press, press],
+        [{**press, "tag": 0}],
+        [{**press, "window": 22}],
+        [{**press, "event": "menu"}],
+    ]:
+        with pytest.raises(AssertionError):
+            verify_events(rows, 21, "press")
+    with pytest.raises(AssertionError):
+        verify_events([press], 21, None)

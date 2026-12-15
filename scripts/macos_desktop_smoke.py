@@ -66,6 +66,7 @@ def main() -> None:
             "shortcuts",
             "launch",
             "cua",
+            "indexed",
             "cua-cancellation",
             "takeover",
             "cua-denied",
@@ -114,6 +115,17 @@ def main() -> None:
         CONTROL.mkdir(mode=0o700)
         try:
             run_timing()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
+    if suite == "indexed":
+        from macos_qa.indexed import run_indexed
+        from macos_qa.packaging import record_archive
+
+        record_archive()
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_indexed()
         finally:
             shutil.rmtree(CONTROL)
         return

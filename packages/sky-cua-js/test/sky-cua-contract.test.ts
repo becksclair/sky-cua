@@ -196,7 +196,7 @@ describe("@heliasar/sky-cua public contract", () => {
   test("Darwin owns the frozen keys without connecting during discovery", async () => {
     const client = createMacClient({ target: "mac", post_action_sleep_ms: 0, mouse_size_px: 12 });
     expect(Object.keys(client)).toEqual([...SERVICE_PROTOCOL.compatibility.mac_methods]);
-    await expectReject(client.select_text(), "ActionUnsupportedForEnvironment");
+    await expectReject(client.select_text({} as never), "SKY_CUA_INVALID_ARGUMENT");
   });
 });
 
@@ -989,7 +989,7 @@ describe("Node 24 release surface", () => {
     expect(result.exitCode).toBe(1);
     expect(rerun.exitCode).toBe(0);
     expect(new TextDecoder().decode(rerun.stdout)).toEqual(
-      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"perform_secondary_action\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
+      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"perform_action\",\"perform_secondary_action\",\"press\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
     );
   });
 });

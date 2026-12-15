@@ -27,7 +27,6 @@ export type MacClient = { [K in Kind]: Action<K> } & {
   appshot_capture: Capture;
   get_app_state: Capture;
   perform_secondary_action: Action<"move">;
-  select_text(input?: unknown): Promise<never>;
 };
 
 function signalFor(options: MacOptions = {}): AbortSignal | undefined {
@@ -72,7 +71,26 @@ function coordinate(value: unknown, name: string): number {
 function checkedOperation(kind: Kind, value: Record<string, unknown>): MacOperation {
   const only = (...fields: string[]) => assertKeys(value, ["observation", "background_only", ...fields], kind);
   const point = () => ({ x: coordinate(value.x, "x"), y: coordinate(value.y, "y") });
+  const required = (name: string) => {
+    const n = optionalInteger(value[name], name, 0, 0xffff_ffff);
+    if (n === undefined) throw invalidArgument(kind + " requires " + name + ".");
+    return n;
+  };
   switch (kind) {
+    case "press":
+      only("element_index");
+      return { kind, element_index: required("element_index") };
+    case "perform_action": {
+      only("element_index", "action");
+      const { action } = value;
+      if (action !== "show_menu" && action !== "pick" && action !== "increment" && action !== "decrement") {
+        throw invalidArgument("Choose show_menu, pick, increment or decrement.");
+      }
+      return { kind, element_index: required("element_index"), action };
+    }
+    case "select_text":
+      only("element_index", "offset", "length");
+      return { kind, element_index: required("element_index"), offset: required("offset"), length: required("length") };
     case "activate_window":
       only();
       return { kind };
@@ -224,16 +242,16 @@ export function createMacClient(config: SkyConfig): MacClient {
       return [...apps.values()];
     },
     move: action("move"),
+    perform_action: action("perform_action"),
     async perform_secondary_action(input, options) {
       assertKeys(recordInput(input, "perform_secondary_action"), ["observation", "background_only", "x", "y"], "perform_secondary_action");
       const { observation, background_only, x, y } = input;
       return click({ observation, background_only, x, y, mouse_button: "right" }, options);
     },
+    press: action("press"),
     press_key: action("press_key"),
     scroll: action("scroll"),
-    async select_text() {
-      throw new SkyCuaError("ActionUnsupportedForEnvironment", "Mac range selection is unavailable. Use press_key with Cmd+A for Select All.");
-    },
+    select_text: action("select_text"),
     set_value: action("set_value"),
     type_text: action("type_text")
   };

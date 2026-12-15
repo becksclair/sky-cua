@@ -26,6 +26,7 @@ stage = [
     "scripts/macos_qa/appshot.py",
     "scripts/macos_qa/app_launch.py",
     "scripts/macos_qa/cua.py",
+    "scripts/macos_qa/indexed.py",
     "scripts/macos_qa/cancellation.py",
     "scripts/macos_qa/takeover.py",
     "scripts/macos_qa/observation.py",

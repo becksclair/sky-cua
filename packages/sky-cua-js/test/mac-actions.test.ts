@@ -83,6 +83,9 @@ test("all negotiated Mac methods send the frozen Rust frames and preserve exact 
   await client.scroll({ ...observed, x: 4, y: 5, direction: "down" });
   await client.set_value({ ...observed, element_index: 1, value: "test" });
   await client.type_text({ ...observed, text: "example" });
+  await client.press({ ...observed, element_index: 1 });
+  await client.perform_action({ ...observed, element_index: 1, action: "show_menu" });
+  await client.select_text({ ...observed, element_index: 1, offset: 2, length: 3 });
   expect(daemon.requests).toEqual([{ type: "health" }, ...Object.values(SERVICE_PROTOCOL.mac.requests)]);
   await client.perform_secondary_action({ ...observed, x: 5, y: 6 });
   const last = daemon.requests.at(-1);
@@ -103,6 +106,10 @@ test("stale service negotiates per method before dispatch, including on reconnec
   await disconnectPeer(0);
   await rejects(client.drag_between({ observation, from_x: 1, from_y: 1, to_x: 2, to_y: 2,
     destination: { pid: 88, window_id: "35", appshot_id: "dest", snapshot_id: "next" } }), "SKY_CUA_CAPABILITY_MISSING");
+  const control = { observation, element_index: 1 };
+  await rejects(client.press(control), "SKY_CUA_CAPABILITY_MISSING");
+  await rejects(client.perform_action({ ...control, action: "pick" }), "SKY_CUA_CAPABILITY_MISSING");
+  await rejects(client.select_text({ ...control, offset: 0, length: 0 }), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.click({ observation, x: 1, y: 2 }), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.appshot_capture({ request_id: "shot", frontmost: true }), "SKY_CUA_CAPABILITY_MISSING");
   expect(daemon.requests.map(r => r.type)).toEqual(["health", "list_windows", "health"]);
@@ -136,7 +143,13 @@ test("unsupported options, invalid targets, missing context and pre-abort send n
   await rejects(client.set_value({ observation, element_index: -1, value: "x" }), "SKY_CUA_INVALID_ARGUMENT");
   await rejects(client.get_app_state({ request_id: "a", target, frontmost: true }), "SKY_CUA_INVALID_ARGUMENT");
   await rejects(client.get_app_state({ request_id: "a", target: { pid: 1, window_id: "1e2" } }), "SKY_CUA_INVALID_ARGUMENT");
-  await rejects(client.select_text(), "ActionUnsupportedForEnvironment");
+  const control = { observation, element_index: 1 };
+  await rejects(client.press({ ...control, ...{ x: 1, y: 1 } }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.click({ ...control, x: 1, y: 2 }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.press({ observation } as never), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.perform_action({ ...control, action: "AXRaise" as never }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.select_text({ ...control, offset: -1, length: 0 }), "SKY_CUA_INVALID_ARGUMENT");
+  await rejects(client.select_text({ ...control, offset: 1, length: 0.1 }), "SKY_CUA_INVALID_ARGUMENT");
   await rejects(client.press_key({ observation, key: "A" }, { signal: AbortSignal.abort() }), "SKY_CUA_TURN_CANCELLED");
   globalThis.nodeRepl = undefined;
   await rejects(client.type_text({ observation, text: "a" }), "SKY_CUA_INVALID_CONTEXT");
@@ -217,6 +230,16 @@ for (const code of ["PermissionRequired", "SnapshotStale", "SKY_CUA_DEADLINE_EXC
     expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action"]);
   });
 }
+
+test("a lost indexed press reply is uncertain and never replayed", async () => {
+  const client = await start(({ request, socket }) => {
+    if (request.type !== "mac_action") return undefined;
+    socket.destroy();
+    return new Promise<undefined>(() => {});
+  });
+  await rejects(client.press({ observation, element_index: 0 }), "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+  expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action"]);
+});
 
 for (const failure of ["lost reply", "wrong reply", "malformed", "cancel", "deadline"]) {
   test("Mac action is never replayed after write with " + failure, async () => {

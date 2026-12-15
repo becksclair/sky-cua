@@ -37,6 +37,7 @@ use sky_cua_platform::model::{ActionOutcome, ActionRequest, ElementNode};
 
 use crate::types::MacWindow;
 use actions::Executed;
+pub(crate) use actions::indexed::IndexedAction;
 pub(crate) use background::background_unavailable;
 use element::{AxElement, AxErr};
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};

@@ -134,6 +134,10 @@ impl DesktopBackend for WindowBackend {
         };
         assert_eq!(snapshot.focused_app.as_ref().unwrap().pid, Some(42));
         match operation {
+            MacOperation::Press { element_index: 99 } => Err(BackendError::new(
+                BackendErrorCode::PermissionRequired,
+                "Accessibility denied",
+            )),
             MacOperation::PressKey { .. } => Err(BackendError::new(
                 BackendErrorCode::PermissionRequired,
                 "Post Event denied",
@@ -142,7 +146,7 @@ impl DesktopBackend for WindowBackend {
                 BackendErrorCode::BackgroundOnlyUnavailable,
                 "strict",
             )),
-            MacOperation::Drag { .. } => {
+            MacOperation::Drag { .. } | MacOperation::Press { .. } => {
                 self.writes.fetch_add(1, Ordering::SeqCst);
                 self.down.notify_one();
                 cancel.cancelled().await;
@@ -224,6 +228,15 @@ async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
     );
     let first = observe(&daemon).await;
     let current = observe(&daemon).await;
+    for operation in [
+        json!({"kind":"press","element_index":0}),
+        json!({"kind":"perform_action","element_index":0,"action":"pick"}),
+        json!({"kind":"select_text","element_index":0,"offset":0,"length":0}),
+    ] {
+        let mut stale = first.clone();
+        stale["operation"] = operation;
+        refusal(daemon.handle(request(&stale)).await, "SnapshotStale");
+    }
     assert_ne!(
         first["context"]["appshot_id"],
         current["context"]["appshot_id"]
@@ -255,6 +268,8 @@ async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
         "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
     );
     let mut denied = current.clone();
+    denied["operation"] = json!({"kind":"press","element_index":99});
+    refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
     denied["operation"] = json!({"kind":"press_key","key":"A"});
     refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
     denied["background_only"] = json!(true);
@@ -323,16 +338,20 @@ async fn mac_cua_cancellation_and_deadline_cover_queue_and_release() {
     std::fs::remove_dir_all(backend.dir).unwrap();
 }
 
-async fn disconnect_kernel(queued: bool) {
+async fn disconnect_kernel(queued: bool, indexed: bool) {
     use tokio::io::AsyncWriteExt;
     let backend = WindowBackend::new();
     let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
     let mut frame = observe(&daemon).await;
     frame["context"]["deadline_ms"] = json!(5000);
+    if indexed {
+        frame["operation"] = json!({"kind":"press","element_index":0});
+    } else if !queued {
+        frame["operation"] = json!({"kind":"drag","from_x":1,"from_y":3,"to_x":4,"to_y":6});
+    }
     let lock = if queued {
         Some(daemon.desktop_lane.lock().await)
     } else {
-        frame["operation"] = json!({"kind":"drag","from_x":1,"from_y":3,"to_x":4,"to_y":6});
         None
     };
     let (mut client, server) = tokio::io::duplex(8192);
@@ -369,13 +388,19 @@ async fn disconnect_kernel(queued: bool) {
 }
 
 #[tokio::test]
+async fn indexed_press_reader_loss_skips_queued_and_never_repeats_a_write() {
+    disconnect_kernel(true, true).await;
+    disconnect_kernel(false, true).await;
+}
+
+#[tokio::test]
 async fn mac_cua_kernel_exit_cancels_queued_input() {
-    disconnect_kernel(true).await;
+    disconnect_kernel(true, false).await;
 }
 
 #[tokio::test]
 async fn mac_cua_kernel_exit_releases_held_drag() {
-    disconnect_kernel(false).await;
+    disconnect_kernel(false, false).await;
 }
 
 async fn pair(daemon: &ServiceDaemon, owner: &str) -> serde_json::Value {
