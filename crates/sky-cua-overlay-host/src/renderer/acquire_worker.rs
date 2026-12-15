@@ -147,6 +147,21 @@ impl AcquireWorker {
     }
 }
 
+#[cfg(test)]
+impl AcquireWorker {
+    /// A worker whose acquire runs until the returned value is dropped.
+    pub(crate) fn with_running_acquire() -> (Self, impl Sized) {
+        let (running, results) = mpsc::channel();
+        let worker = Self {
+            jobs: mpsc::channel().0,
+            results,
+            in_flight: true,
+            late_failure: None,
+        };
+        (worker, running)
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn with_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
     objc2::rc::autoreleasepool(|_| f())
@@ -163,17 +178,11 @@ mod tests {
 
     #[test]
     fn pending_acquire_blocks_device_access_without_waiting() {
-        let (sender, results) = mpsc::channel();
-        let mut worker = AcquireWorker {
-            jobs: mpsc::channel().0,
-            results,
-            in_flight: true,
-            late_failure: None,
-        };
+        let (mut worker, running) = AcquireWorker::with_running_acquire();
         assert!(DeviceIdle::poll(None).is_some());
         assert!(DeviceIdle::poll(Some(&mut worker)).is_none());
         assert!(DeviceIdle::poll(Some(&mut worker)).is_none());
-        drop(sender);
+        drop(running);
         assert!(DeviceIdle::poll(Some(&mut worker)).is_some());
         assert!(!worker.in_flight);
     }
