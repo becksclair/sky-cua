@@ -274,7 +274,7 @@ class Scene:
             if js:
                 assert result["retry"] == "never"
         else:
-            assert result["success"], result
+            assert result.get("success"), result
         if scroll and action not in ("rows-top", "rows-shift"):
             assert final[1:] == offsets[1:] and final[0] != offsets[0]
             assert (final[0] > offsets[0]) == (direction == "down")
@@ -288,6 +288,7 @@ class Scene:
             assert len(callbacks) == 1
             event = callbacks[0]
             assert event["scroll"] == "Rows" and event["offset"] == final[0]
+            assert event["shieldKey"]
             assert event["desktop"] == {
                 "order": order,
                 "front": self.shield,
@@ -335,6 +336,11 @@ class Scene:
                 disposition = "ONE VERIFIED VALUE CHANGE"
             else:
                 disposition = f"{expected}, ZERO CALLBACKS"
+        elif action == "scroll":
+            assert after["front"] == self.pid
+            assert "BackgroundScrollUnavailable" in {d["code"] for d in result["diagnostics"]}
+            assert any(e.get("wheel") and e["window"] == self.target for e in callbacks)
+            disposition = "FOREGROUND WHEEL FALLBACK"
         elif action == "click":
             assert [e["press"] for e in callbacks if "press" in e] == [self.target]
             assert any(e.get("raise") == self.target and e["time"] > returned for e in callbacks)
@@ -434,4 +440,6 @@ def run_background_only() -> None:
                 scene.exercise(caller, "rows-cancel")
                 scene.exercise(caller, "rows-control", strict=False)
                 scene.exercise(caller, "rows-foreground", strict=False)
+                scene.covered()
+                scene.exercise(caller, "scroll", strict=False)
             assert service_pid() == peer

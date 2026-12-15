@@ -1,5 +1,6 @@
 // Independent target, sibling and cover in a disposable guest.
 import AppKit
+import ApplicationServices
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 let args = CommandLine.arguments
@@ -7,6 +8,15 @@ let role = args[1]
 let directory = URL(fileURLWithPath: args[2], isDirectory: true)
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
+
+// Query the cover synchronously. A fast AX write can fit between its timer ticks.
+func shieldIsKey(_ pid: Int32) -> Bool {
+    var window: CFTypeRef?
+    var title: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as CFString, &window) == .success,
+          AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success else { return false }
+    return title as? String == "Shield"
+}
 
 func desktop(_ pids: [Int32]) -> [String: Any] {
     let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
@@ -34,7 +44,7 @@ final class Surface: NSWindow {
         switch event.type {
         case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .mouseMoved,
              .leftMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged:
-            emit(["input": event.type.rawValue, "window": windowNumber])
+            emit(["input": event.type.rawValue, "window": windowNumber, "wheel": event.type == .scrollWheel])
         default: break
         }
         super.sendEvent(event)
@@ -95,6 +105,7 @@ func addRegion(_ win: NSWindow, name: String, y: CGFloat) {
         if let file = try? String(contentsOf: directory.appendingPathComponent("shield-pid"),
                                    encoding: .utf8), let pid = Int32(file) {
             event["desktop"] = desktop([ProcessInfo.processInfo.processIdentifier, pid])
+            event["shieldKey"] = shieldIsKey(pid)
         }
         emit(event)
         if name == "Rows" && win.title == "Background" {
