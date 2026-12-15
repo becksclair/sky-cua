@@ -129,6 +129,12 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// stack its surfaces with application windows ignores it.
     fn set_stacking_target(&mut self, _window_handle: Option<&str>) {}
 
+    /// A window-scoped cursor and its feedback may be clipped to one output.
+    /// The other surfaces still take frames to clear their previous contents.
+    fn shows_cursor_on(&self, _index: usize) -> bool {
+        true
+    }
+
     /// A known missing target prevents presentation until a later tick.
     fn waiting_for_target(&self) -> bool {
         false

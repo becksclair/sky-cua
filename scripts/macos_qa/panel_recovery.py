@@ -251,6 +251,23 @@ def visible(exposed: Row, clipped: Row, control: Row, stray: Row | None) -> list
     return found
 
 
+def smaller_side(control: Row, behind: Row, shown: Row, separate: bool) -> list[str]:
+    """Compare the cursor over a target and over the same spot after the target moves."""
+    if min(control.values()) < GLYPH:
+        return ["the cursor was not visible on the second display before the move"]
+    if separate:
+        if max(behind.values()) > NOISE:
+            return ["the sibling was not exposed where the target should be clipped"]
+        if max(shown.values()) > NOISE:
+            return ["the cursor shows over the sibling on a separate Space"]
+    else:
+        if min(behind.values()) < GLYPH:
+            return ["the target did not cover the sibling across the shared edge"]
+        if min(shown.values()) < GLYPH:
+            return ["the cursor is missing on the smaller side of the target"]
+    return []
+
+
 # Places. All coordinates are global points from the main display's top left.
 
 
@@ -571,7 +588,7 @@ class Session:
         self.case(f"{prefix}: menu-level window", menu, lambda: self.frame("menu", at.menu))
         self.owners["menu"].ask("out", "menu")
 
-    def measure(self, prefix: str, at: Place) -> None:
+    def measure(self, prefix: str, at: Place, *, right: Place | None = None) -> None:
         """What a shareable cursor looks like, over this check's windows only."""
         if not self.displays()["screen_capture"]:
             self.record(
@@ -582,12 +599,12 @@ class Session:
         self.arrange(at)
         try:
             wait_for(lambda: bool(lines(self.watch)), "window samples")
-            row = self.compare(reader, at)
+            row = self.compare(reader, at, right)
         finally:
             reader.close()
         self.record(prefix, row, self.pixels)
 
-    def compare(self, reader: Child, at: Place) -> Row:
+    def compare(self, reader: Child, at: Place, right: Place | None) -> Row:
         x, y = at.cursor
         region = (x - REGION[0] / 2, y - REGION[1] / 2, *REGION)
         fixtures = [self.windows[r] for r in ("target", "cover")]
@@ -640,6 +657,36 @@ class Session:
         found = visible(
             seen["exposed"], seen["clipped"], seen["control"], seen.get("other_display")
         )
+        if right:
+            # Start on the right, then move most of the window to the left
+            # under a stationary cursor. A contrasting sibling stays behind.
+            separate = self.separate()
+            rx, ry = right.cursor
+            spot = (rx - REGION[0] / 2, ry - REGION[1] / 2, *REGION)
+            self.frame("cover", right.aside)
+            self.frame("sibling", right.sibling)
+            self.frame("target", (rx - 100, *right.target[1:]))
+            sibling = [self.windows["sibling"]]
+            both = [*sibling, self.windows["target"]]
+            factor = take("sibling", spot, sibling, panel=False, scene="sibling")
+            take("before", spot, both, panel=False, scene="target")
+            if min(changed("sibling", "before", factor).values()) < GLYPH:
+                unclear.append("the target did not cover the sibling before the move")
+            self.show("target", right.cursor)
+            self.arrive(right.cursor)
+            take("before-shown", spot, both, panel=True, scene="target")
+            self.frame("target", right.target)
+            take("across-shown", spot, both, panel=True, scene="target")
+            if lines(self.watch)[-1]["frames"].get("target") != list(right.target):
+                unclear.append("the window did not settle across the edge")
+            self.hide()
+            take("across", spot, both, panel=False, scene="target")
+            seen["before_move"] = changed("before", "before-shown", factor)
+            seen["over_sibling"] = changed("sibling", "across", factor)
+            seen["after_move"] = changed("across", "across-shown", factor)
+            found += smaller_side(
+                seen["before_move"], seen["over_sibling"], seen["after_move"], separate
+            )
         verdict = "inconclusive" if unclear else "fail" if found else "pass"
         return {
             "verdict": verdict,
@@ -674,7 +721,7 @@ class Session:
             self.arrange(places["left"])
             if self.options.pixels:
                 with self.overlay("straddle-shareable", shareable=True):
-                    self.measure("straddle left", places["left"])
+                    self.measure("straddle", places["left"], right=places["right"])
             with self.overlay("straddle"):
                 self.stack("straddle left", places["left"])
                 for side in ("right", "seam"):
@@ -754,7 +801,11 @@ class Session:
                 self.full(f"{self.options.on} full screen", at, separate=self.separate())
 
     def separate(self) -> bool:
-        return bool(self.displays()["separate_spaces"])
+        separate = bool(self.displays()["separate_spaces"])
+        fixture = self.owners["target"].ask("spaces", "target")
+        if separate != fixture["separate_spaces"]:
+            raise Unavailable("the display probe and AppKit fixture disagree on separate Spaces")
+        return separate
 
     def full(self, prefix: str, at: Place, *, separate: bool) -> None:
         target, sibling = self.owners["target"], self.owners["sibling"]

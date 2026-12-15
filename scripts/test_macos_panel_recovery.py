@@ -18,6 +18,7 @@ from macos_qa.panel_recovery import (
     new_private,
     overall,
     parse,
+    smaller_side,
     straddling,
     transitions,
     visible,
@@ -184,6 +185,21 @@ def test_the_parts_of_a_cursor_are_judged_against_the_whole_one() -> None:
     assert visible(whole, clipped, none, whole) == ["a cursor shows on the other display"]
     assert visible(whole, clipped, whole, None) == ["the hidden view is not stable"]
     assert "the whole cursor is not visible" in visible(none, none, none, None)
+
+
+def test_window_clipping_and_cursor_clipping_agree_on_the_other_display() -> None:
+    blank = {"left": 0.0, "right": 0.0}
+    glyph = {"left": 352.0, "right": 231.0}
+    filled = {"left": 4000.0, "right": 4000.0}
+    assert smaller_side(glyph, blank, blank, separate=True) == []
+    assert smaller_side(glyph, blank, glyph, separate=True) == [
+        "the cursor shows over the sibling on a separate Space"
+    ]
+    assert smaller_side(blank, blank, blank, separate=True)
+    assert smaller_side(glyph, filled, blank, separate=True)
+    assert smaller_side(glyph, filled, glyph, separate=False) == []
+    assert smaller_side(glyph, filled, blank, separate=False)
+    assert smaller_side(glyph, blank, glyph, separate=False)
 
 
 def test_places_fit_a_negative_origin_and_its_shared_edge() -> None:

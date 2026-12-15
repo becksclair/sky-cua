@@ -427,14 +427,27 @@ The window server keeps a target's sheets and attached child windows between
 it and the panels, so the panels end up above them (observed on macOS 26.6).
 Windows still between the target and the panels after a re-order made for
 them stay there, and the host stops re-ordering until that set changes.
-With several displays, the panel on the display holding most of the target
-decides. The window server does not keep a panel next to a window on another
+With several displays, the panel on the display showing the target decides.
+If the displays share a Space or the host cannot determine visibility, the
+display holding most of the frame decides the order. The window server
+does not keep a panel next to a window on another
 display, so a host that waited for that would re-order as long as the cursor
 was shown. If the target reaches a second display and the list puts that
 display's panel below it, the host re-orders once and then accepts it: the
 list can read that way after a correct order, and no further order changes it.
-The
-`overlay` suite of `just verify-macos-smokes` checks this with a sheet, a
+
+When displays have separate Spaces, a window's reported frame can span the
+edge even though macOS clips the window to one display. After a title-bar
+drag, the visible part can be the smaller one. For a spanning frame the
+host asks AppKit which window would receive a click at the center of each
+part, looking through up to seven covering windows without sending input.
+Only a unique match gets the cursor and gesture feedback. Missing bounds,
+a click-through center, or a deeper stack can leave the cursor hidden
+until the next unambiguous check.
+The host still updates every panel to clear old pixels. A cursor without a
+window target and the ambient edge glow keep their desktop-wide behavior.
+
+The `overlay` suite of `just verify-macos-smokes` checks this with a sheet, a
 child window, a sibling and an unrelated cover. It also checks stale window
 IDs, restoration, full-screen Spaces and a menu opened by an MCP click.
 A separate debug host sets `SKY_CUA_OVERLAY_CAPTURE_EXCLUSION=off` for the
@@ -485,7 +498,7 @@ panel run --real-desktop --tools "$PRIVATE/tools" --output "$PRIVATE/external-1x
 | `primary`, `external` | Sibling, cover and menu-level window around a cursor on one display |
 | `straddle` | A target over the shared edge, with the cursor on either side and on the edge |
 | `move` | The target moves within a display, across the edge and back |
-| `fullscreen` | Full screen and off-Space windows, on the display named by `--on` |
+| `fullscreen` | Full screen and off-Space windows on the display named by `--on`, plus the other display when Spaces are separate |
 | `reconnect` | One host across a detach and reattach. Prints `ACTION:` when to act, and waits up to `--wait` seconds for each |
 | `observe` | Another host's panels across display changes, from `--host-pid` and `--target-window`. Passes when they are right within 5 s and hold for 0.9 s. Shows no window and sends no request |
 
@@ -495,9 +508,13 @@ panel run --real-desktop --tools "$PRIVATE/tools" --output "$PRIVATE/external-1x
   the host's ordering requests. The panel must be directly above the target,
   every display must have one panel, and requests must stop after settling.
   A target across an edge is read on the display holding most of it. The list
-  does not settle the order on the other side, so look at the cursor there.
+  does not establish which pixels macOS shows on the other side.
 - `visible_pixels`: measured only with `--pixels`, in the `primary`,
-  `external` and `straddle` phases, on a separate shareable host. A whole cursor calibrates the covered one at that display's scale. The
+  `external` and `straddle` phases, on a separate shareable host. A whole
+  cursor calibrates the covered one at that display's scale. The straddle
+  check moves the target across the edge under a stationary cursor. Where a
+  sibling becomes exposed, the cursor must disappear. With a shared Space,
+  the target and cursor must both remain visible at that spot. The
   capture lists the check's own windows, so no other application can be in it,
   and only counts are written. It needs Screen Recording and never asks for it.
   It shows how those windows compose, not what the display presented.
@@ -915,9 +932,17 @@ macOS verification:
   - The fixed host stopped ordering in every case, through movement, full
     screen, a detach and a reattach. One target across the edge settled with
     the smaller side's panel listed below it.
-  - In 30 further shows of such a target, the cursor was visible on the
-    smaller side each time. The list never put that panel below the target in
-    those, so the pixels in that state are unmeasured.
+  - The initial display probe read the Spaces setting before AppKit started.
+    It missed the separate Spaces setting and skipped two full-screen checks
+    on each output. The probe now compares its answer with the running fixture.
+  - The cursor appeared on the smaller side of the window in 30 earlier
+    trials. A contrasting sibling later showed that macOS had clipped the
+    target there. Before the fix the cursor changed 583 square points over
+    that sibling. After the fix the same comparison found zero at both
+    scales. These measurements used separate Spaces.
+  - A separate guest check dragged the title bar in each direction and
+    released it on the smaller side. The window was visible on that side
+    both times. The cursor changed pixels only over the visible target.
 - Cursor pixels in captures, 2026-12-15, `exclusion` suite, disposable guests
   with one 1440 × 900 display, at scale 2 on macOS 27 and scale 1 on 26. The service and overlay were
   installed from the v0.12.11 archive. Captures used ScreenCaptureKit, and the

@@ -66,6 +66,9 @@ func readCommands(_ handle: @escaping ([String]) -> Void) {
 
 switch args[1] {
 case "displays":
+    // Before AppKit starts, this process can report unified Spaces even when
+    // a full-screen window leaves the other display on its own Space.
+    _ = NSApplication.shared
     emit(["displays": displays(), "separate_spaces": NSScreen.screensHaveSeparateSpaces,
           "screen_capture": CGPreflightScreenCaptureAccess()])
     exit(0)
@@ -225,6 +228,8 @@ func showWindows() -> Never {
         }
         guard words.count >= 2, let window = windows[words[1]] else { return reply(["error": "unknown window"]) }
         switch words[0] {
+        case "spaces":
+            reply(["separate_spaces": NSScreen.screensHaveSeparateSpaces])
         case "frame":
             window.setFrame(appKit(rect(words[2...])), display: true)
             window.orderFrontRegardless()
