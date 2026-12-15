@@ -1,33 +1,31 @@
 {
   "version": 1,
-  "_comment": "Harness defaults live here; CLI flags and SKY_CUA_SMOKE_* variables may override one run.",
+  "_comment": "Live acceptance policy. Claude has no approved route. Only exact, verified Terra requests may pass.",
   "harnesses": {
     "codex_exec": {
-      "model": "gpt-5.6-luna",
+      "model": "gpt-6.1-terra",
       "reasoning_effort": "medium"
     },
     "codex_cua": {
-      "model": "gpt-5.6-luna",
+      "model": "gpt-6.1-terra",
       "reasoning_effort": "medium"
     },
     "performance_judge": {
-      "model": "gpt-5.6-luna",
+      "model": "gpt-6.1-terra",
       "reasoning_effort": "medium"
     },
     "opencode_mcp": {
-      "model": "openrouter/poolside/laguna-s-2.1:free"
+      "model": "openai/gpt-6.1-terra"
     },
     "pi_mcp": {
-      "model": "openrouter/poolside/laguna-s-2.1:free"
+      "model": "openai/gpt-6.1-terra"
     },
     "claude_mcp": {
-      "model": "claude-sonnet-4-6"
+      "model": "gpt-6.1-terra"
     },
     "fallback_anchor": {
       "candidates": [
-        "opencode-go/deepseek-v4-pro",
-        "opencode-go/deepseek-v4-flash",
-        "opencode/deepseek-v4-flash-free"
+        "openai/gpt-6.1-terra"
       ]
     }
   }
