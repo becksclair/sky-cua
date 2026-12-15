@@ -38,7 +38,7 @@ use sky_cua_platform::model::{ActionOutcome, ActionRequest, ElementNode};
 use crate::types::MacWindow;
 use actions::Executed;
 pub(crate) use background::background_unavailable;
-use element::AxElement;
+use element::{AxElement, AxErr};
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 pub(crate) use ownership::Inventory;
 use refs::RefStore;
@@ -53,6 +53,21 @@ pub(crate) fn protected_content_attribute() -> &'static str {
         unsafe { objc2_app_kit::NSAccessibilityContainsProtectedContentAttribute }.to_string()
     });
     &NAME
+}
+
+/// Only an explicit false flag or an unsupported attribute permits access.
+/// An existing attribute with no value does not establish that it is safe.
+pub(crate) fn unprotected_content(
+    value: Result<&objc2_core_foundation::CFType, AxErr>,
+) -> Result<bool, BackendError> {
+    match value {
+        Ok(v) => Ok(v
+            .downcast_ref::<objc2_core_foundation::CFBoolean>()
+            .is_some_and(|flag| !flag.as_bool())),
+        Err(AxErr::ATTRIBUTE_UNSUPPORTED) => Ok(true),
+        Err(AxErr::NO_VALUE) => Ok(false),
+        Err(error) => Err(tree::ax_error(error, "protected content")),
+    }
 }
 
 /// Limits for one tree read.
