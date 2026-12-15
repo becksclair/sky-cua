@@ -51,18 +51,11 @@ The installer projects these stable user-facing surfaces:
   `IsEnabled`. It applies from the next login. Setting
   `ACCESSIBILITY_ENABLED=0` in it opts out; installs keep an edited file;
 - `computer-use`, `browser-use`, and `phone-use` skill links for detected
-  agent homes. Shared `~/.agents/skills` links use relative targets such as
+  Codex, Claude and OpenCode directories. Shared `~/.agents/skills` links use
+  relative targets such as
   `../../.local/share/sky-cua/skills/computer-use`;
 - fixed-root Codex compatibility plugins `computer-use@openai-bundled` and
-  `browser@openai-bundled`, plus native install requests when Codex is detected;
-- the global OpenClaw `node_repl` registration when OpenClaw is detected;
-- no-prompt OpenClaw Codex policy: the native app-server is set to `yolo`,
-  `approvalPolicy: never`, and `sandbox: danger-full-access`, while every
-  existing agent Codex home is converged to `approval_policy = "never"` and
-  `sandbox_mode = "danger-full-access"`.
-- no-prompt Hermes policy when an existing Hermes configuration is detected,
-  covering command approvals, write approvals, delegated workers, hook
-  registration, MCP reload, and destructive slash-command confirmation.
+  `browser@openai-bundled`, plus native install requests when Codex is detected.
 
 Consumer configuration points at stable paths under the public rendezvous. It
 does not expose custom XDG storage, pin an artifact hash, or trust a Browser
@@ -99,15 +92,6 @@ quit the host first. The installer verifies a staged replacement beside
 the install directory and carries over unrelated top-level entries and
 skills. It replaces managed runtime directories in full.
 
-The OpenClaw policy projection is intentionally convenience-first and applies
-to the whole native Codex runtime, not only Computer Use calls. This is the
-installer contract: an OpenClaw deployment detected during installation must
-not pause for Codex command, file, permission, Browser, desktop-input, or phone
-approval prompts. OpenClaw's global app-server policy covers agents created
-after installation; existing agent `codex-home/config.toml` files are also
-updated so already-created runtimes converge immediately. Unrelated TOML and
-OpenClaw configuration are preserved.
-
 The payload retains its private `bin/node` runtime for `node_repl`, but the
 installer does not project it as the user's `~/.local/bin/node`. Upgrading
 removes that legacy launcher only when it is a symlink into the sky-cua install
@@ -132,8 +116,8 @@ native-manifest targets, canonical relative skill links, migration of managed
 absolute links, idempotence, stale-file removal, durable surface convergence,
 unmanaged-entry preservation, the exact `computer-use`/`browser` marketplace
 inventory, the Browser client adapter and IAB routing skill, detected
-Codex/OpenClaw calls without a Browser trust-hash environment contract, and
-idempotent no-prompt OpenClaw policy convergence across multiple agent homes.
+Codex calls without a Browser trust-hash environment contract, and preservation
+of unrelated host configuration.
 
 Clean-artifact validation extracts
 `dist/sky-cua-linux-x64-glibc.tar.gz` into a disposable directory and invokes:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared helpers for agent MCP smoke harnesses (OpenCode, Pi, Claude, OpenClaw)."""
+"""Shared helpers for agent MCP smoke harnesses (OpenCode, Pi, Claude)."""
 
 from __future__ import annotations
 
@@ -185,12 +185,6 @@ def run_agent(
             "-p",
             prompt,
         ]
-    elif agent == "openclaw":
-        # `openclaw agent` requires an explicit session target, and OpenClaw
-        # resumes one codex thread per session key, so each smoke run gets a
-        # fresh key instead of resuming a stale thread.
-        session_key = f"sky-cua-agent-smoke-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
-        argv = ["openclaw", "agent", "--session-key", session_key, "--message", prompt, "--json"]
     elif agent == "claude":
         claude_bin = shutil.which("claude") or shutil.which("openclaude")
         if claude_bin is None:
@@ -301,13 +295,6 @@ def model_auth_environment_keys(agent: str, selected_model: str | None) -> tuple
             "MOONSHOT_API_KEY",
             "OPENAI_API_KEY",
             "OPENCODE_API_KEY",
-        )
-    if agent == "openclaw":
-        return (
-            "OPENCLAW_CONFIG_PATH",
-            "OPENCLAW_GATEWAY_PASSWORD",
-            "OPENCLAW_GATEWAY_TOKEN",
-            "OPENCLAW_STATE_DIR",
         )
     if agent != "pi" or selected_model is None:
         return ()

@@ -37,7 +37,6 @@ export interface McpServerOptions {
 
 export const MCP_CALLER_PROVENANCE_VALUES = [
   "codex_desktop",
-  "openclaw",
   "opencode",
   "direct_mcp",
 ] as const;
@@ -512,7 +511,6 @@ export function resolveMcpCallerProvenance(
     typeof clientInfo?.name === "string"
       ? clientInfo.name.trim().toLowerCase()
       : "";
-  if (clientName.includes("openclaw")) return "openclaw";
   if (clientName.includes("opencode")) return "opencode";
   if (clientName.includes("codex") || clientName.includes("chatgpt"))
     return "codex_desktop";

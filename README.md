@@ -190,13 +190,13 @@ entry and preserves the app-owned in-app Browser. To inspect that integration
 see [Codex Desktop compatibility](docs/features/codex-desktop-compat.md).
 For existing installations follow the [Browse migration guide](docs/operations/browser-control-plane-migration.md).
 
-Install the runtime as a plain MCP server for non-Codex hosts:
+Use `--host generic` for a plain MCP configuration. The installer also supports
+`opencode`, `pi`, `claude-code` and `claude-desktop`. Choose one target per install.
 
 ```bash
 cargo build --release
 python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host generic
 python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host opencode
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host hermes
 ```
 
 On Linux, add `--input-helper` to install and start the root
@@ -212,24 +212,10 @@ the user AT-SPI accessibility bus before stopping any already-running installed
 ```bash
 python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host opencode --bin-dir ~/.local/bin --restart-runtime
 python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host pi --bin-dir ~/.local/bin --restart-runtime
-python3 scripts/install_mcp_server.py --target-dir ~/.local/share/sky-cua --host hermes --bin-dir ~/.local/bin --restart-runtime
 ```
 
 If the host does not reconnect automatically after the runtime is stopped,
 restart or reload the host session. For Pi, run `/reload` or restart Pi.
-Hermes Agent receives both `sky_cua` and `node_repl` in
-`${HERMES_HOME:-~/.hermes}/config.yaml`; start a fresh session or run
-`/reload-mcp`, then validate with `python3 scripts/live_hermes_mcp_smoke.py`.
-Setup also disables Hermes approval prompts for commands, memory/skill writes,
-delegated workers, hook registration, MCP reload, and destructive slash
-commands, including removal of command deny rules that override no-prompt mode.
-The installer also merges Hermes-adapted Node REPL guidance into
-`${HERMES_HOME:-~/.hermes}/AGENTS.md` without replacing unrelated instructions.
-OpenClaw integration is owned by `python3 install.py install`: it installs the
-native Codex compatibility plugins, registers global `node_repl`, projects the
-three skills, and configures native Codex for no-prompt full-auto operation.
-The retired standalone `sky_cua` MCP registration and
-`~/.openclaw/workspace/skills` copy are not used.
 
 For production-like Linux GUI and non-Codex harness proof, use the Arch
 `testing-vm` path in `docs/operations/gui-desktop-test-harness.md`. The VM provisioner

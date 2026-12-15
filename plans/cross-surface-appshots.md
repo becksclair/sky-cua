@@ -6,7 +6,7 @@ Promote `observe(surface=desktop|browser|phone)` into sky-cua's canonical
 AppShot producer. The returned envelope binds pixels, semantic state, exact
 subject identity, and the existing action snapshot to one capture generation.
 State-changing MCP tools require a fresh `appshot_id`; validation and recovery
-remain server-side so Codex, OpenCode, Pi, OpenClaw, and direct MCP clients all
+remain server-side so Codex, OpenCode, Pi, and direct MCP clients all
 receive the same behavior without AppServer or host-composer hooks.
 
 ## Progress
@@ -79,7 +79,7 @@ contracts are in `crates/sky-cua-platform/src/model/phone.rs`.
 - Surface-specific unit/integration tests.
 - Missing, stale, wrong-target, wrong-session, and wrong-epoch rejection with
   proof that no requested side effect executed.
-- Installed direct MCP, Codex, OpenCode, Pi, and OpenClaw traces.
+- Installed direct MCP, Codex, OpenCode, and Pi traces.
 - Physical phone screenshot/tree congruence, rotation, overlays, sparse trees,
   and secure-window behavior.
 

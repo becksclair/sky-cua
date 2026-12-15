@@ -541,10 +541,10 @@ mod tests {
                 "connection_id": "client-1",
                 "ingress": "mcp",
                 "surface": "mcp_tools",
-                "caller": "open_claw",
+                "caller": "open_code",
                 "provenance_source": "installer_declaration",
-                "declared_label": "openclaw",
-                "client_info_label": "openclaw/1"
+                "declared_label": "opencode",
+                "client_info_label": "opencode/1"
             }],
             "scheduler": {
                 "queued_count": 1,

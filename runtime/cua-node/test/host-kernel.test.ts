@@ -155,7 +155,7 @@ test("metadata-free callers receive stable synthetic process identity and fresh 
     nodePath: TEST_NODE_PATH,
     runtimeMetadata: null,
   });
-  const server = new McpServer({ manager, callerProvenance: "openclaw" });
+  const server = new McpServer({ manager });
   try {
     await server.dispatch({
       jsonrpc: "2.0",
@@ -164,7 +164,7 @@ test("metadata-free callers receive stable synthetic process identity and fresh 
       params: {
         protocolVersion: "2025-11-25",
         clientInfo: {
-          name: "OpenClaw",
+          name: "Example MCP client",
           version: "2026.7.1",
           extension: { channel: "local" },
         },
@@ -184,10 +184,10 @@ test("metadata-free callers receive stable synthetic process identity and fresh 
     const second = await readMeta(3);
     assert.equal(first.session_id, second.session_id);
     assert.notEqual(first.turn_id, second.turn_id);
-    assert.equal(first.caller_provenance, "openclaw");
+    assert.equal(first.caller_provenance, "direct_mcp");
     assert.equal(first.identity_synthetic, true);
     assert.deepEqual(first.client_info, {
-      name: "OpenClaw",
+      name: "Example MCP client",
       version: "2026.7.1",
       extension: { channel: "local" },
     });
@@ -301,8 +301,7 @@ test("caller provenance accepts only the explicit v1 enum and infers generic cli
     resolveMcpCallerProvenance("codex_desktop", null),
     "codex_desktop",
   );
-  assert.equal(resolveMcpCallerProvenance(" openclaw ", null), "openclaw");
-  assert.equal(resolveMcpCallerProvenance("OpenCode", null), "opencode");
+  assert.equal(resolveMcpCallerProvenance(" OpenCode ", null), "opencode");
   assert.equal(resolveMcpCallerProvenance("direct_mcp", null), "direct_mcp");
   assert.equal(
     resolveMcpCallerProvenance(undefined, { name: "OpenCode", version: "1" }),

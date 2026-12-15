@@ -110,7 +110,7 @@ export function setComputerUseResponseMeta(): void {
   });
 }
 
-export type CallerProvenance = "codex_desktop" | "openclaw" | "opencode" | "direct_mcp";
+export type CallerProvenance = "codex_desktop" | "opencode" | "direct_mcp";
 
 export type McpClientInfo = {
   name: string;
@@ -127,7 +127,7 @@ export type PhoneRequestContext = {
 };
 
 function optionalProvenance(value: unknown): CallerProvenance | undefined {
-  return value === "codex_desktop" || value === "openclaw" || value === "opencode" || value === "direct_mcp"
+  return value === "codex_desktop" || value === "opencode" || value === "direct_mcp"
     ? value
     : undefined;
 }

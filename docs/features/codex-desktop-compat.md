@@ -96,7 +96,7 @@ dependency of the current native app.
 
 - `scripts/standalone_release.py` — fixed-root assembly and installation.
 - `scripts/_standalone_codex.py` — Codex registration and marketplace projection.
-- `scripts/_standalone_hosts.py` — Pi/OpenClaw registrations and shared config helpers.
+- `scripts/_standalone_hosts.py` — Pi registration and shared config helpers.
 - `resources/browser_preflight.py` reconciles companion projections.
 - `scripts/_plugin_bundle.py` — current and retired companion enablement.
 - `resources/codex-compat/openai-bundled/` — Sky compatibility roots.

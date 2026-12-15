@@ -467,8 +467,8 @@ mod tests {
                     "jsonrpc":"2.0","id":1,"method":"moveMouse",
                     "session_id":"top-level-session",
                     "params":{"target":{"tabId":44},
-                    "caller_provenance":"openclaw",
-                    "client_info":{"name":"OpenClaw","version":"2026.7.1","title":"OpenClaw host"},
+                    "caller_provenance":"opencode",
+                    "client_info":{"name":"OpenCode","version":"2026.7.1","title":"OpenCode host"},
                     "identity_synthetic":true,
                     "_meta":{"x-codex-turn-metadata":{
                         "sessionId":"session-a","thread_id":"thread-a","turnId":turn
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(state.requests[0].connection.ingress, "raw_native_pipe");
         assert_eq!(
             state.requests[0].caller_provenance.caller,
-            sky_cua_platform::model::BrowserCallerKind::OpenClaw
+            sky_cua_platform::model::BrowserCallerKind::OpenCode
         );
         assert_eq!(
             state.requests[0].caller_provenance.source,
@@ -508,7 +508,7 @@ mod tests {
                     info.version.as_str(),
                     info.title.as_deref()
                 )),
-            Some(("OpenClaw", "2026.7.1", Some("OpenClaw host")))
+            Some(("OpenCode", "2026.7.1", Some("OpenCode host")))
         );
         assert!(state.requests[0].identity_synthetic);
         assert_eq!(

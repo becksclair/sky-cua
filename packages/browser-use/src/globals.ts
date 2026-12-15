@@ -36,7 +36,6 @@ export type BrowserGlobals = typeof globalThis & {
 
 export const ALLOWED_PROVENANCE = [
   "codex_desktop",
-  "openclaw",
   "opencode",
   "direct_mcp",
 ] as const;

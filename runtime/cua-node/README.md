@@ -13,7 +13,7 @@ comparison](contracts/2026-12-12.md) for the cleanup contract and differences.
 Sky clones supplied MCP `_meta` and adds `toolTitle` when js has a title. When a caller omits `_meta`, the MCP process creates one stable
 session identity, a fresh turn identity for each `tools/call`, and records
 `caller_provenance`, `initialize.clientInfo`, and `identity_synthetic: true`.
-`SKY_CUA_MCP_CALLER_PROVENANCE` accepts only `codex_desktop`, `openclaw`,
+`SKY_CUA_MCP_CALLER_PROVENANCE` accepts only `codex_desktop`,
 `opencode`, or `direct_mcp`.
 
 The package does not start or restart the sky-cua daemon. The bundled

@@ -80,7 +80,7 @@ opt-in.
 
 The compiled daemon default is `false`, but the installer's `McpLaunchPolicy`
 emits `SKY_CUA_PRESENCE_ENABLED=1` into every deployed host's MCP env block
-(OpenClaw codex-home `config.toml`, opencode, Claude Code/Desktop, pi, and the
+(OpenCode, Claude Code/Desktop, Pi, and the
 generated `.mcp.json`). So a normally installed sky-cua host has automatic
 presence **on by default** — the agent can drive a desktop that idle-locked
 mid-session instead of going blind against the lock screen. Pass

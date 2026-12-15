@@ -128,8 +128,8 @@ Tech debt
 - `DEBT-13/14` stringly-typed error codes. S-M.
 - `DEBT-15` (remaining) Python installer write/merge helpers drifted: atomic
   write copies, regex TOML upserters, two Pi installers. M.
-- `DEBT-20/21` Unused deps (`tracing-log`, `calloop-wayland-source`), orphan
-  `scripts/_openclaw_cli_transaction.py`, deprecated `SKY_CUA_MCP_HOST` read,
+- `DEBT-20/21` Unused deps (`tracing-log`, `calloop-wayland-source`),
+  deprecated `SKY_CUA_MCP_HOST` read,
   six copies of `terminate_process` across smokes. S.
 
 Dependencies

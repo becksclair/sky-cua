@@ -94,7 +94,7 @@ SMOKE_NAME = "phone_workflow_smoke"
 # phone MCP tools; opencode does not currently expose them to the agent (it sees
 # the phone-use skill and falls back to bash/exploration), so it is not the
 # default. The adb ground-truth gate validates whichever agent is used.
-AGENT_CHOICES = ("claude", "opencode", "pi", "openclaw")
+AGENT_CHOICES = ("claude", "opencode", "pi")
 DEFAULT_AGENT = "claude"
 
 # The fixed search query and the answer keyword the browser workflow expects to

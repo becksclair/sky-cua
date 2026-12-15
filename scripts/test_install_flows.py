@@ -677,12 +677,6 @@ def test_generic_mcp_next_steps_document_restart_runtime(
 
     install_mcp_server.print_next_steps("opencode", target_dir, client_path, config_path)
     install_mcp_server.print_next_steps("pi", target_dir, client_path, target_dir / "pi_mcp.json")
-    install_mcp_server.print_next_steps(
-        "openclaw", target_dir, client_path, target_dir / "openclaw_mcp.json"
-    )
-    install_mcp_server.print_next_steps(
-        "hermes", target_dir, client_path, Path("/tmp/hermes/config.yaml")
-    )
 
     output = capsys.readouterr().out
     assert "--restart-runtime" in output
@@ -690,9 +684,6 @@ def test_generic_mcp_next_steps_document_restart_runtime(
     assert "Restart Pi or run /reload" in output
     assert "~/.agents/skills" in output
     assert "~/.pi/agent/skills" not in output
-    assert "live_openclaw_mcp_smoke.py" in output
-    assert "hermes mcp test sky_cua" in output
-    assert "~/.openclaw/workspace/skills" not in output
 
 
 def test_opencode_install_configures_browser_tools_without_enable_flag(
@@ -711,58 +702,6 @@ def test_opencode_install_configures_browser_tools_without_enable_flag(
     # The operator may still set it to override (it remains in the env_vars allowlist).
     assert "SKY_CUA_REPO_ROOT" not in env
     assert "SKY_CUA_BROWSER" not in env
-
-
-def test_hermes_install_manages_both_servers_and_skills_idempotently(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    target_dir = tmp_path / "installed"
-    client_path = target_dir / "bin/sky-cua-client"
-    node_repl = target_dir / "bin/node_repl"
-    client_path.parent.mkdir(parents=True)
-    client_path.write_text("client", encoding="utf-8")
-    node_repl.write_text("node_repl", encoding="utf-8")
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir()
-    (hermes_home / "config.yaml").write_text(
-        "mcp_servers:\n  unrelated:\n    command: keep-me\n", encoding="utf-8"
-    )
-    installed_skills: list[Path] = []
-    monkeypatch.setattr(install_mcp_server, "install_sky_cua_skills", installed_skills.append)
-
-    config_path = install_mcp_server.install_hermes(
-        target_dir,
-        client_path,
-        hermes_home=hermes_home,
-        launch_policy=install_mcp_server.McpLaunchPolicy(browser_eval="on"),
-    )
-    first = config_path.read_bytes()
-    install_mcp_server.install_hermes(
-        target_dir,
-        client_path,
-        hermes_home=hermes_home,
-        launch_policy=install_mcp_server.McpLaunchPolicy(browser_eval="on"),
-    )
-
-    text = first.decode()
-    sky_line = next(line for line in text.splitlines() if line.startswith("  sky_cua: "))
-    node_line = next(line for line in text.splitlines() if line.startswith("  node_repl: "))
-    sky_cua = json.loads(sky_line.removeprefix("  sky_cua: "))
-    node = json.loads(node_line.removeprefix("  node_repl: "))
-    assert "  unrelated:\n    command: keep-me\n" in text
-    assert sky_cua["command"] == str(client_path)
-    assert sky_cua["args"] == ["mcp"]
-    # Provenance is now auto-detected from the MCP clientInfo; the installer no
-    # longer pins SKY_CUA_MCP_CALLER_PROVENANCE.
-    assert install_mcp_server.MCP_CALLER_PROVENANCE_ENV not in sky_cua["env"]
-    assert sky_cua["env"][install_mcp_server.MCP_BROWSER_EVAL_ENV] == "on"
-    assert node["command"] == str(node_repl)
-    assert node["args"] == []
-    assert config_path.read_bytes() == first
-    assert installed_skills == [hermes_home / "skills", hermes_home / "skills"]
-    assert (hermes_home / "AGENTS.md").is_file()
-    assert "mcp__node_repl__js" in (hermes_home / "AGENTS.md").read_text(encoding="utf-8")
-    assert "hermes" in _install_shared.MCP_HOST_CHOICES
 
 
 def test_bundle_mode_opencode_does_not_pin_resource_root(
@@ -1512,13 +1451,21 @@ def test_pi_install_preserves_symlinked_mcp_config(
     assert merged["mcpServers"]["sky_cua"]["args"] == []
 
 
-def test_generic_mcp_main_rejects_retired_openclaw_host(
+def test_mcp_installation_targets() -> None:
+    assert set(_install_shared.MCP_HOST_CHOICES) == {
+        "generic",
+        "opencode",
+        "claude-code",
+        "claude-desktop",
+        "pi",
+    }
+
+
+def test_generic_mcp_rejects_unknown_host_before_install(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target_dir = tmp_path / "installed"
-    openclaw_dir = tmp_path / "openclaw"
-    client_path = target_dir / "bin" / "sky-cua-client"
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1527,15 +1474,16 @@ def test_generic_mcp_main_rejects_retired_openclaw_host(
             "--target-dir",
             str(target_dir),
             "--host",
-            "openclaw",
-            "--openclaw-dir",
-            str(openclaw_dir),
+            "unrecognized-host",
         ],
     )
-    monkeypatch.setattr(install_mcp_server, "install_binaries", lambda _target_dir: client_path)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as exc:
         install_mcp_server.main()
+    assert exc.value.code == 2
+    with pytest.raises(ValueError, match="Unknown MCP installation host"):
+        install_mcp_server.install_local_mcp_server(target_dir, "unrecognized-host")
+    assert not target_dir.exists()
 
 
 def test_pi_mcp_config_merge_keeps_existing_file_when_replace_fails(

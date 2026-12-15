@@ -284,8 +284,8 @@ tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
 ```
 
 Run broader Python, Rust, and CUA Node suites when the corresponding runtime or
-shared contract changed. Consumer live acceptance belongs in the Codex Desktop
-and OpenClaw repositories after the producer artifact is proven.
+shared contract changed. After verifying the producer artifact, run live Codex Desktop
+acceptance in its consumer repository.
 
 ## Related
 

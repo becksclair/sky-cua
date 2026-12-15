@@ -213,7 +213,6 @@ function requestSessionId(globals: BrowserGlobals): string | undefined {
 }
 
 async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<BrowserCandidate[]> {
-  const browseOnly = callerContext(globals).caller_provenance === "openclaw";
   const explicit = globals.nodeRepl?.env?.SKY_CUA_CODEX_BROWSER_SOCKET_PATH?.trim();
   if (explicit !== undefined && explicit !== "" && !validSocketPath(explicit)) {
     throw new Error("SKY_CUA_CODEX_BROWSER_SOCKET_PATH must be an absolute Unix socket path");
@@ -233,11 +232,7 @@ async function discoverBrowserCandidates(globals: BrowserGlobals): Promise<Brows
   }
   const uniqueEntries = [...new Set(entries)];
   for (const name of uniqueEntries.sort((left, right) => left.localeCompare(right))) {
-    if (
-      !browseOnly
-      && requestSessionId(globals) !== undefined
-      && IAB_SOCKET_NAME.test(name)
-    ) {
+    if (requestSessionId(globals) !== undefined && IAB_SOCKET_NAME.test(name)) {
       candidates.push({
         path: `${IAB_SOCKET_DIRECTORY}/${name}`,
         transport: "host_provided_iab",

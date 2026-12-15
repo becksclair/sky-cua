@@ -783,7 +783,6 @@ fn phone_request_idempotency_matches_the_classification_table() {
 fn phone_caller_provenance_values_have_exact_wire_names() {
     for (value, expected) in [
         (PhoneCallerProvenance::CodexDesktop, "codex_desktop"),
-        (PhoneCallerProvenance::OpenClaw, "openclaw"),
         (PhoneCallerProvenance::OpenCode, "opencode"),
         (PhoneCallerProvenance::DirectMcp, "direct_mcp"),
     ] {

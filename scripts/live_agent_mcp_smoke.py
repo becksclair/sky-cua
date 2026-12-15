@@ -688,7 +688,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generic agent MCP smoke harness.")
     parser.add_argument(
         "--agent",
-        choices=("opencode", "pi", "claude", "openclaw"),
+        choices=("opencode", "pi", "claude"),
         required=True,
         help="Agent to use for driving sky-cua.",
     )

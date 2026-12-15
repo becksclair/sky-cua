@@ -14,9 +14,9 @@
       "provenance": "host/kernel bundle built from sky-cua source",
       "resolved": true
     },
-    "sha256": "0bd1d84e49d250bf3b4b8cca2eb8a46d2d45b70c287404eadb528e207373052a",
+    "sha256": "1c455c05e1f5da6647cd2e562b449bd0948b8e689d83aea8e5010cb48df3d7bb",
     "sha256_scope": "artifact",
-    "size_bytes": 640032,
+    "size_bytes": 639956,
     "license": {
       "expression": "Apache-2.0",
       "notice_files": [
@@ -271,9 +271,9 @@
         "provenance": "verified sky-cua-owned release input",
         "resolved": true
       },
-      "sha256": "625ca4e0ee848bd7b851b8b1ed15ab10676a97eceb0bded371bfd118b4abd4c6",
+      "sha256": "306f73a8665cd7c565e1da047fa0d4727a71ce81c4160ecb33a560d981d8d606",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 207012,
+      "size_bytes": 206959,
       "license": {
         "expression": "LicenseRef-Heliasar-Proprietary",
         "notice_files": [
@@ -312,7 +312,7 @@
         "approval": "first-party sky-cua component"
       },
       "destination": "lib/node_modules/@heliasar/browser-use",
-      "integrity": "sha512-6pwe5w8cc96sWcs11l+eOwvpW3luvKOPnlWCEFeTxwLiwweCzKAUl1dBX21WmKKHPAKsx3YiRaua5GzaIw1V8g=="
+      "integrity": "sha512-8VIoTMCghgUu8+3vz8mOZukBi/Y7Ub0rI0e+86+zpXPpJNjdGkMXO5yxAUyHniKkN2Y2d9JDdfeZrzwlwtUc2w=="
     },
     {
       "name": "@heliasar/sky-cua",
@@ -323,9 +323,9 @@
         "provenance": "verified sky-cua-owned release input",
         "resolved": true
       },
-      "sha256": "c79c9f17cc4f4a83c0b24fe4ae46f544ff05f4e3682ab4aab0aaed3fe3c392fb",
+      "sha256": "00897115c3b6e4f4b172ed08da500dff4abeef2025c49238b2b8c6e33f89041a",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 292990,
+      "size_bytes": 292929,
       "license": {
         "expression": "LicenseRef-Heliasar-Proprietary",
         "notice_files": [
@@ -364,7 +364,7 @@
         "approval": "resolved production provenance"
       },
       "destination": "lib/node_modules/@heliasar/sky-cua",
-      "integrity": "sha512-lQLnJrQ6CEqIDNI4zLFnSX4o0jy9zRrxZ11dqzv26rnKqQ3OMGy9DqWVlHirRtjzWktXOiRKzAMg+shDJ0oEiA=="
+      "integrity": "sha512-ZxbKsVPpY+vL25zMqcjjK6xMwHaYHBLsS9gw8ByWPJhDmYvTf+tl4pto+/ZPhhXX2A2b22sEnF/aflkpw2Mpng=="
     },
     {
       "name": "@img/colour",
@@ -1809,9 +1809,9 @@
         "provenance": "reproducible first-party sky-cua output",
         "resolved": true
       },
-      "sha256": "0bd1d84e49d250bf3b4b8cca2eb8a46d2d45b70c287404eadb528e207373052a",
+      "sha256": "1c455c05e1f5da6647cd2e562b449bd0948b8e689d83aea8e5010cb48df3d7bb",
       "sha256_scope": "artifact",
-      "size_bytes": 640032,
+      "size_bytes": 639956,
       "license": {
         "expression": "Apache-2.0",
         "notice_files": [

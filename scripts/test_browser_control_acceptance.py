@@ -68,7 +68,7 @@ def test_browse_and_js_ingress_share_the_paired_backend(harness: BrowserControlH
 def test_explicit_ordinary_provenance_groups(
     harness: BrowserControlHarness,
 ) -> None:
-    callers = ["open_claw", "open_code", "pi", "direct_mcp"]
+    callers = ["open_code", "pi", "direct_mcp"]
     clients = [harness.ordinary_client(f"ordinary-{caller}") for caller in callers]
     try:
         for index, (caller, client) in enumerate(zip(callers, clients, strict=True)):
@@ -91,6 +91,32 @@ def test_explicit_ordinary_provenance_groups(
     finally:
         for client in clients:
             client.close()
+
+
+@pytest.mark.parametrize("caller", ["direct_mcp", "legacy_unknown"])
+def test_generic_sessions_cannot_see_or_navigate_each_others_tabs(
+    harness: BrowserControlHarness, caller: str
+) -> None:
+    def request(session: str, action: str, **args: str) -> dict[str, Any]:
+        frame = browser_request(caller, session, f"{session}-{action}", {"type": action, **args})
+        if caller == "legacy_unknown":
+            provenance = frame["context"]["provenance"]
+            provenance["source"] = "legacy_fallback"
+            provenance.pop("declared_caller")
+            provenance["client_info"]["name"] = "Example MCP client"
+        return frame
+
+    with harness.ordinary_client("first") as first, harness.ordinary_client("second") as second:
+        opened = first.call(request("first", "open", url="https://first.test"))
+        tab_id = opened["response"]["response"]["tab"]["tab_id"]
+        listed = second.call(request("second", "list_tabs"))
+        assert listed["response"]["response"]["tabs"] == []
+        refused = second.call(
+            request("second", "navigate", tab_id=tab_id, url="https://other.test")
+        )
+        assert refused["code"] == "BrowserOwnershipRejected"
+        (tab,) = first.call(request("first", "list_tabs"))["response"]["response"]["tabs"]
+        assert (tab["tab_id"], tab["url"]) == (tab_id, "https://first.test")
 
 
 def test_live_profile_edits_require_restart_without_dispatch(
