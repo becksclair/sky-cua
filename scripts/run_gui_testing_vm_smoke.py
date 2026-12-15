@@ -9,12 +9,19 @@ import os
 import shlex
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from deploy_freshness import read_build_stamp, runtime_source_fingerprint, write_build_stamp
+from build_plugin import release_client_binary_path
+from deploy_freshness import (
+    read_build_stamp,
+    runtime_source_fingerprint,
+    stamp_path_for,
+    write_build_stamp,
+)
 from live_agent_cursor_kde_smoke import MarkerProbe, probe_marker  # type: ignore[import-not-found]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -896,8 +903,19 @@ def run_codex_cua_judge_profile(
     The VM produces the transcript + deterministic coverage summary; the host
     pulls them back and runs the configured performance judge (host-only auth). Overall success
     requires both the deterministic VM gate and the judge to pass, but the judge
-    runs even when the VM gate failed so a triage list is always produced.
+    runs on a failed gate whenever the current run produced verifiable inputs.
     """
+    import sys
+
+    from _agent_perf_judge import DEFAULT_THRESHOLD
+    from _artifact_helpers import sha256_file
+    from _cua_coverage import JUDGE_INPUTS, judge_input_digests
+    from _model_profiles import resolve_model
+    from live_agent_perf_judge import _default_threshold
+
+    model = resolve_model("codex", os.environ.get("SKY_CUA_JUDGE_MODEL"))
+    threshold = max(DEFAULT_THRESHOLD, _default_threshold())
+    run_id = uuid.uuid4().hex
     remote_exit = run_remote_profile(
         ssh_target,
         port,
@@ -908,59 +926,74 @@ def run_codex_cua_judge_profile(
         wayland_display=wayland_display,
         desktop_env=desktop_env,
         sync_codex_settings=sync_codex_settings,
+        codex_cua_run_id=run_id,
     )
 
     local_dir = REPO_ROOT / "artifacts" / "codex-cua-judge" / timestamp_utc()
-    local_dir.mkdir(parents=True, exist_ok=True)
+    local_dir.mkdir(parents=True, exist_ok=False)
     summary_path = local_dir / "host-summary.json"
+
+    def skip_judge(reason: str) -> int:
+        write_host_summary(
+            summary_path,
+            {
+                "profile": "codex-cua",
+                "run_id": run_id,
+                "gate_exit": remote_exit,
+                "judge": f"skipped: {reason}",
+                "ok": False,
+            },
+        )
+        print(f"codex-cua: {reason}; inspect the VM run", flush=True)
+        return remote_exit or 1
 
     latest_marker = remote_root / "artifacts" / "codex-e2e" / "codex-cua" / "latest.json"
     latest = read_remote_json(ssh_target, port, ssh_options, latest_marker)
-    remote_artifact = latest.get("artifact_dir") if latest else None
-    if not isinstance(remote_artifact, str):
-        write_host_summary(
-            summary_path,
-            {
-                "profile": "codex-cua",
-                "remote_exit": remote_exit,
-                "judge": "skipped: no remote artifacts found",
-                "ok": False,
-            },
-        )
-        print("codex-cua: no remote artifacts to judge; inspect the VM run", flush=True)
-        return remote_exit or 1
+    if not latest or latest.get("run_id") != run_id:
+        return skip_judge("missing or stale VM receipt")
+    remote_artifact = latest.get("artifact_dir")
+    codex_exit = latest.get("exit_code")
+    if (
+        not isinstance(remote_artifact, str)
+        or Path(remote_artifact).parent != latest_marker.parent
+        or not Path(remote_artifact).name.isalnum()
+        or type(codex_exit) is not int
+    ):
+        return skip_judge("invalid VM receipt")
 
-    remote_artifact_dir = Path(remote_artifact)
-    # latest.json carries the codex *exec* exit (0 when codex itself ran). The
-    # authoritative deterministic-gate result is the smoke's overall exit
-    # (remote_exit), which is nonzero when required tools/operations are missing or
-    # a tool errored. Gate on remote_exit; pass the codex exit to the judge as context.
-    codex_exit = latest.get("exit_code") if latest else None
-    codex_exit = codex_exit if isinstance(codex_exit, int) else remote_exit
+    for name in JUDGE_INPUTS:
+        if not pull_remote_file(
+            ssh_target, port, ssh_options, Path(remote_artifact) / name, local_dir / name
+        ):
+            return skip_judge(f"could not pull {name}")
+    inputs = judge_input_digests(local_dir)
+    if len(inputs) != len(JUDGE_INPUTS) or latest.get("inputs") != inputs:
+        return skip_judge("mismatched judge inputs")
+    try:
+        coverage = json.loads((local_dir / "coverage-summary.json").read_text())
+    except ValueError:
+        return skip_judge("invalid coverage summary")
+    if (
+        not isinstance(coverage, dict)
+        or coverage.get("run_id") != run_id
+        or coverage.get("exit_code") != codex_exit
+    ):
+        return skip_judge("stale coverage summary")
 
-    pulled = {
-        name: pull_remote_file(
-            ssh_target, port, ssh_options, remote_artifact_dir / name, local_dir / name
-        )
-        for name in ("codex-output.jsonl", "coverage-summary.json", "last-message.json")
-    }
-    if not all(pulled.values()):
-        write_host_summary(
-            summary_path,
-            {
-                "profile": "codex-cua",
-                "remote_exit": remote_exit,
-                "judge": f"skipped: could not pull artifacts {pulled}",
-                "ok": False,
-            },
-        )
-        print(f"codex-cua: could not pull artifacts for the judge: {pulled}", flush=True)
-        return 1
+    installed = coverage.get("installed")
+    if (
+        not isinstance(installed, dict)
+        or installed.get("symlink") is not False
+        or installed.get("client_sha256") != sha256_file(release_client_binary_path())
+    ):
+        return skip_judge("installed client differs from the verified host build")
 
     judge = subprocess.run(
         [
-            "python3",
+            sys.executable,
             str(REPO_ROOT / "scripts" / "live_agent_perf_judge.py"),
+            "--threshold",
+            str(threshold),
             "--transcript",
             str(local_dir / "codex-output.jsonl"),
             "--last-message",
@@ -975,16 +1008,44 @@ def run_codex_cua_judge_profile(
         cwd=REPO_ROOT,
         check=False,
     )
-    # Overall success requires BOTH the deterministic VM gate (remote_exit) and the
-    # judge. The judge ran regardless of the gate so triage is always produced.
-    host_ok = remote_exit == 0 and judge.returncode == 0
+    verdict_path = local_dir / "judge" / "judge-verdict.json"
+    try:
+        verdict = json.loads(verdict_path.read_text())
+    except (OSError, ValueError):
+        verdict = {}
+    if not isinstance(verdict, dict):
+        verdict = {}
+
+    def verified(identity: object) -> bool:
+        return (
+            isinstance(identity, dict)
+            and identity.get("verified") is True
+            and identity.get("host") == "codex"
+            and identity.get("provider") == "openai"
+            and identity.get("requested_model") == identity.get("effective_model") == model
+        )
+
+    host_ok = (
+        remote_exit == 0
+        and codex_exit == 0
+        and coverage.get("ok") is True
+        and verified(coverage.get("model_identity"))
+        and judge.returncode == 0
+        and verified(verdict.get("model_identity"))
+        and verdict.get("pass") is True
+    )
     write_host_summary(
         summary_path,
         {
             "profile": "codex-cua",
+            "run_id": run_id,
             "gate_exit": remote_exit,
             "codex_exit": codex_exit,
             "judge_exit": judge.returncode,
+            "actor_model_identity": coverage.get("model_identity"),
+            "judge_model_identity": verdict.get("model_identity"),
+            "score": verdict.get("score"),
+            "threshold": threshold,
             "ok": host_ok,
             "artifacts": str(local_dir),
         },
@@ -1009,12 +1070,12 @@ def format_profile_listing() -> str:
 
 
 def verify_host_runtime_artifacts() -> None:
-    release = REPO_ROOT / "target/release"
-    stamp = read_build_stamp(release / "sky-cua-client")
+    client = release_client_binary_path()
+    stamp = read_build_stamp(client)
     if not stamp or stamp.get("source_fingerprint") != runtime_source_fingerprint(REPO_ROOT):
         raise SystemExit("Missing or stale runtime build stamp. Retry without --skip-host-build.")
     for package in RUNTIME_PACKAGES:
-        binary = release / package
+        binary = client.parent / package
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise SystemExit(f"Missing executable {binary}. Retry without --skip-host-build.")
 
@@ -1030,7 +1091,7 @@ def build_host_runtime_artifacts() -> None:
         cwd=REPO_ROOT,
         check=True,
     )
-    write_build_stamp(REPO_ROOT / "target" / "release" / "sky-cua-client")
+    write_build_stamp(release_client_binary_path())
     subprocess.run(
         ["cargo", "build", "-p", "sky-cua-overlay-host"],
         cwd=REPO_ROOT,
@@ -1074,35 +1135,47 @@ def rsync_ssh_command(port: int, ssh_options: list[str]) -> str:
     return " ".join(parts)
 
 
-def checkout_rsync(
+def checkout_transfers(
     ssh_target: str, port: int, ssh_options: list[str], remote_root: Path, *, verify: bool
-) -> list[str]:
+) -> list[list[str]]:
     # Compare file contents, executable bits and symlinks. Ignore owner and mtime
     # differences between the host and guest.
     flags = ["--dry-run", "-rlci", "--executability"] if verify else ["-a", "--human-readable"]
-    return [
-        "rsync",
-        *flags,
+    rsync = ["rsync", *flags, "-e", rsync_ssh_command(port, ssh_options)]
+    checkout = [
+        *rsync,
         "--delete",
-        "-e",
-        rsync_ssh_command(port, ssh_options),
         # Bundled npm modules have their own dist/ directories.
         "--include=/target/codex-cua-plugin/***",
         *(arg for pattern in RSYNC_EXCLUDES for arg in ("--exclude", pattern)),
-        f"{REPO_ROOT}/",
-        f"{ssh_target}:{remote_root}/",
     ]
+    client = release_client_binary_path()
+    target = client.parent.parent.resolve()
+    # Guest helpers always run from target/release. With a custom target,
+    # transfer only the selected binaries and stamp to that location.
+    commands = [checkout]
+    if target != (REPO_ROOT / "target").resolve():
+        checkout.append("--exclude=/target/release/")
+        if target != REPO_ROOT and target.is_relative_to(REPO_ROOT):
+            checkout.append(f"--exclude=/{target.relative_to(REPO_ROOT)}/")
+        commands.append(
+            [
+                *rsync,
+                "--checksum",
+                *(str(client.parent / name) for name in RUNTIME_PACKAGES),
+                str(stamp_path_for(client)),
+                f"{ssh_target}:{remote_root}/target/release/",
+            ]
+        )
+    checkout.extend([f"{REPO_ROOT}/", f"{ssh_target}:{remote_root}/"])
+    return commands
 
 
 def verify_checkout(ssh_target: str, port: int, ssh_options: list[str], remote_root: Path) -> None:
-    result = subprocess.run(
-        checkout_rsync(ssh_target, port, ssh_options, remote_root, verify=True),
-        cwd=REPO_ROOT,
-        check=True,
-        stdout=subprocess.PIPE,
-    )
-    if result.stdout.strip():
-        raise SystemExit("Guest checkout differs from the host. Retry without --skip-sync.")
+    for command in checkout_transfers(ssh_target, port, ssh_options, remote_root, verify=True):
+        result = subprocess.run(command, cwd=REPO_ROOT, check=True, stdout=subprocess.PIPE)
+        if result.stdout.strip():
+            raise SystemExit("Guest checkout differs from the host. Retry without --skip-sync.")
 
 
 def sync_checkout(
@@ -1112,15 +1185,18 @@ def sync_checkout(
     remote_root: Path,
 ) -> None:
     subprocess.run(
-        [*ssh_base_command(port, ssh_options), ssh_target, "mkdir", "-p", str(remote_root)],
+        [
+            *ssh_base_command(port, ssh_options),
+            ssh_target,
+            "mkdir",
+            "-p",
+            str(remote_root / "target/release"),
+        ],
         cwd=REPO_ROOT,
         check=True,
     )
-    subprocess.run(
-        checkout_rsync(ssh_target, port, ssh_options, remote_root, verify=False),
-        cwd=REPO_ROOT,
-        check=True,
-    )
+    for command in checkout_transfers(ssh_target, port, ssh_options, remote_root, verify=False):
+        subprocess.run(command, cwd=REPO_ROOT, check=True)
 
 
 def sync_codex_settings(
@@ -1419,6 +1495,7 @@ def run_remote_profile(
     wayland_display: str = "wayland-0",
     desktop_env: str = "",
     sync_codex_settings: bool = False,
+    codex_cua_run_id: str | None = None,
 ) -> int:
     runner = RemoteRunner(
         ssh_target=ssh_target,
@@ -1458,6 +1535,8 @@ def run_remote_profile(
             profile,
         ]
     )
+    if codex_cua_run_id is not None:
+        profile_command.extend(["--run-id", codex_cua_run_id])
     if headed:
         profile_command.append("--headed")
     completed = runner.run(runner.runtime_script(profile_command), check=False)

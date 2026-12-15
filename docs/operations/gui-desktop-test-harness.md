@@ -215,34 +215,23 @@ fixtures:
 - an owned tab using the VM's [paired Browse profile](../features/opencode-browse.md).
   The loopback page tests a form, scrolling and a token rendered only on a canvas.
 
-```bash
-uv run python scripts/run_gui_testing_vm_smoke.py \
-  --host 127.0.0.1 --port 22222 --user skycua \
-  --ssh-option StrictHostKeyChecking=no \
-  --ssh-option UserKnownHostsFile=artifacts/testing-vm/known_hosts \
-  --profile codex-cua --sync-codex-settings
-```
+For an already authorized disposable guest, follow the
+[procedure without new grants](../features/codex-cua-tool-use-gate.md#repeat-without-new-grants-on-the-integrated-revision).
+It calls the judged profile directly, skips portal setup and leaves host
+settings on the host. A missing grant or sign-in blocks that route.
 
+Both checks require independently verified `gpt-6.1-terra` usage.
 
-The checkout supplies the compatibility marketplace. Inspect `plugin_surface`
-in `coverage-summary.json` to confirm the plugin identity.
-
-Two gates apply:
-
-1. **Deterministic coverage gate (in the VM):**
-   `scripts/live_codex_cua_smoke.py` parses the codex transcript and fails unless
-   every required tool/operation/surface was called (see `scripts/_cua_coverage.py`),
-   no tool call errored, and the fixtures' ground truth confirms the actions
-   landed. It writes `coverage-summary.json` next to the transcript.
-2. **Performance judge (on the host):** because the VM lacks host Codex auth,
-   the runner pulls the transcript + `coverage-summary.json` + `last-message.json`
-   back to the host and runs `scripts/live_agent_perf_judge.py` with the
-   `performance_judge` profile. The judge scores tool-use 0-100 across tool-selection,
-   error-recovery, efficiency, and task-completion, **hard-fails below the
-   threshold** (default 70, override `--threshold` / `SKY_CUA_JUDGE_THRESHOLD`),
-   and **always** writes `judge-verdict.json` and `judge-triage.json`. The judge
-   runs even when the deterministic gate failed, so a triage list is always
-   produced. Overall success requires both gates to pass.
+1. **Deterministic coverage in the VM** requires every scored tool, operation
+   and surface, no unrecovered errors, matching inline canvas pixels, exact
+   readback and independently observed fixture effects. Inspect
+   `coverage-summary.json` for `plugin_surface`, installed build and results.
+2. **The host runner** verifies the current run ID, installed client digest
+   and ordered input digests before judging. Stale, missing or mismatched
+   inputs skip judging and fail the run. With valid inputs, the judge still
+   scores a failed deterministic run for triage. The minimum score is 70/100.
+   A higher `SKY_CUA_JUDGE_THRESHOLD` applies. Inspect `host-summary.json`
+   for both outcomes and the judge directory for the verdict and triage.
 
 `--profile all` runs the deterministic `codex-cua` gate in-sequence but **not**
 the host judge (the `all` sequence is VM-local); invoke `--profile codex-cua`
