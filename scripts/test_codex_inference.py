@@ -66,7 +66,7 @@ def test_reject_unsafe_routes_before_launch(tmp_path: Path, home: Path) -> None:
 
 
 def record_cli(
-    monkeypatch: pytest.MonkeyPatch, model: str | None, *, rerouted: bool = False
+    monkeypatch: pytest.MonkeyPatch, model: str | None, *, rerouted: str | None = None
 ) -> list[list[str]]:
     calls: list[list[str]] = []
 
@@ -103,11 +103,22 @@ def record_cli(
                     "payload": {"thread_id": THREAD, "turn_id": "turn", "model": model},
                 },
             ]
-            if rerouted:
+            if rerouted == "cli":
+                events.insert(
+                    1,
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "type": "error",
+                            "message": f"model rerouted: {TERRA_MODEL} -> private",
+                        },
+                    },
+                )
+            if rerouted == "rollout":
                 rows.append(
                     {
                         "type": "event_msg",
-                        "payload": {"type": "model_rerouted", "to_model": "private"},
+                        "payload": {"type": "model_reroute", "to_model": "private"},
                     }
                 )
             (session / f"rollout-now-{THREAD}.jsonl").write_text(
@@ -124,10 +135,11 @@ def record_cli(
 @pytest.mark.parametrize(
     ("model", "rerouted", "verified"),
     [
-        (TERRA_MODEL, False, True),
-        ("private", False, False),
-        (None, False, False),
-        (TERRA_MODEL, True, False),
+        (TERRA_MODEL, None, True),
+        ("private", None, False),
+        (None, None, False),
+        (TERRA_MODEL, "cli", False),
+        (TERRA_MODEL, "rollout", False),
     ],
 )
 def test_cli_identity_and_probe(
@@ -135,7 +147,7 @@ def test_cli_identity_and_probe(
     home: Path,
     monkeypatch: pytest.MonkeyPatch,
     model: str | None,
-    rerouted: bool,
+    rerouted: str | None,
     verified: bool,
 ) -> None:
     calls = record_cli(monkeypatch, model, rerouted=rerouted)
@@ -144,6 +156,8 @@ def test_cli_identity_and_probe(
     assert (names == ["synthetic"]) is verified
     assert (result.exit_code == 0) is verified
     assert result.model_identity["verified"] is verified
+    if rerouted:
+        assert result.model_identity["reason"] == "model_rerouted"
     receipt = (result.artifact_dir / "model-identity.json").read_text()
     assert json.loads(receipt) == result.model_identity
     assert "private" not in receipt and "synthetic" not in receipt
@@ -169,11 +183,22 @@ def test_judge_requires_own_model(
 
 
 @pytest.mark.parametrize(
-    ("model", "reroute"),
-    [(TERRA_MODEL, False), ("private", False), (None, False), (TERRA_MODEL, True)],
+    ("model", "reroute", "status"),
+    [
+        (TERRA_MODEL, False, "completed"),
+        ("private", False, "completed"),
+        (None, False, "completed"),
+        (TERRA_MODEL, True, "completed"),
+        (TERRA_MODEL, False, "failed"),
+    ],
 )
 def test_app_server_requests(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, model: str | None, reroute: bool
+    tmp_path: Path,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str | None,
+    reroute: bool,
+    status: str,
 ) -> None:
     rpc = Mock()
     rpc.send_request.side_effect = [1, 2, 3, 4]
@@ -191,7 +216,7 @@ def test_app_server_requests(
         {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "{}"}}},
         {
             "method": "turn/completed",
-            "params": {"threadId": THREAD, "turn": {"id": "t", "status": "completed"}},
+            "params": {"threadId": THREAD, "turn": {"id": "t", "status": status}},
         },
     ]
     rpc.read_message.side_effect = messages
@@ -208,6 +233,9 @@ def test_app_server_requests(
     if model != TERRA_MODEL or reroute:
         with pytest.raises(ModelPolicyError):
             run()
+    elif status == "failed":
+        with pytest.raises(RuntimeError, match="did not complete"):
+            run()
     else:
         assert run().model_identity["verified"]
     argv = server.call_args.args[0]
@@ -222,7 +250,9 @@ def test_app_server_requests(
     else:
         assert "turn/start" not in requests
     receipt = (tmp_path / "model-identity.json").read_text()
-    assert json.loads(receipt)["verified"] is (model == TERRA_MODEL and not reroute)
+    assert json.loads(receipt)["verified"] is (
+        model == TERRA_MODEL and not reroute and status == "completed"
+    )
     assert "private" not in receipt
 
 

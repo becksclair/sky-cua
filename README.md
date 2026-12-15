@@ -294,8 +294,10 @@ The substantive codex tool-use gate is the `codex-cua` profile: one `codex exec`
 run that exercises the full computer-use and browser-use tool surface against
 live fixtures in a VM with a disposable paired Browse profile. It enforces
 a deterministic coverage gate and runs a
-configured host judge that scores tool-use quality and emits a triage list. Harness model
-defaults live in `scripts/model_profiles.yaml`:
+configured host judge that scores tool-use quality and emits a triage list.
+Both runs require Terra at medium effort. See the [live test model policy](docs/features/inference-policy.md)
+for the required host evidence and blocked-run diagnostics. The profiles live
+in `scripts/model_profiles.yaml`.
 
 ```bash
 uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile codex-cua --sync-codex-settings
