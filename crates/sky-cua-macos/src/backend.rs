@@ -523,24 +523,28 @@ impl DesktopBackend for MacosDesktopBackend {
             }
             delivery::DeliveryRoute::Hid | delivery::DeliveryRoute::ProcessKeys(_) => None,
         };
-        let posted = tokio::task::spawn_blocking(move || {
-            if let Some(turn) = &turn {
-                turn.begin_write()?;
-            }
-            let began = std::time::Instant::now();
-            actions::perform(
-                input,
-                route,
-                || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                || cua::recheck_text(turn.as_ref(), &ax, &request, route, began.elapsed()),
-            )
-        })
-        .await
-        .map_err(join_error)?;
+        let (posted, background) =
+            tokio::task::spawn_blocking(move || -> Result<_, BackendError> {
+                if let Some(turn) = &turn {
+                    turn.begin_write()?;
+                }
+                let sent = std::cell::Cell::new(false);
+                let began = std::time::Instant::now();
+                let result = actions::perform(
+                    input,
+                    route,
+                    || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
+                    || cua::recheck_text(turn.as_ref(), &ax, &request, route, began.elapsed()),
+                    &sent,
+                );
+                Ok((result, background.filter(|_| sent.get())))
+            })
+            .await
+            .map_err(join_error)??;
         let mut outcome = match posted {
             Ok(outcome) => self.follow_order(background, outcome),
             Err(error) => {
-                // Input may have been posted before the failure.
+                // A partially posted sequence can still raise a window.
                 if let Some((target, before)) = background {
                     self.order.follow(target, before);
                 }

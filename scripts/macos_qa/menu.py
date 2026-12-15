@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 from live_desktop_smoke import appshot_action_fences
+from macos_qa.appshot import rpc
 from macos_qa.delivery import Desktop, Payload, control, daemon, save
 from macos_qa.overlay import command, labelled, lines
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, process, sample, wait_for
@@ -48,15 +50,31 @@ def cursor_under_menu(opened: Payload, target: int, pid: int, point: Payload) ->
 
 
 def follow_up(desktop: Desktop, shot: Payload, then: str) -> list[str]:
-    """A second call that the app receives before it opens the menu."""
+    """Follow the press with another call before the menu opens or after it closes."""
     fences = appshot_action_fences(shot)
-    count = control(shot, "button", "Count")["element_index"]
+    if then == "cua-activate":
+        time.sleep(3)
+        reply = rpc(
+            Path(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"]),
+            "mac_action",
+            context={
+                "session_id": "menu",
+                "turn_id": "activate",
+                "appshot_id": fences["appshot_id"],
+            },
+            window=shot["window"],
+            snapshot_id=fences["snapshot_id"],
+            operation={"kind": "activate_window"},
+        )
+        assert reply["type"] == "mac_action" and reply["outcome"]["success"], reply
+        return [d["code"] for d in reply["outcome"]["diagnostics"]]
     if then == "late-activate":
         time.sleep(3)  # The menu has raised the window and closed again.
     if then.endswith("activate"):
         result = desktop.call("activate_window", window_id=str(shot["window_id"]))
         shown = (result["outcome"], result["destination_appshot"])
         return [d["code"] for part in shown for d in part["diagnostics"]]
+    count = control(shot, "button", "Count")["element_index"]
     if then == "press":
         try:
             result = desktop.call(
@@ -89,14 +107,35 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
         cover = stack.enter_context(process(label + "-cover", [FIXTURE, "Cover", str(CONTROL)]))
         wait_for(lambda: any(w["pid"] == cover for w in sample()["windows"]), "cover")
         command("Menu", f"{title} behind")
-        if then == "edge":
-            command("Menu", f"{title} edge")
+        if then in ("edge", "overlap"):
+            command("Menu", f"{title} {then}")
         command("Cover", "cover")
         wait_for(lambda: sample()["front"] == cover, "cover activation")
         time.sleep(0.5)
 
         target = windows[title]
-        shot = desktop.observe(target)
+        if then == "cua-activate":
+            # Use one session-owned snapshot for the MCP press and CUA activation.
+            window = {"window_id": str(target), "pid": pid}
+            reply = rpc(
+                Path(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"]),
+                "mac_appshot",
+                context={"session_id": "menu", "turn_id": "capture"},
+                request_id="menu",
+                target=window,
+            )
+            assert "result" in reply, reply
+            raw = reply["result"]["appshot"]
+            assert raw["window_id"] == window["window_id"]
+            assert raw["action_snapshot"]["session_id"] == "menu"
+            shot = {
+                **raw,
+                "window": window,
+                "elements": raw["semantic_projection"]["elements"],
+                "snapshot_id": raw["action_snapshot"]["snapshot_id"],
+            }
+        else:
+            shot = desktop.observe(target)
         if what in ("count", "menu"):
             element = control(shot, "button", "Count" if what == "count" else "Show menu")
         else:
@@ -111,6 +150,12 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
         point, pixels = desktop.point(shot, element)
 
         before = sample(*point)
+        if then == "overlap":
+            ids = [w["id"] for w in before["windows"]]
+            assert ids.index(windows["Sibling"]) < ids.index(target)
+            bounds = before["windows"][ids.index(windows["Sibling"])]["bounds"]
+            assert bounds["X"] <= point[0] < bounds["X"] + bounds["Width"]
+            assert bounds["Y"] <= point[1] < bounds["Y"] + bounds["Height"]
         assert before["front"] == before["hit"] == cover, before
         started = time.time()
         codes: list[str] = []
@@ -126,7 +171,7 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             )
             codes = [d["code"] for d in result["diagnostics"]]
         returned_ms = round((time.time() - started) * 1000)
-        second = follow_up(desktop, shot, then) if then and then != "edge" else []
+        second = follow_up(desktop, shot, then) if then and then not in ("edge", "overlap") else []
         second_ms = round((time.time() - started) * 1000)
         time.sleep(1.4)
         during = sample(*point)
@@ -184,7 +229,8 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             assert "ProcessTargetedInputUnavailable" in codes, codes
             assert trace[-1]["front"] == pid and RAISED not in codes + later
             return
-        if then == "late-activate":
+        if then in ("late-activate", "cua-activate"):
+            assert raised and returned_ms < raised < second_ms, report
             assert second.count(RAISED) == 1 and RAISED not in codes + later, report
             return
         if then == "activate":
@@ -219,5 +265,7 @@ def run_menu() -> None:
                 case(desktop, route, title, what)
         # Here the click that makes the window key lies off the display.
         case(desktop, "click", "Target", "count", "edge")
+        case(desktop, "click", "Target", "popup", "overlap")
+        case(desktop, "press", "Target", "menu", "cua-activate")
         for then in ("refused", "press", "activate", "late-activate"):
             case(desktop, "press", "Target", "menu", then)

@@ -258,13 +258,14 @@ pub(crate) fn background_click_refusal(
     guard.ensure_wanted()?;
     let under = match context.app.element_at_position(x, y) {
         Ok(under) => under,
-        Err(error) if error.is_unsupported() => return Ok(None),
         Err(error) => return Err(ax_error(error, "failed to hit-test the click point")),
     };
     // The hit-test covers every window of the application. A sibling in
     // front hides this window's control and says nothing about it.
     if !belongs_to(&under, &element) {
-        return Ok(None);
+        return Ok(Some(
+            "another window hides the recipient control from Accessibility",
+        ));
     }
     let role = under
         .copy_attribute(&cf_string("AXRole"))

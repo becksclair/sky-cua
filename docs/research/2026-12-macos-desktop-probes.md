@@ -163,11 +163,13 @@ relative to the MCP response.
 Every control acted once and no other control acted. Except on the foreground
 path, the cover kept focus and the physical pointer stayed put.
 
-Four more cases sent a second call. Three sent it before the menu opened.
+Five more cases sent a second call. Three sent it before the menu opened.
 After a refused call and after a press on another button, the raise was
 reported once and each button acted once. After `activate_window`, no raise
-was reported, because the caller had asked for one. Activation after the menu
-had closed reported the menu's earlier raise, once. In one run the menu opened
+was reported, because the caller had asked for one. After the menu closed,
+both MCP and the macOS JS protocol reported the earlier raise exactly once
+on activation. Before the fix, the JS protocol left it for the next window
+capture to report. In one run the menu opened
 while the second press was in flight. The button acted once, the application
 answered too late and the press returned `CuaActionOutcomeUnknown`.
 
@@ -187,7 +189,10 @@ answered too late and the press returned `CuaActionOutcomeUnknown`.
   the display, and the requested click still acted once.
 - **The closing deactivation dismissed a menu.** A pop-up opened by a
   background click closed about 200 ms later, when the "deactivated" event
-  arrived. The foreground path leaves it open.
+  arrived. A sibling over the pop-up hid its role from the app-wide hit
+  test. With that sibling present the menu closed after 218 ms on the old
+  route. The foreground path kept it open for 1,872 ms, until the fixture
+  closed it.
 
 Throwaway probes compared other event orders. Posting both notices before the
 click, as for Chromium, kept the order and worked on buttons, pop-ups and the

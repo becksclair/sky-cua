@@ -59,6 +59,26 @@ struct Watch {
     target: u32,
     before: Order,
     until: Instant,
+    activating: bool,
+}
+
+/// Desktop input is serialized. Keep sampling unrelated windows while an
+/// explicit focus request is in flight, without holding the lock across AX.
+pub(super) struct Activation<'a>(&'a WindowOrder);
+
+impl Activation<'_> {
+    pub fn confirm(self) {
+        self.0.state().watches.retain(|watch| !watch.activating);
+    }
+}
+
+impl Drop for Activation<'_> {
+    fn drop(&mut self) {
+        // Declined or interrupted attempts leave the original deadline intact.
+        for watch in &mut self.0.state().watches {
+            watch.activating = false;
+        }
+    }
 }
 
 impl State {
@@ -74,7 +94,7 @@ impl State {
                 return false;
             }
             // A reading that overlaps the baseline can be the older one.
-            if now.started < watch.before.finished {
+            if watch.activating || now.started < watch.before.finished {
                 return true;
             }
             let Some(raise) = raise(watch.target, &watch.before.windows, &now.windows) else {
@@ -103,6 +123,7 @@ impl State {
             target,
             before,
             until: now.finished + WATCH,
+            activating: false,
         });
         self.check(now);
         self.watches.iter().any(|watch| watch.target == target)
@@ -148,15 +169,18 @@ impl WindowOrder {
         }
     }
 
-    /// Ends the watches of `windows`, which are about to be brought forward
-    /// on request. A raise that already happened is still reported.
-    pub fn forget(&self, windows: &[u32]) {
-        let now = Order::read();
+    /// Record raises that already happened, then ignore the requested raise.
+    pub fn activating(&self, windows: &[u32]) -> Activation<'_> {
+        self.pause(windows, &Order::read())
+    }
+
+    fn pause(&self, windows: &[u32], now: &Order) -> Activation<'_> {
         let mut state = self.state();
-        state.check(&now);
-        state
-            .watches
-            .retain(|watch| !windows.contains(&watch.target));
+        state.check(now);
+        for watch in &mut state.watches {
+            watch.activating = windows.contains(&watch.target);
+        }
+        Activation(self)
     }
 
     /// Raises not reported yet, each returned once.
@@ -251,6 +275,34 @@ mod tests {
         assert!(state.seen.is_empty());
         state.follow(30, third, &at(t, 510, &[30, 10]));
         assert_eq!(state.raised.len(), 1);
+    }
+
+    #[test]
+    fn only_a_confirmed_activation_ends_the_original_watch() {
+        let t = Instant::now();
+        for (confirmed, delay, expected) in [(false, 500, 1), (true, 500, 0), (false, 2100, 0)] {
+            let order = WindowOrder::default();
+            let before = at(t, 0, &[10, 30, 40]);
+            for id in [30, 40] {
+                assert!(
+                    order
+                        .state()
+                        .follow(id, before.clone(), &at(t, 10, &before.windows))
+                );
+            }
+            {
+                let attempt = order.pause(&[30], &at(t, 100, &before.windows));
+                order.state().check(&at(t, 200, &[40, 30, 10]));
+                let independent = order.take();
+                assert_eq!(independent.len(), 1);
+                assert!(independent[0].message.contains("window 40"));
+                if confirmed {
+                    attempt.confirm();
+                }
+            }
+            order.state().check(&at(t, delay, &[30, 10, 40]));
+            assert_eq!(order.take().len(), expected);
+        }
     }
 
     #[test]

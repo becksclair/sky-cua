@@ -263,12 +263,13 @@ What else the click needs depends on the application:
   custom view that advertises no accessibility action.
   The requested click raises the window above the covering application,
   which keeps focus, and the response reports `WindowOrderChanged`.
-  These windows take the foreground path, with a
-  `ProcessTargetedInputUnavailable` diagnostic: one that reports no
-  `AXActivationPoint` inside itself, as applications not built on AppKit do,
-  and a back window of the active application, which the final "deactivated"
-  event would leave believing it is inactive. So does a click on a visible
-  pop-up or menu button, whose menu that event would close.
+  Sky uses the foreground path and reports `ProcessTargetedInputUnavailable`
+  for a back window of the active app or a window that lacks an internal
+  `AXActivationPoint`. The same applies to a pop-up or menu button, because
+  the final deactivation would close its menu. Sky also takes this precaution
+  if Accessibility cannot identify the control at the point, including when
+  a sibling window covers it. The foreground path rechecks the recipient
+  after activation and refuses the click if the pointer would miss.
 
 If the application returns a generic failure or times out after Sky sends
 `AXPress`, the result is `CuaActionOutcomeUnknown`. Observe again before
@@ -664,8 +665,8 @@ service binary into place with a rename, not an in-place overwrite.
   operations. A window that moves between them can change the recipient.
 - While a primed click is delivered, the target application briefly
   believes it is active. The "deactivated" event that follows can close a
-  menu the click opened. Only pop-up and menu buttons are recognized and
-  sent through the foreground path. An element press sends no such event.
+  menu the click opened. A custom menu opener can look like an ordinary
+  button to Accessibility. An element press sends no such event.
 - The MCP `desktop_pointer` tool exposes no click count, so a multiple
   click is reachable only through the service's action request.
 - Window-scoped typing rechecks the key window between parts. A focus

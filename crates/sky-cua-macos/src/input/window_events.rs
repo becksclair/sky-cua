@@ -19,6 +19,7 @@ mod gestures;
 
 pub(crate) use gestures::{Gesture, GestureTarget};
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -116,7 +117,9 @@ pub fn click(
     at: (f64, f64),
     count: u32,
     cancelled: &impl Fn() -> bool,
+    sent: &Cell<bool>,
 ) -> Result<(), BackendError> {
+    let post = sender(sent);
     if count == 0 {
         return Err(BackendError::new(
             BackendErrorCode::InvalidRequest,
@@ -212,11 +215,16 @@ fn prepare_chromium_click(
     Ok(())
 }
 
-fn post(event: Retained<CGEvent>, pid: i32) {
-    // SAFETY: plain call with a valid clock id.
-    let now = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
-    CGEvent::set_timestamp(Some(&event), now);
-    CGEvent::post_to_pid(pid, Some(&event));
+/// Track the first actual post, including an activation notice. A later
+/// failure can still leave the app reacting to an event it received.
+fn sender(sent: &Cell<bool>) -> impl Fn(Retained<CGEvent>, i32) + Copy {
+    move |event, pid| {
+        // SAFETY: plain call with a valid clock id.
+        let now = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
+        CGEvent::set_timestamp(Some(&event), now);
+        CGEvent::post_to_pid(pid, Some(&event));
+        sent.set(true);
+    }
 }
 
 unsafe extern "C" {
@@ -389,7 +397,17 @@ mod tests {
 
     #[test]
     fn a_zero_click_count_is_rejected_before_anything_is_posted() {
-        let error = click(&ADDRESS, Activation::Chromium, (0.0, 0.0), 0, &|| false).unwrap_err();
+        let sent = Cell::new(false);
+        let error = click(
+            &ADDRESS,
+            Activation::Chromium,
+            (0.0, 0.0),
+            0,
+            &|| false,
+            &sent,
+        )
+        .unwrap_err();
+        assert!(!sent.get());
         assert_eq!(error.code, "InvalidRequest");
     }
 }

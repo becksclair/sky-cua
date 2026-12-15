@@ -209,6 +209,10 @@ if role == "Menu" {
             // Leave the other windows behind it, and the sibling above.
             window.orderFront(nil)
             sibling.orderFront(nil)
+        case "overlap":
+            // The application-wide AX hit test now sees the sibling at the pop-up.
+            sibling.setFrameOrigin(NSPoint(x: window.frame.minX + 80, y: window.frame.minY + 20))
+            sibling.orderFront(nil)
         case "edge":
             let screen = window.screen!.visibleFrame
             window.setFrameTopLeftPoint(NSPoint(x: screen.minX, y: screen.maxY))

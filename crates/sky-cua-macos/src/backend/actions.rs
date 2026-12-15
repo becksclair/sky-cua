@@ -215,6 +215,7 @@ pub(super) fn perform(
     route: DeliveryRoute,
     cancelled: impl Fn() -> bool,
     recheck_text: impl Fn() -> Result<(), BackendError>,
+    sent: &std::cell::Cell<bool>,
 ) -> Result<ActionOutcome, BackendError> {
     if cancelled() {
         return Err(BackendError::new(
@@ -224,7 +225,7 @@ pub(super) fn perform(
     }
     let keys = match route {
         DeliveryRoute::WindowGesture(target) => {
-            target.post(cancelled)?;
+            target.post(cancelled, sent)?;
             return Ok(success(
                 "Window gesture posted. Effect unverified. Observe before further input.",
             ));
@@ -246,7 +247,7 @@ pub(super) fn perform(
             activation,
         } = route =>
         {
-            window_events::click(&address, activation, at, count, &cancelled)?;
+            window_events::click(&address, activation, at, count, &cancelled, sent)?;
             Ok(success("CGEvent click completed."))
         }
         PhysicalInput::Click {

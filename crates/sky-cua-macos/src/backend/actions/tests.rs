@@ -6,6 +6,27 @@ use sky_cua_platform::model::{
 };
 
 #[test]
+fn refused_window_click_never_marks_an_event_as_posted() {
+    let route = DeliveryRoute::WindowClick {
+        address: window_events::WindowAddress {
+            pid: 0,
+            window_id: 7,
+            origin: (0., 0.),
+        },
+        activation: window_events::Activation::Primed,
+    };
+    let sent = std::cell::Cell::new(false);
+    let input = PhysicalInput::Click {
+        at: (10., 10.),
+        button: MouseButton::Left,
+        count: 1,
+    };
+    let err = perform(input, route, || true, || Ok(()), &sent).unwrap_err();
+    assert_eq!(err.code, BackendErrorCode::InvalidRequest.as_str());
+    assert!(!sent.get());
+}
+
+#[test]
 fn maps_stream_pixel_action_coordinates_to_desktop_coordinates() {
     let request = action_request(
         ActionName::Click,
