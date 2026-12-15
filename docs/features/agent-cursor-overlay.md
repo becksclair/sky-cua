@@ -55,8 +55,8 @@ Public model in `crates/sky-cua-platform/src/model.rs`:
 - `AgentCursorSystemCursorBackend`: see `docs/features/compositor-cursor-hiding.md`.
   macOS reports `macos_native` with `system_cursor_hide_supported=false`.
 - `capture_exclusion`: the windowing system keeps the overlay out of screen
-  captures while it stays on screen. `true` on macOS, `false` on Wayland. The
-  service does not hide a capture-excluded overlay around a capture.
+  captures while it stays on screen. `true` on macOS 27 and later, `false` on
+  earlier macOS and on Wayland. The service does not hide a capture-excluded overlay around a capture.
 - `AppStateSnapshot.agent_cursor`, `ActionOutcome.agent_cursor` (preserved in compact snapshots)
 
 Service IPC variants: `ServiceRequest::AgentCursorStatus`, `SetAgentCursor`,
@@ -186,7 +186,7 @@ Action-driven cursor placement:
   cursor state instead of leaking last-cursor pixels.
 
 Capture guard: a capture must not contain the visible overlay. Where the
-host reports `capture_exclusion` (macOS), the windowing system already keeps
+host reports `capture_exclusion` (macOS 27+), the windowing system already keeps
 it out, and the overlay stays on screen through the capture. Elsewhere,
 unless `SKY_CUA_OVERLAY_HIDE_FOR_CAPTURE=off`, the overlay controller hides a
 visible overlay just before capture and restores it afterward: the service
@@ -433,6 +433,29 @@ IDs, restoration, full-screen Spaces and a menu opened by an MCP click.
 A separate debug host sets `SKY_CUA_OVERLAY_CAPTURE_EXCLUSION=off` for the
 pixel check. Its screenshots cannot establish normal capture exclusion.
 
+The `exclusion` suite checks that instead, with the installed service and
+overlay from `MACOS_QA_ARCHIVE` in a guest with one 1440 × 900 display.
+Accessibility and Screen Recording must be granted to the installed Sky CUA
+Service. A capture cannot show that an excluded cursor was on screen, so the
+presented frames are read from outside the guest, from the framebuffer that
+`tart run --vnc-experimental` serves on loopback. Sky Box does not start its
+guests that way by itself. While the suite runs, run on the host:
+
+```
+python3 scripts/macos_qa/scanout.py record <file holding the vnc:// URL> scanout.jsonl
+```
+
+Stop it after the suite and judge the two together:
+
+```
+python3 scripts/macos_qa/scanout.py verify <evidence>/exclusion.json scanout.jsonl
+```
+
+The suite alone gives no verdict. `verify` passes only a complete run in which
+the presented frames span every capture and the cursor was on the display when
+it should have been. It also requires a shareable overlay to be detected in
+display captures. Both files hold measurements, not images.
+
 **Coordinates.** The scene is in `desktop_logical`: global points with a
 top-left origin, as `CGDisplayBounds`, Accessibility, and CGEvent report them.
 Each screen's geometry snapshot comes from `CGDisplayBounds` (origin and
@@ -463,8 +486,8 @@ Keeping the overlay in recordings would need the capture filter to exclude
 the panels instead (and window captures, which cannot contain other windows,
 to skip the hide); that was not chosen.
 
-The exclusion is a property of the operating system. It is proven on macOS
-27.2, and ScreenCaptureKit is reported to capture non-shareable windows on
+The exclusion is a property of the operating system. It is proven for display
+captures on macOS 27.2, and ScreenCaptureKit is reported to capture non-shareable windows on
 some earlier versions, so the host claims `capture_exclusion` only on macOS
 27 and later. On earlier versions it reports `false` and the service keeps
 hiding the overlay around its captures.
@@ -820,6 +843,24 @@ macOS verification:
     cursor at its edge. Moving the cover aside exposed the whole glyph.
     The default host on this guest reported no capture exclusion and
     confirmed a sequence-bearing hide. Multiple displays remain untested.
+- Cursor pixels in captures, 2026-12-15, `exclusion` suite, disposable guests
+  with one 1440 × 900 display, at scale 2 on macOS 27 and scale 1 on 26. The service and overlay were
+  installed from the v0.12.11 archive. Captures used ScreenCaptureKit, and the
+  service's own screenshot cursor was off.
+  - macOS 27.2 (26B123), `capture_exclusion=true`: one run of the final suite
+    took 46 captures against 1,844 reads of the display. The cursor was on the
+    display in every frame around its 10 cursor-on captures, and the glow kept
+    changing. All five display captures and five AppShots matched the
+    cursor-off captures, with no glyph or glow pixels.
+  - macOS 26.6.2 (25G83), `capture_exclusion=false`: the cursor left the
+    display for each of 10 captures and came back. None contained it. That run
+    also took 46 captures, against 1,973 reads of the display.
+  - On both versions the same overlay binary with shareable panels was found
+    in five of five display captures, and the captures after it was hidden
+    were clean.
+  - A window AppShot holds only its target window, so a shareable overlay was
+    absent from it as well. Clean AppShots therefore do not prove exclusion;
+    the display captures do.
 - Live proof of frame acquisition off the main thread, 2026-12-01, macOS
   27.2.1, one built-in display, screen capture paused, host alone. Each
   cover was an opaque window above the screen-saver level, checked by a
@@ -929,8 +970,10 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
 - **macOS: the system pointer stays visible.** Hiding it needs either the
   frontmost application or a private interface. When physical input moves the
   real pointer to the action point, the agent cursor and the pointer overlap.
-- **macOS: the overlay is not in screenshots, recordings, or screen
-  sharing.** This follows from the capture-exclusion decision above. It also
+- **macOS 27+: the overlay is not in screenshots, recordings, or screen
+  sharing.** This follows from the capture-exclusion decision above. On
+  earlier versions the service hides the overlay only for its own captures;
+  what other applications capture there is untested. It also
   means a screenshot cannot be used to judge the overlay visually on macOS;
   the window list, the host's structured replies, and looking at the screen
   are the evidence. For visual debugging, start the daemon with the
@@ -939,9 +982,9 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
   falls back to hiding the overlay around its own captures. It is not an
   operator setting and the installer does not forward it.
 - **macOS: capture exclusion is proven on macOS 27.2 only.** The host claims
-  it from macOS 27 on; 27.0 and 27.1 are assumed to behave like 27.2. Before
-  macOS 27 the overlay blinks off for each capture, as on Linux, and that
-  path is not exercised live.
+  it from macOS 27 on; 27.0, 27.1 and releases after 27.2 are untested. Before
+  macOS 27 the overlay blinks off for each capture, as on Linux. That path is
+  exercised on macOS 26.6.2 only. Multiple displays are untested on both.
   `SKY_CUA_OVERLAY_HIDE_FOR_CAPTURE=always` forces the hide on any version.
 - **macOS: not exercised live.** Cursor motion across a display boundary,
   mixed scale factors, a physical display hot-plug, the real lock screen,
