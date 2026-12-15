@@ -249,10 +249,17 @@ class Run:
         )
         return {**appshot_action_fences(shot), **pixels, "operation": "click"}, point
 
-    def click(self, screen: Payload) -> None:
+    def click(self, screen: Payload, *, handoff: list[float] | None = None) -> None:
         self.counts()
         args, point = self.observe(screen)
         before = self.target.hit(*point)
+        if handoff is not None:
+            assert before["pointer"] == handoff, (
+                "operator pointer moved during observation",
+                handoff,
+                before["pointer"],
+            )
+            self.counts()
         assert service_pid(self.socket) == self.pid
         reply = self.client.tools_call(next(self.ids), "desktop_pointer", args)
         result = grouped_structured_result(reply)
@@ -265,7 +272,7 @@ class Run:
         assert after["frame"] == before["frame"]
         accurate = all(
             abs(a - b) <= 1
-            for measured in (after["down"]["event"], after["pointer"])
+            for measured in (after["down"]["event"], after["down"]["pointer"], after["pointer"])
             for a, b in zip(measured, point, strict=True)
         )
         self.record(
@@ -456,6 +463,28 @@ def cancel_before_lock(test: Run, log: Path, primary: Payload) -> None:
     test.record("queued-click", code=outcome["code"], target=test.count, decoy=0)
 
 
+def wait_for_handoff(test: Run) -> list[float]:
+    """Wait for one sampled second of quiet before the first post-unlock observation."""
+    pointer: list[float] = []
+    started = previous = time.monotonic()
+
+    def still() -> bool:
+        nonlocal pointer, started, previous
+        state = test.target.read()
+        assert not state["locked"] and state["active"], "lost the unlocked target"
+        assert not state["buttons"] and not state["modifiers"], "input held after Continue"
+        now = time.monotonic()
+        if state["pointer"] != pointer or now - previous > 0.25:
+            pointer = state["pointer"]
+            started = now
+        previous = now
+        return now - started >= 1
+
+    wait_for(still, "still pointer after Continue", 15)
+    test.record("handoff", pointer=pointer, still_ms=round((previous - started) * 1000))
+    return pointer
+
+
 def manual_return(test: Run, primary: Payload) -> None:
     # A human controls the guest until Continue. Never request a display
     # capture, send a lock command, enter credentials or dispatch input here.
@@ -490,7 +519,7 @@ def manual_return(test: Run, primary: Payload) -> None:
     assert state["downs"] == test.count + 1 and state["presses"] == test.count
     test.manual_down = 1
     test.counts()
-    test.click(primary)
+    test.click(primary, handoff=wait_for_handoff(test))
 
 
 def guest(*, manual_lock: bool) -> None:

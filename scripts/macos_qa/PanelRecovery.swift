@@ -88,6 +88,44 @@ default:
     exit(2)
 }
 
+// WindowServer can interleave the lists for two displays differently on
+// entering full screen. Keep the global change, and check if any reversed
+// pair shared a display in either sample. No foreign window IDs leave here.
+struct UnrelatedOrder {
+    private var previous: [Int] = []
+    private var screens: [Set<Int>] = []
+    private(set) var global = 0
+    private(set) var sameDisplay = 0
+
+    mutating func sample(_ current: [Int], on areas: [Set<Int>]) {
+        let kept = Set(previous).intersection(current)
+        let before = previous.filter(kept.contains), after = current.filter(kept.contains)
+        if before != after {
+            global += 1
+            if (screens + areas).contains(where: { before.filter($0.contains) != after.filter($0.contains) }) {
+                sameDisplay += 1
+            }
+        }
+        previous = current
+        screens = areas
+    }
+}
+
+// AppKit can leave the hidden title bar between the panel and our full-screen
+// target on a display with a camera housing. A visible or foreign row counts.
+func hiddenTitlebar(_ row: [String: Any], target: [String: Any]?, screens: [CGRect]) -> Bool {
+    guard let target, row["kCGWindowAlpha"] as? Double == 0,
+          let pid = row["kCGWindowOwnerPID"] as? Int, pid > 0,
+          pid == number(target, "kCGWindowOwnerPID") else { return false }
+    let bar = bounds(row), window = bounds(target)
+    guard bar.origin == window.origin, bar.width == window.width,
+          bar.height > 0, bar.height <= 50 else { return false }
+    return screens.contains { area in
+        window.minX == area.minX && window.width == area.width && window.maxY == area.maxY
+            && (0...50).contains(window.minY - area.minY)
+    }
+}
+
 func watch() -> Never {
     FileManager.default.createFile(atPath: args[2], contents: nil, attributes: [.posixPermissions: 0o600])
     let out = FileHandle(forWritingAtPath: args[2])!
@@ -100,8 +138,9 @@ func watch() -> Never {
     var pidRoles = [host: "host"]
     let pointer = CGEvent(source: nil)?.location ?? .zero
     var front: pid_t?
-    var frontChanges = 0, reordered = 0
-    var others: [Int] = []
+    var frontChanges = 0
+    var others = UnrelatedOrder()
+    let targetID = roles.first { $0.value == "target" }?.key
     let anyInput = CGEventType(rawValue: ~0)!
 
     let app = NSApplication.shared
@@ -110,10 +149,18 @@ func watch() -> Never {
     Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         let time = Date().timeIntervalSince1970
         let attached = displays()
+        let areas = attached.map { display in
+            let b = display["bounds"] as! [Double]
+            return CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
+        }
+        let rows = windowList()
+        let target = rows.first { number($0, "kCGWindowNumber") == targetID }
+        var titlebars = 0
         var known: [(String, CGRect)] = []
         var panels: [[String: Any]] = [], frames: [String: Any] = [:], layers: [String: Int] = [:]
         var unrelated: [Int] = []
-        for row in windowList() {
+        var onScreen = Array(repeating: Set<Int>(), count: areas.count)
+        for row in rows {
             let id = number(row, "kCGWindowNumber"), pid = number(row, "kCGWindowOwnerPID")
             let layer = number(row, "kCGWindowLayer"), frame = bounds(row)
             if pid == host {
@@ -126,19 +173,19 @@ func watch() -> Never {
                 frames[role] = list(frame)
                 layers[role] = layer
             } else if layer == 0 {
+                if hiddenTitlebar(row, target: target, screens: areas) {
+                    titlebars += 1
+                    continue
+                }
                 known.append(("other", frame))
                 unrelated.append(id)
+                for i in areas.indices where frame.intersects(areas[i]) { onScreen[i].insert(id) }
             }
         }
-        // Whether windows this check does not own changed places among themselves.
-        let kept = Set(others).intersection(unrelated)
-        if others.filter(kept.contains) != unrelated.filter(kept.contains) { reordered += 1 }
-        others = unrelated
+        others.sample(unrelated, on: onScreen)
 
         var orders: [String: [String]] = [:]
-        for display in attached {
-            let numbers = display["bounds"] as! [Double]
-            let area = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        for (display, area) in zip(attached, areas) {
             var order: [String] = []
             for (role, frame) in known where frame.intersects(area) {
                 // A panel belongs to one display. Any other is reported by its bounds.
@@ -160,7 +207,8 @@ func watch() -> Never {
         let now = CGEvent(source: nil)?.location ?? pointer
         emit(["time": time, "displays": attached, "orders": orders, "order": whole, "panels": panels, "frames": frames,
               "layers": layers, "front": pidRoles[Int(active ?? 0)] ?? "other", "front_changes": frontChanges,
-              "others_reordered": reordered, "pointer_moved": hypot(now.x - pointer.x, now.y - pointer.y) > 1,
+              "others_reordered": others.global, "same_display_reorders": others.sameDisplay,
+              "hidden_titlebars": titlebars, "pointer_moved": hypot(now.x - pointer.x, now.y - pointer.y) > 1,
               "input_idle": CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)],
              to: out)
     }

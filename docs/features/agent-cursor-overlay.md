@@ -500,7 +500,7 @@ panel run --real-desktop --tools "$PRIVATE/tools" --output "$PRIVATE/external-1x
 | `move` | The target moves within a display, across the edge and back |
 | `fullscreen` | Full screen and off-Space windows on the display named by `--on`, plus the other display when Spaces are separate |
 | `reconnect` | One host across a detach and reattach. Prints `ACTION:` when to act, and waits up to `--wait` seconds for each |
-| `observe` | Another host's panels across display changes, from `--host-pid` and `--target-window`. Passes when they are right within 5 s and hold for 0.9 s. Shows no window and sends no request |
+| `observe` | Another host's panels across display changes, from `--host-pid` and `--target-window`. The panels must be right within 5 s and hold for 0.9 s. A later misplacement while visible still fails the interval. Shows no window and sends no request |
 
 `report.json` keeps three results apart:
 
@@ -525,6 +525,22 @@ The exit status is 0 for a pass, 1 for a failure, 3 when the samples settle
 nothing and 4 when a display, scale or grant is missing. A case that fails
 while someone uses the mouse or keyboard settles nothing, so keep hands off.
 Unrelated windows are recorded only as `other`.
+
+The watcher counts changes to the global list in `unrelated_reorders`. A
+reversed pair that shared a display in either sample also counts toward
+`same_display_reorders` and fails the placement or motion check. On detach and
+reattach, macOS can move unrelated windows while it rearranges the displays.
+Those two cases keep the full counts. They measure `settled_reorders` from the
+last sample before the hold through the last sample in it. A missing baseline
+or a gap longer than 300 ms across the boundary makes the run inconclusive.
+A full-screen fixture can leave a transparent title bar above its own window. The watcher
+counts those samples separately in `hidden_titlebar_samples`. A visible bar
+or a window from another process still counts in the stack.
+
+Keep the observed target stationary until the observer finishes.
+`recovery_window_ms` reports the start of a verified hold using only the
+first 5.9 s after the layout change. `recovered_ms` and the verdict cover
+the whole interval through the next change or the end of sampling.
 
 In Sky Box, `MACOS_QA_ARCHIVE=<archive> just verify-macos-smokes panel-recovery`
 runs the one-display phases, then repeats all of them with a virtual second
@@ -943,6 +959,22 @@ macOS verification:
   - A separate guest check dragged the title bar in each direction and
     released it on the smaller side. The window was visible on that side
     both times. The cursor changed pixels only over the visible target.
+- Two physical displays on macOS 27.2.1, 2026-12-15, release 0.12.13 with
+  separate Spaces. The primary was 2× and the display on its left was 1×.
+  - Before unplugging and after reconnecting, the cursor followed the target
+    on each display and across the boundary. The cover clipped the glyph.
+    The shareable control left no glyph over the exposed sibling.
+  - After reconnecting, 44 placement, movement and Space checks passed.
+    On the primary, the original watcher counted an invisible title bar.
+    On the external, entering full screen reversed 12 pairs in the global
+    window list and then reversed them back. No pair shared a display.
+    No ordering request continued after settlement.
+  - During the physical cable check the panels recovered in 700 ms and
+    876 ms. The full passive trace failed both intervals. A sample just
+    before the display list updated on return and a later deliberate target
+    move both showed misplaced panels. After that move, the target stayed
+    above its panel for 1.08 s. The cause is unknown. The first 5.9 s after each change
+    showed at least 5 s of stable placement after recovery.
 - Cursor pixels in captures, 2026-12-15, `exclusion` suite, disposable guests
   with one 1440 × 900 display, at scale 2 on macOS 27 and scale 1 on 26. The service and overlay were
   installed from the v0.12.11 archive. Captures used ScreenCaptureKit, and the
@@ -1086,11 +1118,9 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
   macOS 27 the overlay blinks off for each capture, as on Linux. That path is
   exercised on macOS 26.6.2 only. Multiple displays are untested on both.
   `SKY_CUA_OVERLAY_HIDE_FOR_CAPTURE=always` forces the hide on any version.
-- **macOS: not exercised live.** Cursor motion across a display boundary,
-  mixed scale factors, a physical display hot-plug, the real lock screen,
-  other Spaces and full-screen applications, and a session without a
-  window server. The tests forced panel replacement and used an opaque
-  window above the screen-saver level to test covering.
+- **macOS: remaining gaps.** Cursor visibility with shared Spaces across
+  physical displays, on the lock screen and without a window server remains
+  unverified. An opaque window above the screen-saver level tested covering.
 - **macOS: frames stop for about a second when visible panels become
   covered.** The window server can stop compositing the panels before AppKit
   reports the occlusion, and a frame acquired in that gap waits in

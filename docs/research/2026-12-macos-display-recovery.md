@@ -31,8 +31,11 @@ Disable recording and keep any agent desktop driver disconnected.
    display capture or input is requested. Unlock normally within 300 s.
 3. After unlock, the blue window must become active within 10 s. At
    `ready-continue`, click Continue once on the blue fixture within 120 s
-   and leave the pointer alone. The test accounts for that human click,
-   requires no other callbacks and checks the first fresh observation and click.
+   and leave the pointer alone. The test counts that human click separately.
+   It waits up to 15 s for a second of steady pointer samples. A move or a
+   sampling gap over 250 ms restarts that second. A held button, modifier,
+   lost focus or relock stops the check. It takes one fresh observation and
+   checks the pointer and counters again before dispatch.
 
 This checks a cancellation completed before lock. Input dispatch while locked
 and recovery of uncancelled in-flight input remain untested. Release the owning
@@ -76,8 +79,9 @@ not require a stationary window's observation to expire on topology changes.
 
 For each click, `measurements.jsonl` records the projected point, the
 event delivered to the fixture and the pointer before dispatch, on
-mouse-down and after settling. Both the delivered event and the settled
-pointer must be within one point per axis of the projection. If either check fails
+mouse-down and after settling. The event, the pointer at mouse-down and
+the settled pointer must each be within one point per axis of the projection.
+If any of these checks fails
 after the fixture counts a press, the harness records `click-mismatch`
 with the counters and stops without replay.
 

@@ -46,6 +46,21 @@ def layout() -> dict[str, Any]:
     return json.loads(subprocess.check_output(command, env=ENVIRONMENT, timeout=20))
 
 
+def virtual_layout(scale: int) -> dict[str, Any]:
+    """Confirm the guest's backing scale and origin independently of VirtualDisplay."""
+    current = layout()
+    screens = current["displays"]
+    other = next((screen for screen in screens if not screen["main"]), None)
+    if (
+        len(screens) != 2
+        or not other
+        or other["bounds"] != [-1600, 0, 1600, 1000]
+        or other["scale"] != scale
+    ):
+        raise Unavailable(f"expected a {scale}x virtual display to the left, got {screens}")
+    return current
+
+
 def start(name: str, *more: str) -> subprocess.Popen[str]:
     output = EVIDENCE / name
     output.parent.mkdir(exist_ok=True)
@@ -80,8 +95,9 @@ def phase(name: str, *more: str) -> str:
     return finish(name, start(name, *options, *more))
 
 
-def reconnect(folder: str, second: Child) -> dict[str, str]:
+def reconnect(scale: int, second: Child) -> dict[str, str]:
     """Detaches and reattaches the display while `observe` watches the same host."""
+    folder = FOLDERS[scale]
     name, watcher = f"{folder}/reconnect", f"{folder}/observe"
     digest = hashlib.sha256(HOST.read_bytes()).hexdigest()
     observers: list[subprocess.Popen[str]] = []
@@ -104,7 +120,7 @@ def reconnect(folder: str, second: Child) -> dict[str, str]:
     options = ["--phase", "reconnect", "--overlay-host", str(HOST), "--overlay-sha256", digest]
     results = {watcher: "not started"}
     try:
-        results[name] = finish(name, start(name, *options), heard)
+        results[name] = finish(name, start(name, *options, "--external-scale", str(scale)), heard)
     finally:
         if observers:
             observers[0].send_signal(signal.SIGINT)
@@ -127,10 +143,11 @@ def verify_guest(only: list[str] | None = None) -> None:
         try:
             second.ask("attach")
             wait_for(lambda: len(layout()["displays"]) == 2, "the virtual display")
-            results[f"{folder} layout"] = layout()
+            results[f"{folder} layout"] = virtual_layout(scale)
             for name in names:
                 if name.endswith("/reconnect"):
-                    results.update(reconnect(folder, second))
+                    results.update(reconnect(scale, second))
+                    results[f"{folder} restored"] = virtual_layout(scale)
                 else:
                     pixels = ["--pixels"] if name.split("/")[-1] in MEASURED else []
                     results[name] = phase(name, "--external-scale", str(scale), *pixels)
