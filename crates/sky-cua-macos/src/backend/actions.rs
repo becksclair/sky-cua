@@ -386,7 +386,10 @@ fn element_desktop_center(
     Some(element_desktop_rect(request, bounds).and_then(|rect| visible_center(request, &rect)))
 }
 
-fn element_desktop_rect(request: &ActionRequest, bounds: &RectF) -> Result<RectF, BackendError> {
+pub(crate) fn element_desktop_rect(
+    request: &ActionRequest,
+    bounds: &RectF,
+) -> Result<RectF, BackendError> {
     if bounds.space == CoordinateSpace::DesktopLogical {
         return Ok(bounds.clone());
     }
@@ -533,7 +536,7 @@ fn click_count(request: &ActionRequest) -> u32 {
 /// positive `delta_y` scrolls up and positive `delta_x` scrolls right, as on
 /// the other backends) or from `direction` plus `pages` (one notch per page,
 /// default one page, default direction down).
-fn scroll_deltas(request: &ActionRequest) -> Result<(i32, i32), BackendError> {
+pub(crate) fn scroll_deltas(request: &ActionRequest) -> Result<(i32, i32), BackendError> {
     let arguments = &request.arguments;
     let explicit_x = arguments.get("delta_x").and_then(serde_json::Value::as_f64);
     let explicit_y = arguments.get("delta_y").and_then(serde_json::Value::as_f64);

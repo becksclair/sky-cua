@@ -7,7 +7,7 @@
 //! backend kind reported in `EnvironmentInfo` follows the live TCC grant
 //! state, never an assumption.
 
-mod actions;
+pub(crate) mod actions;
 mod app_state;
 mod cross_drag;
 pub(crate) mod cua;
@@ -98,7 +98,7 @@ impl MacosDesktopBackend {
         let target = focus::request_window_id(request)
             .ok_or_else(|| ax::background_unavailable("An exact window is required"))?;
         let before = self.order.before();
-        match self.ax.background_slider(request).await {
+        match self.ax.background_action(request).await {
             Ok(outcome) => Ok(self.follow_order(Some((target, before)), outcome)),
             Err(error) => {
                 if error.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str() {

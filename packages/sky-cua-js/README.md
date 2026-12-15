@@ -55,14 +55,20 @@ capture or a service restart. An old service can return
 
 Set `background_only: true` alongside `observation` on a Darwin action.
 Omission and `false` keep ordinary delivery. Both installed clients require
-`mac.background_only.v1` on the dispatch connection. Only `set_value` on
-a writable, numeric Accessibility slider in an inactive application can run.
+`mac.background_only.v1` on the dispatch connection. The target application must be inactive.
+
+Use `set_value` on a writable, numeric Accessibility slider.
 Supply an in-range numeric string. Sky checks ownership and reads back the
 value without posting events, moving the pointer, activating or focusing.
 An unchanged value needs no write. Verify the effect in the app separately.
 A control can report the requested AX value while its visible value stays
-unchanged. All other routes, including activation, shortcuts, text writes
-and scroll, are refused before input with
+unchanged.
+
+Use `scroll` with `direction: "up"` or `"down"` at pixels inside one unambiguous
+AppKit scroll pane. The pane needs a writable vertical bar and one measurable
+document. Sky checks movement of both and sends nothing at a confirmed edge.
+Other routes, including web scrolling, activation, shortcuts and text writes,
+are refused before input with
 `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
 observation errors still apply. Never retry a refusal without the policy.
 
