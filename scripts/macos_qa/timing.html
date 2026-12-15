@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>button { margin: 70px; padding: 32px; } </style>
+<button>Accept timing sample</button><output>0</output>
+<button id="receipt">Receipt</button>
+<script>
+  const query = new URLSearchParams(location.search);
+  const label = query.get("label");
+  // Keep the editor within the observation depth, beyond 32 AX parents.
+  let parentGroup = document.body;
+  for (let i = 0; i < 36; ++i) {
+    const group = document.createElement("div");
+    group.role = "group";
+    group.ariaLabel = "Level " + i;
+    parentGroup.append(group);
+    parentGroup = group;
+  }
+  const editor = document.createElement("input");
+  editor.ariaLabel = "Nested editor";
+  editor.style = "position:fixed; left:64px; top:12px";
+  parentGroup.append(editor);
+  editor.oninput = () => {
+    const first = "01234567890123456789x";
+    if (editor.value === first) document.title = label + " nested accepted";
+    if (editor.value === first + "0123456789".repeat(200)) document.title = label + " nested long";
+  };
+  const button = document.querySelector("button");
+  const output = document.querySelector("output");
+  // Brave truncates long window titles. Mirror the callback ledger on
+  // a separate accessible control and retain the independent title count.
+  const receipt = document.querySelector("#receipt");
+  const origin = Math.round(performance.timeOrigin * 1000).toString(36);
+  const receipts = [];
+  function publish() {
+    receipt.ariaLabel = ["Receipt", output.value, ...receipts.slice(-90)].join(" ");
+  }
+  document.addEventListener("visibilitychange", publish);
+  function record(kind) {
+    const elapsed = Math.round(performance.now() * 1000).toString(36);
+    receipts.push(kind + "Z" + elapsed);
+    document.title = [label, "ledger", output.value, origin].join(" ");
+    publish();
+  }
+  for (const [type, code] of [["mousedown","d"], ["mouseup","u"], ["click","c"], ["dblclick","b"]]) {
+    document.addEventListener(type, event => {
+      if (event.target === editor) return;
+      if (!event.isTrusted || event.button || event.target !== button) return record("wrong");
+      record(code + event.detail);
+      if (type === "click") {
+        output.value = String(Number(output.value) + 1);
+        record("effect");
+      }
+    });
+  }
+  document.title = label + " ledger 0 " + origin;
+  if (query.has("popup")) window.open("?label=SkySibling", "sibling", "popup,width=630,height=360,left=190,top=140");
+</script>

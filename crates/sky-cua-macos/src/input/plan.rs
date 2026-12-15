@@ -195,6 +195,7 @@ pub(super) fn chord_plan(chord: &KeyChord) -> Vec<KeyStroke> {
     if let Some(target) = &chord.key {
         let (key_code, character, implied) = match target {
             KeyTarget::VirtualKey(code) => (*code, None, implied_key_flags(*code)),
+            KeyTarget::Layout(_) => unreachable!("resolve layout before building strokes"),
             // Unicode events conventionally carry key code 0; the string, not
             // the code, is what the receiving application inserts.
             KeyTarget::Character(ch) => (0, Some(*ch), 0),

@@ -4,6 +4,11 @@ set -euo pipefail
 stage=target/macos-qa
 mkdir -p "$stage/bin" "$stage/lib"
 suite=${MACOS_QA_SUITE:-}
+if [[ $suite == native-timing ]]; then
+    : "${MACOS_QA_CHROMIUM_APP:?Set the Brave application path}"
+    : "${MACOS_QA_ELECTRON_ZIP:?Set the Electron archive path}"
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Timing.swift -o "$stage/Timing"
+fi
 if [[ $suite == preview ]]; then
     cargo nextest archive --locked -p sky-cua-macos -p sky-cua-service --lib --bin sky-cua-service --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"

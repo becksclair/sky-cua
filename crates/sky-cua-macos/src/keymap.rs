@@ -76,6 +76,9 @@ pub enum ModifierKey {
 pub enum KeyTarget {
     /// A macOS virtual key code (`kVK_*`), layout-independent.
     VirtualKey(u16),
+    /// An explicit char: request. Resolve exactly once per dispatch and
+    /// revalidate before posting.
+    Layout(char),
     /// A character with no dedicated virtual key, typed as Unicode.
     Character(char),
 }
@@ -108,6 +111,19 @@ pub fn parse_chord(keys: &[String]) -> Result<KeyChord, BackendError> {
         return Err(invalid("press_key requires at least one key"));
     }
     let joined = keys.join("+");
+    // Explicit, unmodified character on the current keyboard. Distinct from
+    // the positional names and type_text's arbitrary Unicode payload.
+    if let Some(value) = joined.strip_prefix("char:") {
+        let mut chars = value.chars();
+        let ch = chars
+            .next()
+            .filter(|ch| !ch.is_control() && chars.next().is_none())
+            .ok_or_else(|| invalid("expected one printable layout character"))?;
+        return Ok(KeyChord {
+            modifiers: Modifiers::default(),
+            key: Some(KeyTarget::Layout(ch)),
+        });
+    }
     let mut chord = KeyChord {
         modifiers: Modifiers::default(),
         key: None,
@@ -117,12 +133,11 @@ pub fn parse_chord(keys: &[String]) -> Result<KeyChord, BackendError> {
             chord.modifiers.set(modifier);
             continue;
         }
-        let target = key_target(&name)
-            .ok_or_else(|| invalid(format!("unsupported macOS key name '{name}' in '{joined}'")))?;
+        let target = key_target(&name).ok_or_else(|| invalid("unsupported macOS key name"))?;
         if chord.key.is_some() {
-            return Err(invalid(format!(
-                "a macOS key chord presses at most one non-modifier key: '{joined}'"
-            )));
+            return Err(invalid(
+                "a macOS key chord presses at most one non-modifier key",
+            ));
         }
         chord.key = Some(target);
     }
@@ -150,7 +165,7 @@ fn split_chord_text(text: &str) -> Result<Vec<String>, BackendError> {
         for part in body.split('+') {
             let part = part.trim();
             if part.is_empty() {
-                return Err(invalid(format!("empty key name in chord '{text}'")));
+                return Err(invalid("empty key name in chord"));
             }
             names.push(part.to_string());
         }
@@ -695,6 +710,23 @@ mod tests {
             chord(&["Shift", "1"]).key,
             Some(KeyTarget::VirtualKey(vk::ANSI_1))
         );
+    }
+
+    #[test]
+    fn layout_characters_are_distinct_from_positions_and_unicode() {
+        assert_eq!(chord(&["char:a"]).key, Some(KeyTarget::Layout('a')));
+        assert_eq!(chord(&["char:界"]).key, Some(KeyTarget::Layout('界')));
+        assert_eq!(chord(&["char:é"]).key, Some(KeyTarget::Layout('é')));
+        assert_eq!(chord(&["é"]).key, Some(KeyTarget::Character('é')));
+        for name in [
+            "char:",
+            "char:e\u{301}",
+            "char:a+b",
+            "cmd+char:a",
+            "char:\n",
+        ] {
+            assert!(!rejects(&[name]).message.contains(name));
+        }
     }
 
     #[test]

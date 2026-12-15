@@ -32,7 +32,10 @@
 //! `window_events` builds window-addressed pointer events.
 
 pub(crate) mod cross_drag;
+pub(crate) mod layout;
 mod plan;
+#[cfg(test)]
+mod sweep;
 pub mod window_events;
 
 use std::thread::sleep;
@@ -69,6 +72,17 @@ const SCROLL_STEP_GAP: Duration = Duration::from_millis(8);
 /// Gap between keyboard events, so applications that sample modifier state
 /// asynchronously see each transition in order.
 const KEY_EVENT_GAP: Duration = Duration::from_millis(4);
+
+/// Only the offline nextest probe can vary a gap. Cross-app drag and
+/// explicit waits never consult the sweep.
+fn gap(_name: &'static str, normal: Duration) -> Duration {
+    #[cfg(test)]
+    if let Some(duration) = sweep::override_gap(_name) {
+        return duration;
+    }
+    normal
+}
+
 /// Limit a text request to about 25 s of pacing at `KEY_EVENT_GAP` so
 /// posting can finish within the service deadline even without cancellation.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
@@ -112,17 +126,17 @@ pub fn click(
     let (down, up, cg_button) = button_events(button);
     check_input(cancelled)?;
     poster.mouse(CGEventType::MouseMoved, (x, y), CGMouseButton::Left, 0)?;
-    sleep(HOVER_DWELL);
+    sleep(gap("hover", HOVER_DWELL));
     for click_state in 1..=i64::from(count) {
         if click_state > 1 {
-            sleep(MULTI_CLICK_GAP);
+            sleep(gap("between", MULTI_CLICK_GAP));
         }
         // The click-state field is what AppKit reports as `clickCount`; the
         // window server does not derive it for synthetic events.
         let release = poster.mouse_event(up, (x, y), cg_button, click_state)?;
         check_input(cancelled)?;
         poster.mouse(down, (x, y), cg_button, click_state)?;
-        sleep(CLICK_HOLD);
+        sleep(gap("hold", CLICK_HOLD));
         poster.post(&release);
     }
     Ok(())
@@ -168,13 +182,13 @@ fn post_drag(
     let moved = make(CGEventType::MouseMoved, from, 0)?;
     check(&path, (0., 0.))?;
     post(&moved);
-    pause(HOVER_DWELL);
+    pause(gap("hover", HOVER_DWELL));
     let down = make(CGEventType::LeftMouseDown, from, 1)?;
     let mut release = up(from)?;
     check(&path, (0., 0.))?;
     post(&down);
     let dragged = (|| {
-        pause(DRAG_EDGE_DWELL);
+        pause(gap("edge", DRAG_EDGE_DWELL));
         let travel = |at: Point| (at.0 - from.0, at.1 - from.1);
         for (&last, &point) in path.iter().zip(&path[1..]) {
             let event = make(CGEventType::LeftMouseDragged, point, 1)?;
@@ -182,9 +196,9 @@ fn post_drag(
             check(&[point], travel(last))?;
             post(&event);
             release = next_release;
-            pause(DRAG_STEP_GAP);
+            pause(gap("step", DRAG_STEP_GAP));
         }
-        pause(DRAG_EDGE_DWELL);
+        pause(gap("edge", DRAG_EDGE_DWELL));
         check(&[to], travel(to))
     })();
     // Even on target loss, release exactly once at the last posted point.
@@ -216,11 +230,11 @@ pub fn scroll(
     let poster = Poster::new(Route::HidTap)?;
     if let Some(point) = at {
         poster.mouse(CGEventType::MouseMoved, point, CGMouseButton::Left, 0)?;
-        sleep(HOVER_DWELL);
+        sleep(gap("hover", HOVER_DWELL));
     }
     for (index, (wheel1, wheel2)) in plan::scroll_steps(delta_x, delta_y).into_iter().enumerate() {
         if index > 0 {
-            sleep(SCROLL_STEP_GAP);
+            sleep(gap("wheel", SCROLL_STEP_GAP));
         }
         check_input(cancelled)?;
         let event = poster.scroll_event(at, wheel1, wheel2)?;
@@ -277,6 +291,44 @@ pub fn chord_reaches_inactive_application(keys: &[String]) -> Result<bool, Backe
     Ok(!modifiers.command && !modifiers.control)
 }
 
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+pub(crate) fn check_keyboard() -> Result<(), BackendError> {
+    keyboard_state(0)
+}
+
+fn keyboard_state(own: u64) -> Result<(), BackendError> {
+    // An arrow's implicit Fn flag can outlive key-up. Only the Fn key
+    // itself identifies a held modifier in that case.
+    let flags = |state| {
+        let flags = CGEventSource::flags_state(state).bits() & !plan::flag::SECONDARY_FN;
+        if CGEventSource::key_state(state, keymap::vk::FUNCTION) {
+            flags | plan::flag::SECONDARY_FN
+        } else {
+            flags
+        }
+    };
+    let active = flags(CGEventSourceStateID::HIDSystemState)
+        | flags(CGEventSourceStateID::CombinedSessionState);
+    // SAFETY: read-only system query, no event listener or permission request.
+    guard_keyboard(unsafe { IsSecureEventInputEnabled() != 0 }, active, own)
+}
+
+fn guard_keyboard(secure: bool, active: u64, own: u64) -> Result<(), BackendError> {
+    use plan::flag::*;
+    let modifiers = SHIFT | CONTROL | COMMAND | ALTERNATE | SECONDARY_FN;
+    if secure || active & modifiers & !own != 0 {
+        return Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "Secure input is active or a keyboard modifier is already held.",
+        ));
+    }
+    Ok(())
+}
+
 /// Types text as Unicode key events, independent of the keyboard layout.
 pub fn type_text(
     route: Route,
@@ -297,6 +349,7 @@ pub fn type_text(
         };
         let down = poster.key_event(key_code, true, implied, units)?;
         let up = poster.key_event(key_code, false, implied, units)?;
+        check_keyboard()?;
         check_input(cancelled)?;
         poster.post(&down);
         poster.post(&up);
@@ -311,7 +364,7 @@ fn post_text_segments(
 ) -> Result<(), BackendError> {
     for (index, segment) in segments.into_iter().enumerate() {
         if index > 0 {
-            sleep(KEY_EVENT_GAP);
+            sleep(gap("text", KEY_EVENT_GAP));
             // Return can dismiss a dialog, and even plain text can move
             // key focus. Never reroute or retry the rest after a partial write.
             if recheck().and_then(|()| post(segment)).is_err() {
@@ -328,12 +381,26 @@ fn post_text_segments(
 }
 
 /// Presses one chord; see `keymap::parse_chord` for accepted key names.
-pub fn press_keys(
+pub(crate) fn press_keys_checked(
     route: Route,
     keys: &[String],
     cancelled: &impl Fn() -> bool,
+    recheck: impl Fn() -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
-    let chord = keymap::parse_chord(keys)?;
+    let parsed = keymap::parse_chord(keys)?;
+    check_input(cancelled)?;
+    // Pin the recipient across the main-thread layout query. For a plain
+    // key (e.g. Backspace after Cmd+A), sample modifiers after the recipient
+    // check below, so we don't mistake our just-posted release for a hold.
+    if parsed.key.is_some()
+        && (!parsed.modifiers.is_empty()
+            || matches!(parsed.key, Some(keymap::KeyTarget::Layout(_))))
+    {
+        check_keyboard()?;
+        recheck()?;
+        check_input(cancelled)?;
+    }
+    let chord = layout::prepare(&parsed)?;
     let poster = Poster::new(route)?;
     // Allocate every release before posting the first press. Once posting
     // starts even cancellation cannot leave a modifier held.
@@ -341,28 +408,60 @@ pub fn press_keys(
         .iter()
         .map(|stroke| poster.stroke_event(stroke))
         .collect::<Result<Vec<_>, _>>()?;
-    post_chord(&events, cancelled, |event| poster.post(event))
+    post_chord(
+        &events,
+        |index| {
+            let own = if route == Route::HidTap && index > 0 {
+                CGEvent::flags(Some(&events[index - 1])).bits()
+            } else {
+                0
+            };
+            check_input(cancelled)?;
+            if (index > 0 || parsed != chord) && layout::prepare(&parsed)? != chord {
+                return Err(BackendError::new(
+                    BackendErrorCode::SnapshotStale,
+                    "Keyboard layout changed",
+                ));
+            }
+            // Metadata can wait on the main thread. Verify the recipient
+            // after that wait, including while a modifier is held.
+            check_input(cancelled)?;
+            recheck()?;
+            keyboard_state(own)?;
+            check_input(cancelled)
+        },
+        |event| poster.post(event),
+    )
 }
 
 // chord_plan nests each pair. The last n releases undo exactly the
 // first n presses, even if cancellation arrives before the primary key.
 fn post_chord<T>(
     events: &[T],
-    cancelled: &impl Fn() -> bool,
+    check: impl Fn(usize) -> Result<(), BackendError>,
     mut post: impl FnMut(&T),
 ) -> Result<(), BackendError> {
     let mut held = 0;
     let presses = events[..events.len() / 2].iter().try_for_each(|event| {
         if held > 0 {
-            sleep(KEY_EVENT_GAP);
+            sleep(gap("chord", KEY_EVENT_GAP));
         }
-        check_input(cancelled)?;
+        check(held).map_err(|err| {
+            if held == 0 {
+                err
+            } else {
+                BackendError::new(
+                    BackendErrorCode::CuaActionOutcomeUnknown,
+                    "Keyboard dispatch interrupted after a press. Observe again.",
+                )
+            }
+        })?;
         post(event);
         held += 1;
         Ok(())
     });
     for release in &events[events.len() - held..] {
-        sleep(KEY_EVENT_GAP);
+        sleep(gap("chord", KEY_EVENT_GAP));
         post(release);
     }
     presses
@@ -421,6 +520,8 @@ impl Poster {
     }
 
     fn post(&self, event: &CGEvent) {
+        #[cfg(test)]
+        sweep::posted(event);
         match self.route {
             Route::HidTap => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
             Route::Process(pid) => CGEvent::post_to_pid(pid, Some(event)),
@@ -597,15 +698,48 @@ mod tests {
     }
 
     #[test]
+    fn secure_or_preexisting_modifiers_never_get_a_release() {
+        use plan::flag::*;
+        for active in [SHIFT, CONTROL, COMMAND, ALTERNATE, SECONDARY_FN] {
+            assert!(guard_keyboard(false, active, 0).is_err());
+            assert!(guard_keyboard(false, active, active).is_ok());
+            assert!(guard_keyboard(true, active, active).is_err());
+            let mut posted = Vec::new();
+            assert!(
+                post_chord(
+                    &[1, 2],
+                    |_| guard_keyboard(false, active, 0),
+                    |e| posted.push(*e)
+                )
+                .is_err()
+            );
+            assert!(posted.is_empty());
+        }
+        let mut posted = Vec::new();
+        let err = post_chord(
+            &[1, 2, 3, 4],
+            |held| guard_keyboard(held > 0, 0, 0),
+            |e| posted.push(*e),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "CuaActionOutcomeUnknown");
+        assert_eq!(posted, [1, 4]);
+    }
+
+    #[test]
     fn cancelled_chord_releases_only_held_modifiers_once() {
         let chord = keymap::parse_chord(&["Cmd".into(), "Shift".into(), "A".into()]).unwrap();
         let events = plan::chord_plan(&chord);
         let mut posted = Vec::new();
         let count = std::cell::Cell::new(0);
-        let result = post_chord(&events, &|| count.get() == 2, |event| {
-            posted.push((event.key_code, event.down));
-            count.set(posted.len());
-        });
+        let result = post_chord(
+            &events,
+            |_| check_input(&|| count.get() == 2),
+            |event| {
+                posted.push((event.key_code, event.down));
+                count.set(posted.len());
+            },
+        );
         assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
         let (first, second) = (events[0].key_code, events[1].key_code);
         assert_eq!(
@@ -781,10 +915,11 @@ mod tests {
 
     #[test]
     fn invalid_chord_is_rejected_before_posting() {
-        let error = press_keys(
+        let error = press_keys_checked(
             Route::HidTap,
             &["Ctrl".to_string(), "Nope".to_string()],
             &|| false,
+            || unreachable!(),
         )
         .unwrap_err();
         assert_eq!(error.code, "InvalidRequest");

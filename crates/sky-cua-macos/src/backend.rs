@@ -526,6 +526,23 @@ impl DesktopBackend for MacosDesktopBackend {
             return Err(permissions::missing_permission_error(Permission::PostEvent));
         }
 
+        // A foreground fallback may activate a window. Refuse protected
+        // input before that change as well as immediately before each press.
+        if input.uses_keyboard() {
+            crate::input::check_keyboard()?;
+        }
+
+        // A known layout mismatch must not activate or click the field.
+        // Check again when dispatching, after focus and recipient validation.
+        if matches!(input, actions::PhysicalInput::SetValue { at: Some(_), .. }) {
+            tokio::task::spawn_blocking(|| {
+                let chord = crate::keymap::parse_chord(&[actions::SELECT_ALL.into()])?;
+                crate::input::layout::prepare(&chord)
+            })
+            .await
+            .map_err(join_error)??;
+        }
+
         // A wheel with no explicit target follows the pointer, not key focus.
         // Pin it once so both hit tests and dispatch use the same point.
         if let actions::PhysicalInput::Scroll { at, .. } = &mut input
@@ -600,11 +617,28 @@ impl DesktopBackend for MacosDesktopBackend {
                 }
                 let sent = std::cell::Cell::new(false);
                 let began = std::time::Instant::now();
+                let recipient = std::cell::OnceCell::new();
                 let result = actions::perform(
                     input,
                     route,
                     || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                    || cua::recheck_text(turn.as_ref(), &ax, &request, route, began.elapsed()),
+                    || {
+                        let current = cua::recheck_text(
+                            turn.as_ref(),
+                            &ax,
+                            &request,
+                            route,
+                            began.elapsed(),
+                        )?;
+                        if recipient.get().is_some_and(|first| first != &current) {
+                            return Err(BackendError::new(
+                                BackendErrorCode::SnapshotStale,
+                                "Keyboard recipient changed. Observe again.",
+                            ));
+                        }
+                        let _ = recipient.set(current);
+                        Ok(())
+                    },
                     &sent,
                 );
                 Ok((result, background.filter(|_| sent.get())))

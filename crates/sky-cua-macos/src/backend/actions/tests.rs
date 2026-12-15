@@ -5,6 +5,55 @@ use sky_cua_platform::model::{
     RectF,
 };
 
+#[tokio::test]
+#[ignore = "Sky Box synthetic fixtures only"]
+async fn live_protected_recipient() {
+    assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let pid = std::env::var("TIMING_PID").unwrap().parse().unwrap();
+    assert_eq!(windows::front_process_pid(), Some(pid));
+    let mut request = action_request(ActionName::TypeText, serde_json::json!({}), None, None);
+    request.snapshot_id = None;
+    let err = crate::ax::AxRuntime::new()
+        .keyboard_recipient(&request, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ActionUnsupportedForEnvironment");
+    assert_eq!(windows::front_process_pid(), Some(pid));
+}
+
+#[test]
+fn keyboard_guards_do_not_gate_pointer_dispatch() {
+    let at = (1., 2.);
+    for action in [
+        PhysicalInput::Move { at },
+        PhysicalInput::Click {
+            at,
+            button: MouseButton::Left,
+            count: 1,
+        },
+        PhysicalInput::Scroll {
+            at: None,
+            delta_x: 0,
+            delta_y: 1,
+        },
+        PhysicalInput::Drag {
+            from: at,
+            to: (3., 4.),
+        },
+    ] {
+        assert!(!action.uses_keyboard());
+    }
+    assert!(
+        PhysicalInput::SetValue {
+            at: Some(at),
+            value: String::new()
+        }
+        .uses_keyboard()
+    );
+    assert!(PhysicalInput::TypeText(String::new()).uses_keyboard());
+    assert!(PhysicalInput::PressKeys(vec!["A".into()]).uses_keyboard());
+}
+
 #[test]
 fn refused_window_click_never_marks_an_event_as_posted() {
     let route = DeliveryRoute::WindowClick {
@@ -560,6 +609,24 @@ fn text_too_long_to_type_in_one_request_is_refused_before_any_input() {
     };
     assert_eq!(fits(1_000), Ok(()));
     assert_eq!(fits(1_001), Err("InvalidRequest"));
+}
+
+#[tokio::test]
+async fn retained_editor_without_an_observed_window_cannot_follow_focus() {
+    let mut field = text_field(10., 10., 40., 20.);
+    field.backend_ref = Some("ax:pid=7;gen=1;idx=0".into());
+    let request = action_request(
+        ActionName::SetValue,
+        serde_json::json!({"value":"x"}),
+        None,
+        Some(field),
+    );
+    let ax = crate::ax::AxRuntime::new();
+    let err = ax
+        .validate_action(&request, None, None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "SnapshotStale");
 }
 
 #[test]

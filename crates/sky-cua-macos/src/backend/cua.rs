@@ -101,8 +101,8 @@ impl Turn {
 /// MCP client's 60 s read, which can also cover an 8 s cursor wait.
 const TYPING_BUDGET: Duration = Duration::from_secs(45);
 
-/// Whether typing has to bound itself: each part is checked, and no JS turn
-/// supplies a deadline and cancellation.
+/// Only a scoped call also walks the complete window and dialog inventory
+/// between segments. JS turns supply their own deadline and cancellation.
 pub(super) fn bounds_typing(request: &ActionRequest) -> bool {
     focus::request_window_id(request).is_some() && !Turn::current().is_some_and(|turn| turn.js)
 }
@@ -116,33 +116,34 @@ pub(super) fn recheck_text(
     request: &ActionRequest,
     route: super::delivery::DeliveryRoute,
     elapsed: Duration,
-) -> Result<(), BackendError> {
-    // Text that names no window follows the current focus.
-    if focus::request_window_id(request).is_none() {
-        return Ok(());
-    }
+) -> Result<crate::ax::KeyboardRecipient, BackendError> {
     let runtime = tokio::runtime::Handle::current();
-    let validate = ax.validate_action(request, None, None, None);
+    let chord = if request.action == ActionName::PressKey {
+        Some(super::actions::parse_keys(request)?)
+    } else {
+        None
+    };
+    let validate = ax.keyboard_recipient(request, chord.as_deref());
     if !turn.is_some_and(|turn| turn.js) && elapsed >= TYPING_BUDGET {
         return Err(BackendError::new(
             BackendErrorCode::DesktopRequestDeadlineExceeded,
             "macOS typing took too long",
         ));
     }
-    let key_pid = match turn {
+    let recipient = match turn {
         Some(turn) => {
             turn.check()?;
             runtime.block_on(TURN.scope(turn.clone(), validate))
         }
         None => runtime.block_on(validate),
     }?;
-    if !route.accepts_focus(key_pid, crate::windows::front_process_pid()) {
+    if !route.accepts_focus(Some(recipient.pid), crate::windows::front_process_pid()) {
         return Err(BackendError::new(
             BackendErrorCode::SnapshotStale,
             "macOS key window changed during typing",
         ));
     }
-    Ok(())
+    Ok(recipient)
 }
 
 fn invalid(message: &'static str) -> BackendError {
@@ -439,8 +440,14 @@ mod tests {
             resolved_focused_app: None,
             environment: None,
         };
-        // No window was named, so the text follows the current focus.
-        recheck_text(None, &ax, &request, DeliveryRoute::Hid, TYPING_BUDGET).unwrap();
+        // Unscoped typing keeps its event limit but shares the ordinary deadline.
+        assert!(!bounds_typing(&request));
+        assert_eq!(
+            recheck_text(None, &ax, &request, DeliveryRoute::Hid, TYPING_BUDGET)
+                .unwrap_err()
+                .code,
+            BackendErrorCode::DesktopRequestDeadlineExceeded.as_str()
+        );
 
         request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {
             app_id: "app".to_string(),

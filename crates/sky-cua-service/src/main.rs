@@ -50,7 +50,10 @@ async fn async_main() -> Result<()> {
         "daemon" => {
             #[cfg(unix)]
             fd_budget::raise_nofile_soft_limit();
-            ipc_server::run_service().await
+            let service = ipc_server::run_service();
+            #[cfg(target_os = "macos")]
+            let service = sky_cua_macos::with_keyboard_layout(service);
+            service.await
         }
         "doctor" => run_doctor().await,
         #[cfg(unix)]
