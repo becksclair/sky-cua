@@ -75,6 +75,18 @@ final class Editor: NSTextView {
     var protectOnRead = false
     var switchOnRead = false
     var switchOnPublish = false
+    var protectOnFocus = false
+    var focusWrites = 0
+    var valueWrites = 0
+    override func setAccessibilityFocused(_ focused: Bool) {
+        focusWrites += 1
+        super.setAccessibilityFocused(focused)
+        if protectOnFocus { setAccessibilityProtectedContent(true) }
+    }
+    override func setAccessibilityValue(_ value: Any?) {
+        valueWrites += 1
+        super.setAccessibilityValue(value)
+    }
     var sensitive: Bool { super.isAccessibilityProtectedContent() }
     override func isAccessibilityProtectedContent() -> Bool {
         let saved = sensitive
@@ -154,6 +166,10 @@ var protected = [NSSecureTextField]()
 
 let peer = MainActor.assumeIsolated { surface("Sibling") }
 let owner = MainActor.assumeIsolated { surface("Keypad") }
+let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
+slider.setAccessibilityLabel("Level")
+slider.frame = NSRect(x: 15, y: 50, width: 160, height: 18)
+owner.contentView!.addSubview(slider)
 // A virtualized list reuses the same labelled view for another record.
 let row = NSView(frame: NSRect(x: 300, y: 10, width: 190, height: 60))
 row.setAccessibilityElement(true)
@@ -171,6 +187,25 @@ let command = directory.appendingPathComponent("Indexed")
 Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     guard let op = try? String(contentsOf: command, encoding: .utf8) else { return }
     switch op {
+    case "empty":
+        editors[2].string = ""
+        editors[2].setAccessibilityLabel("Value test")
+        owner.makeFirstResponder(editors[3])
+        editors[2].focusWrites = 0
+        editors.forEach { $0.valueWrites = 0 }
+        slider.doubleValue = 0
+    case "guard-value": editors[2].setAccessibilityProtectedContent(true)
+    case "unguard-value": editors[2].setAccessibilityProtectedContent(false)
+    case "guard-focus": editors[2].protectOnFocus = true
+    case "value-state":
+        let state: [String: Any] = [
+            "focusWrites": editors[2].focusWrites, "writes": editors.map { $0.valueWrites },
+            "empty": editors[2].string.isEmpty, "protected": editors[2].sensitive,
+            "matched": editors[2].string == "test", "slider": slider.doubleValue == 75,
+            "otherFocused": owner.firstResponder === editors[3]
+        ]
+        try! JSONSerialization.data(withJSONObject: state).write(
+            to: directory.appendingPathComponent("state"), options: .atomic)
     case "read":
         let state: [String: Any] = [
             "ranges": editors.map { [$0.selectedRange().location, $0.selectedRange().length] },
@@ -227,6 +262,7 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         sheet!.orderOut(nil)
         sheet = nil
     default:
+        editors[2].protectOnFocus = false
         app.changedWindow = nil
         app.changedReads = 0
         editors[2].switchOnRead = false

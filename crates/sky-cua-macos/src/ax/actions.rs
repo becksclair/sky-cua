@@ -26,7 +26,10 @@ pub(crate) enum AxAction {
     Expand,
     Collapse,
     Toggle,
-    SetValue(String),
+    SetValue {
+        value: String,
+        text: bool,
+    },
     /// `PerformSecondaryAction`: `AXShowMenu`.
     ShowMenu,
     /// `PerformAction`: a named or indexed AX action of the element.
@@ -67,7 +70,7 @@ impl AxAction {
             Self::Expand => "expand",
             Self::Collapse => "collapse",
             Self::Toggle => "toggle",
-            Self::SetValue(_) => "set_value",
+            Self::SetValue { .. } => "set_value",
             Self::ShowMenu => "secondary action",
             Self::Named(_) => "perform_action",
         }
@@ -85,12 +88,10 @@ pub(crate) struct AxActionCall {
 pub(crate) fn action_for_request(
     request: &ActionRequest,
 ) -> Result<Option<AxActionCall>, BackendError> {
-    let Some(target) = request
-        .resolved_element
-        .as_ref()
-        .and_then(|element| element.backend_ref.as_deref())
-        .and_then(AxRef::parse)
-    else {
+    let Some(element) = request.resolved_element.as_ref() else {
+        return Ok(None);
+    };
+    let Some(target) = element.backend_ref.as_deref().and_then(AxRef::parse) else {
         return Ok(None);
     };
     let arguments = &request.arguments;
@@ -128,7 +129,21 @@ pub(crate) fn action_for_request(
                         "set_value requires a string value argument",
                     )
                 })?;
-            AxAction::SetValue(value.to_string())
+            if element.state_flags.iter().any(|flag| flag == "password")
+                || element
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| text.content_suppressed)
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::ActionUnsupportedForEnvironment,
+                    "set_value requires an unprotected editor",
+                ));
+            }
+            AxAction::SetValue {
+                value: value.to_string(),
+                text: element.text.is_some(),
+            }
         }
         ActionName::PerformAction => AxAction::Named(named_action(arguments)?),
         ActionName::Move
@@ -394,18 +409,40 @@ pub(crate) fn execute(
                 "Performed AX action {name} through macOS Accessibility."
             )))
         }
-        AxAction::SetValue(value) => set_value(element, value, mutating, guard),
+        AxAction::SetValue { value, text } => set_value(element, value, *text, mutating, guard),
     }
 }
 
 fn set_value(
     element: &AxElement,
     value: &str,
+    text: bool,
     mutating: &AtomicBool,
     guard: &JobGuard<'_>,
 ) -> Result<Executed, BackendError> {
     let attribute = cf_string("AXValue");
-    match element.is_settable(&attribute) {
+    // Verify protection even when a withdrawn setter would allow the MCP
+    // typing fallback. An inconclusive read must stop both routes.
+    let check_text = || {
+        if !text {
+            return Ok(());
+        }
+        guard.ensure_wanted()?;
+        let safe_subrole = match element.copy_attribute(&cf_string("AXSubrole")) {
+            Ok(value) => as_string(&value).is_some_and(|s| !vocab::is_secure(Some(&s))),
+            Err(AxErr::ATTRIBUTE_UNSUPPORTED | AxErr::NO_VALUE) => true,
+            Err(_) => false,
+        };
+        if !safe_subrole || !matches!(super::unprotected_element(element), Ok(true)) {
+            return Err(super::target::stale(
+                "editor protection changed or is unverified",
+            ));
+        }
+        Ok(())
+    };
+    let settable = element.is_settable(&attribute);
+    check_text()?;
+    match settable {
         Ok(true) => {}
         Ok(false) => return Ok(Executed::Unsupported),
         Err(error) if error.is_unsupported() => return Ok(Executed::Unsupported),
@@ -421,6 +458,7 @@ fn set_value(
     let subrole = get(1).and_then(|value| as_string(value));
     let numeric = vocab::value_kind(&role, subrole.as_deref()) == ValueKind::Range
         || get(2).is_some_and(|value| is_number(value) && as_f64(value).is_some());
+    check_text()?;
     if numeric {
         let number: f64 = value.trim().parse().map_err(|_| {
             BackendError::new(
@@ -440,6 +478,13 @@ fn set_value(
     // focused first; focus is best effort.
     begin_write(mutating, guard)?;
     let _ = element.set_bool(&cf_string("AXFocused"), true);
+    // Focus can change the protection policy. It was already a possible write.
+    check_text().map_err(|_| {
+        BackendError::new(
+            BackendErrorCode::CuaActionOutcomeUnknown,
+            "Focus was requested but editor protection could not be verified. No value was sent.",
+        )
+    })?;
     // The focus write can itself wait out the messaging timeout.
     guard.ensure_wanted()?;
     element
@@ -624,10 +669,42 @@ mod tests {
     }
 
     #[test]
+    fn protected_value_requests_cannot_fall_back_to_typing() {
+        let mut req = request(
+            ActionName::SetValue,
+            serde_json::json!({"value": ""}),
+            Some(REF),
+        );
+        let mut attrs = vocab::RawAttrs {
+            role: Some("AXTextArea".into()),
+            value_settable: Some(true),
+            ..Default::default()
+        };
+        for (secure, protected) in [(true, false), (false, true), (false, false)] {
+            attrs.subrole = secure.then(|| "AXSecureTextField".into());
+            attrs.protected = protected;
+            let node = req.resolved_element.as_mut().unwrap();
+            let draft = vocab::draft(&attrs, None);
+            node.text = draft.text;
+            node.state_flags = draft.state_flags;
+            node.semantic_actions = draft.semantic_actions;
+            let action = action_for_request(&req);
+            if secure || protected {
+                assert_eq!(action.unwrap_err().code, "ActionUnsupportedForEnvironment");
+            } else {
+                assert!(!action.unwrap().unwrap().action.requires_ax_success());
+            }
+        }
+    }
+
+    #[test]
     fn set_value_requires_a_string_value() {
         assert_eq!(
             action_of(ActionName::SetValue, serde_json::json!({"value": "hello"})),
-            Some(AxAction::SetValue("hello".to_string()))
+            Some(AxAction::SetValue {
+                value: "hello".to_string(),
+                text: false
+            })
         );
         let error = action_for_request(&request(
             ActionName::SetValue,
@@ -751,7 +828,10 @@ mod tests {
         for action in [
             AxAction::Click,
             AxAction::ShowMenu,
-            AxAction::SetValue(String::new()),
+            AxAction::SetValue {
+                value: String::new(),
+                text: true,
+            },
         ] {
             assert!(!action.requires_ax_success(), "{action:?}");
         }

@@ -291,6 +291,14 @@ async fn dispatch(
     // An AX write must never turn into selection and typing in a different
     // responder when its reference expires or the attribute isn't settable.
     if request.action == ActionName::SetValue {
+        if request.resolved_element.as_ref().is_some_and(|node| {
+            node.text.is_some() && !node.semantic_actions.iter().any(|name| name == "set_value")
+        }) {
+            return Err(BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "The observed editor did not offer set_value",
+            ));
+        }
         return backend
             .ax
             .try_semantic_action(&request)

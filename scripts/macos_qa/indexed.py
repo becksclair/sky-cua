@@ -61,8 +61,8 @@ def command(op: str) -> None:
     wait_for(lambda: not marker.exists(), op)
 
 
-def state() -> Payload:
-    command("read")
+def state(op: str = "read") -> Payload:
+    command(op)
     return json.loads((CONTROL / "state").read_bytes())
 
 
@@ -106,7 +106,7 @@ class Scene:
            show({projection:shot.appshot.semantic_projection,frame:shot.appshot.bounds,
                  size:shot.image.dimensions})""",
         )
-        if label != "sensitive":
+        if label != "sensitive" and not label.startswith("value-"):
             save(label + "-observed", shot)
         return shot
 
@@ -116,6 +116,48 @@ class Scene:
             f"""show(await sky.{method}({{observation:shot.observation,
           ...{json.dumps(fields)}}}).catch(e=>({{code:e.code,message:e.message,retry:e.retry}})))""",
         )
+
+    def set_value(self, case: str, error: str | None) -> None:
+        command("reset")
+        command("empty")
+        hidden = case in {"value-protected", "value-unprotected"}
+        if hidden:
+            command("guard-value")
+        slider = case == "value-slider"
+        shot = self.observe(case)["projection"]
+        field = control(shot, "slider", "Level") if slider else control(shot, "text", "Value test")
+        offered = "set_value" in field["semantic_actions"]
+        assert offered == (not hidden)
+        if hidden:
+            assert field.get("value") is None and field["text"]["content_suppressed"]
+        if case == "value-unprotected":
+            command("unguard-value")
+        if case == "value-changed":
+            command("guard-value")
+        if case == "value-focus":
+            command("guard-focus")
+        before = state("value-state")
+        result = self.js(
+            case,
+            "set_value",
+            element_index=field["element_index"],
+            value="75" if slider else "test",
+        )
+        after = state("value-state")
+        save(case, {"offered": offered, "before": before, "after": after, "outcome": result})
+        assert before["empty"] and before["otherFocused"] and not any(before["writes"])
+        assert before["protected"] == (case in {"value-protected", "value-changed"})
+        if error:
+            assert result["code"] == error and result["retry"] == "never", result
+            assert after["empty"] and not any(after["writes"])
+            if case == "value-focus":
+                assert after["protected"] and after["focusWrites"] == 1
+            else:
+                assert before == after
+        elif slider:
+            assert result["success"] and after == {**before, "slider": True}
+        else:
+            assert result["success"] and after["matched"] and after["writes"] == [0, 0, 1, 0]
 
     def covered(self, pid: int) -> None:
         bring_forward("Indexed", pid, "peer")
@@ -418,6 +460,17 @@ def run_indexed() -> None:
                 assert "set_value" in field["semantic_actions"]
 
             scene.report.check("plain", check_plain)
+            for case, error in (
+                ("value-protected", UNSUPPORTED),
+                ("value-unprotected", UNSUPPORTED),
+                ("value-changed", "SnapshotStale"),
+                ("value-focus", UNKNOWN),
+                ("value-plain", None),
+                ("value-slider", None),
+            ):
+                scene.report.check(
+                    case, lambda case=case, error=error: scene.set_value(case, error)
+                )
             run("emoji", "editor", "range", offset=1, length=2)
             run("multiline", "editor", "range", offset=3, length=4)
             run("caret", "editor", "range", offset=7, length=0)
