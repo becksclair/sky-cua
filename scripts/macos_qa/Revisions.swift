@@ -19,7 +19,14 @@ content.addSubview(output)
 
 @MainActor final class Handler: NSObject {
     var received = [String]()
+    var rows = [String]()
     @objc func pressed(_ sender: NSButton) {
+        if sender === details {
+            rows.append(row.accessibilityLabel()!)
+            try! rows.joined(separator: ",").write(to: root.appendingPathComponent("row-ledger"),
+                                                  atomically: true, encoding: .utf8)
+            return
+        }
         received.append(sender.identifier!.rawValue)
         try! received.joined(separator: ",").write(to: ledger, atomically: true, encoding: .utf8)
         output.stringValue = "Result " + received.joined(separator: ",")
@@ -62,6 +69,7 @@ let row = NSView(frame: NSRect(x: 25, y: 170, width: 215, height: 65))
 row.setAccessibilityElement(true)
 row.setAccessibilityRole(.row)
 row.setAccessibilityLabel("Folder A")
+row.setAccessibilityIdentifier("generic-row")
 let details = button("Details", "details", 8, 4)
 row.addSubview(details)
 row.setAccessibilityChildren([details])
@@ -94,6 +102,8 @@ extension Handler {
             order([percent, seven], [replacement] + folders.dropFirst())
         case "reuse":
             seven.title = "%"
+        case "unidentified":
+            row.setAccessibilityIdentifier("")
         case "recycle-row":
             row.setAccessibilityLabel(row.accessibilityLabel() == "Folder A" ? "Folder B" : "Folder A")
             NSAccessibility.post(element: row, notification: .layoutChanged)

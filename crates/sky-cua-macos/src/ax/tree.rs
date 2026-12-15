@@ -139,6 +139,7 @@ pub(crate) struct WalkStats {
     pub standard_window: bool,
     /// Missing structure cannot confirm removal, but is not a traversal cap.
     pub incomplete: bool,
+    pub identity_gap: bool,
     pub read: usize,
     pub round_trips: usize,
     pub web_areas: usize,
@@ -305,6 +306,14 @@ pub(crate) fn walk(
         truncated = true;
     }
 
+    if matches!(output, Output::Snapshot(_))
+        && !truncated
+        && !timed_out
+        && !stats.incomplete
+        && !stats.identity_gap
+    {
+        bind_identified_rows(&mut visited);
+    }
     let (elements, handles, stamps) = emit_pre_order(visited, pid, output, budget.max_elements);
     Ok(WalkOutput {
         tree: AxTree {
@@ -317,6 +326,45 @@ pub(crate) fn walk(
         stamps,
         stats,
     })
+}
+
+// Record unpruned ancestry only for one-shot writes. Walking backwards
+// keeps ancestors free of nested paths and bounds retained data per target.
+fn bind_identified_rows(nodes: &mut [Visited]) {
+    if !nodes.iter().any(|n| n.stamp.labeled_row()) {
+        return;
+    }
+    'targets: for i in (1..nodes.len()).rev() {
+        let mut path = Vec::new();
+        let mut parent = nodes[i].parent;
+        let mut identified = false;
+        while let Some(p) = parent {
+            let node = &nodes[p];
+            if path.len() == 8 || node.children.len() > 32 {
+                continue 'targets;
+            }
+            if !node.stamp.reusable() {
+                let Some(container) = node.parent else {
+                    continue 'targets;
+                };
+                if !node.stamp.labeled_row()
+                    || nodes[container]
+                        .children
+                        .iter()
+                        .any(|&j| j != p && nodes[j].stamp.row_id() == node.stamp.row_id())
+                {
+                    continue 'targets;
+                }
+                identified = true;
+            }
+            path.push((node.element.clone(), node.stamp.clone()));
+            parent = node.parent;
+        }
+        if identified {
+            path.reverse();
+            nodes[i].stamp.bind_path(path);
+        }
+    }
 }
 
 fn emit_pre_order(
@@ -415,6 +463,18 @@ pub(super) fn read_element(
     {
         return Err(*error);
     }
+    stats.identity_gap |= [
+        Slot::Identifier,
+        Slot::Title,
+        Slot::Description,
+        Slot::Subrole,
+    ]
+    .iter()
+    .any(|&slot| match values.get(slot as usize) {
+        Some(Ok(value)) => value.downcast_ref::<CFString>().is_none(),
+        Some(Err(error)) => !error.is_unsupported(),
+        None => true,
+    });
     let text = |slot_id: Slot| slot(slot_id).and_then(|value| as_string(value));
     let flag = |slot_id: Slot| slot(slot_id).and_then(|value| as_bool(value));
     let value = slot(Slot::Value).and_then(|value| {

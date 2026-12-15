@@ -334,6 +334,21 @@ async fn live_ax_surfaces() {
     );
     assert_eq!(ledger(), before);
     eprintln!("Recycled same-handle Details refused on semantic and physical routes");
+    let fresh = capture(&ax, &sibling, "Details").await;
+    ax.validate_action(&fresh, Some(center), None, None)
+        .await
+        .unwrap();
+    command(&dir, "unidentified").await;
+    let anonymous = capture(&ax, &sibling, "Details").await;
+    assert_eq!(
+        ax.try_semantic_action(&anonymous).await.unwrap_err().code,
+        "SnapshotStale"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("row-ledger")).unwrap(),
+        "Folder B"
+    );
+    eprintln!("Fresh physical target verified. Unidentified row refused. Row ledger=Folder B");
     let mut editor = capture(&ax, &sibling, "Notes").await;
     editor.action = ActionName::SetValue;
     editor.arguments = serde_json::json!({"value": "Edited"});

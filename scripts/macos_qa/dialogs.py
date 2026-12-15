@@ -106,7 +106,11 @@ def recycled_row(pid: int) -> None:
         after = desktop.observe(sibling)
         same = details(after, "Folder B")
         assert same["bounds"] == button["bounds"]
-        assert not (CONTROL / "ledger").exists()
+        ledger = CONTROL / "row-ledger"
+        assert not ledger.exists()
+        click(desktop, after, "Details")
+        wait_for(ledger.exists, "fresh Details callback")
+        assert ledger.read_text() == "Folder B"
 
 
 def pixel(desktop: Desktop, shot: Payload, x: float, y: float) -> list[int]:
