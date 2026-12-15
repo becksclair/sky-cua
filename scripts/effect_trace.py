@@ -36,6 +36,8 @@ EVENTS = {
     "verify",
     "response",
     "cursor_publish",
+    "cursor_receive",
+    "cursor_draw",
     "present",
     "pixel",
     "timeout",
@@ -63,7 +65,7 @@ EVENTS = {
     "moved",
     "error",
 }
-RENDER = {"cursor_publish", "present", "pixel", "lost"}
+RENDER = {"cursor_publish", "cursor_receive", "cursor_draw", "present", "pixel", "lost"}
 ONCE = {
     "writer",
     "validation",
@@ -326,6 +328,9 @@ def measures(rows: list[Row]) -> dict[str, list[int]]:
             ("post", "callback", "post_to_callback"),
             ("dispatch", "effect", "dispatch_to_effect"),
             ("dispatch", "final_validation", "backend_validation"),
+            ("cursor_publish", "cursor_receive", "publish_to_receive"),
+            ("cursor_receive", "cursor_draw", "receive_to_draw"),
+            ("cursor_draw", "present", "draw_to_present"),
             ("cursor_publish", "present", "publish_to_present"),
             ("cursor_publish", "pixel", "publish_to_pixel"),
             ("observe", "observe_admission", "observe_to_queue"),

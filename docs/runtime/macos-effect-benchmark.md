@@ -156,7 +156,8 @@ and capture spans or add cursor waits to an already measured elapsed interval.
   `callback` and `effect` come from AppKit. `verify` checks the ledger,
   `response` ends the replay and `finish` closes the late-hit check.
 - `cursor_publish/present` measures submission to the renderer's presentation
-  API. Only an independent display observer can report the separate
+  API. Optional `cursor_receive` and `cursor_draw` markers separate host
+  receipt from drawable acquisition. Only an independent display observer can report the separate
   `pixel` event and `publish_to_pixel` elapsed time.
   Count `timeout` and `lost` even on otherwise successful trials.
   `stop/release` measures the last paired release after cancellation.

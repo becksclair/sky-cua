@@ -149,7 +149,13 @@ def test_deferred_renderer_joins_by_dispatch_in_one_daemon_only() -> None:
     dispatch = dict(first.rows[1], event="dispatch", call=23, ns=8 * MS)
     present = dict(dispatch, event="present", ns=29 * MS)
     publish = dict(dispatch, event="cursor_publish", ns=9 * MS)
-    joined = join_markers([first, second], [present, publish, dispatch])
+    receive = dict(publish, event="cursor_receive", ns=10 * MS)
+    draw = dict(publish, event="cursor_draw", ns=27 * MS)
+    joined = join_markers([first, second], [present, draw, receive, publish, dispatch])
+    assert (
+        summarize(first.rows + joined.rows)["groups"][KEY]["metrics"]["receive_to_draw"]["p50_ms"]
+        == 17
+    )
     assert len(second.rows) == 15
     assert (
         summarize(first.rows + joined.rows)["groups"][KEY]["metrics"]["publish_to_present"][
