@@ -1,6 +1,7 @@
 """Observe editor callbacks independently of the installed action response."""
 
 import time
+from functools import partial
 
 from macos_qa.delivery import Desktop, Payload, control
 from macos_qa.packaging import Cell
@@ -164,6 +165,9 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                 assert events and all(e["window"] == target and e["front"] == pid for e in events)
                 report.record(label, "ORDINARY FOREGROUND FALLBACK")
 
+        for caller in ("mcp", "js"):
+            report.check(f"{caller}-ctrl-getter", partial(ctrl_redirect, session, caller))
+
         configure("reset")
         bring_forward("Shortcuts", pid)
         configure("web")
@@ -189,6 +193,29 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
             check_web_caret()
             assert not [e for e in editor_effects() if e["time"] >= record["start"]]
             report.record(label, "REFUSED, WEB CARET UNCHANGED")
+        assert all(report.results[f"{caller}-ctrl-getter"] == "PASS" for caller in ("mcp", "js"))
+
+
+def ctrl_redirect(session: Session, caller: str) -> None:
+    configure("reset")
+    bring_forward("Shield", session.shield)
+    time.sleep(0.35)
+    label = f"{caller}-ctrl-getter"
+    shot = session.observe(caller, label)
+    configure("ctrl-getter")
+    record = session.action(
+        caller,
+        label,
+        shot,
+        "desktop_keyboard",
+        "press_key",
+        strict=True,
+        mcp={"operation": "press_key", "key": "ctrl+a"},
+        js={"key": "ctrl+a"},
+        expected="SnapshotStale",
+    )
+    callbacks = [e for e in editor_effects() if e["time"] >= record["start"]]
+    assert [e.get("lineRead") for e in callbacks] == [1, 2], "expected two reads and no command"
 
 
 def check_web_caret() -> None:

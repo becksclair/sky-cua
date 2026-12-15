@@ -25,6 +25,21 @@ func shieldIsKey(_ pid: Int32) -> Bool {
 final class Editor: NSTextView {
     var label = ""
     var effects = 0
+    var redirectOnLine = false
+    var lineReads = 0
+
+    override func accessibilityInsertionPointLineNumber() -> Int {
+        let saved = super.accessibilityInsertionPointLineNumber()
+        if redirectOnLine {
+            lineReads += 1
+            if lineReads == 2 {
+                redirectOnLine = false
+                precondition(window?.makeFirstResponder(editors[3]) == true)
+            }
+            log(["lineRead": lineReads, "time": Date().timeIntervalSince1970])
+        }
+        return saved
+    }
 
     override func moveToEndOfDocument(_ sender: Any?) {
         super.moveToEndOfDocument(sender)
@@ -130,6 +145,9 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     let request = control.appendingPathComponent("Shortcuts")
     guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
     switch command {
+    case "ctrl-getter":
+        editors[2].lineReads = 0
+        editors[2].redirectOnLine = true
     case "web":
         let host = windows[1].contentView!
         let view = WKWebView(frame: host.bounds)
@@ -217,6 +235,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         if select.menu == nil { edit.addItem(select) }
         if start.menu == nil { edit.addItem(start) }
         editors[2].setAccessibilitySubrole(nil)
+        editors[2].redirectOnLine = false
         editors[2].string = "sky🌙text"
         windows[1].makeFirstResponder(editors[2])
         editors[2].setSelectedRange(NSRange(location: 5, length: 0))
