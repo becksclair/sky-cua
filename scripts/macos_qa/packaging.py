@@ -219,6 +219,7 @@ def installed_repl(
     env: dict[str, str],
     *,
     payload_size: Callable[[int], None] | None = None,
+    on_start: Callable[[subprocess.Popen[str]], None] | None = None,
 ) -> Iterator[Cell]:
     """Exercise the install's real persistent JS tool over newline-delimited JSON-RPC."""
     with subprocess.Popen(
@@ -287,6 +288,8 @@ def installed_repl(
                 file=writer,
                 flush=True,
             )
+            if on_start:
+                on_start(proc)
             yield cell
             writer.close()
             assert proc.wait(timeout=10) == 0

@@ -166,6 +166,54 @@ final class Editor: NSTextView {
         return saved
     }
 
+    var redirectOnRead = ""
+    var reads = 0
+
+    func protect() {
+        protectedForTrial = true
+        log(["protect": true, "time": Date().timeIntervalSince1970])
+    }
+
+    override func accessibilityValue() -> String? {
+        if protectedForTrial {
+            log(["protectedRead": true, "time": Date().timeIntervalSince1970])
+            return nil
+        }
+        let saved = super.accessibilityValue()
+        if !redirectOnRead.isEmpty {
+            reads += 1
+            log(["valueRead": reads, "time": Date().timeIntervalSince1970])
+            if redirectOnRead != "count-reads" && reads == (redirectOnRead == "suffix" ? 4 : 2) {
+                let mode = redirectOnRead
+                redirectOnRead = ""
+                switch mode {
+                case "late-peer": windows[0].makeKey()
+                case "late-selection": setSelectedRange(NSRange(location: 0, length: 1))
+                default: precondition(window?.makeFirstResponder(editors[3]) == true)
+                }
+                try! Data(String(reads).utf8).write(to: control.appendingPathComponent("read-redirect"), options: .atomic)
+            }
+        }
+        return saved
+    }
+
+    override func insertText(_ value: Any, replacementRange: NSRange) {
+        super.insertText(value, replacementRange: replacementRange)
+        record("insert")
+        let marker = control.appendingPathComponent("insert-started")
+        if !FileManager.default.fileExists(atPath: marker.path) {
+            try! Data().write(to: marker, options: .atomic)
+            if let mode = try? String(contentsOf: control.appendingPathComponent("insert-mode"), encoding: .utf8) {
+                switch mode {
+                case "redirect": window!.makeFirstResponder(editors[3])
+                case "protect-prefix": protect()
+                case "delay": Thread.sleep(forTimeInterval: 0.6)
+                default: break
+                }
+            }
+        }
+    }
+
     override func moveToEndOfDocument(_ sender: Any?) {
         super.moveToEndOfDocument(sender)
         record(sender is NSMenuItem ? "end" : "responder-end")
@@ -223,6 +271,22 @@ final class Editor: NSTextView {
     }
 }
 
+// Count pairs inside the two fixture windows. Never log the key itself.
+final class TestWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if (event.type == .keyDown || event.type == .keyUp)
+           && FileManager.default.fileExists(atPath: control.appendingPathComponent("insert-mode").path) {
+            log(["pair": event.type == .keyDown ? "down" : "up",
+                 "time": Date().timeIntervalSince1970, "window": windowNumber])
+        }
+        super.sendEvent(event)
+        if event.type == .keyUp,
+           (try? String(contentsOf: control.appendingPathComponent("insert-mode"), encoding: .utf8)) == "peer" {
+            windows[0].makeKey()
+        }
+    }
+}
+
 let bar = NSMenu()
 let edit = NSMenu(title: "Edit")
 edit.autoenablesItems = false
@@ -237,7 +301,7 @@ app.mainMenu = bar
 var windows: [NSWindow] = []
 var editors: [Editor] = []
 for (name, x) in [("Peer", 215), ("Editor", 115)] {
-    let win = NSWindow(contentRect: NSRect(x: x, y: 170, width: 420, height: 245),
+    let win = TestWindow(contentRect: NSRect(x: x, y: 170, width: 420, height: 245),
                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
     win.title = name + " 0"
     win.tabbingMode = .disallowed
@@ -334,6 +398,17 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
     case "custom":
         let item = edit.addItem(withTitle: "Custom", action: select.action, keyEquivalent: "a")
         item.keyEquivalentModifierMask = .control
+    case "count-reads", "late", "late-peer", "late-selection", "suffix":
+        editors[2].reads = 0
+        editors[2].redirectOnRead = command
+    case "explicit":
+        editors[2].protect()
+    case "editor-key":
+        if editors[2].protectedForTrial {
+            editors[2].protectedForTrial = false
+        }
+        editors[2].redirectOnRead = ""
+        windows[1].makeKeyAndOrderFront(nil)
     case "focus": windows[1].makeFirstResponder(editors[3])
     case "end-disabled": end.isEnabled = false
     case "end-duplicate": edit.addItem(withTitle: "Other", action: end.action, keyEquivalent: arrow)

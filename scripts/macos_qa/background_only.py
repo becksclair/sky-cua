@@ -413,6 +413,10 @@ def run_background_only(suite: str) -> None:
                 from macos_qa.strict_web import web_rows
 
                 web_rows(desktop, cell, report)
+            elif suite == "background_typing":
+                from macos_qa.strict_typing import typing
+
+                typing(desktop, cell, report)
             elif suite == "background_editor":
                 editor_keys(desktop, cell, report)
             else:

@@ -30,12 +30,11 @@ fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError
     }
     if !matches!(
         action,
-        ActionName::SetValue | ActionName::Scroll | ActionName::PressKey
+        ActionName::SetValue | ActionName::Scroll | ActionName::PressKey | ActionName::TypeText
     ) {
-        return Err(background_unavailable(match action {
-            ActionName::TypeText => "Cannot verify the inactive editor for every text segment",
-            _ => "This action has no verified inactive-window route",
-        }));
+        return Err(background_unavailable(
+            "This action has no verified inactive-window route",
+        ));
     }
     Ok(())
 }
@@ -83,8 +82,23 @@ impl AxRuntime {
                 "An exact window without a dialog is required",
             ));
         }
+        if request.action == ActionName::TypeText {
+            let text = request
+                .arguments
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    background_unavailable("Expected plain text for the inactive editor")
+                })?;
+            return self.strict_insert(request, observed, text, false).await;
+        }
         if request.action == ActionName::PressKey {
             let keys = crate::backend::actions::parse_keys(request)?;
+            if let [key] = keys.as_slice()
+                && key.len() == 1
+            {
+                return self.strict_insert(request, observed, key, true).await;
+            }
             return match self.try_shortcut(request, &keys, true).await {
                 Ok(Some(outcome)) => Ok(outcome),
                 Ok(None) => Err(background_unavailable(
@@ -232,7 +246,7 @@ mod tests {
                 eligible(false, &action).unwrap_err().code,
                 "PermissionRequired"
             );
-            if !matches!(action, SetValue | Scroll | PressKey) {
+            if !matches!(action, SetValue | Scroll | PressKey | TypeText) {
                 assert_eq!(
                     eligible(true, &action).unwrap_err().code,
                     "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
@@ -242,5 +256,6 @@ mod tests {
         assert!(eligible(true, &SetValue).is_ok());
         assert!(eligible(true, &Scroll).is_ok());
         assert!(eligible(true, &PressKey).is_ok());
+        assert!(eligible(true, &TypeText).is_ok());
     }
 }

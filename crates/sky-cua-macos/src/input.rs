@@ -329,6 +329,24 @@ fn guard_keyboard(secure: bool, active: u64, own: u64) -> Result<(), BackendErro
     Ok(())
 }
 
+/// Plan the same Unicode pairs as ordinary typing. A control character can
+/// change the responder instead of inserting text, so reject the entire batch.
+pub(crate) fn plain_segments(text: &str) -> Option<Vec<String>> {
+    if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{f700}'..='\u{f747}'))
+    {
+        return None;
+    }
+    plan::text_segments(text)
+        .into_iter()
+        .map(|segment| match segment {
+            TextSegment::Unicode(s) => String::from_utf16(&s).ok(),
+            TextSegment::Key(_) => None,
+        })
+        .collect()
+}
+
 /// Types text as Unicode key events, independent of the keyboard layout.
 pub fn type_text(
     route: Route,
@@ -470,8 +488,18 @@ fn post_chord<T>(
 /// An inactive text responder needs the flags on the key pair only. No
 /// separate modifier transitions, no HID events and no gap during dispatch.
 pub(crate) fn control_a(pid: i32) -> Result<impl FnOnce(), BackendError> {
+    process_pair(pid, keymap::vk::ANSI_A, plan::flag::CONTROL, None)
+}
+
+/// Prepare both events before the caller's final recipient and cancellation checks.
+pub(crate) fn process_pair(
+    pid: i32,
+    code: u16,
+    flags: u64,
+    units: Option<&[u16]>,
+) -> Result<impl FnOnce() + use<>, BackendError> {
     let poster = Poster::new(Route::Process(pid))?;
-    let key = |down| poster.key_event(keymap::vk::ANSI_A, down, plan::flag::CONTROL, None);
+    let key = |down| poster.key_event(code, down, flags, units);
     let down = key(true)?;
     let up = key(false)?;
     Ok(move || {

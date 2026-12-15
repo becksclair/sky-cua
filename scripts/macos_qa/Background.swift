@@ -180,6 +180,12 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
             if watched != nil {
                 try! Data().write(to: directory.appendingPathComponent("watching"), options: .atomic)
             }
+        } else if cover && action == "peer-check" {
+            let owner = AXUIElementCreateApplication(Int32(args[3])!)
+            if let key = attribute(owner, "AXFocusedWindow"),
+               (attribute(key as! AXUIElement, "AXTitle") as? String)?.hasPrefix("Peer ") == true {
+                try! Data().write(to: directory.appendingPathComponent("peer-key"), options: .atomic)
+            }
         } else if cover && (action == "strip" || action == "full") {
             var bounds = NSScreen.screens[0].visibleFrame.insetBy(dx: 20, dy: 30)
             if action == "strip" { bounds.size.width = 450 }

@@ -2,6 +2,8 @@
 //! menu bar for a posted Command-A. A menu press can also silently do nothing.
 //! Never activate or replay after attempting a write.
 
+mod edit;
+
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
