@@ -311,14 +311,19 @@ impl Epoch {
         Ok(post())
     }
 
-    fn reserve(&self, release: Option<Box<dyn FnOnce() + Send>>) -> Result<Commit, Refusal> {
-        let mut state = self.control.lock();
+    fn check_authority(&self, state: &State) -> Result<(), Refusal> {
         if state.phase != Phase::Armed
             || state.epoch != self.number
             || state.expired(Instant::now())
         {
             return Err(Refusal::Interrupted);
         }
+        Ok(())
+    }
+
+    fn reserve(&self, release: Option<Box<dyn FnOnce() + Send>>) -> Result<Commit, Refusal> {
+        let mut state = self.control.lock();
+        self.check_authority(&state)?;
         if state.writing
             || state.releasing.is_some()
             || state.held.iter().any(|r| r.requested)

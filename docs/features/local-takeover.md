@@ -21,7 +21,8 @@ actions and previews never arm the guard. There is no new wire command.
   prepared primitive in `Epoch::dispatch`. A reservation already in flight
   can finish. Treat its effect as unknown until observed and never retry it.
   Use `post_pair` for prepared HID key, modifier or left/right mouse pairs and
-  `post_motion` for movement or scroll. Use the existing HID source with local
+  `post_motion` for movement or scroll. Drags are unsupported. Never route
+  them through `dispatch`. Use the existing HID source with local
   suppression disabled. Release nested holds in reverse order with
   `Held::release`. Cancellation takes the same callbacks without waiting for
   caller drop, the desktop writer, overlay or host. A drain acknowledges the
@@ -38,7 +39,9 @@ time window. Ambiguity pauses conservatively. This does not authenticate a
 physical device. The listener also checks secure input, posting and listening
 access, console/session state, login window, sleep and user-switch notifications,
 tap liveness and a watchdog. Loss stops the session without automatic rearming.
-A lost posting grant or a hung OS can prevent a cleanup post from taking effect.
+The OS may cache a permission preflight. Revocation can therefore go
+undetected until a tap or session check fails. A lost posting grant or
+a hung OS can prevent a cleanup post from taking effect.
 
 ## Reproduce
 

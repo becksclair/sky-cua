@@ -27,6 +27,7 @@ use std::sync::mpsc;
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     pub(super) fn IsSecureEventInputEnabled() -> u8;
+    fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
 }
 
 const TYPES: &[Kind] = &[
@@ -91,10 +92,14 @@ pub(super) fn active_session() -> bool {
     console_ready(|name| {
         dict.get(&CFString::from_str(name))
             .and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
-    }) && NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .and_then(|app| app.bundleIdentifier())
-        .is_some_and(|id| id.to_string() != "com.apple.loginwindow")
+    }) && crate::windows::front_process_pid().is_some_and(|pid| {
+        // NSWorkspace's frontmost application goes stale without a main
+        // run loop. A synchronous name lookup also handles unbundled apps.
+        let mut name = [0u8; 128];
+        // SAFETY: the buffer is writable for the supplied byte count.
+        let len = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+        len > 0 && !name.starts_with(b"loginwindow\0")
+    })
 }
 
 fn console_ready(flag: impl Fn(&str) -> Option<bool>) -> bool {
@@ -277,17 +282,18 @@ pub(super) struct Echoes {
 
 impl Echoes {
     fn mark(&mut self, event: &CGEvent, now: Instant) {
+        // WindowServer assigns zero timestamps on receipt. Stamp every
+        // primitive at posting, including a preallocated, delayed release.
+        // SAFETY: CLOCK_UPTIME_RAW returns CGEvent uptime in nanoseconds.
+        let timestamp = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
+        CGEvent::set_timestamp(Some(event), timestamp);
         self.serial += 1;
         CGEvent::set_integer_value_field(Some(event), Field::EventSourceUserData, self.serial);
         if self.pending.len() == 64 {
             self.pending.pop_front();
         }
-        self.pending.push_back((
-            self.serial,
-            CGEvent::r#type(Some(event)),
-            CGEvent::timestamp(Some(event)),
-            now,
-        ));
+        self.pending
+            .push_back((self.serial, CGEvent::r#type(Some(event)), timestamp, now));
     }
 
     fn consume(&mut self, kind: Kind, event: &CGEvent, now: Instant) -> bool {
@@ -327,6 +333,9 @@ impl Epoch {
     /// Use for prepared foreground HID pairs only. The caller must retain
     /// existing recipient, permission and input-source checks and pacing.
     pub fn post_pair(&self, down: &CGEvent, up: &CGEvent) -> Result<Held, Refusal> {
+        // A posted up may not yet be reflected in the shared key state.
+        // Give a stale epoch precedence and recheck when reserving the post.
+        self.check_authority(&self.control.lock())?;
         let source = SourceId::CombinedSessionState;
         let busy = match (CGEvent::r#type(Some(down)), CGEvent::r#type(Some(up))) {
             (Kind::LeftMouseDown, Kind::LeftMouseUp) => {
@@ -429,6 +438,7 @@ mod tests {
         let mut echoes = Echoes::default();
         echoes.mark(&event, now);
         let timestamp = CGEvent::timestamp(Some(&event));
+        assert_ne!(timestamp, 0, "WindowServer replaces zero timestamps");
         CGEvent::set_timestamp(Some(&event), timestamp + 1);
         assert!(!echoes.consume(Kind::KeyDown, &event, now));
         CGEvent::set_timestamp(Some(&event), timestamp);
@@ -440,6 +450,19 @@ mod tests {
         }
         assert_eq!(echoes.pending.len(), 64);
         assert!(!echoes.consume(Kind::KeyDown, &event, now + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn interrupted_pairs_are_refused_before_input_validation() {
+        let session = Session::start().unwrap();
+        let stale = session.epoch().unwrap();
+        let event = CGEvent::new_keyboard_event(None, vk::ANSI_A, true).unwrap();
+        session.control().pause();
+        session.resume_after_user_request(|| Some(())).unwrap();
+        assert!(matches!(
+            stale.post_pair(&event, &event),
+            Err(Refusal::Interrupted)
+        ));
     }
 
     #[test]
