@@ -492,8 +492,10 @@ drawables are all held blocks the next frame. AppKit commits ordering on a
 later run loop turn, so a request that makes the overlay visible runs the run
 loop and waits for the first frame a panel actually takes before it replies:
 typically 10 to 20 ms, about 250 ms for the first show of a freshly started
-host, and at most 1 s. If the stacking target is missing, the host skips
-this wait and reports arrival as `unavailable`. The motion driver is not advanced
+host, and at most 1 s. If the stacking target is missing, the host idles
+and reports arrival as `unavailable`. Time spent waiting for that window
+does not count toward the first frame's timeout when the window returns
+or the cursor switches to a visible target. The motion driver is not advanced
 for frames nobody can see, and while no surface has taken the latest frame
 the motion echo reports neither a settled pose nor started feedback, so the
 service never releases physical input on a cursor that is not on screen. If

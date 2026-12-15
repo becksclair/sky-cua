@@ -502,7 +502,6 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         loop {
             if self.render_current()? != FrameOutcome::AwaitingSurfaces
                 || self.presentation.wait_exhausted()
-                || self.platform.waiting_for_target()
             {
                 return Ok(());
             }
@@ -525,7 +524,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .context("failed to update the system cursor adapter")?;
         let outcome = self.draw(device)?;
         self.presentation.record(outcome, Instant::now());
-        if outcome == FrameOutcome::AwaitingSurfaces {
+        if self.presentation.awaiting() {
             // The time until a surface takes a frame again is time nobody
             // saw; it must not integrate into the glide when frames resume.
             self.motion.skip_frame();
@@ -655,6 +654,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         } else if !visible && draw_result.is_ok() {
             self.last_motion = Some(self.step_motion(now_ms, visible));
             FrameOutcome::NothingToShow
+        } else if self.platform.waiting_for_target() {
+            FrameOutcome::AwaitingTarget
         } else {
             FrameOutcome::AwaitingSurfaces
         };

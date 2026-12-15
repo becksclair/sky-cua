@@ -23,6 +23,8 @@ pub(super) enum FrameOutcome {
     /// The overlay is hidden and its surfaces are off screen: there was
     /// nothing to present.
     NothingToShow,
+    /// The scoped window is missing. No surface should be ordered in yet.
+    AwaitingTarget,
     /// The overlay should be visible, but no surface could take a frame (a
     /// platform still bringing its surfaces on screen, or surfaces the
     /// windowing system reports as occluded).
@@ -31,9 +33,9 @@ pub(super) enum FrameOutcome {
 
 #[derive(Debug, Default)]
 pub(super) struct Presentation {
-    /// When the current run of visible frames that no surface took began.
+    /// When the current wait for a drawable surface began.
     awaiting_since: Option<Instant>,
-    /// The current run has lasted `PRESENT_WAIT`.
+    /// The target is absent or the current run has lasted `PRESENT_WAIT`.
     surfaces_gone: bool,
     /// A run lasted `PRESENT_WAIT` and no frame has landed since. Outlives
     /// the run: a hidden frame that presented nothing proves nothing, and
@@ -46,16 +48,16 @@ impl Presentation {
     pub(super) fn record(&mut self, outcome: FrameOutcome, now: Instant) {
         match outcome {
             FrameOutcome::Presented => *self = Self::default(),
-            FrameOutcome::NothingToShow => {
+            FrameOutcome::NothingToShow | FrameOutcome::AwaitingTarget => {
+                // A missing target idles immediately. It neither consumes the
+                // next drawable wait nor clears a real stall from a cover.
                 self.awaiting_since = None;
-                self.surfaces_gone = false;
+                self.surfaces_gone = outcome == FrameOutcome::AwaitingTarget;
             }
             FrameOutcome::AwaitingSurfaces => {
                 let since = *self.awaiting_since.get_or_insert(now);
-                if now.saturating_duration_since(since) >= PRESENT_WAIT {
-                    self.surfaces_gone = true;
-                    self.wait_exhausted = true;
-                }
+                self.surfaces_gone = now.saturating_duration_since(since) >= PRESENT_WAIT;
+                self.wait_exhausted |= self.surfaces_gone;
             }
         }
     }
@@ -63,7 +65,7 @@ impl Presentation {
     /// The latest frame should have been visible but no surface took it. The
     /// motion echo and the arrival wait never report an arrival meanwhile.
     pub(super) fn awaiting(&self) -> bool {
-        self.awaiting_since.is_some()
+        self.surfaces_gone || self.awaiting_since.is_some()
     }
 
     /// A request should not wait for a frame to land: the wait already ran
@@ -73,10 +75,7 @@ impl Presentation {
         self.awaiting() && self.wait_exhausted
     }
 
-    /// The surfaces have themselves been away for a full wait, measured in
-    /// this run. Stricter than [`Self::wait_exhausted`], which a show after
-    /// an earlier stall reports at once although its frame may be about to
-    /// land.
+    /// Idle until the target returns or a stalled surface takes a frame.
     pub(super) fn surfaces_gone(&self) -> bool {
         self.surfaces_gone
     }
@@ -112,6 +111,27 @@ mod tests {
         presentation.record(FrameOutcome::AwaitingSurfaces, start + PRESENT_WAIT);
         assert!(presentation.wait_exhausted());
         assert!(presentation.surfaces_gone());
+    }
+
+    #[test]
+    fn a_missing_target_does_not_spend_or_restore_the_drawable_wait() {
+        let start = Instant::now();
+        let mut presentation = Presentation::default();
+        presentation.record(FrameOutcome::AwaitingTarget, start);
+        presentation.record(FrameOutcome::AwaitingTarget, start + PRESENT_WAIT);
+        assert!(presentation.awaiting());
+        assert!(presentation.surfaces_gone());
+
+        let shown = start + PRESENT_WAIT * 2;
+        presentation.record(FrameOutcome::AwaitingSurfaces, shown);
+        assert!(presentation.awaiting());
+        assert!(!presentation.surfaces_gone());
+        assert!(!presentation.wait_exhausted());
+
+        presentation.record(FrameOutcome::AwaitingSurfaces, shown + PRESENT_WAIT);
+        presentation.record(FrameOutcome::AwaitingTarget, shown + PRESENT_WAIT + FRAME);
+        presentation.record(FrameOutcome::AwaitingSurfaces, shown + PRESENT_WAIT * 2);
+        assert!(presentation.wait_exhausted());
     }
 
     #[test]

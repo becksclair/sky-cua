@@ -231,12 +231,18 @@ def stacking() -> None:
                 sent = time.monotonic()
                 kind = "set_cursor" if name == "switch-minimized" else "show"
                 show(sock, window, positions[window], kind)
-                if expected == "absent":
-                    wait = {"sequence": 1, "condition": "motion_settled", "timeout_ms": 1000}
-                    reply = request(sock, {"kind": "wait_for_arrival", "arrival_wait": wait})
-                    assert reply["arrival_wait"]["outcome"] == "unavailable", reply
                 reply_ms = round((time.monotonic() - sent) * 1000)
                 assert reply_ms < (500 if expected == "absent" else 2000), (name, reply_ms)
+                if expected == "absent" or name == "valid-sibling":
+                    # A long absence must not exhaust the first valid target's
+                    # wait. Allow the same glide time as the arrival check below.
+                    wait = {"sequence": 1, "condition": "motion_settled", "timeout_ms": 3000}
+                    reply = request(sock, {"kind": "wait_for_arrival", "arrival_wait": wait})
+                    if expected == "absent":
+                        assert reply["arrival_wait"]["outcome"] == "unavailable", reply
+                        assert time.monotonic() - sent < 0.5, name
+                    else:
+                        assert reply["arrival_wait"]["outcome"] == "arrived", reply
             # Include AppKit's own animation in the transition budget.
             settle = 1.5 if action in {"minimize", "restore", "fullscreen"} else SETTLE_S
             time.sleep(settle + PHASE_S)
