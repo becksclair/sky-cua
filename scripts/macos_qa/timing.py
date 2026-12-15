@@ -464,7 +464,7 @@ def navigation(d: Desktop, win: int) -> None:
     expect(first, ["key", "up", "key", "up", "key", "effect", "up"])
 
 
-def clear_field(d: Desktop, win: int, french: bool = False) -> None:
+def clear_field(d: Desktop, win: int, *, french: bool = False, replaced: bool = False) -> None:
     mode("seed")
     try:
         if french:
@@ -472,17 +472,19 @@ def clear_field(d: Desktop, win: int, french: bool = False) -> None:
             time.sleep(0.25)
         shot = d.observe(win)
         field = control(shot, "text", "Clear field")
-        mode("fallback")
+        mode("replacePeer" if replaced else "fallback")
+        error = "ActionUnsupportedForEnvironment" if french else None
         first = len(ledger())
         result = d.call(
             "desktop_set_value",
-            expected_error="ActionUnsupportedForEnvironment" if french else None,
+            expected_error="SnapshotStale" if replaced else error,
             **appshot_action_fences(shot),
             element_index=field["element_index"],
             value="",
         )
-        if french:
-            expect(first, [])
+        if french or replaced:
+            mode("unchangedPeer")
+            expect(first, ["unchanged"])
             return
         assert "CGEvent" in result["message"], result["message"]
         wait_for(lambda: any(r["kind"] == "up" for r in ledger()[first:]), "Backspace release")
@@ -513,7 +515,9 @@ def native(d: Desktop, rows: list[Row], report: Results) -> None:
         report.check("navigation", partial(navigation, d, win))
         for i in range(3):
             report.check(f"clear-field-{i}", partial(clear_field, d, win))
-        report.check("French-clear", partial(clear_field, d, win, True))
+            report.check(f"replaced-field-{i}", partial(clear_field, d, win, replaced=True))
+        report.check("French-clear", partial(clear_field, d, win, french=True))
+        report.check("French-replaced", partial(clear_field, d, win, french=True, replaced=True))
         report.check("foreground-chord", partial(service_chord, d, win, pid))
         bring_forward("Timing", pid)
         report.check(

@@ -163,6 +163,13 @@ pad.addSubview(press)
 // Report the value as non-settable only after observation, to exercise
 // the focus, select-all and Backspace fallback in the real service.
 final class Field: NSTextField {
+    // AppKit otherwise changes the role to static text while the value
+    // setter is unavailable. This is the same click-to-edit field.
+    override func accessibilityRole() -> NSAccessibility.Role? { .textField }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { nil }
+    override func accessibilityTitle() -> String? { nil }
+    override func accessibilityLabel() -> String? { "Clear field" }
+
     override func mouseDown(with event: NSEvent) {
         note("field")
         isEditable = true
@@ -176,7 +183,7 @@ editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)
 edit.submenu = editMenu
 app.mainMenu = mainMenu
 let peer = Field(frame: NSRect(x: 290, y: 120, width: 120, height: 24))
-peer.setAccessibilityLabel("Clear field")
+peer.setAccessibilityIdentifier("original")
 pad.addSubview(peer)
 peer.delegate = pad
 window.acceptsMouseMovedEvents = true
@@ -232,8 +239,13 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         editor.removeFromSuperview()
     }
     if request == "seed" { peer.stringValue = "replace" }
-    if request == "fallback" { peer.isEditable = false }
+    if request == "fallback" || request == "replacePeer" { peer.isEditable = false }
+    if request == "replacePeer" { peer.setAccessibilityIdentifier("other") }
+    if request == "unchangedPeer" {
+        note(peer.stringValue == "replace" ? "unchanged" : "wrong")
+    }
     if request == "resetPeer" {
+        peer.setAccessibilityIdentifier("original")
         peer.isEditable = true
         window.makeFirstResponder(pad)
         peer.stringValue = ""
