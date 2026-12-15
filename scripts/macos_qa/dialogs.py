@@ -4,17 +4,32 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.delivery import Desktop, Payload, control, daemon, save
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, process, sample, wait_for
 
 DIALOGS = BUILD / "Dialogs"
+
+
+def inspect_ax(pid: int, label: str, *point: float, min_windows: int = 0) -> str:
+    axes = ""
+
+    def ready() -> bool:
+        nonlocal axes
+        axes = subprocess.check_output(
+            [DIALOGS, "inspect", str(pid), *map(str, point)], text=True, timeout=5
+        )
+        (EVIDENCE / f"{label}.ax").write_text(axes)
+        return axes.count("window AXWindow ") >= min_windows
+
+    wait_for(ready, f"{min_windows} AX window roles")
+    return axes
 
 
 def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[int]) -> Payload:
@@ -26,8 +41,7 @@ def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[in
             w["pid"] == pid and w["layer"] == 0 and not w["title"] and w["bounds"]["Width"] < 100
             for w in state["windows"]
         )
-    axes = subprocess.check_output([DIALOGS, "inspect", str(pid)], text=True, timeout=5)
-    (EVIDENCE / f"{label}.ax").write_text(axes)
+    axes = inspect_ax(pid, label)
     if label == "modal":
         assert "AXFocusedWindow AXWindow AXDialog modal 1" in axes
     elif label in ("sheet", "partial"):
@@ -200,22 +214,20 @@ def panels() -> None:
         ]
 
 
+def dispatch(desktop: Desktop, shot: Payload, action: str, **args: object) -> Payload:
+    # The daemon also accepts actions without the MCP selector constraint.
+    from macos_qa.appshot import rpc
+
+    request = {"action": action, "arguments": args, **appshot_action_fences(shot)}
+    endpoint = Path(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"])
+    return rpc(endpoint, "execute_action", request=request)["outcome"]
+
+
 def dialog_scroll() -> None:
     with fixture("dialog-scroll") as (desktop, pid, owner, sibling):
-        # The daemon also accepts actions without the MCP selector constraint.
-        def dispatch(shot: Payload, action: str, **args: object) -> Payload:
-            request = {"action": action, "arguments": args, **appshot_action_fences(shot)}
-            with socket.socket(socket.AF_UNIX) as stream:
-                stream.settimeout(10)
-                stream.connect(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"])
-                stream.sendall(
-                    json.dumps({"type": "execute_action", "request": request}).encode() + b"\n"
-                )
-                return json.loads(stream.makefile().readline())["outcome"]
-
         before = desktop.observe(owner)
         point, coords = desktop.point(before, control(before, "button", "Owner"))
-        assert dispatch(before, "move", **coords)["success"]
+        assert dispatch(desktop, before, "move", **coords)["success"]
         events = EVIDENCE / "dialog-scroll.log"
         for kind in ("modal", "popover"):
             show(kind)
@@ -225,13 +237,13 @@ def dialog_scroll() -> None:
             assert state["hit"] == pid and all(
                 abs(x - y) < 2 for x, y in zip(point, state["pointer"], strict=True)
             )
-            outcome = dispatch(shot, "scroll", direction="down")
+            outcome = dispatch(desktop, shot, "scroll", direction="down")
             assert outcome["code"] == "ActionRequiresPhysicalInput", outcome["code"]
             show("dismiss")
             assert not events.read_text().strip()
-        assert dispatch(shot, "scroll", direction="down")["code"] == "SnapshotStale"
+        assert dispatch(desktop, shot, "scroll", direction="down")["code"] == "SnapshotStale"
         after = desktop.observe(owner)
-        assert dispatch(after, "scroll", direction="down")["success"]
+        assert dispatch(desktop, after, "scroll", direction="down")["success"]
         wait_for(lambda: events.read_text().splitlines() == [f"wheel {owner}"], "owner wheel")
 
 
@@ -259,13 +271,10 @@ def edge_case(kind: str) -> None:
             click(desktop, shot, "sheet", "SnapshotStale", physical=True)
             return
 
-        axes = subprocess.check_output([DIALOGS, "inspect", str(pid)], text=True, timeout=5)
-        (EVIDENCE / f"{kind}.ax").write_text(axes)
+        axes = inspect_ax(pid, kind, min_windows=65 if kind == "many" else 2)
         if kind == "double":
             assert axes.count(" child AXPopover ") == 2, "two attached popovers"
             click(desktop, pending, "Owner", "SnapshotStale")
-        else:
-            assert axes.count("window AXWindow ") >= 65
         assert "AXFocusedWindow AXWindow AXStandardWindow Sibling " in axes
         listing = desktop.call("list_resources", surface="desktop", resource="windows")
         windows = [w for w in listing["windows"] if w["pid"] == pid]
@@ -354,3 +363,9 @@ def run_dialogs(report: Results, missing: set[str]) -> None:
         report.check(kind, lambda k=kind: edge_case(k), ", ".join(sorted(missing)))
     report.check("dialogs", panels, ", ".join(sorted(missing)))
     report.check("rename", rename, ", ".join(sorted(missing)))
+
+    if not missing:
+        from macos_qa.attachments import check_cases
+
+        with daemon(model_width=380) as desktop:
+            check_cases(report, desktop)

@@ -114,14 +114,14 @@ impl MacosDesktopBackend {
                 if require_pixels {
                     super::record_window_focus(window, &mut diagnostics);
                 }
-                let child = self
+                let children = self
                     .ax
                     .remember(&snapshot_id, window, inventory, &mut diagnostics)
                     .await;
                 Some((
                     CaptureSource::Window {
                         owner: window.clone(),
-                        child,
+                        children,
                     },
                     CaptureScope::Window,
                 ))
@@ -160,7 +160,7 @@ impl MacosDesktopBackend {
                     retried_after: None,
                 });
             }
-            Some(read_tree_with_retry(&self.ax, window, &inventory.rows, require_pixels).await)
+            Some(read_tree_with_retry(&self.ax, window, inventory, require_pixels).await)
         };
         let (capture_result, tree_read) = tokio::join!(capture_future, tree_future);
 
@@ -259,15 +259,16 @@ fn selector_fields(selector: &AppSelector) -> Vec<String> {
 async fn read_tree_with_retry(
     ax: &AxRuntime,
     window: &MacWindow,
-    windows_front_to_back: &[MacWindow],
+    inventory: &crate::ax::Inventory,
     require_same_frame: bool,
 ) -> TreeRead {
     let budget = TreeBudget::default();
     let first = ax
         .read_window_tree(
             window,
-            &app_windows(windows_front_to_back, window.pid),
+            &app_windows(&inventory.rows, window.pid),
             budget,
+            Some(inventory),
         )
         .await;
     let error = match first {
@@ -287,7 +288,12 @@ async fn read_tree_with_retry(
         };
     };
     let result = ax
-        .read_window_tree(fresh_window, &app_windows(&fresh, fresh_window.pid), budget)
+        .read_window_tree(
+            fresh_window,
+            &app_windows(&fresh, fresh_window.pid),
+            budget,
+            Some(inventory),
+        )
         .await;
     TreeRead {
         result,
@@ -348,12 +354,9 @@ fn tree_elements(
                 );
             }
             if tree.truncated {
-                // A budget cap, not a coverage failure: every element read is
-                // real, so the tree stays usable (AT-SPI truncates the same
-                // way on Linux).
                 diagnostics.push_code(
                     ACCESSIBILITY_TREE_TRUNCATED,
-                    "macOS Accessibility tree reached its element or depth cap; later elements were omitted",
+                    "macOS Accessibility tree reached a traversal limit or skipped an unverified attachment",
                     Some(format!("elements={}", tree.elements.len())),
                 );
             }

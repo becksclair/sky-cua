@@ -152,11 +152,11 @@ pub(super) async fn capture_window(
 }
 
 /// A desktop-independent window omits separate sheet and popover surfaces.
-/// Include only the two verified IDs, keeping the capture in global points
+/// Include only the verified IDs, keeping the capture in global points
 /// even when a popover protrudes beyond its owner's left or top edge.
 pub(super) async fn capture_attached(
     owner: &crate::types::MacWindow,
-    child: &crate::types::MacWindow,
+    children: &[crate::types::MacWindow],
     display_id: u32,
 ) -> Result<CapturedFrame, BackendError> {
     let started = Instant::now();
@@ -166,36 +166,31 @@ pub(super) async fn capture_attached(
         // setters on a fresh configuration, as in window_request.
         unsafe {
             let display = lookup_display(&content.0, display_id).ok_or_else(dialog_changed)?;
-            let parent = find_window(&content.0, owner.window_id, owner.pid)?;
-            let popup = find_window(&content.0, child.window_id, owner.pid)?;
-            let a = parent.frame();
-            let b = popup.frame();
-            if cg_rect_to_desktop(a) != owner.bounds
-                || cg_rect_to_desktop(b) != child.bounds
-                || !content_cache::window_matches(owner.window_id, owner.pid, a)
-                || !content_cache::window_matches(child.window_id, owner.pid, b)
-            {
-                return Err(dialog_changed());
-            }
             let screen = display.frame();
-            if !objc2_core_graphics::CGRectIntersectsRect(screen, a)
-                || !objc2_core_graphics::CGRectIntersectsRect(screen, b)
-            {
-                return Err(dialog_changed());
+            let mut windows = Vec::with_capacity(children.len() + 1);
+            let mut union = objc2_core_graphics::CGRectNull;
+            for expected in std::iter::once(owner).chain(children) {
+                let window = find_window(&content.0, expected.window_id, owner.pid)?;
+                let frame = window.frame();
+                if cg_rect_to_desktop(frame) != expected.bounds
+                    || !content_cache::window_matches(expected.window_id, owner.pid, frame)
+                    || !objc2_core_graphics::CGRectIntersectsRect(screen, frame)
+                {
+                    return Err(dialog_changed());
+                }
+                union = objc2_core_graphics::CGRectUnion(union, frame);
+                windows.push(window);
             }
             // Display filters can only sample visible pixels. Keep the
             // original owner frame separately for stale-action checks.
-            let mut rect = objc2_core_graphics::CGRectIntersection(
-                screen,
-                objc2_core_graphics::CGRectUnion(a, b),
-            );
+            let mut rect = objc2_core_graphics::CGRectIntersection(screen, union);
             let logical_rect = cg_rect_to_desktop(rect);
             rect.origin.x -= screen.origin.x;
             rect.origin.y -= screen.origin.y;
             let filter = SCContentFilter::initWithDisplay_includingWindows(
                 SCContentFilter::alloc(),
                 &display,
-                &NSArray::from_retained_slice(&[parent, popup]),
+                &NSArray::from_retained_slice(&windows),
             );
             let scale = f64::from(filter.pointPixelScale());
             let (width, height) = output_size(rect, scale, || "macOS dialog".into())?;

@@ -5,6 +5,13 @@ The suite uses a synthetic TextEdit document and two AppKit windows in
 one process. The guest must have Accessibility, Screen Recording and
 input posting permission. Release the worktree's lease after the batch.
 
+Run `just verify-macos-smokes dialogs-installed` for the installed MCP
+launcher and JavaScript facade. Set `MACOS_QA_ARCHIVE` to reuse a local
+Darwin archive. The guest runner starts the installed service executable
+directly and checks the socket peer, executable path and manifest hash.
+This checks delivery under the runner's existing grants. It does not
+exercise service startup by macOS or request new permissions.
+
 ## What changed on macOS 26.6.2
 
 In the original TextEdit reproduction the window server put an untitled
@@ -21,16 +28,21 @@ document identity. A window-only screenshot lost the rename controls.
 | Attached sheet | AXFocusedWindow was an AXSheet under the document | The owner retained focus and its capture included the magenta sheet. A replacement at the same bounds invalidated the old button. |
 | Attached popover | AXFocusedUIElement ancestry led through AXPopover to the owner | A button wholly outside the parent was reported visible and accepted a pixel click. Replaying the same click after dismissal failed. |
 | Independent panel | AXDialog with AXModal set, server layer 8 | The panel had its own ID, focus and pixels. Neither document accepted a press until dismissal. |
+| Overlapping popovers | Two 336-point popovers anchored to buttons overlap by 136 points. The focused text field is under just one AXPopover. | The 703-point capture includes magenta and cyan pixels. Only the active popover accepted input. A switch of focused field invalidated the old observation. |
+| Popover on a sheet | AXFocusedWindow still points to the sheet. The focused field descends through the popover, its anchor button and the sheet to the document. | Only the nested button fired. |
+| Coincident popovers | Two AXPopovers have the same server frame. | Neither popover contributed controls or extended the owner capture. The sibling button still fired. |
+| Floating utility | A separate non-modal panel at floating level | The utility and sibling accepted one press each while the utility remained visible. |
 
-The capture includes only the parent and its one verified attachment on
-one display. With 60 points of the document off the left edge, the
-485-point visible capture still delivered a sheet click. Movement checks
-use the original document frame. Two simultaneous popovers blocked their
-owner and left the sibling focused and actionable. The sibling also
+A document keeps its original frame for staleness checks. With 60 points
+off the left edge, its 485-point visible capture still delivered a sheet
+click. When a sibling held focus with two popovers open, the owner
+refused input and the sibling remained actionable. The sibling also
 accepted input with 65 windows. A 34-level control returned
 `AccessibilityCoverageLimited` without receiving a press.
-The probes check the control log and post-action state separately from
-dispatch. Raw images and AX payloads stay in private guest evidence.
+The fixture logs button presses, text values and raw mouse, keyboard and
+wheel events separately from dispatch. The omitted-point wheel uses the
+daemon action interface because grouped MCP requires a selector. Raw
+images and AX payloads stay in private guest evidence.
 
 ## Reference decisions
 

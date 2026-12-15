@@ -159,7 +159,7 @@ async fn live_ax_read_trees() {
         let mut chosen = None;
         for window in &candidates {
             match runtime
-                .read_window_tree(window, &app_windows, TreeBudget::default())
+                .read_window_tree(window, &app_windows, TreeBudget::default(), None)
                 .await
             {
                 Ok(_) => {
@@ -186,7 +186,7 @@ async fn live_ax_read_trees() {
         for pass in ["first", "repeat"] {
             let started = Instant::now();
             let result = runtime
-                .read_window_tree(&window, &app_windows, TreeBudget::default())
+                .read_window_tree(&window, &app_windows, TreeBudget::default(), None)
                 .await;
             let elapsed = started.elapsed();
             match result {
@@ -321,6 +321,7 @@ fn live_ax_walk_pid() {
             1,
             started + TreeBudget::default().deadline,
             TreeBudget::default(),
+            None,
         )
         .unwrap();
         let elapsed = started.elapsed();

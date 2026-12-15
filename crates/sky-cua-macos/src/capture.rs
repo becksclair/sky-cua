@@ -21,7 +21,7 @@ pub enum CaptureSource {
     /// One window's own content, independent of occlusion.
     Window {
         owner: MacWindow,
-        child: Option<MacWindow>,
+        children: Vec<MacWindow>,
     },
     /// One whole display.
     Display(DisplayInfo),
@@ -46,10 +46,12 @@ pub async fn capture(
     }
     let mut owner_rect = None;
     let (frame, display) = match source {
-        CaptureSource::Window { owner, child } => {
+        CaptureSource::Window { owner, children } => {
             let displays = crate::displays::enumerate_displays();
             let display = crate::windows::window_to_model(&owner, &displays).display;
-            let frame = if let Some(child) = child {
+            let frame = if children.is_empty() {
+                sck::capture_window(owner.window_id, owner.pid).await?
+            } else {
                 let screen = displays
                     .iter()
                     .find(|d| {
@@ -64,9 +66,8 @@ pub async fn capture(
                         )
                     })?;
                 owner_rect = Some(owner.bounds.clone());
-                sck::capture_attached(&owner, &child, crate::displays::display_id(screen)?).await?
-            } else {
-                sck::capture_window(owner.window_id, owner.pid).await?
+                sck::capture_attached(&owner, &children, crate::displays::display_id(screen)?)
+                    .await?
             };
             (frame, display)
         }

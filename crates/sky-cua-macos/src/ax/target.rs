@@ -42,22 +42,24 @@ impl AxRuntime {
         window: &MacWindow,
         inventory: &Inventory,
         diagnostics: &mut DiagnosticBuilder,
-    ) -> Option<MacWindow> {
+    ) -> Vec<MacWindow> {
         let Some(scope) = inventory.scopes.get(&window.window_id) else {
             if !inventory.accessibility {
                 let error = missing_observation(false);
                 diagnostics.push_code(error.code, error.message, None);
-                return None;
+                return Vec::new();
             }
             diagnostics.push(
                 BackendErrorCode::AccessibilityCoverageLimited,
                 "macOS could not verify unique window and dialog ownership. Actions require a fresh observation.",
                 Some(format!("window_id={}", window.window_id)),
             );
-            return None;
+            return Vec::new();
         };
         let shortcut = self.shortcut_snapshot(window, scope).await;
-        let mut recent = self.inner.observations.lock().ok()?;
+        let Ok(mut recent) = self.inner.observations.lock() else {
+            return Vec::new();
+        };
         recent.push_back(Observation {
             snapshot: snapshot.to_owned(),
             window: window.clone(),
@@ -67,7 +69,10 @@ impl AxRuntime {
         if recent.len() > super::refs::READS_TOTAL {
             recent.pop_front();
         }
-        scope.attached.as_ref().map(|child| child.surface.clone())
+        scope
+            .attachments()
+            .map(|child| child.surface.clone())
+            .collect()
     }
 
     pub(super) fn observation(
@@ -155,7 +160,7 @@ impl AxRuntime {
                 move |context, guard| {
                     let recipient = observed.validate(context, guard, target.as_ref(), point)?;
                     if let Some(end) = drag_end {
-                        observed.check_attached_point(context, guard, end)?;
+                        observed.check_dialog_point(context, guard, end)?;
                     }
                     // Activation can change first responder within the same window.
                     if recheck_editor {
@@ -229,7 +234,7 @@ impl Observation {
         {
             return Err(blocked());
         }
-        if scope.attached.is_some() {
+        if scope.attached.is_some() || scope.modal {
             if app.focus != Some(id) {
                 return Err(blocked());
             }
@@ -241,29 +246,31 @@ impl Observation {
                 }
             }
             if let Some(point) = point {
-                self.check_attached_point(context, guard, point)?;
+                self.check_dialog_point(context, guard, point)?;
             }
         }
         Ok((app.focus == Some(id)).then_some(pid))
     }
 
-    fn check_attached_point(
+    fn check_dialog_point(
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
         (x, y): (f64, f64),
     ) -> Result<(), BackendError> {
-        let Some(child) = &self.scope.attached else {
-            return Ok(());
+        let (surface, active) = match &self.scope.attached {
+            Some(child) => (&child.surface, &child.element),
+            None if self.scope.modal => (&self.window, &self.scope.root),
+            None => return Ok(()),
         };
-        if !window::contains(&child.surface.bounds, (x, y)) {
+        if !window::contains(&surface.bounds, (x, y)) {
             return Err(blocked());
         }
         let hit = context
             .app
             .element_at_position(x, y)
             .map_err(|error| super::tree::ax_error(error, "AX dialog hit test"))?;
-        if !descends_from(&hit, &child.element, guard)? {
+        if !descends_from(&hit, active, guard)? {
             return Err(blocked());
         }
         Ok(())

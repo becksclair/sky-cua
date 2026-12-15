@@ -72,7 +72,7 @@ pub struct AxTree {
     /// Bounds are desktop points (`DesktopLogical`); the caller maps them
     /// into its capture, which it takes concurrently with this read.
     pub elements: Vec<ElementNode>,
-    /// The element, depth, or per-node child cap dropped part of the tree.
+    /// A traversal limit or an unverified attachment omitted part of the tree.
     pub truncated: bool,
     /// The deadline or an AX messaging timeout stopped the walk.
     pub timed_out: bool,
@@ -143,11 +143,14 @@ impl AxRuntime {
     /// closed with `AccessibilityCoverageLimited` when the AX window cannot be
     /// correlated exactly, and with the `permissions` missing-grant error when
     /// Accessibility is not granted.
-    pub async fn read_window_tree(
+    /// The original inventory limits attached controls to the surfaces
+    /// chosen for capture. Only unscoped live probes omit it.
+    pub(crate) async fn read_window_tree(
         &self,
         window: &MacWindow,
         app_windows: &[MacWindow],
         budget: TreeBudget,
+        inventory: Option<&Inventory>,
     ) -> Result<AxTree, BackendError> {
         let started = Instant::now();
         let deadline = started + budget.deadline;
@@ -156,6 +159,14 @@ impl AxRuntime {
         let request = TreeRequest {
             window: window.clone(),
             app_windows: app_windows.to_vec(),
+            attachments: inventory.map(|i| {
+                i.scopes
+                    .get(&window.window_id)
+                    .into_iter()
+                    .flat_map(ownership::Scope::attachments)
+                    .map(|child| child.element.clone())
+                    .collect()
+            }),
             budget,
             deadline,
             generation,
@@ -387,6 +398,7 @@ pub fn is_ax_backend_ref(backend_ref: &str) -> bool {
 struct TreeRequest {
     window: MacWindow,
     app_windows: Vec<MacWindow>,
+    attachments: Option<Vec<AxElement>>,
     budget: TreeBudget,
     deadline: Instant,
     generation: u64,
@@ -439,6 +451,7 @@ fn read_on_lane(
             request.generation,
             deadline,
             request.budget,
+            request.attachments.as_deref(),
         )
     };
     let started = Instant::now();
