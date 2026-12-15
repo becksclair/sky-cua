@@ -52,6 +52,11 @@ final class Editor: NSTextView {
     var effects = 0
     var redirectOnLine = false
     var protectOnLine = false
+    // Keep callback logging independent of AppKit's active AX setter.
+    // The test reads the real flag separately from inside and outside the app.
+    var protectedForTrial = false {
+        didSet { setAccessibilityProtectedContent(protectedForTrial) }
+    }
     var lineReads = 0
 
     override func accessibilityInsertionPointLineNumber() -> Int {
@@ -59,7 +64,7 @@ final class Editor: NSTextView {
         lineReads += 1
         if protectOnLine && lineReads == 2 {
             protectOnLine = false
-            setAccessibilityProtectedContent(true)
+            protectedForTrial = true
         }
         if redirectOnLine {
             if lineReads == 2 {
@@ -108,7 +113,7 @@ final class Editor: NSTextView {
     func record(_ action: String) {
         let time = Date().timeIntervalSince1970
         effects += 1
-        if isAccessibilityProtectedContent() {
+        if protectedForTrial {
             log(["time": time, "protectedEffect": effects, "action": action])
             return
         }
@@ -183,7 +188,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         let editor = editors[2]
         editor.lineReads = 0
         if command == "protect" {
-            editor.setAccessibilityProtectedContent(true)
+            editor.protectedForTrial = true
         } else {
             editor.protectOnLine = true
         }
@@ -290,7 +295,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         editors[2].redirectOnLine = false
         editors[2].protectOnLine = false
         if editors[2].isAccessibilityProtectedContent() {
-            editors[2].setAccessibilityProtectedContent(false)
+            editors[2].protectedForTrial = false
         }
         editors[2].string = "sky🌙text"
         windows[1].makeFirstResponder(editors[2])
