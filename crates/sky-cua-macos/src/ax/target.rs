@@ -66,7 +66,7 @@ impl KeyboardRecipient {
         if secure || !super::unprotected_element(&focus)? {
             return Err(BackendError::new(
                 BackendErrorCode::ActionUnsupportedForEnvironment,
-                "Cannot send keys to protected input.",
+                "Cannot verify that the keyboard recipient is unprotected.",
             ));
         }
         // Reading attributes can run app code and change the first responder.

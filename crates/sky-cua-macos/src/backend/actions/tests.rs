@@ -18,6 +18,10 @@ async fn live_protected_recipient() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "ActionUnsupportedForEnvironment");
+    assert_eq!(
+        err.message,
+        "Cannot verify that the keyboard recipient is unprotected."
+    );
     assert_eq!(windows::front_process_pid(), Some(pid));
 }
 
