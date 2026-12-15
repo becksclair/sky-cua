@@ -264,6 +264,18 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     let request = control.appendingPathComponent(role)
     guard let command = try? String(contentsOf: request, encoding: .utf8) else { return }
     try? FileManager.default.removeItem(at: request)
+    if role == "Takeover", command == "before" || command == "after" {
+        // Render the app's own content without launching a capture helper
+        // or changing the window's activation or ordering.
+        let view = main.contentView!
+        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let png = bitmap.representation(using: .png, properties: [:])!
+        emit(["snapshot": command, "active": app.isActive, "released": main.count,
+              "length": main.editor?.currentEditor()?.string.utf16.count ?? -1])
+        try! png.write(to: control.appendingPathComponent(command + ".png"), options: .atomic)
+        return
+    }
     if role == "Repl" {
         if command == "read" {
             let state = windows.map { [$0.label, String($0.count), $0.editor!.stringValue] }

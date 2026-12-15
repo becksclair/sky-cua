@@ -9,7 +9,7 @@ import subprocess
 import time
 from typing import Any
 
-from .probes import BUILD, EVIDENCE, bring_forward, fixture, probe, sample, wait_for
+from .probes import BUILD, CONTROL, EVIDENCE, bring_forward, fixture, probe, sample, wait_for
 
 
 def verify(rows: list[dict[str, Any]]) -> None:
@@ -26,10 +26,14 @@ def ledger() -> list[dict[str, Any]]:
     return [json.loads(row) for row in rows if row.startswith("{") and '"event"' in row]
 
 
-def capture(name: str, window: int) -> None:
-    path = EVIDENCE / f"{name}.png"
-    subprocess.run(["screencapture", "-x", "-l", str(window), path], check=True, timeout=5)
-    assert path.stat().st_size
+def snapshot(name: str, length: int, released: int) -> None:
+    path = CONTROL / f"{name}.png"
+    (CONTROL / "Takeover").write_text(name)
+    wait_for(path.is_file, f"missing {name} content snapshot")
+    path.replace(EVIDENCE / path.name)
+    rows = (EVIDENCE / "Takeover.log").read_text().splitlines()
+    state = next(json.loads(row) for row in reversed(rows) if '"snapshot"' in row)
+    assert state == {"snapshot": name, "active": True, "length": length, "released": released}
 
 
 def stable_target(pid: int, x: float, y: float) -> None:
@@ -59,7 +63,7 @@ def run_takeover() -> None:
         assert sample(x, y)["hit"] == pid
         assert before["buttons"] == before["modifiers"] == 0
         target = json.dumps({"pid": pid, "x": x, "y": y})
-        capture("before", window["id"])
+        snapshot("before", 0, 0)
         try:
             stable_target(pid, x, y)
             output = probe("takeover", TAKEOVER_TARGET=target)
@@ -73,10 +77,11 @@ def run_takeover() -> None:
         time.sleep(0.25)
         rows = ledger()
         verify(rows)
-        capture("after", window["id"])
-        after = sample()
-        assert after["front"] == pid
+        snapshot("after", 22, 20)
+        after = sample(x, y)
+        assert after["front"] == pid and after["hit"] == pid
         assert after["buttons"] == after["modifiers"] == 0
+        assert ledger() == rows
         for fault in [[*rows, rows[1]], rows + rows[:2], rows[:-1]]:
             try:
                 verify(fault)

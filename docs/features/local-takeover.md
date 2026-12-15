@@ -61,6 +61,10 @@ Two uninterrupted characters exercise normal release. Sixty trials alternate
 direct stop and untagged synthetic scroll during key, button and Shift holds.
 The fixture checks text length, every transition and the release count. The
 checker must also reject inserted text, duplicate ups and an omitted up.
+Before arming, require five seconds of stable foreground and hit-test samples
+with no modifiers or buttons down. The fixture renders its own content before
+and after the trials. These snapshots document app state only. They cannot
+prove which pixels were visible on screen or whether a window was covered.
 
 Timing records use one monotonic clock per trial, from direct request or
 synthetic event post to controller entry, hold, release drain and an in-process
