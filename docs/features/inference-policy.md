@@ -102,12 +102,17 @@ Pi offers Terra under both `openai` and `openai-codex`. Only `openai` is approve
 
 Codex exec retains the rollout in the isolated test home to join the fresh
 `thread.started` ID to its session provider, turn context and matching token
-usage. A host error item reporting a reroute invalidates the run even when
-the CLI exits successfully and usage still names Terra.
+usage. Each invocation must complete one turn and produce its own answer.
+Repeated context records for that turn are fine. A failed or second turn,
+a missing answer or a reported reroute invalidates the run even when the
+CLI exits successfully and usage still names Terra.
+
 The app server reports the resolved model and provider on
 `thread/start` before the prompt. The harness disables provider fallback
-there, pins `turn/start` and rejects reroute notifications. These are **host
-observations**. They cannot attest to provider-internal weights or a silent
+there, pins `turn/start` and rejects reroute notifications. It accepts a
+final answer only from the expected thread and completed turn.
+
+These are **host observations**. They cannot attest to provider-internal weights or a silent
 server-side substitution. If independent provider evidence disagrees, block
 the result. A prompt echo, request flag or cached catalog never proves usage.
 

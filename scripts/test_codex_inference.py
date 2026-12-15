@@ -35,6 +35,16 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
+def test_actor_artifacts_are_unique_and_accepted_by_the_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+    first = cli.make_artifact_dir("codex-cua")
+    second = cli.make_artifact_dir("codex-cua")
+    assert first != second
+    assert first.name.isalnum() and second.name.isalnum()
+
+
 def test_reject_unsafe_routes_before_launch(tmp_path: Path, home: Path) -> None:
     for runner in (cli.run_codex_exec, app.run_rich_app_server_turn):
         with pytest.raises(ModelPolicyError):
@@ -66,7 +76,11 @@ def test_reject_unsafe_routes_before_launch(tmp_path: Path, home: Path) -> None:
 
 
 def record_cli(
-    monkeypatch: pytest.MonkeyPatch, model: str | None, *, rerouted: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    model: str | None,
+    *,
+    rerouted: str | None = None,
+    output_mode: str = "answer",
 ) -> list[list[str]]:
     calls: list[list[str]] = []
 
@@ -82,11 +96,14 @@ def record_cli(
         assert 'model_reasoning_summary="none"' in argv
         assert "OPENAI_API_KEY" not in env and "T3_THREAD_ID" not in env
         output = Path(argv[argv.index("--output-last-message") + 1])
-        output.write_text(
-            json.dumps(
-                {"score": 100, "pass": True, "tool_names": ["synthetic"], "model": TERRA_MODEL}
+        if output_mode == "empty":
+            output.touch()
+        elif output_mode == "answer":
+            output.write_text(
+                json.dumps(
+                    {"score": 100, "pass": True, "tool_names": ["synthetic"], "model": TERRA_MODEL}
+                )
             )
-        )
         events = [
             {"type": "thread.started", "thread_id": THREAD},
             {"type": "item.completed", "item": {"type": "agent_message", "text": TERRA_MODEL}},
@@ -164,6 +181,19 @@ def test_cli_identity_and_probe(
     assert "List the exact" not in (result.artifact_dir / "metadata.json").read_text()
 
 
+@pytest.mark.parametrize("output_mode", ["missing", "empty"])
+def test_fresh_identity_without_an_answer_cannot_reuse_probe_output(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, output_mode: str
+) -> None:
+    probe = tmp_path / "tool-visibility-probe"
+    probe.mkdir()
+    (probe / "last-message.json").write_text('{"tool_names":["old"]}')
+    record_cli(monkeypatch, TERRA_MODEL, output_mode=output_mode)
+    names, result = cli.probe_visible_tool_names(artifact_dir=tmp_path)
+    assert not names and result.exit_code != 0
+    assert json.loads((probe / "metadata.json").read_text())["exit_code"] != 0
+
+
 @pytest.mark.parametrize("effective", [TERRA_MODEL, "other", None])
 def test_judge_requires_own_model(
     tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch, effective: str | None
@@ -190,6 +220,9 @@ def test_judge_requires_own_model(
         (None, False, "completed"),
         (TERRA_MODEL, True, "completed"),
         (TERRA_MODEL, False, "failed"),
+        (TERRA_MODEL, False, "missing_answer"),
+        (TERRA_MODEL, False, "other_turn"),
+        (TERRA_MODEL, False, "other_thread"),
     ],
 )
 def test_app_server_requests(
@@ -213,12 +246,26 @@ def test_app_server_requests(
             if reroute
             else []
         ),
-        {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "{}"}}},
+        {
+            "method": "item/completed",
+            "params": {
+                "threadId": THREAD,
+                "turnId": "t",
+                "item": {"type": "agentMessage", "text": "{}"},
+            },
+        },
         {
             "method": "turn/completed",
             "params": {"threadId": THREAD, "turn": {"id": "t", "status": status}},
         },
     ]
+    if status == "missing_answer":
+        (tmp_path / "last-message.json").write_text('{"status":"from an older run"}')
+        messages.pop(-2)
+        messages[-1]["params"]["turn"]["status"] = "completed"
+    elif status in ("other_turn", "other_thread"):
+        messages[-2]["params"]["threadId" if status == "other_thread" else "turnId"] = "not-current"
+        messages[-1]["params"]["turn"]["status"] = "completed"
     rpc.read_message.side_effect = messages
     server = Mock(return_value=rpc)
     monkeypatch.setattr(app, "CodexAppServerClient", server)
@@ -235,6 +282,9 @@ def test_app_server_requests(
             run()
     elif status == "failed":
         with pytest.raises(RuntimeError, match="did not complete"):
+            run()
+    elif status in ("missing_answer", "other_turn", "other_thread"):
+        with pytest.raises(RuntimeError, match="final agent message"):
             run()
     else:
         assert run().model_identity["verified"]
@@ -345,5 +395,42 @@ def test_usage_must_agree_with_the_current_turn(
     (tmp_path / f"rollout-now-{THREAD}.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in rows)
     )
-    stdout = json.dumps({"type": "thread.started", "thread_id": THREAD})
+    stdout = (
+        json.dumps({"type": "thread.started", "thread_id": THREAD}) + '\n{"type":"turn.completed"}'
+    )
     assert not cli.exec_identity(stdout, tmp_path, set())["verified"]
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "contexts", "verified"),
+    [
+        (["turn.completed"], ["t"], True),
+        (["turn.completed"], ["t", "t"], True),
+        ([], ["t"], False),
+        (["turn.failed"], ["t"], False),
+        (["turn.failed", "turn.completed"], ["t"], False),
+        (["turn.completed", "turn.completed"], ["t"], False),
+        (["turn.completed"], ["earlier", "t"], False),
+        (["turn.completed"], ["t", "later"], False),
+    ],
+)
+def test_one_completed_exec_turn_owns_usage(
+    tmp_path: Path, outcomes: list[str], contexts: list[str], verified: bool
+) -> None:
+    events = [{"type": "thread.started", "thread_id": THREAD}]
+    events.extend({"type": outcome} for outcome in outcomes)
+    rows = [{"type": "session_meta", "payload": {"id": THREAD, "model_provider": "openai"}}]
+    for turn_id in contexts:
+        rows.append({"type": "turn_context", "payload": {"turn_id": turn_id, "model": TERRA_MODEL}})
+        if turn_id == "t":
+            rows.append(
+                {
+                    "type": "token_usage_record",
+                    "payload": {"thread_id": THREAD, "turn_id": "t", "model": TERRA_MODEL},
+                }
+            )
+    (tmp_path / f"rollout-now-{THREAD}.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows)
+    )
+    stdout = "\n".join(json.dumps(event) for event in events)
+    assert cli.exec_identity(stdout, tmp_path, set())["verified"] is verified

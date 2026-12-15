@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from _codex_inference import (
     ModelIdentity,
@@ -165,9 +166,10 @@ def prepare_chatgpt_plugin_test_home(
 
 
 def make_artifact_dir(name: str) -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    # The host accepts alphanumeric artifact names only.
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = REPO_ROOT / "artifacts" / "codex-e2e" / name / stamp
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=False)
     return path
 
 
@@ -204,7 +206,8 @@ def run_codex_exec(
 
     transcript_path = artifact_dir / "codex-output.jsonl"
     stderr_path = artifact_dir / "codex-stderr.txt"
-    last_message_path = artifact_dir / "last-message.json"
+    # A probe or judge may reuse its directory. Only publish this invocation's answer.
+    last_message_path = artifact_dir / f".last-message-{uuid4().hex}.json"
     prompt_path = artifact_dir / "prompt.txt"
     prompt_path.write_text(prompt)
 
@@ -251,8 +254,12 @@ def run_codex_exec(
     transcript_path.write_text(completed.stdout)
     stderr_path.write_text(completed.stderr)
     identity = exec_identity(completed.stdout, sessions, existing)
+    answered = False
+    if last_message_path.is_file():
+        answered = last_message_path.stat().st_size > 0
+        last_message_path = last_message_path.replace(artifact_dir / "last-message.json")
     write_identity(artifact_dir, identity)
-    exit_code = completed.returncode or (0 if identity["verified"] else 1)
+    exit_code = completed.returncode or (0 if identity["verified"] and answered else 1)
     metadata = {
         "model_identity": identity,
         "codex_home": str(codex_home),

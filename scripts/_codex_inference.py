@@ -89,22 +89,30 @@ def exec_identity(stdout: str, sessions: Path, existing: set[Path]) -> ModelIden
     """Bind the exec thread to its new rollout. JSONL tool and agent text are untrusted."""
     missing = model_identity("codex", None)
     try:
-        thread_ids = []
+        thread = None
+        completed = False
         for line in stdout.splitlines():
             if not line.strip():
                 continue
             event = json.loads(line)
             if event["type"] == "thread.started":
-                thread_ids.append(str(UUID(event["thread_id"])))
+                if thread is not None:
+                    return missing
+                thread = str(UUID(event["thread_id"]))
+            elif event["type"] == "turn.failed":
+                return missing | {"reason": "turn_failed"}
+            elif event["type"] == "turn.completed":
+                if thread is None or completed:
+                    return missing
+                completed = True
             # Codex exec can exit zero and retain the original model in usage
             # even when it reports a reroute through a host error item.
             if event["type"] == "item.completed":
                 item = event["item"]
                 if item["type"] == "error" and item["message"].startswith("model rerouted:"):
                     return missing | {"reason": "model_rerouted"}
-        if len(thread_ids) != 1:
-            return missing
-        thread = thread_ids[0]
+        if thread is None or not completed:
+            return missing | {"reason": "turn_incomplete"}
         paths = set(sessions.rglob(f"rollout-*-{thread}.jsonl")) - existing
         if len(paths) != 1:
             return missing
@@ -124,7 +132,16 @@ def exec_identity(stdout: str, sessions: Path, existing: set[Path]) -> ModelIden
                     if not identity["verified"]:
                         return identity
                     if row["type"] == "turn_context":
-                        turn_id = payload["turn_id"]
+                        # A single exec invocation can repeat its context, but
+                        # usage for another turn cannot certify this prompt.
+                        current = payload["turn_id"]
+                        if (
+                            not isinstance(current, str)
+                            or not current
+                            or turn_id not in (None, current)
+                        ):
+                            return missing
+                        turn_id = current
                     elif (
                         turn_id and payload["turn_id"] == turn_id and payload["thread_id"] == thread
                     ):

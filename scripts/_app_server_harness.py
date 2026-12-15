@@ -451,7 +451,7 @@ def run_rich_app_server_turn(
     transcript_lines: list[str] = []
     request_lines: list[str] = []
     timing_events: list[dict[str, Any]] = []
-    last_agent_message: dict[str, Any] | None = None
+    final_answer: tuple[str, str, str] | None = None
     thread_id = ""
     turn_id = ""
     start_monotonic = time.monotonic()
@@ -474,10 +474,15 @@ def run_rich_app_server_turn(
             handle.write(json.dumps(entry) + "\n")
 
     def record(message: dict[str, Any]) -> None:
-        nonlocal identity
+        nonlocal identity, final_answer
         if message.get("method") == "model/rerouted":
             identity = model_identity("codex", None) | {"reason": "model_rerouted"}
             raise ModelPolicyError("blocked: Codex rerouted the turn")
+        if message.get("method") == "item/completed":
+            text = extract_agent_message(message)
+            if text is not None:
+                params = message["params"]
+                final_answer = (params.get("threadId"), params.get("turnId"), text)
         encoded = json.dumps(message)
         transcript_lines.append(encoded)
         with transcript_path.open("a") as handle:
@@ -581,7 +586,6 @@ def run_rich_app_server_turn(
         )
 
     def read_until_response(target_id: int) -> dict[str, Any]:
-        nonlocal last_agent_message
         while True:
             message = read_message(f"response {target_id}")
             record(message)
@@ -593,31 +597,14 @@ def run_rich_app_server_turn(
             if "id" in message and message.get("method"):
                 handle_server_request(message)
                 continue
-            if message.get("method") == "item/completed":
-                agent_text = extract_agent_message(message)
-                if agent_text is not None:
-                    try:
-                        last_agent_message = json.loads(agent_text)
-                    except json.JSONDecodeError:
-                        last_agent_message = {"raw_text": agent_text}
-                    last_message_path.write_text(json.dumps(last_agent_message, indent=2))
 
     def read_until_turn_completed() -> dict[str, Any]:
-        nonlocal last_agent_message
         while True:
             message = read_message("turn completion")
             record(message)
             if "id" in message and message.get("method"):
                 handle_server_request(message)
                 continue
-            if message.get("method") == "item/completed":
-                agent_text = extract_agent_message(message)
-                if agent_text is not None:
-                    try:
-                        last_agent_message = json.loads(agent_text)
-                    except json.JSONDecodeError:
-                        last_agent_message = {"raw_text": agent_text}
-                    last_message_path.write_text(json.dumps(last_agent_message, indent=2))
             if message.get("method") == "turn/completed":
                 return message
 
@@ -693,6 +680,15 @@ def run_rich_app_server_turn(
             or turn["status"] != "completed"
         ):
             raise RuntimeError("Codex did not complete the expected turn")
+        if final_answer is None or final_answer[:2] != (thread_id, turn_id):
+            raise RuntimeError(
+                f"no final agent message for the expected turn; inspect {artifact_dir}"
+            )
+        try:
+            answer = json.loads(final_answer[2])
+        except json.JSONDecodeError:
+            answer = {"raw_text": final_answer[2]}
+        last_message_path.write_text(json.dumps(answer, indent=2))
         identity = thread_identity
     finally:
         write_identity(artifact_dir, identity)
@@ -701,13 +697,6 @@ def run_rich_app_server_turn(
         )
         rpc.close()
         stderr_path.write_text(rpc.stderr_text())
-        if last_agent_message is not None and not last_message_path.exists():
-            last_message_path.write_text(json.dumps(last_agent_message, indent=2))
-
-    if not last_message_path.exists():
-        raise RuntimeError(
-            f"rich app-server turn did not emit a final agent message; inspect {artifact_dir}"
-        )
 
     return AppServerTurnResult(
         artifact_dir=artifact_dir,
