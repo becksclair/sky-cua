@@ -471,7 +471,9 @@ It steps the motion driver once after the first successful acquire and
 uses that pose for all panels. A visible tick with no drawable leaves
 motion unchanged. If an acquire takes more than 50 ms, the host ends the
 tick with any earlier presentations intact. It skips drawing until the
-acquire ends so the main thread can keep serving requests.
+acquire ends so the main thread can keep serving requests. If an
+acquire is still running when the host is dropped, the panels are ordered
+out and kept until the process exits.
 
 **Showing and hiding.** A hidden overlay has its panels ordered out, so it
 costs no rendering and no compositing. Showing orders the panels in and skips
@@ -550,8 +552,9 @@ next frame and keeps its renderer.
     `surface_host/geometry.rs` (the per-output geometry snapshot),
     `surface_host/motion_adapter.rs` (motion-frame → per-surface scene
     mapping), `surface_host/presentation.rs` (whether visible frames are
-    reaching a surface), `surface_host/capabilities.rs`, and
-    `surface_host/renderer_selection.rs`
+    reaching a surface), `surface_host/capabilities.rs`,
+    `surface_host/renderer_selection.rs`, and `surface_host/teardown.rs`
+    (dropping the host while an acquire runs)
   - `src/layer_shell.rs` — the Wayland layer-shell platform (KWin, Hyprland);
     `layer_shell/wayland.rs` (surface creation + SCTK handlers),
     `layer_shell/geometry.rs`, `layer_shell/capture_barrier.rs`

@@ -38,6 +38,7 @@ mod motion_adapter;
 pub(crate) mod platform;
 mod presentation;
 mod renderer_selection;
+mod teardown;
 
 use cursor_state::{
     apply_system_pointer_position, cursor_point, state_needs_system_pointer_update,
@@ -48,6 +49,7 @@ use geometry::{
 use platform::{SurfaceChange, SurfacePlatform, SurfaceSlot};
 use presentation::{FrameOutcome, Presentation};
 use renderer_selection::SelectedRenderer;
+use teardown::PlatformOwner;
 
 /// Upper bound on one held `wait_for_arrival` request.
 const MAX_ARRIVAL_WAIT_MS: u64 = 8_000;
@@ -85,7 +87,7 @@ pub struct OverlaySurfaceHost<P: SurfacePlatform> {
     /// Sequence of the latest gesture abandoned before its feedback started.
     /// An arrival wait for it never reports an arrival.
     unplayed_gesture: Option<u64>,
-    platform: P,
+    platform: PlatformOwner<P>,
 }
 
 impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
@@ -118,7 +120,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             last_frame_submission_us: None,
             presentation: Presentation::default(),
             unplayed_gesture: None,
-            platform,
+            platform: PlatformOwner::new(platform),
         };
         host.platform.prime()?;
         host.select_renderer()?;
@@ -563,7 +565,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 );
                 // The platform keeps the retired native surfaces alive until
                 // their wgpu surfaces and any acquire on them are dropped.
-                self.surface_guards = create_surface_guards(&self.platform, &self.instance);
+                self.surface_guards = create_surface_guards(&*self.platform, &self.instance);
             }
         }
         Ok(())
