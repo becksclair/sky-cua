@@ -212,6 +212,47 @@ pub(super) fn desktop_semantic_properties(properties: Value) -> Value {
     action_tool_properties(merge_properties(properties, semantic_selector_properties()))
 }
 
+/// Add one closed branch to the rich Mac schema and expose the same fields
+/// in tools/list. Other platforms keep their existing pointer contract.
+pub(super) fn add_drag_between(schema: &mut Value, advertised: &mut Value) {
+    let properties = &mut schema["properties"];
+    properties["operation"]["enum"]
+        .as_array_mut()
+        .expect("pointer operations")
+        .push(json!("drag_between"));
+    properties["pid"] = json!({"type":"integer","minimum":1});
+    properties["window_id"] = non_empty_string_schema();
+    properties["destination"] = json!({
+        "description":"drag_between only. Observe source then destination with exact pid and window_id on this connection. Use source fences and from_x/from_y at top level, destination fences here, and to_x/to_y in destination image pixels. Requires foreground input.",
+        "type":"object", "additionalProperties": false,
+        "properties": {"pid":properties["pid"],"window_id":properties["window_id"],
+                       "appshot_id":non_empty_string_schema(),"snapshot_id":non_empty_string_schema()},
+        "required":["pid","window_id","appshot_id","snapshot_id"]
+    });
+    advertised["properties"] = properties.clone();
+    let fields = [
+        "pid",
+        "window_id",
+        "appshot_id",
+        "snapshot_id",
+        "from_x",
+        "from_y",
+        "destination",
+        "to_x",
+        "to_y",
+    ];
+    let branch = exact_branch_schema(
+        properties,
+        &[("operation", "drag_between")],
+        &fields,
+        &fields,
+    );
+    schema["allOf"][0]["oneOf"]
+        .as_array_mut()
+        .expect("pointer branches")
+        .push(branch);
+}
+
 pub(super) fn desktop_pointer_properties() -> Value {
     action_tool_properties(merge_properties(
         json!({

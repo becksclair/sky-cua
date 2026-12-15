@@ -181,6 +181,7 @@ export type MacAppShot = DesktopAppShot & { action_snapshot: { session_id: strin
 export type MacOperation =
   | { kind: "activate_window" }
   | { kind: "click"; x: number; y: number; mouse_button?: "left" | "right" | "l" | "r"; click_count?: number }
+  | { kind: "drag_between"; from_x: number; from_y: number; destination: MacWindowTarget & { appshot_id: string; snapshot_id: string }; to_x: number; to_y: number }
   | { kind: "drag"; from_x: number; from_y: number; to_x: number; to_y: number }
   | { kind: "move"; x: number; y: number }
   | { kind: "press_key"; key: string }
@@ -1707,6 +1708,7 @@ export const SERVICE_PROTOCOL = {
       "appshot_capture",
       "click",
       "drag",
+      "drag_between",
       "get_app_state",
       "list_apps",
       "move",
@@ -1728,6 +1730,7 @@ export const SERVICE_PROTOCOL = {
       "mac.activate_window",
       "mac.click",
       "mac.drag",
+      "mac.drag_between.v1",
       "mac.move",
       "mac.press_key",
       "mac.scroll",
@@ -1811,6 +1814,33 @@ export const SERVICE_PROTOCOL = {
           "kind": "drag",
           "from_x": 1.0,
           "from_y": 2.0,
+          "to_x": 4.0,
+          "to_y": 6.0
+        },
+        "post_action_sleep_ms": 0
+      },
+      "drag_between": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "drag_between",
+          "from_x": 1.0,
+          "from_y": 2.0,
+          "destination": {
+            "pid": 88,
+            "window_id": "35",
+            "appshot_id": "dest",
+            "snapshot_id": "next"
+          },
           "to_x": 4.0,
           "to_y": 6.0
         },

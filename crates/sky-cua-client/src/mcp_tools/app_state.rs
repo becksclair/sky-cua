@@ -158,14 +158,42 @@ pub(super) fn handle_desktop_observe_appshot(
     }
     let target = (target != WindowTarget::default()).then_some(target);
     let request_id = format!("observe-{}", uuid::Uuid::new_v4());
-    match service.call(&ServiceRequest::AppShotCapture {
-        request_id,
-        frontmost: target.is_none(),
-        target,
-        flags: AppShotCaptureFlags {
-            include_ax_text: true,
-        },
-    })? {
+    // Exact PID + window observations in a Mac MCP connection get the same
+    // session-bound, daemon-minted fences as the Darwin JavaScript facade.
+    let flags = AppShotCaptureFlags {
+        include_ax_text: true,
+    };
+    let request = if let Some(t) = &target
+        && let (Some(pid), Some(window_id)) = (t.pid, t.window_id.clone())
+        && *t
+            == (WindowTarget {
+                pid: Some(pid),
+                window_id: Some(window_id.clone()),
+                ..Default::default()
+            })
+        && let Some(session_id) = service.mac_session()
+    {
+        ServiceRequest::MacAppShot {
+            context: sky_cua_platform::model::CuaRequestContext {
+                session_id,
+                turn_id: request_id.clone(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            request_id,
+            target: Some(sky_cua_platform::model::MacWindowTarget { pid, window_id }),
+            frontmost: false,
+            flags,
+        }
+    } else {
+        ServiceRequest::AppShotCapture {
+            request_id,
+            frontmost: target.is_none(),
+            target,
+            flags,
+        }
+    };
+    match service.call(&request)? {
         ServiceResponse::AppShotCapture { result } => {
             let mut appshot = result.appshot.map(|value| *value).ok_or_else(|| {
                 anyhow!("desktop AppShot response omitted its canonical envelope")

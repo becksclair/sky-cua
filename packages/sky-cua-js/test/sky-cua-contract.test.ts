@@ -989,7 +989,7 @@ describe("Node 24 release surface", () => {
     expect(result.exitCode).toBe(1);
     expect(rerun.exitCode).toBe(0);
     expect(new TextDecoder().decode(rerun.stdout)).toEqual(
-      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"get_app_state\",\"list_apps\",\"move\",\"perform_secondary_action\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
+      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"perform_secondary_action\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
     );
   });
 });

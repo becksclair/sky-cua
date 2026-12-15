@@ -6,7 +6,13 @@ use sky_cua_platform::model::{
 use super::*;
 use crate::coords::desktop_rect;
 
-fn window(window_id: u32, pid: i32, owner: &str, bundle: Option<&str>, title: &str) -> MacWindow {
+pub(super) fn window(
+    window_id: u32,
+    pid: i32,
+    owner: &str,
+    bundle: Option<&str>,
+    title: &str,
+) -> MacWindow {
     MacWindow {
         window_id,
         pid,
@@ -29,7 +35,7 @@ fn in_order(mut windows: Vec<MacWindow>) -> Vec<MacWindow> {
     windows
 }
 
-fn display(id: &str, index: u32, primary: bool, rect: [f64; 4]) -> DisplayInfo {
+pub(super) fn display(id: &str, index: u32, primary: bool, rect: [f64; 4]) -> DisplayInfo {
     DisplayInfo {
         display_id: id.to_string(),
         name: None,

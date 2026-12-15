@@ -94,6 +94,9 @@ pub(super) async fn focus_window(
     // This raise is requested, so earlier input must not be blamed for it.
     let attempt = order.activating(&app_windows.iter().map(|w| w.window_id).collect::<Vec<_>>());
     let activation_error = windows::activate_application(window).err();
+    if let Some(turn) = super::cua::Turn::current() {
+        turn.begin_write()?;
+    }
     let raise_error = ax.raise_window(window, &app_windows).await.err();
     let focused = wait_until_focused(ax, window.window_id).await;
     if focused {

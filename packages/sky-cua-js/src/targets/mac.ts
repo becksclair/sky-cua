@@ -87,6 +87,16 @@ function checkedOperation(kind: Kind, value: Record<string, unknown>): MacOperat
       }
       return { kind, ...point(), mouse_button: button, click_count: optionalInteger(value.click_count, "click_count", 1, 3) };
     }
+    case "drag_between": {
+      only("from_x", "from_y", "destination", "to_x", "to_y");
+      const dest = recordInput(value.destination, "destination");
+      assertKeys(dest, ["window_id", "pid", "snapshot_id", "appshot_id"], "destination");
+      return {
+        kind, from_x: coordinate(value.from_x, "from_x"), from_y: coordinate(value.from_y, "from_y"),
+        destination: { ...identity(dest), appshot_id: nonempty(dest.appshot_id, "appshot_id"), snapshot_id: nonempty(dest.snapshot_id, "snapshot_id") },
+        to_x: coordinate(value.to_x, "to_x"), to_y: coordinate(value.to_y, "to_y")
+      };
+    }
     case "drag":
       only("from_x", "from_y", "to_x", "to_y");
       return {
@@ -155,6 +165,9 @@ export function createMacClient(config: SkyConfig): MacClient {
       if (background_only !== undefined && typeof background_only !== "boolean") {
         throw invalidArgument("background_only must be a boolean.");
       }
+      if (kind === "drag_between" && background_only) {
+        throw new SkyCuaError("SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE", "Cross-window drag requires foreground pointer input.");
+      }
       const operation = checkedOperation(kind, value);
       const observation = recordInput(value.observation, "observation");
       assertKeys(observation, ["window_id", "pid", "snapshot_id", "appshot_id"], "observation");
@@ -167,8 +180,8 @@ export function createMacClient(config: SkyConfig): MacClient {
         post_action_sleep_ms: config.post_action_sleep_ms
       }, {
         context, signal: signalFor(options),
-        requiredCapabilities: [`mac.${kind}`, "turn.cancel", "action.post_action_sleep_ms",
-          ...(background_only ? ["mac.background_only.v1" as const] : [])]
+        requiredCapabilities: [operation.kind === "drag_between" ? "mac.drag_between.v1" : `mac.${operation.kind}`,
+          "turn.cancel", "action.post_action_sleep_ms", ...(background_only ? ["mac.background_only.v1" as const] : [])]
       }));
       try {
         if (response.type !== "mac_action") throw invalidArgument("Missing Mac action result.");
@@ -188,6 +201,7 @@ export function createMacClient(config: SkyConfig): MacClient {
     appshot_capture: capture,
     click,
     drag: action("drag"),
+    drag_between: action("drag_between"),
     get_app_state: capture,
     async list_apps(options) {
       const response = await withSuspendedTimeout(() => transport.request(

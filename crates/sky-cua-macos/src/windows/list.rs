@@ -124,7 +124,7 @@ unsafe fn string(entry: &CFDictionary<CFString, CFType>, key: &CFString) -> Opti
 
 /// The process that draws the agent cursor. Its panels are full-screen
 /// normal-layer windows while the cursor is stacked above a target window.
-const OVERLAY_HOST_PROCESS: &str = "sky-cua-overlay-host";
+pub(super) const OVERLAY_HOST_PROCESS: &str = "sky-cua-overlay-host";
 
 /// Include floating utilities and modal panels provisionally. Only AX-confirmed
 /// independent windows on those levels survive enumeration.

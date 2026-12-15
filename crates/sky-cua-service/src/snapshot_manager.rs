@@ -2,17 +2,27 @@ use std::collections::{HashMap, VecDeque};
 
 use sky_cua_platform::model::{AppShotEnvelope, AppStateSnapshot};
 
-/// Multiplier on `max_snapshots` giving the retained AppShot cap. Only the
-/// AppShot from the most recent capture can be accepted, so the retained
-/// tail only preserves `WrongSession` reasons and exact-window recovery
-/// targets for recent ids.
+/// Retain recent AppShots for exact-window recovery and ownership checks.
+/// Only an ordered inter-app drag can also use the penultimate capture.
 const APPSHOTS_PER_SNAPSHOT: usize = 8;
+
+// A JS kernel or MCP process can use multiple sockets. The daemon obtains
+// pid and process start time from each connection, never from a wire field.
+type Caller = (u32, u64);
+tokio::task_local! {
+    pub(crate) static DRAG_CALLER: Option<Caller>;
+}
+
+fn drag_caller() -> Option<Caller> {
+    DRAG_CALLER.try_with(|p| *p).ok().flatten()
+}
 
 #[derive(Debug)]
 pub struct SnapshotManager {
     snapshots: HashMap<String, AppStateSnapshot>,
     order: VecDeque<String>,
     max_snapshots: usize,
+    drag_callers: [Option<Caller>; 2],
     appshots: HashMap<String, AppShotEnvelope>,
     appshot_order: VecDeque<String>,
     max_appshots: usize,
@@ -23,6 +33,7 @@ impl SnapshotManager {
     pub fn new(max_snapshots: usize) -> Self {
         Self {
             snapshots: HashMap::new(),
+            drag_callers: [None; 2],
             order: VecDeque::new(),
             max_snapshots: max_snapshots.max(1),
             appshots: HashMap::new(),
@@ -36,6 +47,7 @@ impl SnapshotManager {
         self.snapshots.insert(snapshot_id.clone(), snapshot);
         self.order.retain(|id| id != &snapshot_id);
         self.order.push_back(snapshot_id);
+        self.drag_callers = [self.drag_callers[1], drag_caller()];
 
         while self.order.len() > self.max_snapshots {
             if let Some(oldest) = self.order.pop_front() {
@@ -69,6 +81,21 @@ impl SnapshotManager {
         }
     }
 
+    /// Only drag_between can use this pair. Ordinary actions still use get_if_latest.
+    pub(crate) fn owns_drag_pair(&self, source: &str, destination: &str) -> bool {
+        let Some(caller) = drag_caller() else {
+            return false;
+        };
+        self.drag_callers == [Some(caller); 2]
+            && self.is_latest(destination)
+            && self.order.iter().rev().nth(1).map(String::as_str) == Some(source)
+    }
+
+    /// The caller holds the snapshot lock continuously from validation to dispatch.
+    pub(crate) fn consume_drag_pair(&mut self) {
+        self.drag_callers = [None; 2];
+    }
+
     pub fn store_appshot(&mut self, appshot: AppShotEnvelope) {
         let appshot_id = appshot.appshot_id.clone();
         if self.appshots.insert(appshot_id.clone(), appshot).is_some() {
@@ -99,6 +126,32 @@ mod tests {
     };
 
     use super::SnapshotManager;
+
+    #[test]
+    fn drag_pair_is_ordered_single_use_and_never_extends_latest() {
+        super::DRAG_CALLER.sync_scope(Some((15, 1)), || {
+            let mut manager = SnapshotManager::new(8);
+            for id in ["first", "another", "source", "destination"] {
+                manager.store(snapshot(id));
+            }
+            assert!(!manager.owns_drag_pair("first", "destination"));
+            assert!(!manager.owns_drag_pair("destination", "source"));
+            assert!(manager.get_if_latest("source").is_none());
+            for caller in [None, Some((15, 2)), Some((16, 1))] {
+                super::DRAG_CALLER.sync_scope(caller, || {
+                    assert!(!manager.owns_drag_pair("source", "destination"))
+                });
+            }
+            assert!(manager.owns_drag_pair("source", "destination"));
+            manager.consume_drag_pair();
+            assert!(!manager.owns_drag_pair("source", "destination"));
+            manager.store(snapshot("new"));
+            assert!(!manager.owns_drag_pair("source", "destination"));
+            assert!(!manager.owns_drag_pair("destination", "new"));
+            manager.store(snapshot("next"));
+            assert!(manager.owns_drag_pair("new", "next"));
+        });
+    }
 
     #[test]
     fn evicts_old_snapshots() {

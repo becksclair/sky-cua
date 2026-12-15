@@ -479,6 +479,17 @@ fn set_socket_owner_only_permissions(path: &std::path::Path) -> std::io::Result<
 
 #[cfg(unix)]
 async fn handle_connection(stream: UnixStream, daemon: Arc<ServiceDaemon>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use sky_cua_platform::process::darwin::{local_peer_pid, process_generation};
+        let caller = local_peer_pid(&stream)
+            .and_then(process_generation)
+            .map(|p| (p.pid, p.started_at_micros));
+        crate::snapshot_manager::DRAG_CALLER
+            .scope(caller, Box::pin(handle_stream(stream, daemon)))
+            .await
+    }
+    #[cfg(not(target_os = "macos"))]
     handle_stream(stream, daemon).await
 }
 
@@ -512,7 +523,7 @@ where
         }
         let response = match serde_json::from_str::<ServiceRequest>(line.trim_end()) {
             Ok(request @ ServiceRequest::McpAction { .. }) => {
-                // Only this wire variant opts in to cancellation by half-close.
+                // MCP actions opt in to cancellation by half-close.
                 // Its socket belongs to exactly one call, so client death and
                 // explicit cancellation cannot reach a later request.
                 let peer = CuaCancellation::new();
@@ -531,6 +542,15 @@ where
             Ok(
                 request @ (ServiceRequest::MacAction { .. } | ServiceRequest::MacAppShot { .. }),
             ) => {
+                // MCP drag_between uses the Mac wire format on a dedicated
+                // socket. A half-close still expects a final outcome there.
+                let can_read_outcome = matches!(
+                    &request,
+                    ServiceRequest::MacAction {
+                        operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
+                        ..
+                    }
+                );
                 // A cancelled REPL cell terminates its kernel. Watch the socket
                 // even while the turn is waiting for the desktop. Scope the
                 // token to this dispatch, never to a possibly reused turn ID.
@@ -545,8 +565,11 @@ where
                         if !matches!(next, Ok(bytes) if !bytes.is_empty()) {
                             peer.cancel();
                             // Retain the lane until native release/overlay cleanup.
-                            work.await;
+                            let response = work.await;
                             next?;
+                            if can_read_outcome {
+                                write_response(&mut writer, &response).await?;
+                            }
                             return Ok(());
                         }
                         work.await

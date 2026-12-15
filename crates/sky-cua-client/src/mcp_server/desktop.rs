@@ -8,7 +8,12 @@ use sky_cua_platform::model::{CuaCancellation, MAC_BACKGROUND_ONLY_V1, ServiceRe
 pub(super) struct Calls(Arc<Mutex<HashMap<JsonRpcRequestId, Arc<CuaCancellation>>>>);
 
 impl Calls {
-    pub(super) fn prepare(&self, service: ServiceClient, message: &Value) -> Call {
+    pub(super) fn prepare(
+        &self,
+        service: ServiceClient,
+        message: &Value,
+        connection: &str,
+    ) -> Call {
         let id = JsonRpcRequestId::from_value(message.get("id"));
         let cancel = Arc::new(CuaCancellation::new());
         if let Some(id) = &id {
@@ -16,6 +21,7 @@ impl Calls {
         }
         Call {
             service,
+            connection: connection.to_owned(),
             calls: self.clone(),
             id,
             cancel,
@@ -33,6 +39,7 @@ impl Calls {
 
 pub(super) struct Call {
     service: ServiceClient,
+    connection: String,
     calls: Calls,
     id: Option<JsonRpcRequestId>,
     cancel: Arc<CuaCancellation>,
@@ -50,7 +57,22 @@ impl Drop for Call {
 }
 
 impl McpService for Call {
+    fn mac_session(&self) -> Option<String> {
+        Some(format!("mcp-{}", self.connection))
+    }
+
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        if let ServiceRequest::MacAction {
+            operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
+            ..
+        } = request
+        {
+            return self.service.call_mcp_action(
+                request,
+                self.cancel.clone(),
+                &["mac.drag_between.v1", "turn.cancel"],
+            );
+        }
         if let ServiceRequest::ExecuteAction { request } = request {
             let mut request = request.clone();
             let background_only = request

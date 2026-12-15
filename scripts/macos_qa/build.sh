@@ -4,7 +4,10 @@ set -euo pipefail
 stage=target/macos-qa
 mkdir -p "$stage/bin" "$stage/lib"
 suite=${MACOS_QA_SUITE:-}
-if [[ $suite == background_only ]]; then
+if [[ $suite == cross-drag ]]; then
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/CrossDrag.swift -o "$stage/CrossDrag"
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
+elif [[ $suite == background_only ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Background.swift -o "$stage/Background"
 elif [[ $suite == upgrade* || $suite == cua* || $suite == gestures ]]; then
@@ -80,7 +83,7 @@ if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:
 fi
 if [[ $suite == background_only ]] ||
    [[ $suite == shortcuts && -n ${MACOS_QA_ARCHIVE:-} ]] ||
-   [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|display-recovery|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
+   [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|cross-drag|display-recovery|signed-observation|exclusion|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

@@ -278,7 +278,7 @@ pub async fn serve(
             // responsive to pings, cancellations, and new requests.
             let service = service.clone();
             #[cfg(target_os = "macos")]
-            let service = desktop_calls.prepare(service, &message);
+            let service = desktop_calls.prepare(service, &message, &session.mcp_connection_id);
             let heuristics = heuristics.clone();
             let response_tx = response_tx.clone();
             let mut session = session.clone();

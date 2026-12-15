@@ -15,6 +15,7 @@ use crate::{permissions, windows};
 #[derive(Debug, Clone)]
 pub(super) struct Observation {
     snapshot: String,
+    drag_identity: Option<windows::cross_drag::Identity>,
     pub(super) window: MacWindow,
     pub(super) scope: Scope,
     pub(super) shortcut: super::shortcut::Snapshot,
@@ -56,12 +57,14 @@ impl AxRuntime {
             );
             return Vec::new();
         };
+        let drag_identity = windows::cross_drag::Identity::capture(window);
         let shortcut = self.shortcut_snapshot(window, scope).await;
         let Ok(mut recent) = self.inner.observations.lock() else {
             return Vec::new();
         };
         recent.push_back(Observation {
             snapshot: snapshot.to_owned(),
+            drag_identity,
             window: window.clone(),
             scope: scope.clone(),
             shortcut,
@@ -104,6 +107,41 @@ impl AxRuntime {
             })
             .ok_or_else(|| missing_observation(permissions::status().accessibility))?;
         Ok(observed)
+    }
+
+    pub(crate) async fn drag_endpoint(
+        &self,
+        snapshot: &str,
+        id: u32,
+        at: (f64, f64),
+    ) -> Result<windows::cross_drag::Identity, BackendError> {
+        let observed = self.observed_window(Some(snapshot), id)?;
+        if observed.scope.attached.is_some() || observed.scope.modal {
+            return Err(blocked());
+        }
+        let identity = observed
+            .drag_identity
+            .clone()
+            .ok_or_else(|| stale("missing drag identity"))?;
+        self.inner
+            .lanes
+            .run(
+                observed.window.pid,
+                Duration::from_millis(500),
+                move |context, guard| {
+                    observed.validate(context, guard, None, Some(at))?;
+                    if !window::receives_pointer(
+                        guard,
+                        &observed.scope,
+                        &observed.window.bounds,
+                        at,
+                    )? {
+                        return Err(stale("drag point is outside the observed AX window"));
+                    }
+                    Ok(identity)
+                },
+            )
+            .await
     }
 
     pub(crate) async fn validate_activation(

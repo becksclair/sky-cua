@@ -163,14 +163,16 @@ impl ServiceDaemon {
                 operation,
                 post_action_sleep_ms,
             } => {
-                let snapshots = self.snapshots.lock().await;
-                let snapshot = window_snapshot(&snapshots, context, window, snapshot_id)?;
+                let mut snapshots = self.snapshots.lock().await;
                 (
-                    CuaBackendRequest::Window {
-                        background_only: *background_only,
-                        operation: operation.clone(),
-                        snapshot: Box::new(snapshot.clone()),
-                    },
+                    window_request(
+                        &mut snapshots,
+                        context,
+                        window,
+                        snapshot_id,
+                        operation,
+                        *background_only,
+                    )?,
                     *post_action_sleep_ms,
                 )
             }
@@ -189,9 +191,81 @@ impl ServiceDaemon {
     }
 }
 
-fn window_snapshot<'a>(
-    snapshots: &'a SnapshotManager,
+fn window_request(
+    snapshots: &mut SnapshotManager,
     context: &CuaRequestContext,
+    window: &MacWindowTarget,
+    snapshot_id: &str,
+    operation: &MacOperation,
+    background_only: bool,
+) -> Result<CuaBackendRequest, BackendError> {
+    let source = owned_snapshot(
+        snapshots,
+        &context.session_id,
+        context.appshot_id.as_deref(),
+        window,
+        snapshot_id,
+    )?;
+    let MacOperation::DragBetween {
+        from_x,
+        from_y,
+        destination,
+        to_x,
+        to_y,
+    } = operation
+    else {
+        if !snapshots.is_latest(snapshot_id) {
+            return Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "obtain the latest macOS AppShot",
+            ));
+        }
+        return Ok(CuaBackendRequest::Window {
+            background_only,
+            operation: operation.clone(),
+            snapshot: Box::new(source.clone()),
+        });
+    };
+    let target = MacWindowTarget {
+        pid: destination.pid,
+        window_id: destination.window_id.clone(),
+    };
+    let dest = owned_snapshot(
+        snapshots,
+        &context.session_id,
+        Some(&destination.appshot_id),
+        &target,
+        &destination.snapshot_id,
+    )?;
+    if window.pid == target.pid
+        || window.window_id == target.window_id
+        || !snapshots.owns_drag_pair(snapshot_id, &destination.snapshot_id)
+    {
+        return Err(BackendError::new(
+            BackendErrorCode::SnapshotStale,
+            "observe distinct apps consecutively, source first, before every drag",
+        ));
+    }
+    if background_only {
+        return Err(BackendError::new(
+            BackendErrorCode::BackgroundOnlyUnavailable,
+            "Cross-window drag requires foreground pointer input.",
+        ));
+    }
+    let request = CuaBackendRequest::DragBetween {
+        source: Box::new(source.clone()),
+        from: (*from_x, *from_y),
+        destination: Box::new(dest.clone()),
+        to: (*to_x, *to_y),
+    };
+    snapshots.consume_drag_pair();
+    Ok(request)
+}
+
+fn owned_snapshot<'a>(
+    snapshots: &'a SnapshotManager,
+    session: &str,
+    appshot_id: Option<&str>,
     window: &MacWindowTarget,
     snapshot_id: &str,
 ) -> Result<&'a AppStateSnapshot, BackendError> {
@@ -201,14 +275,12 @@ fn window_snapshot<'a>(
             "obtain a current macOS AppShot for this session and exact window",
         )
     };
-    let shot = context
-        .appshot_id
-        .as_deref()
+    let shot = appshot_id
         .and_then(|id| snapshots.appshot(id))
         .ok_or_else(stale)?;
-    let snapshot = snapshots.get_if_latest(snapshot_id).ok_or_else(stale)?;
+    let snapshot = snapshots.get(snapshot_id).ok_or_else(stale)?;
     if !valid_target(window)
-        || shot.action_snapshot.session_id.as_deref() != Some(&context.session_id)
+        || shot.action_snapshot.session_id.as_deref() != Some(session)
         || shot.action_snapshot.snapshot_id != snapshot_id
         || !matches!(&shot.capture, AppShotCapture::Desktop { window_id, .. } if window_id == &window.window_id)
         || !snapshot.focused_app.as_ref().is_some_and(|app| {
