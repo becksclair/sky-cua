@@ -6,6 +6,8 @@ mkdir -p "$stage/bin" "$stage/lib"
 suite=${MACOS_QA_SUITE:-}
 if [[ $suite == upgrade* || $suite == cua* ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
+elif [[ $suite == exclusion ]]; then
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/ExclusionFixture.swift -o "$stage/ExclusionFixture"
 elif [[ $suite != browse && $suite != packaging ]]; then
     cargo nextest archive --locked -p sky-cua-macos --lib --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
@@ -61,7 +63,7 @@ fi
 if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:-} ) ]]; then
     cp "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" "$stage/node-only.tar.gz"
 fi
-if [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|upgrade|upgrade-denied)$ ]]; then
+if [[ $suite =~ ^(packaging|browse|launch|cua|cua-cancellation|cua-denied|cua-screen-only|exclusion|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

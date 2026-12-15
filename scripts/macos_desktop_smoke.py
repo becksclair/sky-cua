@@ -54,6 +54,7 @@ def main() -> None:
             "cua-cancellation",
             "cua-denied",
             "cua-screen-only",
+            "exclusion",
             "all",
         ),
         default="all",
@@ -69,7 +70,9 @@ def main() -> None:
         parser.error("--steal-focus requires cua-screen-only")
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
-    if suite in ("packaging", "launch", "browse") or suite.startswith(("cua", "upgrade")):
+    if suite in ("packaging", "launch", "browse", "exclusion") or suite.startswith(
+        ("cua", "upgrade")
+    ):
         from macos_qa.packaging import record_archive
 
         record_archive()
@@ -97,6 +100,15 @@ def main() -> None:
                 run_cancellation()
             else:
                 run_cua(suite, steal_focus=args.steal_focus)
+        finally:
+            shutil.rmtree(CONTROL)
+        return
+    if suite == "exclusion":
+        from macos_qa.exclusion import exclusion
+
+        CONTROL.mkdir(mode=0o700)
+        try:
+            exclusion()
         finally:
             shutil.rmtree(CONTROL)
         return
