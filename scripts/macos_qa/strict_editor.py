@@ -5,7 +5,7 @@ import subprocess
 import time
 from functools import partial
 
-from macos_qa.delivery import Desktop, Payload, control, save
+from macos_qa.delivery import Desktop, Payload, control, save, window_state
 from macos_qa.packaging import Cell
 from macos_qa.probes import (
     BUILD,
@@ -200,6 +200,15 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
                         label, partial(protected_editor, session, caller, key, mode, label)
                     )
 
+        # A foreground shortcut goes through ordinary key delivery after
+        # the shortcut candidate has declined the background route.
+        for caller in ("mcp", "js"):
+            for key in ("cmd+a", "ctrl+a", "cmd+up", "cmd+down"):
+                label = f"{caller}-{key}-foreground-guard"
+                report.check(
+                    label, partial(protected_editor, session, caller, key, "foreground", label)
+                )
+
         configure("reset")
         bring_forward("Shortcuts", pid)
         configure("web")
@@ -255,12 +264,16 @@ def editor_protection(pid: int) -> Payload:
 
 def protected_editor(session: Session, caller: str, key: str, mode: str, label: str) -> None:
     configure("reset")
-    bring_forward("Shield", session.shield)
+    foreground = mode == "foreground"
+    if foreground:
+        bring_forward("Shortcuts", session.pid)
+    else:
+        bring_forward("Shield", session.shield)
     time.sleep(0.35)
     shot = session.observe(caller, label)
     initial = editor_protection(session.pid)
     assert initial["state"] in ("unsupported", "unprotected"), initial
-    configure(mode)
+    configure("protect-on-read" if foreground else mode)
     before = editor_protection(session.pid)
     assert before["state"] == ("protected" if mode == "protect" else initial["state"]), before
     try:
@@ -270,10 +283,10 @@ def protected_editor(session: Session, caller: str, key: str, mode: str, label: 
             shot,
             "desktop_keyboard",
             "press_key",
-            strict=True,
+            strict=not foreground,
             mcp={"operation": "press_key", "key": key},
             js={"key": key},
-            expected=REFUSAL,
+            expected="ActionUnsupportedForEnvironment" if foreground else REFUSAL,
         )
     finally:
         configure("protection-state")
@@ -291,9 +304,21 @@ def protected_editor(session: Session, caller: str, key: str, mode: str, label: 
         "protected": True,
         "focused": True,
         "unchanged": True,
-        "lineReads": 2 if mode == "protect-on-read" else 0,
+        "lineReads": 0 if mode == "protect" else 2,
     }
     assert not [e for e in editor_effects() if e["time"] >= record["start"]]
+    if foreground:
+        first, last = record["before"], record["after"]
+        assert first["front"] == last["front"] == session.pid and not record["events"]
+        assert first["pointer"] == last["pointer"]
+        for window in (session.target, session.sibling, session.cover):
+            assert window_state(first, window) == window_state(last, window)
+        order = record["ticks"][0]["order"]
+        assert order[0] == session.target and {session.sibling, session.cover} <= set(order)
+        for tick in record["ticks"]:
+            assert tick["front"] == session.pid and not tick["active"] and tick["key"] == -1
+            assert tick["buttons"] == tick["modifiers"] == 0
+            assert tick["pointer"] == first["pointer"] and tick["order"] == order
 
 
 def ctrl_redirect(session: Session, caller: str) -> None:
