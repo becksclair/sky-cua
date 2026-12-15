@@ -210,6 +210,7 @@ pub(crate) fn walk(
         // don't issue controls or backend references for that subtree.
         let attached = matches!(attrs.role.as_deref(), Some("AXSheet" | "AXPopover"));
         if attached && attachments.is_some_and(|known| !known.contains(&element)) {
+            truncated = true;
             continue;
         }
         if children_capped {

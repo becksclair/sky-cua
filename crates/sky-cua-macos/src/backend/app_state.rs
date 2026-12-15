@@ -354,12 +354,9 @@ fn tree_elements(
                 );
             }
             if tree.truncated {
-                // A budget cap, not a coverage failure: every element read is
-                // real, so the tree stays usable (AT-SPI truncates the same
-                // way on Linux).
                 diagnostics.push_code(
                     ACCESSIBILITY_TREE_TRUNCATED,
-                    "macOS Accessibility tree reached its element or depth cap; later elements were omitted",
+                    "macOS Accessibility tree reached a traversal limit or skipped an unverified attachment",
                     Some(format!("elements={}", tree.elements.len())),
                 );
             }

@@ -1,7 +1,6 @@
 """Overlapping AppKit attachments and independent panels in the disposable guest."""
 
 import json
-import subprocess
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
@@ -19,9 +18,9 @@ from macos_qa.app_launch import (
 )
 from macos_qa.cua import CAPTURE, action, start_service
 from macos_qa.delivery import Desktop, Payload, control, coordinates, save
-from macos_qa.dialogs import DIALOGS, click, dispatch, pixel, show
+from macos_qa.dialogs import DIALOGS, click, dispatch, inspect_ax, pixel, show
 from macos_qa.packaging import Cell, installed_repl
-from macos_qa.probes import CONTROL, EVIDENCE, Results, process, sample, wait_for
+from macos_qa.probes import CONTROL, Results, process, sample, wait_for
 
 
 def readback() -> Payload:
@@ -53,11 +52,7 @@ def tracked(desktop: Desktop, label: str) -> Iterator[tuple[int, int, int]]:
 
 def axes(pid: int, label: str, *point: float) -> str:
     save(label, sample(*point))
-    result = subprocess.check_output(
-        [DIALOGS, "inspect", str(pid), *map(str, point)], text=True, timeout=5
-    )
-    (EVIDENCE / f"{label}.ax").write_text(result)
-    return result
+    return inspect_ax(pid, label, *point)
 
 
 def windows(desktop: Desktop, pid: int) -> set[int]:
@@ -69,7 +64,7 @@ def pair(desktop: Desktop) -> None:
     with tracked(desktop, "pair") as (pid, owner, sibling):
         show("pair")
         tree = axes(pid, "pair")
-        assert tree.count(" child AXPopover ") == 2
+        assert tree.count(" anchored AXPopover ") == 2
         front, rear = sorted(
             (
                 w["bounds"]
@@ -150,6 +145,7 @@ def late(desktop: Desktop) -> None:
         shot = desktop.observe(owner)
         assert "Late" in readback()["values"], "group children were never requested"
         control(shot, "button", "Owner")
+        assert "AccessibilityTreeTruncated" in {d["code"] for d in shot["diagnostics"]}
         assert not any(e.get("name") == "Late" or e["role"] == "popover" for e in shot["elements"])
 
 
@@ -160,7 +156,7 @@ def ambiguous(desktop: Desktop) -> None:
         show("dismiss")
         show("twins")
         tree = axes(pid, "twins")
-        assert tree.count(" child AXPopover ") == 2
+        assert tree.count(" anchored AXPopover ") == 2
         blocked_inputs(desktop, pending, "Front", "SnapshotStale")
         shot = desktop.observe(owner)
         frame = next(w["bounds"] for w in sample()["windows"] if w["id"] == owner)
@@ -197,6 +193,7 @@ def nested(desktop: Desktop) -> None:
         tree = axes(pid, "nested")
         assert "AXFocusedWindow AXSheet " in tree
         assert "AXFocusedUIElement AXPopover " in tree and "AXFocusedUIElement AXSheet " in tree
+        assert "AXFocusedUIElement AXButton - Anchor nested " in tree
         blocked_inputs(desktop, pending, "sheet", "SnapshotStale")
         shot = desktop.observe(owner)
         click(desktop, shot, "sheet", "ActionRequiresPhysicalInput")

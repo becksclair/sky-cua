@@ -17,6 +17,21 @@ from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, process, sample, 
 DIALOGS = BUILD / "Dialogs"
 
 
+def inspect_ax(pid: int, label: str, *point: float, min_windows: int = 0) -> str:
+    axes = ""
+
+    def ready() -> bool:
+        nonlocal axes
+        axes = subprocess.check_output(
+            [DIALOGS, "inspect", str(pid), *map(str, point)], text=True, timeout=5
+        )
+        (EVIDENCE / f"{label}.ax").write_text(axes)
+        return axes.count("window AXWindow ") >= min_windows
+
+    wait_for(ready, f"{min_windows} AX window roles")
+    return axes
+
+
 def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[int]) -> Payload:
     state = sample()
     save(label, state)
@@ -26,8 +41,7 @@ def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[in
             w["pid"] == pid and w["layer"] == 0 and not w["title"] and w["bounds"]["Width"] < 100
             for w in state["windows"]
         )
-    axes = subprocess.check_output([DIALOGS, "inspect", str(pid)], text=True, timeout=5)
-    (EVIDENCE / f"{label}.ax").write_text(axes)
+    axes = inspect_ax(pid, label)
     if label == "modal":
         assert "AXFocusedWindow AXWindow AXDialog modal 1" in axes
     elif label in ("sheet", "partial"):
@@ -257,13 +271,10 @@ def edge_case(kind: str) -> None:
             click(desktop, shot, "sheet", "SnapshotStale", physical=True)
             return
 
-        axes = subprocess.check_output([DIALOGS, "inspect", str(pid)], text=True, timeout=5)
-        (EVIDENCE / f"{kind}.ax").write_text(axes)
+        axes = inspect_ax(pid, kind, min_windows=65 if kind == "many" else 2)
         if kind == "double":
             assert axes.count(" child AXPopover ") == 2, "two attached popovers"
             click(desktop, pending, "Owner", "SnapshotStale")
-        else:
-            assert axes.count("window AXWindow ") >= 65
         assert "AXFocusedWindow AXWindow AXStandardWindow Sibling " in axes
         listing = desktop.call("list_resources", surface="desktop", resource="windows")
         windows = [w for w in listing["windows"] if w["pid"] == pid]

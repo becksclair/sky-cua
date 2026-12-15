@@ -53,7 +53,7 @@ Diagnostics specific to this backend:
 - `AccessibilityTreeTimedOut` marks a useful AX tree interrupted by a deadline.
   Desktop `observe` includes the bounded, filtered projection in the text
   response even when the client receives an image.
-- `AccessibilityTreeTruncated` indicates that a tree budget omitted nodes.
+- `AccessibilityTreeTruncated` marks a traversal limit or a skipped unverified attachment.
   Both conditions leave `semantics_complete` false. The separate
   `projection_truncated` flag describes client filtering and paging.
   A CoreGraphics fallback title alone never counts as AX text.
@@ -124,9 +124,11 @@ cannot. A tree read retries once with a fresh window list if correlation
 fails. Unresolved ownership gives `AccessibilityCoverageLimited`.
 
 Each sheet or popover needs a bounded AXParent path to its owner and
-a unique same-process server frame. With several attachments, the focused
-AX element must lead to one innermost attachment. Only that attachment
-accepts input. A point must also lie in its bounds and hit its AX subtree.
+a unique same-process server frame. When a server surface lacks an AX
+window, the backend searches up to 250 descendants per surface for
+attachments under controls such as buttons. Only the innermost attachment
+accepts input. When several branches qualify, focus must identify one.
+A point must also lie in its bounds and hit its AX subtree.
 This includes the current pointer position for a wheel with no point.
 
 An independent panel keeps its own window ID. AXModal blocks input to

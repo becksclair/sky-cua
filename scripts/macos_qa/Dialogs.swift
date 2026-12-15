@@ -34,7 +34,12 @@ if args[1] == "rename" || args[1] == "inspect" {
     }
     for window in attribute(target, "AXWindows") as? [AXUIElement] ?? [] {
         print("window", describe(window))
-        for child in children(window) { print(" child", describe(child)) }
+        for child in children(window) {
+            print(" child", describe(child))
+            if attribute(child, "AXRole") as? String == "AXButton" {
+                for popup in children(child) { print(" anchored", describe(popup)) }
+            }
+        }
     }
     if args.count == 5 {
         var hit: AXUIElement?
@@ -228,8 +233,15 @@ final class Handler: NSObject {
                 popup.contentViewController = controller
                 popovers.append(popup)
                 let anchor = value == "nested" ? panel!.contentView! : owner.contentView!
-                popup.show(relativeTo: NSRect(x: x, y: anchor.bounds.height - 85, width: 10, height: 10),
-                           of: anchor, preferredEdge: .minY)
+                let rect = NSRect(x: x, y: anchor.bounds.height - 85, width: 10, height: 10)
+                if tracking {
+                    let button = NSButton(title: "Anchor " + name, target: nil, action: nil)
+                    button.frame = rect
+                    anchor.addSubview(button)
+                    popup.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+                } else {
+                    popup.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+                }
             }
             if let field = fields[value == "nested" ? "nested" : "Front"] {
                 field.window?.makeKeyAndOrderFront(nil)

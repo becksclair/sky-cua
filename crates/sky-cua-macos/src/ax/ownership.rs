@@ -11,7 +11,7 @@ use super::element::{
     AxElement, as_element, as_elements_capped, as_point, as_size, as_string, cf_string, cf_strings,
 };
 use super::lane::{JobGuard, LaneContext};
-use super::tree::{Names, ax_error};
+use super::tree::{MAX_CHILDREN_PER_NODE, Names, ax_error};
 use super::{AxRuntime, window};
 use crate::types::MacWindow;
 use crate::window_match::{AxWindowCandidate, WindowMatch, frame_matches, match_ax_window};
@@ -127,6 +127,10 @@ fn find_ancestor<T>(
     ))
 }
 
+// An AXPopover can be a child of its anchor button. Follow controls
+// only while a server surface is missing from the AX window inventory.
+// Stop at the next sheet or popover so it becomes the parent of its
+// own attachments. Bound the total search per surface, including cycles.
 fn direct_attachments(
     root: &AxElement,
     parent: u32,
@@ -139,7 +143,7 @@ fn direct_attachments(
         guard.ensure_wanted()?;
         match root.copy_attribute(&cf_string(name)) {
             Ok(values) => {
-                let (items, capped) = as_elements_capped(&values, 64);
+                let (items, capped) = as_elements_capped(&values, MAX_CHILDREN_PER_NODE);
                 if capped {
                     return Err(uncertain());
                 }
@@ -153,9 +157,20 @@ fn direct_attachments(
             Err(error) => return Err(ax_error(error, name)),
         }
     }
-    let batch = cf_strings(&["AXRole", "AXPosition", "AXSize"]);
+    let direct = children.len();
+    let mut incomplete = false;
+    let batch = if surfaces.len() < windows.len() {
+        cf_strings(&["AXRole", "AXPosition", "AXSize", "AXChildren"])
+    } else {
+        cf_strings(&["AXRole", "AXPosition", "AXSize"])
+    };
     let mut found = Vec::new();
-    for child in children {
+    let mut index = 0;
+    while let Some(child) = children.get(index).cloned() {
+        if index >= direct && surfaces.len() == windows.len() {
+            break;
+        }
+        index += 1;
         guard.ensure_wanted()?;
         let values = child
             .copy_multiple(&batch)
@@ -165,6 +180,14 @@ fn direct_attachments(
             get(0).and_then(|v| as_string(v)).as_deref(),
             Some("AXSheet" | "AXPopover")
         ) {
+            if surfaces.len() < windows.len()
+                && let Some(descendants) = get(3)
+            {
+                let remaining = MAX_CHILDREN_PER_NODE.saturating_sub(children.len());
+                let (items, capped) = as_elements_capped(descendants, remaining);
+                incomplete |= capped;
+                children.extend(items);
+            }
             continue;
         }
         let candidate = AxWindowCandidate {
@@ -192,6 +215,9 @@ fn direct_attachments(
             element: child,
             parent,
         });
+    }
+    if incomplete && surfaces.len() < windows.len() {
+        return Err(uncertain());
     }
     Ok(found)
 }
@@ -239,24 +265,34 @@ impl Scope {
         }
         // AXChildren order can change without any ownership change.
         self.inactive.sort_by_key(|child| child.surface.window_id);
-        if self.inactive.len() == 1 {
-            self.attached = self.inactive.pop();
-            return Ok(());
-        }
-
-        // Two popovers may share AXFocusedWindow (the document). Only
-        // AXFocusedUIElement ancestry can distinguish their recipients.
-        if let Some(focus) = optional_element(&context.app, "AXFocusedUIElement")?
-            && let Some(index) = find_ancestor(&focus, guard, |node| {
-                self.inactive
-                    .iter()
-                    .position(|child| child.element == *node)
-            })?
-            && !self
-                .inactive
-                .iter()
-                .any(|a| a.parent == self.inactive[index].surface.window_id)
-        {
+        let parents = self
+            .inactive
+            .iter()
+            .map(|a| a.parent)
+            .collect::<HashSet<_>>();
+        let mut leaves = self
+            .inactive
+            .iter()
+            .enumerate()
+            .filter(|(_, child)| !parents.contains(&child.surface.window_id));
+        let (first, _) = leaves.next().ok_or_else(uncertain)?;
+        let active = if leaves.next().is_none() {
+            Some(first)
+        } else {
+            // A missing or too-deep focus path blocks input without
+            // discarding surfaces whose ownership was already verified.
+            let focused = optional_element(&context.app, "AXFocusedUIElement")
+                .and_then(|focus| {
+                    let Some(focus) = focus else { return Ok(None) };
+                    find_ancestor(&focus, guard, |node| {
+                        self.inactive.iter().position(|a| a.element == *node)
+                    })
+                })
+                .unwrap_or(None);
+            guard.ensure_wanted()?;
+            focused.filter(|i| !parents.contains(&self.inactive[*i].surface.window_id))
+        };
+        if let Some(index) = active {
             self.attached = Some(self.inactive.remove(index));
         }
         self.blocked |= self.attached.is_none();
@@ -293,11 +329,10 @@ pub(super) fn inspect(
 
     // A bad attachment invalidates only its owner. Conflicting claims
     // invalidate both claimants, regardless of iteration order.
+    let mut surfaces = app.scopes.keys().copied().collect();
     let mut owners = HashMap::new();
     for (&id, scope) in &mut app.scopes {
-        if let Err(error) =
-            scope.resolve_attachments(id, context, guard, windows, &mut app.children)
-        {
+        if let Err(error) = scope.resolve_attachments(id, context, guard, windows, &mut surfaces) {
             guard.ensure_wanted()?;
             app.failures.insert(id, error);
         }
@@ -316,7 +351,8 @@ pub(super) fn inspect(
         }
     }
     // A distinct title can still prove an independent AXWindow in a frame tie.
-    app.children.retain(|id| !app.scopes.contains_key(id));
+    surfaces.retain(|id| !app.scopes.contains_key(id));
+    app.children = surfaces;
     app.scopes.retain(|id, _| !app.failures.contains_key(id));
     for (&id, scope) in &app.scopes {
         if let Some(focused) = &focused

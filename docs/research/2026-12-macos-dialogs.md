@@ -28,8 +28,8 @@ document identity. A window-only screenshot lost the rename controls.
 | Attached sheet | AXFocusedWindow was an AXSheet under the document | The owner retained focus and its capture included the magenta sheet. A replacement at the same bounds invalidated the old button. |
 | Attached popover | AXFocusedUIElement ancestry led through AXPopover to the owner | A button wholly outside the parent was reported visible and accepted a pixel click. Replaying the same click after dismissal failed. |
 | Independent panel | AXDialog with AXModal set, server layer 8 | The panel had its own ID, focus and pixels. Neither document accepted a press until dismissal. |
-| Overlapping popovers | Two 336-point surfaces overlap by 136 points. The focused text field is under just one AXPopover. | The 703-point capture includes magenta and cyan pixels. Only the active popover accepted input. A switch of focused field invalidated the old observation. |
-| Popover on a sheet | AXFocusedWindow still points to the sheet. The focused field descends through the popover and sheet to the document. | Only the nested button fired. |
+| Overlapping popovers | Two 336-point popovers anchored to buttons overlap by 136 points. The focused text field is under just one AXPopover. | The 703-point capture includes magenta and cyan pixels. Only the active popover accepted input. A switch of focused field invalidated the old observation. |
+| Popover on a sheet | AXFocusedWindow still points to the sheet. The focused field descends through the popover, its anchor button and the sheet to the document. | Only the nested button fired. |
 | Coincident popovers | Two AXPopovers have the same server frame. | Neither popover contributed controls or extended the owner capture. The sibling button still fired. |
 | Floating utility | A separate non-modal panel at floating level | The utility and sibling accepted one press each while the utility remained visible. |
 

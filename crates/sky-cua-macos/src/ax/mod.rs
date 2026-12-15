@@ -72,7 +72,7 @@ pub struct AxTree {
     /// Bounds are desktop points (`DesktopLogical`); the caller maps them
     /// into its capture, which it takes concurrently with this read.
     pub elements: Vec<ElementNode>,
-    /// The element, depth, or per-node child cap dropped part of the tree.
+    /// A traversal limit or an unverified attachment omitted part of the tree.
     pub truncated: bool,
     /// The deadline or an AX messaging timeout stopped the walk.
     pub timed_out: bool,
