@@ -58,6 +58,7 @@ fn shortcut(keys: &[String]) -> Result<Option<Shortcut>, BackendError> {
 pub(super) enum Snapshot {
     Foreground,
     Incomplete,
+    ProtectionUnverified,
     Editor {
         process: ProcessGeneration,
         focus: AxElement,
@@ -134,6 +135,13 @@ fn unsupported() -> BackendError {
     BackendError::new(
         BackendErrorCode::ActionUnsupportedForEnvironment,
         "Cannot establish a unique enabled macOS text shortcut. No input sent.",
+    )
+}
+
+fn unverified_protection() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::ActionUnsupportedForEnvironment,
+        "Cannot verify that the macOS editor is unprotected. No input sent.",
     )
 }
 
@@ -283,8 +291,13 @@ fn snapshot(
     let Some(focus) = optional_element(&context.app, "AXFocusedUIElement")? else {
         return Ok(Snapshot::Foreground);
     };
-    if !eligible(&focus)? {
+    if !focused_text_area(&focus)? {
         return Ok(Snapshot::Foreground);
+    }
+    // Keep only the reason, never the editor or its selection. A missing
+    // value does not establish whether the app protects this field.
+    if !unprotected_element(&focus)? {
+        return Ok(Snapshot::ProtectionUnverified);
     }
     Ok(Snapshot::Editor {
         process: u32::try_from(context.pid)
@@ -297,7 +310,7 @@ fn snapshot(
     })
 }
 
-fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
+fn focused_text_area(focus: &AxElement) -> Result<bool, BackendError> {
     let attrs = focus
         .copy_multiple(&cf_strings(&[
             "AXRole",
@@ -315,6 +328,13 @@ fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
     {
         return Err(unsupported());
     }
+    Ok(true)
+}
+
+fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
+    if !focused_text_area(focus)? {
+        return Ok(false);
+    }
     check_protection(focus)?;
     Ok(true)
 }
@@ -322,7 +342,7 @@ fn eligible(focus: &AxElement) -> Result<bool, BackendError> {
 fn check_protection(focus: &AxElement) -> Result<(), BackendError> {
     unprotected_element(focus)?
         .then_some(())
-        .ok_or_else(unsupported)
+        .ok_or_else(unverified_protection)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -406,14 +426,27 @@ fn selection(focus: &AxElement) -> Result<Selection, BackendError> {
 }
 
 impl Snapshot {
+    // Only reject a known failure here. Other snapshots must still pass
+    // their own eligibility and recipient checks.
+    fn require_unprotected(&self) -> Result<(), BackendError> {
+        if matches!(self, Self::ProtectionUnverified) {
+            return Err(unverified_protection());
+        }
+        Ok(())
+    }
+
     pub(super) fn recheck(
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
         root: &AxElement,
     ) -> Result<(), BackendError> {
-        if matches!(self, Self::Editor { .. }) && snapshot(context, guard, root)? != *self {
-            return Err(stale("shortcut focus, selection or binding changed"));
+        if matches!(self, Self::Editor { .. }) {
+            let current = snapshot(context, guard, root)?;
+            current.require_unprotected()?;
+            if current != *self {
+                return Err(stale("shortcut focus, selection or binding changed"));
+            }
         }
         Ok(())
     }
@@ -485,6 +518,7 @@ impl AxRuntime {
         match observed.shortcut {
             Snapshot::Foreground => return Ok(None),
             Snapshot::Incomplete => return Err(unsupported()),
+            Snapshot::ProtectionUnverified => return Err(unverified_protection()),
             Snapshot::Editor { .. } => (),
         }
         let dispatched = Arc::new(AtomicBool::new(false));
@@ -590,6 +624,23 @@ fn verified(message: &str) -> ActionOutcome {
 mod tests {
     use super::*;
     use Shortcut::{ControlA, DocumentEnd, DocumentStart, SelectAll};
+
+    #[test]
+    fn protection_refusal_does_not_claim_the_field_is_protected() {
+        let error = Snapshot::ProtectionUnverified
+            .require_unprotected()
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            BackendErrorCode::ActionUnsupportedForEnvironment.as_str()
+        );
+        assert_eq!(
+            error.message,
+            "Cannot verify that the macOS editor is unprotected. No input sent."
+        );
+        assert_ne!(error.message, unsupported().message);
+        assert_ne!(error.message, unknown().message);
+    }
 
     #[test]
     fn protected_content_requires_a_real_boolean_or_an_unsupported_attribute() {

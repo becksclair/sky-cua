@@ -283,6 +283,9 @@ def protected_editor(session: Session, caller: str, key: str, mode: str, label: 
             label + "-guard",
             {"initial": initial, "before": before, "after": after, "editor": status},
         )
+    assert record["result"]["message"] == (
+        "Cannot verify that the macOS editor is unprotected. No input sent."
+    )
     assert after["state"] == "protected"
     assert status == {
         "protected": True,

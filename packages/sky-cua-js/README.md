@@ -75,6 +75,11 @@ the selection directly. `Ctrl+A` posts a process key pair only from a
 first-line caret with no matching menu binding. Both installed callers
 matched the foreground selection for each chord in the AppKit fixture.
 
+Both ordinary and background-only shortcuts require a reliable check
+for protected editor content. A WebKit text area can return an empty
+value for this check even in the foreground. In that case `Cmd+A`
+can be refused. Do not retry with a different input method.
+
 Other routes, including web scrolling, activation and text writes,
 are refused before input with
 `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
