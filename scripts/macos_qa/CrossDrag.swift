@@ -145,6 +145,8 @@ MainActor.assumeIsolated {
   if !source { cover.orderFrontRegardless() }
   owner.makeKeyAndOrderFront(nil)
   app.activate()
+  // AppKit can initially place a negative-x window on the primary display.
+  owner.setFrameOrigin(rect.origin)
   record("ready", owner)
   let initial = owner.frame
   var pressed = false

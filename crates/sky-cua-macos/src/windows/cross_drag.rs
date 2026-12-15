@@ -1,6 +1,6 @@
 //! An inter-application drag can cross bare desktop, never a third window.
 //! While AppKit tracks the drag, use the window server instead of blocking on AX.
-use super::{MacWindow, front_process_pid, list};
+use super::{MacWindow, front_process_pid, list, process};
 use crate::displays::enumerate_displays;
 use sky_cua_platform::model::{DisplayInfo, DisplayRef, RectF};
 use sky_cua_platform::process::darwin::{ProcessGeneration, process_generation};
@@ -44,15 +44,21 @@ pub(crate) struct Route {
     pub to: Point,
 }
 
-// The Dock and Notification Center have transparent per-display canvases.
-// Only omit those exact backplanes. Menus, alerts and smaller panels on
-// those levels still block. AX must independently hit both windows.
+const WINDOW_SERVER: &str =
+    "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer";
+
+// The software cursor can cover the next press after a drag. Require both
+// the cursor level and the kernel-reported WindowServer executable. The Dock
+// and Notification Center exceptions only cover their per-display canvases.
 fn system_canvas(
     row: &list::RawWindow,
     displays: &[DisplayInfo],
-    owner: impl FnOnce(i32) -> Option<String>,
+    owner: impl FnOnce(i32) -> process::ProcessInfo,
 ) -> bool {
     let bundle = match row.layer {
+        objc2_core_graphics::kCGCursorWindowLevel => {
+            return owner(row.pid).executable.as_deref() == Some(WINDOW_SERVER);
+        }
         20 => "com.apple.dock",
         21 => "com.apple.notificationcenterui",
         _ => return false,
@@ -60,7 +66,7 @@ fn system_canvas(
     displays.iter().any(|d| {
         let r = &d.logical_rect;
         row.bounds == [r.x, r.y, r.width, r.height]
-    }) && owner(row.pid).as_deref() == Some(bundle)
+    }) && owner(row.pid).bundle_id.as_deref() == Some(bundle)
 }
 
 fn obstacles<'a>(
@@ -74,9 +80,7 @@ fn obstacles<'a>(
                 && row.alpha > 0.
                 && row.layer >= 0
                 && row.owner_name != list::OVERLAY_HOST_PROCESS
-                && !system_canvas(row, displays, |pid| {
-                    super::process::process_info(pid).bundle_id
-                })
+                && !system_canvas(row, displays, process::process_info)
                 && !(row.layer == objc2_core_graphics::kCGDraggingWindowLevel
                     && dragging.is_some_and(|source| {
                         row.pid == source || row.owner_name == "Window Server"
@@ -207,6 +211,33 @@ mod tests {
     use crate::windows::tests::{display, window};
 
     #[test]
+    fn a_cursor_at_the_next_press_is_not_a_cover() {
+        let mut row = list::RawWindow {
+            window_id: 3,
+            pid: 203,
+            owner_name: "Window Server".into(),
+            title: None,
+            layer: objc2_core_graphics::kCGCursorWindowLevel,
+            alpha: 1.,
+            on_screen: true,
+            bounds: [175., 421., 28., 40.],
+        };
+        let screens = [display("primary", 0, true, [0., 0., 1440., 900.])];
+        let server = |pid| process::ProcessInfo {
+            executable: (pid == 203).then(|| WINDOW_SERVER.to_owned()),
+            ..Default::default()
+        };
+        assert!(system_canvas(&row, &screens, server));
+        assert!(!system_canvas(&row, &screens, |_| Default::default()));
+        assert!(!system_canvas(&row, &screens, |_| process::ProcessInfo {
+            executable: Some("/tmp/WindowServer".into()),
+            ..Default::default()
+        }));
+        row.layer -= 1;
+        assert!(!system_canvas(&row, &screens, server));
+    }
+
+    #[test]
     fn only_exact_system_canvases_are_transparent() {
         let bounds = [-1920., 0., 1920., 1080.];
         let screens = [display("left", 1, false, bounds)];
@@ -224,10 +255,16 @@ mod tests {
                 on_screen: true,
                 bounds,
             };
-            let owner = |pid| (pid == 42).then(|| bundle.to_owned());
+            let owner = |pid| process::ProcessInfo {
+                bundle_id: (pid == 42).then(|| bundle.to_owned()),
+                ..Default::default()
+            };
             assert!(system_canvas(&row, &screens, owner));
-            assert!(!system_canvas(&row, &screens, |_| Some("other".into())));
-            assert!(!system_canvas(&row, &screens, |_| None));
+            assert!(!system_canvas(&row, &screens, |_| process::ProcessInfo {
+                bundle_id: Some("other".into()),
+                ..Default::default()
+            }));
+            assert!(!system_canvas(&row, &screens, |_| Default::default()));
             row.bounds[3] -= 1.;
             assert!(!system_canvas(&row, &screens, owner));
         }
