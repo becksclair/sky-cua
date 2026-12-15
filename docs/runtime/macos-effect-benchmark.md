@@ -20,7 +20,7 @@ source can change the bytes. A new measurement protocol needs its own series.
   one client at a time, no planner, no daemon tracing
 
 **Exploratory** warm keypad results in ms. Each row has three trials of four
-ordinary clicks. Values are p50 / nearest-rank p95. The small sample cannot
+ordinary clicks. Values are nearest-rank p50 / p95. The small sample cannot
 establish tail latency. The first column starts at the first observation request.
 The second starts at the first click request. Completion includes all observations
 and verifications. The last column pairs the second metric by repetition before
@@ -28,7 +28,7 @@ taking quantiles.
 
 | Client and mode | First effect | Submit to effect | Verified | Submit to effect minus hidden |
 | --- | ---: | ---: | ---: | ---: |
-| MCP plan, visible | 1543 / 1780 | 1433 / 1643 | 5742 / 6570 | +1231 / +1376 |
+| MCP plan, visible | 1543 / 1780 | 1432 / 1643 | 5742 / 6570 | +1231 / +1376 |
 | MCP plan, hidden | 297 / 373 | 201 / 268 | 1205 / 1298 | reference |
 | MCP plan, renderer unavailable | 329 / 345 | 217 / 227 | 1173 / 1232 | −40 / +39 |
 | MCP plan, renderer stopped | 2210 / 2678 | 2077 / 2538 | 7076 / 7285 | +1889 / +2270 |
@@ -79,7 +79,8 @@ missing renderer path or suspend the verified private renderer for one second
 across the first submission. The seed fixes ordering, never the surprise cue.
 
 Add `--trace-stages` for an instrumented archive. Compare a repeat of that
-same archive with the flag omitted to check overhead. In an isolated nextest
+same archive with the flag omitted and read the two single reports side by side
+to check overhead. The cross-archive command rejects different tracing settings. In an isolated nextest
 process on an M5 Max (macOS 27.2.1, rustc 1.99.1, test profile), one million
 disabled markers took 5.4 ms after initialization. The disabled path reads
 the cached switch without taking timestamps, allocating or starting a writer.

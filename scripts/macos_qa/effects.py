@@ -6,6 +6,7 @@ import os
 import random
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -130,7 +131,8 @@ class Driver:
         if js:
             assert self.cell
             code = (
-                f"show(await sky.click({{observation:shot.observation,...{json.dumps(pixels)}}}))"
+                f"show(await sky.click({{observation:shot.observation,...{json.dumps(pixels)}}})"
+                ".catch(e=>{if(!e.code) throw e; return {success:false,code:e.code}}))"
             )
             trace.mark("submit")
             result = self.cell("Press observed control", code)
@@ -202,7 +204,6 @@ def evaluate(trace: Trace, wanted: list[int], result: Row, moved: bool) -> bool:
     limit = now() + 500_000_000
     hits = ledger()["hits"]
     while result.get("success") and len(hits) < len(wanted) and now() < limit:
-        trace.mark("retry")
         time.sleep(0.002)
         hits = ledger()["hits"]
     if any(d["code"] == "AgentCursorArrivalTimeout" for d in result.get("diagnostics", [])):
@@ -214,11 +215,14 @@ def evaluate(trace: Trace, wanted: list[int], result: Row, moved: bool) -> bool:
     ):
         trace.mark("wrong_target")
     elif not result.get("success"):
-        if result.get("code") == "CuaActionOutcomeUnknown" or (hits and len(hits) == len(wanted)):
+        code = result.get("code")
+        if code in ("CuaActionOutcomeUnknown", "SKY_CUA_ACTION_OUTCOME_UNKNOWN") or (
+            hits and len(hits) == len(wanted)
+        ):
             trace.mark("indeterminate")
-        elif result.get("code") in ("CuaCancelled", "Cancelled"):
+        elif code in ("CuaCancelled", "Cancelled", "SKY_CUA_TURN_CANCELLED"):
             trace.mark("cancelled")
-        elif result.get("code") == "SnapshotStale" or not moved:
+        elif code == "SnapshotStale" or not moved:
             trace.mark("refusal")
         else:
             trace.mark("error")
@@ -360,22 +364,28 @@ def run_effects(repetitions: int, *, stages: bool, paired: bool, block: int) -> 
                 ]
                 assert len(order) == 2 and order[int(case == "covered")] == visible.owner, order
                 trace = Trace(run)
+                by_daemon["visible" if mode == "stalled" else mode].append(trace)
                 try:
                     replay(drivers[mode], trace, mode, client, case, strategy)
                 finally:
                     trace.export(TRACE)
-                by_daemon["visible" if mode == "stalled" else mode].append(trace)
+        finally:
+            interrupted = sys.exception()
             for mode, trials in by_daemon.items():
                 if not trials:
                     continue
-                client_driver = drivers[mode]
-                assert service_pid(client_driver.endpoint) == client_driver.peer
-                if mode == "unavailable":
-                    assert not client_driver.endpoint.with_name("agent-cursor.sock").exists()
-                if stages:
-                    markers = (CONTROL / f"{mode}.jsonl").read_text().splitlines()
-                    join_markers(trials, [json.loads(line) for line in markers]).export(TRACE)
-        finally:
+                try:
+                    client_driver = drivers[mode]
+                    assert service_pid(client_driver.endpoint) == client_driver.peer
+                    if mode == "unavailable":
+                        assert not client_driver.endpoint.with_name("agent-cursor.sock").exists()
+                    if stages:
+                        markers = (CONTROL / f"{mode}.jsonl").read_text().splitlines()
+                        join_markers(trials, [json.loads(line) for line in markers]).export(TRACE)
+                except Exception as error:
+                    if interrupted is None:
+                        raise
+                    interrupted.add_note(f"Could not recover {mode} markers: {error}")
             summary = report(TRACE)
             (EVIDENCE / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
             print("Effect outcomes", summary["outcomes"], flush=True)

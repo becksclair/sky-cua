@@ -9,62 +9,6 @@ from pathlib import Path
 from typing import Any
 
 Row = dict[str, Any]
-EVENTS = {
-    "attempt",
-    "observe",
-    "queue",
-    "ax_start",
-    "ax_end",
-    "cache_hit",
-    "capture_start",
-    "frame",
-    "encode_start",
-    "encode_end",
-    "copy_start",
-    "copy_end",
-    "ipc",
-    "planner_send",
-    "first_output",
-    "command",
-    "writer",
-    "validation",
-    "final_validation",
-    "dispatch",
-    "post",
-    "callback",
-    "effect",
-    "verify",
-    "response",
-    "cursor_publish",
-    "cursor_receive",
-    "cursor_draw",
-    "present",
-    "pixel",
-    "timeout",
-    "lost",
-    "barrier_start",
-    "barrier_end",
-    "stop",
-    "release",
-    "cue",
-    "submit",
-    "returned",
-    "observed",
-    "stall",
-    "resume",
-    "finish",
-    "refusal",
-    "indeterminate",
-    "cancelled",
-    "wrong_target",
-    "late",
-    "retry",
-    "skipped",
-    "extra",
-    "false_success",
-    "moved",
-    "error",
-}
 RENDER = {"cursor_publish", "cursor_receive", "cursor_draw", "present", "pixel", "lost"}
 ONCE = {
     "writer",
@@ -81,6 +25,45 @@ ONCE = {
     "barrier_end",
 }
 STAGES = ONCE | {"queue", "ax_start", "ax_end"}
+EVENTS = (
+    RENDER
+    | STAGES
+    | {
+        "attempt",
+        "observe",
+        "cache_hit",
+        "ipc",
+        "planner_send",
+        "first_output",
+        "command",
+        "post",
+        "callback",
+        "effect",
+        "verify",
+        "response",
+        "timeout",
+        "stop",
+        "release",
+        "cue",
+        "submit",
+        "returned",
+        "observed",
+        "stall",
+        "resume",
+        "finish",
+        "refusal",
+        "indeterminate",
+        "cancelled",
+        "wrong_target",
+        "late",
+        "retry",
+        "skipped",
+        "extra",
+        "false_success",
+        "moved",
+        "error",
+    }
+)
 LABELS = {
     "clock": {"guest", "host", "provider"},
     "event": EVENTS,
@@ -116,30 +99,28 @@ def now() -> int:
 
 
 class Trace:
-    def __init__(self, run: int, enabled: bool = True):
+    def __init__(self, run: int):
         self.run = run
         self.step = 0
         self.rows: list[Row] = []
-        self.enabled = enabled
 
     def mark(
         self, event: str, ns: int | None = None, *, step: int | None = None, **fields: Any
     ) -> None:
-        if self.enabled:
-            step = self.step if step is None else step
-            self.rows.append(
-                dict(
-                    v=1,
-                    clock="guest",
-                    run=self.run,
-                    step=step,
-                    call=step,
-                    obs=step,
-                    event=event,
-                    ns=now() if ns is None else ns,
-                    **fields,
-                )
+        step = self.step if step is None else step
+        self.rows.append(
+            dict(
+                v=1,
+                clock="guest",
+                run=self.run,
+                step=step,
+                call=step,
+                obs=step,
+                event=event,
+                ns=now() if ns is None else ns,
+                **fields,
             )
+        )
 
     def export(self, path: Path) -> None:
         lines = [json.dumps(validate(row), separators=(",", ":")) for row in self.rows]

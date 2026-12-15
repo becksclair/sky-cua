@@ -117,11 +117,7 @@ def test_releases_are_measured_even_after_cancellation() -> None:
     assert group["metrics"]["stop_to_release"]["p50_ms"] == 16
 
 
-def test_disabled_and_closed_schema(tmp_path: Path) -> None:
-    with patch("effect_trace.now", side_effect=AssertionError):
-        off = Trace(1, enabled=False)
-        off.mark("submit")
-        assert not off.rows
+def test_closed_schema(tmp_path: Path) -> None:
     for fields in (
         {"payload": "private"},
         {"run": True},
@@ -253,6 +249,8 @@ def test_real_evaluator_rejects_claims_against_independent_ledger() -> None:
         ([hit], "SnapshotStale", False, "indeterminate"),
         ([], "SnapshotStale", True, "refusal"),
         ([], "Cancelled", False, "cancelled"),
+        ([], "SKY_CUA_ACTION_OUTCOME_UNKNOWN", False, "indeterminate"),
+        ([], "SKY_CUA_TURN_CANCELLED", False, "cancelled"),
         ([hit], None, True, "extra"),
     ]:
         trace = Trace(1)
@@ -297,3 +295,13 @@ def test_single_capture_barrier_includes_lock_wait_and_queues_may_repeat() -> No
     trace.mark("barrier_start", 3 * MS)
     trace.mark("barrier_end", 4 * MS)
     assert summarize(trace.rows)["outcomes"] == {"duplicate_stage": 1}
+
+
+def test_ledger_polling_does_not_increment_product_retry_count() -> None:
+    from macos_qa.effects import evaluate
+
+    trace = Trace(1)
+    hit = {"owner": True, "key": 0, "callback": 10, "ns": 11}
+    with patch("macos_qa.effects.ledger", side_effect=[{"hits": []}, {"hits": [hit]}]):
+        assert evaluate(trace, [0], {"success": True}, False)
+    assert [r["event"] for r in trace.rows] == ["callback", "effect", "verify"]
