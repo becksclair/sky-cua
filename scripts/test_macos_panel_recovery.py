@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from macos_qa import panel_guest
 from macos_qa.panel_guest import select
 from macos_qa.panel_recovery import (
     RECOVERY_S,
@@ -289,3 +290,22 @@ def test_every_phase_filter_must_match_something() -> None:
     for only in (["typo"], ["primary", "typo"]):
         with pytest.raises(ValueError, match="typo"):
             select(only)
+
+
+def test_virtual_attach_needs_the_requested_origin_and_backing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = {**SECOND, "bounds": [1440, 0, 3200, 2000]}
+    layout = {"displays": [other, MAIN]}
+    monkeypatch.setattr(panel_guest, "layout", lambda: layout)
+    with pytest.raises(Unavailable):
+        panel_guest.virtual_layout(2)
+    other["bounds"] = [-1600, 0, 1600, 1000]
+    with pytest.raises(Unavailable):
+        panel_guest.virtual_layout(2)
+    assert panel_guest.virtual_layout(1) == layout
+    other.update(scale=2, id=5)
+    assert panel_guest.virtual_layout(2) == layout
+    other["bounds"] = [1440, 0, 1600, 1000]
+    with pytest.raises(Unavailable):
+        panel_guest.virtual_layout(2)

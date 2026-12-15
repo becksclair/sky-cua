@@ -28,6 +28,23 @@
 
 static CGVirtualDisplay *display;
 
+static bool requestedMode(CGDisplayModeRef mode, size_t scale) {
+    return mode && CGDisplayModeGetWidth(mode) == 1600 && CGDisplayModeGetHeight(mode) == 1000
+        && CGDisplayModeGetPixelWidth(mode) == 1600 * scale
+        && CGDisplayModeGetPixelHeight(mode) == 1000 * scale;
+}
+
+static bool arrange(CGDirectDisplayID screen, CGDisplayModeRef mode) {
+    CGDisplayConfigRef config;
+    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+    if (CGConfigureDisplayWithDisplayMode(config, screen, mode, NULL) != kCGErrorSuccess
+        || CGConfigureDisplayOrigin(config, screen, -1600, 0) != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(config);
+        return false;
+    }
+    return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
+}
+
 static const char *attach(int scale) {
     CGVirtualDisplayDescriptor *descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
     descriptor.queue = dispatch_get_main_queue();
@@ -44,29 +61,30 @@ static const char *attach(int scale) {
     settings.modes = @[[[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:1600 height:1000 refreshRate:60]];
     if (!display || ![display applySettings:settings]) return "the display was refused";
 
-    // At 2x, the same size in points is a separate mode, listed a little later.
-    CGDisplayModeRef wanted = NULL;
+    // At 2x, the requested mode appears late. The initial display arrangement
+    // can also overwrite a successful configuration with a 1x desktop on the
+    // right. Confirm both the backing and the negative origin before replying.
+    CGDirectDisplayID screen = display.displayID;
     NSDictionary *all = @{(id)kCGDisplayShowDuplicateLowResolutionModes : @YES};
-    for (int attempt = 0; !wanted && attempt < 30; attempt++) {
+    int stable = 0;
+    for (int attempt = 0; attempt < 40; attempt++) {
         [NSThread sleepForTimeInterval:0.1];
-        NSArray *modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(display.displayID, (CFDictionaryRef)all));
+        CGDisplayModeRef current = CGDisplayCopyDisplayMode(screen);
+        bool matches = requestedMode(current, scale)
+            && CGRectEqualToRect(CGDisplayBounds(screen), CGRectMake(-1600, 0, 1600, 1000));
+        if (current) CGDisplayModeRelease(current);
+        if (matches) {
+            if (++stable == 3) return NULL;
+            continue;
+        }
+        stable = 0;
+        NSArray *modes = CFBridgingRelease(CGDisplayCopyAllDisplayModes(screen, (CFDictionaryRef)all));
         for (id entry in modes) {
             CGDisplayModeRef mode = (__bridge CGDisplayModeRef)entry;
-            if (CGDisplayModeGetWidth(mode) == 1600 && CGDisplayModeGetPixelWidth(mode) == 1600 * scale)
-                wanted = CGDisplayModeRetain(mode);
+            if (requestedMode(mode, scale) && arrange(screen, mode)) break;
         }
     }
-    if (!wanted) {
-        for (id entry in CFBridgingRelease(CGDisplayCopyAllDisplayModes(display.displayID, (CFDictionaryRef)all)))
-            NSLog(@"%@", entry);
-        return "no mode at this scale";
-    }
-    // Left of the main display, as a negative origin.
-    CGDisplayConfigRef config;
-    if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return "no display configuration";
-    CGConfigureDisplayWithDisplayMode(config, display.displayID, wanted, NULL);
-    CGConfigureDisplayOrigin(config, display.displayID, -1600, 0);
-    return CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess ? NULL : "not arranged";
+    return "the requested display mode and position did not settle";
 }
 
 int main(int argc, const char **argv) {
