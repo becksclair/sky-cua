@@ -7,6 +7,8 @@
 pub mod coords;
 pub mod keymap;
 pub mod power_assertions;
+#[cfg(any(test, target_os = "macos"))]
+pub mod takeover;
 pub mod types;
 pub mod window_match;
 

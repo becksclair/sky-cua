@@ -82,6 +82,24 @@ final class TestWindow: NSWindow {
     var editor: NSTextField?
 
     override func sendEvent(_ event: NSEvent) {
+        if label == "Takeover" {
+            let ns = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+            switch event.type {
+            case .leftMouseDown, .leftMouseUp:
+                let down = event.type == .leftMouseDown
+                if !down { count += 1; title = "Released \(count)" }
+                emit(["event": down ? "down" : "up", "ns": ns, "count": count])
+                return
+            case .flagsChanged:
+                emit(["event": event.modifierFlags.contains(.shift) ? "shift" : "unshift", "ns": ns])
+            case .keyDown, .keyUp:
+                super.sendEvent(event)
+                emit(["event": event.type == .keyDown ? "key" : "keyup", "ns": ns,
+                      "length": editor?.currentEditor()?.string.utf16.count ?? -1])
+                return
+            default: break
+            }
+        }
         if label == "Cover" && [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
             emit(["key": event.keyCode, "flags": event.modifierFlags.rawValue])
         }
@@ -164,8 +182,8 @@ func makeWindow(_ name: String, frame: NSRect, show: Bool = true) -> TestWindow 
     button.frame = name == "Cover" ? content.bounds : NSRect(x: 60, y: 120, width: 200, height: 72)
     if name == "Cover" { button.autoresizingMask = [.width, .height] }
     content.addSubview(button)
-    if role == "Repl" {
-        let editor = NSTextField(string: "\(name) original")
+    if role == "Repl" || role == "Takeover" {
+        let editor = NSTextField(string: role == "Takeover" ? "" : "\(name) original")
         editor.setAccessibilityLabel("Edit \(name)")
         editor.frame = NSRect(x: 55, y: 48, width: 280, height: 28)
         content.addSubview(editor)
@@ -198,6 +216,11 @@ let frame = NSRect(x: 120, y: 120, width: 510, height: 330)
 let cover = args.count > 3 && args[3] != "full" ? partial : screen
 let main = makeWindow(role, frame: role == "Cover" ? cover : frame)
 windows.append(main)
+if role == "Takeover" {
+    main.makeFirstResponder(main.editor)
+    let display = main.screen!
+    emit(["width": display.frame.width, "height": display.frame.height, "scale": display.backingScaleFactor])
+}
 // The cover's run loop keeps sampling while the MCP call blocks the driver.
 // Limit the trace to the two fixture processes and normal-layer windows.
 if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
