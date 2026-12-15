@@ -142,7 +142,9 @@ and capture spans or add cursor waits to an already measured elapsed interval.
 - `observe` through `observed` covers the read. `queue` marks lane admission,
   `ax_start/ax_end` one tree attempt, `cache_hit` a retained AX handle,
   `capture_start/frame` a usable frame, `encode_*` image encoding,
-  `copy_*` artifact persistence and `barrier_*` overlay capture preparation.
+  `copy_*` artifact persistence and `barrier_*` overlay capture preparation
+  including lock wait. Repeated queue entries are legal. Nested barrier
+  markers invalidate a step.
   `ipc.bytes` counts both JSON bodies at the installed client boundary,
   excluding framing. No request text, keys, images or target identifiers enter
   the event stream.
@@ -154,7 +156,8 @@ and capture spans or add cursor waits to an already measured elapsed interval.
   `callback` and `effect` come from AppKit. `verify` checks the ledger,
   `response` ends the replay and `finish` closes the late-hit check.
 - `cursor_publish/present` measures submission to the renderer's presentation
-  API. Actual displayed pixels require an independent display observer.
+  API. Only an independent display observer can report the separate
+  `pixel` event and `publish_to_pixel` elapsed time.
   Count `timeout` and `lost` even on otherwise successful trials.
   `stop/release` measures the last paired release after cancellation.
   `stall/resume` describes renderer suspension only. No absent metric is zero.

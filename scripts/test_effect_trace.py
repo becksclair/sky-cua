@@ -152,7 +152,9 @@ def test_deferred_renderer_joins_by_dispatch_in_one_daemon_only() -> None:
     joined = join_markers([first, second], [present, publish, dispatch])
     assert len(second.rows) == 15
     assert (
-        summarize(first.rows + joined.rows)["groups"][KEY]["metrics"]["presentation"]["p50_ms"]
+        summarize(first.rows + joined.rows)["groups"][KEY]["metrics"]["publish_to_present"][
+            "p50_ms"
+        ]
         == 20
     )
     with pytest.raises(ValueError, match="unmatched"):
@@ -266,3 +268,26 @@ def test_empty_or_deferred_presentation_does_not_change_app_time() -> None:
     assert group["counts"]["lost"] == 1
     assert group["counts"]["unresolved_publish"] == 0
     assert group["metrics"]["first_effect"]["p50_ms"] == 9
+
+
+def test_single_capture_barrier_includes_lock_wait_and_queues_may_repeat() -> None:
+    trace = trial()
+    for event, ns in [
+        ("queue", 1),
+        ("barrier_start", 2),
+        ("barrier_end", 5),
+        ("queue", 8),
+        ("cursor_publish", 8),
+        ("present", 9),
+        ("pixel", 16),
+    ]:
+        trace.mark(event, ns * MS)
+    metrics = summarize(trace.rows)["groups"][KEY]["metrics"]
+    assert metrics["observe_to_queue"]["p50_ms"] == 0
+    assert metrics["submit_to_queue"]["p50_ms"] == 0
+    assert metrics["barrier"]["p50_ms"] == 3
+    assert metrics["publish_to_present"]["p50_ms"] == 1
+    assert metrics["publish_to_pixel"]["p50_ms"] == 8
+    trace.mark("barrier_start", 3 * MS)
+    trace.mark("barrier_end", 4 * MS)
+    assert summarize(trace.rows)["outcomes"] == {"duplicate_stage": 1}

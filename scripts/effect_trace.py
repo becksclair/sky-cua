@@ -37,6 +37,7 @@ EVENTS = {
     "response",
     "cursor_publish",
     "present",
+    "pixel",
     "timeout",
     "lost",
     "barrier_start",
@@ -62,6 +63,22 @@ EVENTS = {
     "moved",
     "error",
 }
+RENDER = {"cursor_publish", "present", "pixel", "lost"}
+ONCE = {
+    "writer",
+    "validation",
+    "final_validation",
+    "dispatch",
+    "capture_start",
+    "frame",
+    "encode_start",
+    "encode_end",
+    "copy_start",
+    "copy_end",
+    "barrier_start",
+    "barrier_end",
+}
+STAGES = ONCE | {"queue", "ax_start", "ax_end"}
 LABELS = {
     "clock": {"guest", "host", "provider"},
     "event": EVENTS,
@@ -148,7 +165,7 @@ def join_markers(trials: list[Trace], samples: list[Row]) -> Trace:
         validate(marker)
         if marker["clock"] != "guest":
             raise ValueError("foreign clock in daemon trace")
-        if marker["event"] in {"cursor_publish", "present", "lost"}:
+        if marker["event"] in RENDER:
             continue
         i = bisect_right(starts, marker["ns"]) - 1
         if i < 0 or windows[i][1] < marker["ns"]:
@@ -160,7 +177,7 @@ def join_markers(trials: list[Trace], samples: list[Row]) -> Trace:
             calls[marker["call"]] = (trial, step)
         joined.rows.append(dict(marker, run=trial.run, step=step, call=step, obs=step))
     for marker in samples:
-        if marker["event"] in {"cursor_publish", "present", "lost"}:
+        if marker["event"] in RENDER:
             if marker["call"] not in calls:
                 raise ValueError("unmatched cursor event")
             trial, step = calls[marker["call"]]
@@ -216,27 +233,10 @@ def outcome(rows: list[Row]) -> str:
         for event in ("observe", "observed", "submit", "returned", "callback", "effect", "verify"):
             if event not in times or events[event] != count:
                 return "incomplete"
-        if (
-            rows[0].get("stages") == "on"
-            and not {
-                "queue",
-                "writer",
-                "validation",
-                "final_validation",
-                "dispatch",
-                "capture_start",
-                "frame",
-                "encode_start",
-                "encode_end",
-                "ax_start",
-                "ax_end",
-                "copy_start",
-                "copy_end",
-                "barrier_start",
-                "barrier_end",
-            }
-            <= times.keys()
-        ):
+        stage_counts = Counter(r["event"] for r in local)
+        if any(stage_counts[name] > 1 for name in ONCE):
+            return "duplicate_stage"
+        if rows[0].get("stages") == "on" and not times.keys() >= STAGES:
             return "incomplete"
         if (step == 1 or rows[0]["strategy"] == "single") and not times["observed"] <= times.get(
             "command", -1
@@ -299,6 +299,10 @@ def measures(rows: list[Row]) -> dict[str, list[int]]:
         clock = row["clock"]
         stages = calls[clock, row["call"], row["step"]]
         stages[row["event"]] = row["ns"]
+        if row["event"] == "queue" and clock == "guest":
+            for start_event, end_event in (("observe", "observed"), ("submit", "returned")):
+                if start_event in stages and end_event not in stages:
+                    stages.setdefault(start_event + "_admission", row["ns"])
         if row["event"] == "ax_end" and "ax_start" in stages:
             samples["ax" if clock == "guest" else f"{clock}_ax"].append(
                 row["ns"] - stages.pop("ax_start")
@@ -322,7 +326,10 @@ def measures(rows: list[Row]) -> dict[str, list[int]]:
             ("post", "callback", "post_to_callback"),
             ("dispatch", "effect", "dispatch_to_effect"),
             ("dispatch", "final_validation", "backend_validation"),
-            ("cursor_publish", "present", "presentation"),
+            ("cursor_publish", "present", "publish_to_present"),
+            ("cursor_publish", "pixel", "publish_to_pixel"),
+            ("observe", "observe_admission", "observe_to_queue"),
+            ("submit", "submit_admission", "submit_to_queue"),
             ("observe", "observed", "observation"),
             ("capture_start", "frame", "capture"),
             ("encode_start", "encode_end", "encode"),
