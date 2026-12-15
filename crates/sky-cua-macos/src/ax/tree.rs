@@ -651,6 +651,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_unique_labeled_row_can_bind_the_unpruned_path() {
+        let stamp = |role: &str, id: &str| {
+            Stamp::from_attrs(&RawAttrs {
+                role: Some(role.into()),
+                identifier: Some(id.into()),
+                description: Some("Folder".into()),
+                ..Default::default()
+            })
+        };
+        for (role, peer_id, allowed) in [
+            ("AXRow", "b", true),
+            ("AXRow", "a", false),
+            ("AXCell", "b", false),
+        ] {
+            let mut nodes = visited(&[
+                (None, None),
+                (Some(0), None),
+                (Some(0), None),
+                (Some(1), None),
+                (Some(3), Some("Details")),
+            ]);
+            nodes[0].stamp = stamp("AXWindow", "w");
+            nodes[1].stamp = stamp(role, "a");
+            nodes[2].stamp = stamp("AXRow", peer_id);
+            nodes[3].stamp = stamp("AXUnknown", "wrapper");
+            nodes[4].stamp = stamp("AXButton", "details");
+            let mut expected = nodes[4].stamp.clone();
+            if allowed {
+                expected.bind_path(
+                    [0, 1, 3]
+                        .map(|i| (nodes[i].element.clone(), nodes[i].stamp.clone()))
+                        .into(),
+                );
+            }
+            bind_identified_rows(&mut nodes);
+            assert!(nodes[4].stamp == expected, "{role} with peer {peer_id}");
+        }
+    }
+
+    #[test]
     fn pruning_a_recycled_wrapper_does_not_make_its_child_stable() {
         let mut nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
         for (node, role) in nodes.iter_mut().zip(["AXWindow", "AXRow", "AXButton"]) {
