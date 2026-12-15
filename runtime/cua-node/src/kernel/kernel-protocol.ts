@@ -24,6 +24,9 @@ function receiveBridge(message) {
 }
 
 async function main() {
+  // A pending operation may hold a service socket open. If the host dies,
+  // close the kernel with it so the service can stop the remaining input.
+  process.once('disconnect', () => process.exit(0));
   send({ type: 'privileged_bridge_handshake', token: bridgeToken });
   process.on('message', (message) => {
     if (!message || typeof message !== 'object' || Array.isArray(message)) { send({ type: 'protocol_error', error: 'kernel control message must be an object' }); return; }
