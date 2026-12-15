@@ -19,7 +19,7 @@ SHOT = {
     "image_backend": "screen_capture_kit",
     "display": {"display_id": "5"},
     "accessibility": "available",
-    "coverage": {"pixels_complete": True},
+    "coverage": {"pixels_complete": True, "semantics_complete": False},
     "bounds": {"space": "desktop_logical", "x": -2560, "y": 170, "width": 1740, "height": 500},
     "elements": [
         {
@@ -59,3 +59,16 @@ def test_wrong_owner_output_or_crop_must_fail(key: str, value: object) -> None:
     with pytest.raises(AssertionError):
         verify_target(FIXTURE, changed)
         projection(FIXTURE, changed, IMAGE)
+
+
+def test_complete_walk_can_add_a_button_beneath_the_interrupted_wrapper() -> None:
+    shot = deepcopy(SHOT)
+    shot["coverage"]["semantics_complete"] = True
+    wrapper = shot["elements"][0]
+    wrapper["role"] = "custom"
+    button = {**deepcopy(wrapper), "role": "button"}
+    shot["elements"].append(button)
+    assert projection(FIXTURE, shot, IMAGE) == projection(FIXTURE, SHOT, IMAGE)
+    button["bounds"]["x"] += 1
+    with pytest.raises(AssertionError):
+        projection(FIXTURE, shot, IMAGE)

@@ -69,7 +69,14 @@ def projection(
     scale = width / crop["width"]
     assert 0 < scale < 1 and abs(height - h * scale) <= 1
 
-    [rect] = [e["bounds"] for e in shot["elements"] if e.get("name") == "Count Observation"]
+    # AppKit may return only the named AXUnknown wrapper before the deadline.
+    # A complete walk also sees its AXButton child at the same bounds.
+    matches = [e for e in shot["elements"] if e.get("name") == "Count Observation"]
+    assert matches
+    rect = matches[0]["bounds"]
+    assert all(e["bounds"] == rect for e in matches)
+    if shot["coverage"]["semantics_complete"]:
+        assert any(e["role"] == "button" for e in matches)
     assert rect["space"] == "stream_pixels"
     edges = [rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"]]
     assert all(abs(a - b) <= 3 for a, b in zip(edges, image["marker"], strict=True)), edges
@@ -114,6 +121,7 @@ def observe(
         codes = {entry["code"] for entry in shot["diagnostics"]}
         assert "AccessibilityTreeTimedOut" in codes and "AccessibilityTreeTruncated" not in codes
         assert not shot["coverage"]["semantics_complete"] and "Count Observation" in text
+        assert "Accessibility timed out" in text and "partial" in text
     else:
         assert shot["coverage"]["semantics_complete"]
     return {
