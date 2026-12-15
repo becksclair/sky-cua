@@ -221,14 +221,22 @@ This run used the earlier sweep build with unchanged cross-app drag code.
 
 ### WebKit editor coverage
 
-A separate installed test on `e74f6a77` used an AppKit window containing a
-WKWebView with a single visible, focused six-character HTML textarea. On a
-fresh foreground document, ordinary MCP Command+A returned
-`ActionUnsupportedForEnvironment`. The caret stayed at 2..2 with no selection
-change. Before and after the request, the application's focused element was
-that textarea. Reading `AXContainsProtectedContent` returned `kAXErrorNoValue`
-(-25212), and the attribute was absent from the 49 published names. These
-observations cannot identify which check refused the shortcut.
+An AppKit window hosted a WKWebView with a single visible, focused HTML
+textarea. Ordinary MCP Command+A selected all six characters on `fda013c3`.
+On both the shared protection change (`3bd0eabb`) and this keyboard build
+(`e74f6a77`), the same request returned `ActionUnsupportedForEnvironment`
+and left the caret at 2..2. Each test started with a fresh foreground
+document. The application reported that textarea as focused. Reading
+`AXContainsProtectedContent` returned `kAXErrorNoValue` (-25212), and the
+attribute was absent from the 49 published names.
+
+A separate diagnostic build distinguished refusal stages using fixed numeric
+codes. On an empty textarea the protection check failed while observing the
+shortcut, before keyboard delivery. The subrole had no value. An empty
+password input reported the secure text field subrole and stopped at the
+system keyboard check. Both controls omitted the protection attribute and
+returned the same missing value for it in individual and batched reads.
+Neither control received a key event or changed selection.
 
 Under a cover, the same fixture exposed the focused textarea in its document
 but no application-level focused element. Both strict MCP and JavaScript
@@ -242,7 +250,7 @@ missing value cannot establish that the recipient is safe, even if the
 attribute list omits the name. The WebKit probe exercised only Command+A.
 The successful nested-editor typing trials used Brave and Electron.
 
-The installed editor suite passed all 76 cases on the same build with
+The installed editor suite passed all 76 cases on `e74f6a77` with
 the updated WebKit controls. The eight protected-field cases left the
 selection unchanged, including four in which the field enabled protection
 during a getter. Independent replay checked 4,099 foreground samples and
