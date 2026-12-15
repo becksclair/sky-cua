@@ -115,21 +115,23 @@ pub(super) enum Placement {
 /// Where the windows `ours` sit above `target` in the window order. `None`
 /// when `target` is not on screen or the window list is unavailable.
 pub(super) fn placement_above(target: u32, ours: &[u32]) -> Option<Placement> {
-    if windows_on_screen(&[target])? == 0 {
-        return None;
-    }
-    let above = CGWindowListCreate(CGWindowListOption::OptionOnScreenAboveWindow, target)?;
-    // The list runs front to back, so the windows nearest the target end it.
-    let nearest_first: Vec<u32> = (0..above.count())
+    // A single snapshot ties the placement to the target's presence. A
+    // target can disappear between a membership check and a second query.
+    let windows = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)?;
+    let back_to_front: Vec<u32> = (0..windows.count())
         .rev()
         .map(|index| {
             // SAFETY: as in `windows_on_screen`.
-            let value = unsafe { above.value_at_index(index) } as usize;
-            // No window has identifier 0, so it never matches one of ours.
+            let value = unsafe { windows.value_at_index(index) } as usize;
             u32::try_from(value).unwrap_or(0)
         })
         .collect();
-    Some(placement(&nearest_first, ours))
+    placement_above_in(&back_to_front, target, ours)
+}
+
+fn placement_above_in(back_to_front: &[u32], target: u32, ours: &[u32]) -> Option<Placement> {
+    let index = back_to_front.iter().position(|id| *id == target)?;
+    Some(placement(&back_to_front[index + 1..], ours))
 }
 
 fn placement(nearest_first: &[u32], ours: &[u32]) -> Placement {
@@ -154,7 +156,7 @@ fn placement(nearest_first: &[u32], ours: &[u32]) -> Placement {
 mod tests {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
-    use super::{Placement, display_geometry, placement};
+    use super::{Placement, display_geometry, placement, placement_above_in};
     use crate::surface_host::geometry::FALLBACK_PX_PER_MM;
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
@@ -195,6 +197,20 @@ mod tests {
 
         let empty = display_geometry(rect(0.0, 0.0, 0.0, 0.0), CGSize::new(0.0, 0.0), 2.0, 60);
         assert_eq!(empty.logical_size, None);
+    }
+
+    #[test]
+    fn a_missing_target_is_distinct_from_a_panel_that_needs_ordering() {
+        let windows = [3, 2];
+        assert_eq!(placement_above_in(&windows, 1, &[2]), None);
+        assert_eq!(
+            placement_above_in(&windows, 3, &[4]),
+            Some(Placement::Apart)
+        );
+        assert_eq!(
+            placement_above_in(&windows, 3, &[2]),
+            Some(Placement::Directly)
+        );
     }
 
     #[test]
