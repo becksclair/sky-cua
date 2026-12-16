@@ -320,7 +320,7 @@ The other times are from `4975d51e`. With no planning time at all, the last of
 four effects came 575 ms after the read began, and 494 ms of that lay between
 the first effect and the last. Escape stopped the session after 15.3 ms and the
 other key paused it after 0.7 ms, one sample each. The event tap was gone at
-most 46 ms after `closed`.
+most 47 ms after `closed`.
 
 ## Not built yet
 
