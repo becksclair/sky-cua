@@ -253,18 +253,22 @@ def dispatch(desktop: Desktop, shot: Payload, action: str, **args: object) -> Pa
 def dialog_scroll() -> None:
     with fixture("dialog-scroll") as (desktop, pid, owner, sibling):
         before = desktop.observe(owner)
-        # macOS may raise a notification on the first screen capture. Set up
-        # foreground focus before moving the pointer or opening either dialog.
-        if sample()["front"] != pid:
-            show("activate")
-            wait_for(lambda: sample()["front"] == pid, "fixture focus after capture")
-            before = desktop.observe(owner)
         point, coords = desktop.point(before, control(before, "button", "Owner"))
         assert dispatch(desktop, before, "move", **coords)["success"]
         events = EVIDENCE / "dialog-scroll.log"
         for kind in ("modal", "popover"):
             show(kind)
             target = desktop.window(pid, kind) if kind == "modal" else owner
+            if kind == "modal":
+                # A first-capture notification can appear after the pointer
+                # move. Restore only our own fixture before the first scroll.
+                from macos_qa.cua import focus_owner
+
+                state = sample()
+                save("dialog-scroll-setup", state)
+                if focus_owner(state["front"], pid, -1, None) == "system-prompt":
+                    show("activate")
+                    wait_for(lambda: sample()["front"] == pid, "fixture focus before scroll")
             shot = inspect(desktop, pid, target, kind, {owner, sibling, target})
             state = sample(*point)
             assert state["hit"] == pid and all(
