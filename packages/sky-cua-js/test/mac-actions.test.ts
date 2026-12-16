@@ -20,6 +20,15 @@ async function start(onRequest?: FakeDaemonOptions["onRequest"]) {
   return createMacClient({ target: "mac", post_action_sleep_ms: 0, mouse_size_px: 12 });
 }
 
+async function disconnectPeer(index: number) {
+  const socket = daemon.connectionIds[index]!;
+  const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
+  socket.destroy();
+  await closed;
+  // Let the client process the other end's close event.
+  await new Promise(resolve => setTimeout(resolve, 10));
+}
+
 afterEach(async () => {
   globalThis.nodeRepl = undefined;
   if (previous === undefined) delete process.env.SKY_CUA_SERVICE_SOCKET_PATH;
@@ -91,10 +100,7 @@ test("stale service negotiates per method before dispatch, including on reconnec
   });
   await client.list_apps();
   supported = false;
-  const closed = new Promise<void>(resolve => daemon.connectionIds[0]!.once("close", () => resolve()));
-  daemon.connectionIds[0]!.destroy();
-  await closed;
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await disconnectPeer(0);
   await rejects(client.drag_between({ observation, from_x: 1, from_y: 1, to_x: 2, to_y: 2,
     destination: { pid: 88, window_id: "35", appshot_id: "dest", snapshot_id: "next" } }), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.click({ observation, x: 1, y: 2 }), "SKY_CUA_CAPABILITY_MISSING");
@@ -297,10 +303,7 @@ test("strict actions require support on the dispatch socket and never silently d
   await rejects(client.set_value({ ...strict, element_index: 1, value: "30" }), "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
   expect(daemon.requests.slice(1).every(r => r.type === "mac_action" && r.background_only === true)).toBe(true);
   supported = false;
-  const closed = new Promise<void>(resolve => daemon.connectionIds[0]!.once("close", () => resolve()));
-  daemon.connectionIds[0]!.destroy();
-  await closed;
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await disconnectPeer(0);
   await rejects(client.move({ ...strict, x: 1, y: 1 }), "SKY_CUA_CAPABILITY_MISSING");
   // A non-enumerable policy is still a property of the caller's input.
   const secondary = Object.defineProperty({ observation, x: 1, y: 1 }, "background_only", { value: true });
@@ -309,4 +312,13 @@ test("strict actions require support on the dispatch socket and never silently d
   expect(daemon.requests.map(r => r.type)).toEqual(["health", "mac_action", "mac_action", "mac_action", "health"]);
   await client.activate_window({ observation, background_only: false });
   expect(daemon.requests.at(-1)).toEqual(SERVICE_PROTOCOL.mac.requests.activate_window);
+
+  // The old peer's missing capability must not outlive its socket.
+  supported = true;
+  await disconnectPeer(1);
+  await rejects(client.activate_window(strict), "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
+  expect(daemon.requests.slice(-2)).toEqual([
+    { type: "health" }, { ...SERVICE_PROTOCOL.mac.requests.activate_window, background_only: true }
+  ]);
+  expect(daemon.connectionIds.length).toBe(3);
 });
