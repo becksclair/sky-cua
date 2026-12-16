@@ -420,7 +420,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn unavailable_host_preserves_synthetic_point_and_withdraws_refused_target() {
-        let missing = crate::test_paths::unique_temp_dir("missing-action-host");
+        let missing = sky_cua_platform::test_support::unique_temp_dir("missing-action-host");
         let visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
             missing.join("absent"),
             missing.join("absent.sock"),
@@ -443,7 +443,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn host_cannot_echo_a_withdrawn_point_on_status_show_or_key() {
-        let dir = crate::test_paths::unique_temp_dir("withdraw");
+        let dir = sky_cua_platform::test_support::unique_temp_dir("withdraw");
         let binary = dir.join("overlay");
         test_support::write_fake_overlay_host(&binary);
         let visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
@@ -544,7 +544,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn coalescing_feedback_does_not_report_a_second_target_outcome() {
-        let dir = crate::test_paths::unique_temp_dir("cursor-trace");
+        let dir = sky_cua_platform::test_support::unique_temp_dir("cursor-trace");
         let trace = dir.join("events");
         let binary = dir.join("overlay");
         test_support::write_fake_overlay_host(&binary);

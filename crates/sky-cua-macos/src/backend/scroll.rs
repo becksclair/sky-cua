@@ -6,6 +6,7 @@
 //! the request takes the foreground path like other pointer input; the
 //! reason is reported first among its diagnostics.
 
+use sky_cua_macos_core::request::request_window_id;
 use sky_cua_platform::diagnostics::BackendError;
 use sky_cua_platform::model::{ActionOutcome, ActionRequest, DiagnosticEntry};
 
@@ -45,7 +46,7 @@ pub(super) async fn background(
     else {
         return Ok(Route::Physical(None));
     };
-    let Some(window_id) = focus::request_window_id(request) else {
+    let Some(window_id) = request_window_id(request) else {
         return Ok(Route::Physical(None));
     };
     let windows_front_to_back = ax.windows().await.rows;

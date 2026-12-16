@@ -9,16 +9,18 @@
 
 pub(crate) mod actions;
 mod app_state;
+#[cfg(test)]
+mod compact_live;
 mod cross_drag;
 pub(crate) mod cua;
 mod delivery;
-pub(crate) mod effects;
 pub(crate) mod focus;
 mod observation;
 mod scroll;
 mod window_order;
 
 use async_trait::async_trait;
+use sky_cua_macos_core::request::request_window_id;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{
@@ -175,7 +177,7 @@ impl MacosDesktopBackend {
         &self,
         request: &ActionRequest,
     ) -> Result<ActionOutcome, BackendError> {
-        let target = focus::request_window_id(request)
+        let target = request_window_id(request)
             .ok_or_else(|| ax::background_unavailable("An exact window is required"))?;
         let before = self.order.before();
         match self.ax.background_action(request).await {
@@ -574,7 +576,7 @@ impl DesktopBackend for MacosDesktopBackend {
             return self.background_action(&request).await;
         }
         let ax_fallback_ref = ax_backend_ref_for_fallback(&request).map(ToOwned::to_owned);
-        let target = focus::request_window_id(&request);
+        let target = request_window_id(&request);
         let before = target.map(|target| (target, self.order.before()));
         match self.ax.try_semantic_action(&request).await {
             Ok(None) => {}
@@ -629,7 +631,7 @@ impl DesktopBackend for MacosDesktopBackend {
         // Pin it once so both hit tests and dispatch use the same point.
         if let actions::PhysicalInput::Scroll { at, .. } = &mut input
             && at.is_none()
-            && focus::request_window_id(&request).is_some()
+            && request_window_id(&request).is_some()
         {
             *at = Some(crate::input::pointer_position()?);
         }
@@ -665,7 +667,7 @@ impl DesktopBackend for MacosDesktopBackend {
             .ax
             .validate_action(&request, input.snapshot_point(), drag_end, fallback_keys)
             .await?;
-        if focus::request_window_id(&request).is_some()
+        if request_window_id(&request).is_some()
             && !route.accepts_focus(key_pid, windows::front_process_pid())
         {
             return Err(BackendError::new(

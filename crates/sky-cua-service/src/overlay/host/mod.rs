@@ -236,7 +236,7 @@ mod tests {
 
     use super::OverlayHostConnection;
     use super::lifecycle::{ManagedOverlayHost, TcpEndpoint};
-    use crate::test_paths::unique_temp_dir;
+    use sky_cua_platform::test_support::unique_temp_dir;
 
     #[test]
     fn disabled_host_without_reporting_acknowledges_request() {
@@ -456,6 +456,6 @@ while True:
 
     #[cfg(unix)]
     fn write_bad_reply_overlay_host(path: &std::path::Path, script: &str) {
-        crate::test_paths::write_executable(path, script);
+        sky_cua_platform::test_support::write_executable(path, script);
     }
 }

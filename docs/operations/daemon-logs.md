@@ -29,7 +29,9 @@ default is `info`. Release builds compile `debug!` in and `trace!` out
   use a dev build (`cargo build -p sky-cua-service`, which ignores the
   release cap) and point the client at it with `SKY_CUA_SERVICE_PATH`.
 - Prefer target-scoped filters, e.g.
-  `RUST_LOG=info,sky_cua_service=debug,sky_cua_linux=debug`. A bare
+  `RUST_LOG=info,sky_cua_service=debug,sky_cua_linux=debug`. The target is
+  the crate that logs: browser control is `sky_cua_browser`, phone use is
+  `sky_cua_phone`, and macOS Accessibility is `sky_cua_ax`. A bare
   `RUST_LOG=debug` also enables every dependency's debug output (zbus alone
   has a dozen sites), rotates the 8 MiB log faster, and only one `.log.old`
   is kept, so the forensic window shrinks. Restore the default after

@@ -279,7 +279,7 @@ updates observation-local indices while `id` stays bound to `"7"`.
 ## Verification
 
 - Offline unit, reconstruction, negative-control, and choice benchmark tests:
-  `cargo nextest run -p sky-cua-macos compact_context` (also covered by
+  `cargo nextest run -p sky-cua-macos-core compact_context` (also covered by
   `just verify-rust`).
 - Isolated macOS guest proof (synthetic AppKit fixture):
   `just verify-macos-smokes compact-context` and

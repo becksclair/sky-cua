@@ -108,7 +108,7 @@ Capture:
   invocation
 - `crates/sky-cua-platform/src/model.rs` — `SemanticBackendKind::Uia`,
   capture / input backend kinds
-- `crates/sky-cua-client/src/mcp_server.rs` — canonical semantic action
+- `crates/sky-cua-mcp/src/mcp_server.rs` — canonical semantic action
   tool definitions (cross-platform)
 - `scripts/build_plugin.py` — Windows release bundle
 - `install.py` / `scripts/deploy_plugin.py` - installs the bundle into the
@@ -123,6 +123,7 @@ Focused tests on a Windows host:
 cargo +nightly --config 'profile.dev.codegen-backend="llvm"' --config 'profile.test.codegen-backend="llvm"' test -p sky-cua-windows
 cargo +nightly --config 'profile.dev.codegen-backend="llvm"' --config 'profile.test.codegen-backend="llvm"' test -p sky-cua-platform
 cargo +nightly --config 'profile.dev.codegen-backend="llvm"' --config 'profile.test.codegen-backend="llvm"' test -p sky-cua-client
+cargo +nightly --config 'profile.dev.codegen-backend="llvm"' --config 'profile.test.codegen-backend="llvm"' test -p sky-cua-mcp
 cargo +nightly --config 'profile.dev.codegen-backend="llvm"' --config 'profile.test.codegen-backend="llvm"' test
 cargo +nightly fmt --check
 ```

@@ -2,6 +2,8 @@ build = ["bash", "scripts/macos_qa/build.sh"]
 stage = [
     "target/macos-qa",
     "Cargo.toml",
+    "crates/sky-cua-ax/Cargo.toml",
+    "crates/sky-cua-macos-core/Cargo.toml",
     "crates/sky-cua-macos/Cargo.toml",
     "crates/sky-cua-service/Cargo.toml",
     "resources/app-instructions",

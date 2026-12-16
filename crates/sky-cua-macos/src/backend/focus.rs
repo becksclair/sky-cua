@@ -251,29 +251,6 @@ pub(super) fn app_windows(windows_front_to_back: &[MacWindow], pid: i32) -> Vec<
     app_windows
 }
 
-/// The `CGWindowID` the request's snapshot targeted, from its focused app's
-/// `window_handle`.
-pub(crate) fn request_window_id(request: &ActionRequest) -> Option<u32> {
-    request
-        .resolved_focused_app
-        .as_ref()
-        .and_then(|app| app.window_handle.as_deref())
-        .and_then(parse_window_handle)
-}
-
-/// Parses a `CGWindowID` written in decimal (the contract `window_id` form)
-/// or as `0x`-prefixed hexadecimal.
-pub(super) fn parse_window_handle(value: &str) -> Option<u32> {
-    let value = value.trim();
-    match value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => value.parse().ok(),
-    }
-}
-
 async fn wait_until_focused(ax: &AxRuntime, window_id: u32) -> bool {
     let deadline = Instant::now() + FOCUS_SETTLE_TIMEOUT;
     loop {
@@ -297,14 +274,7 @@ async fn wait_until_focused(ax: &AxRuntime, window_id: u32) -> bool {
 mod tests {
     use super::*;
     use crate::coords::desktop_rect;
-
-    #[test]
-    fn parses_decimal_and_hex_window_handles() {
-        assert_eq!(parse_window_handle("1234"), Some(1234));
-        assert_eq!(parse_window_handle(" 0x4d2 "), Some(1234));
-        assert_eq!(parse_window_handle("hwnd:0x10"), None);
-        assert_eq!(parse_window_handle(""), None);
-    }
+    use sky_cua_macos_core::request::request_window_id;
 
     #[test]
     fn app_windows_keep_one_process_in_front_to_back_order() {

@@ -38,7 +38,7 @@ Platform model in `crates/sky-cua-platform/src/model.rs`:
   `Release { relock }`, or `Status`; `ServiceResponse::SessionPresence`
   carries the status.
 
-MCP tools in `crates/sky-cua-client/src/mcp_tools/definitions.rs`:
+MCP tools in `crates/sky-cua-mcp/src/mcp_tools/definitions.rs`:
 
 | Tool | Arguments | Behavior |
 | --- | --- | --- |
@@ -204,8 +204,8 @@ and `lock_state_readable` are ok.
 - `crates/sky-cua-service/src/main.rs` - direct service CLI
 - `.mcp.json`, `resources/browser_preflight.py`, and
   `scripts/install_mcp_server.py` - installed host env allowlists
-- `crates/sky-cua-client/src/mcp_tools.rs`,
-  `crates/sky-cua-client/src/mcp_tools/definitions.rs`, and
+- `crates/sky-cua-mcp/src/mcp_tools.rs`,
+  `crates/sky-cua-mcp/src/mcp_tools/definitions.rs`, and
   `crates/sky-cua-client/src/operator_cli.rs` - MCP tools and operator CLI
 - `skills/computer-use/SKILL.md` - runtime agent guidance for remote launch
   sessions

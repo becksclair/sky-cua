@@ -1,6 +1,6 @@
 //! SCStream owns its output queue. Never do IPC, encoding or a pixel lock there.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -27,26 +27,9 @@ use objc2_screen_capture_kit::{
 };
 use tokio::sync::{SemaphorePermit, oneshot};
 
+use sky_cua_macos_core::clock::{mach_time, now};
+
 use super::{FrameInfo, Session, Status, latest::Frame, sck};
-
-#[allow(deprecated)]
-fn mach_time(ticks: u64) -> Duration {
-    static TIMEBASE: OnceLock<libc::mach_timebase_info> = OnceLock::new();
-    let ratio = TIMEBASE.get_or_init(|| {
-        let mut info = libc::mach_timebase_info { numer: 0, denom: 1 };
-        // SAFETY: valid output storage; ratio is fixed for this boot.
-        unsafe { libc::mach_timebase_info(&mut info) };
-        info
-    });
-    let ns = u128::from(ticks) * u128::from(ratio.numer) / u128::from(ratio.denom);
-    Duration::from_nanos(ns.try_into().unwrap_or(u64::MAX))
-}
-
-#[allow(deprecated)]
-pub(super) fn now() -> Duration {
-    // SAFETY: no preconditions. Same clock as SCStreamFrameInfoDisplayTime.
-    mach_time(unsafe { libc::mach_absolute_time() })
-}
 
 #[derive(Clone)]
 pub(super) struct Surface {

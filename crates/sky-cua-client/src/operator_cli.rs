@@ -8,14 +8,14 @@ use sky_cua_platform::model::{
     SessionPresenceAction, SessionPresenceIntent,
 };
 
-use crate::app_state::AppStateDetail;
-use crate::heuristics::HeuristicsRegistry;
-use crate::mcp_tools::enrich_snapshot;
-use crate::output_shapes::{
+use crate::service_launcher::ServiceClient;
+use sky_cua_mcp::app_state::AppStateDetail;
+use sky_cua_mcp::heuristics::HeuristicsRegistry;
+use sky_cua_mcp::mcp_tools::enrich_snapshot;
+use sky_cua_mcp::output_shapes::{
     list_apps_error_diagnostic, setup_accessibility_is_error, setup_window_targeting_is_error,
     summary_snapshot,
 };
-use crate::service_launcher::ServiceClient;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CliMode {

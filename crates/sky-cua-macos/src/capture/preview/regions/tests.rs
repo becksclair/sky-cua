@@ -16,9 +16,10 @@ use sky_cua_platform::process::darwin::ProcessGeneration;
 use tokio::sync::mpsc;
 
 use super::super::latest::{Frame, Latest};
-use super::super::native::{Surface, now};
+use super::super::native::Surface;
 use super::super::{Scope, Session};
 use super::*;
+use sky_cua_macos_core::clock::now;
 
 /// Dirty rectangles as reported, by presentation time. Evaluated in the guest
 /// and never used to decide what changed.

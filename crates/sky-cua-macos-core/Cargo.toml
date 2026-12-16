@@ -1,0 +1,27 @@
+[package]
+name = "sky-cua-macos-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sky-cua-platform = { path = "../sky-cua-platform" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-application-services.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-foundation.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+image.workspace = true

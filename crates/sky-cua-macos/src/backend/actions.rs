@@ -13,20 +13,13 @@ use sky_cua_platform::model::{
     ActionName, ActionOutcome, ActionRequest, CoordinateSpace, ElementNode, RectF,
 };
 
+use sky_cua_macos_core::request::{element_desktop_rect, parse_keys, scroll_deltas, to_desktop};
+
 use super::cua;
 use super::delivery::DeliveryRoute;
-use crate::coords::{action_point_to_desktop, desktop_rect};
 use crate::input::window_events::Gesture;
 use crate::input::{self, Route, window_events};
 use crate::types::MouseButton;
-
-/// Wheel units per notch in the shared action contract (`delta_y`, and one
-/// notch per page), the same unit the Windows and Linux backends use.
-const WHEEL_UNITS_PER_NOTCH: f64 = 120.0;
-
-/// Wheel lines one notch scrolls (the Windows default the shared contract's
-/// notch unit was defined against).
-const LINES_PER_NOTCH: f64 = 3.0;
 
 /// Pause after the focusing click of a `set_value` fallback, so the target
 /// has taken key focus before select-all is sent (the Linux fallback waits
@@ -439,18 +432,6 @@ fn element_desktop_center(
     Some(element_desktop_rect(request, bounds).and_then(|rect| visible_center(request, &rect)))
 }
 
-pub(crate) fn element_desktop_rect(
-    request: &ActionRequest,
-    bounds: &RectF,
-) -> Result<RectF, BackendError> {
-    if bounds.space == CoordinateSpace::DesktopLogical {
-        return Ok(bounds.clone());
-    }
-    let (x, y) = to_desktop(request, (bounds.x, bounds.y))?;
-    let (right, bottom) = to_desktop(request, (bounds.right(), bounds.bottom()))?;
-    Ok(desktop_rect(x, y, right - x, bottom - y))
-}
-
 /// Clips an element rectangle to the captured area before taking its center.
 ///
 /// AX reports the full frame of a scrolled view (a text view's frame is its
@@ -497,10 +478,6 @@ fn point_from_fields(
     let x = arguments.get(x_field).and_then(serde_json::Value::as_f64)?;
     let y = arguments.get(y_field).and_then(serde_json::Value::as_f64)?;
     Some((x, y))
-}
-
-fn to_desktop(request: &ActionRequest, point: (f64, f64)) -> Result<(f64, f64), BackendError> {
-    action_point_to_desktop(point, request.resolved_capture.as_ref())
 }
 
 /// The action point in desktop points: the resolved element's center, else
@@ -583,85 +560,6 @@ fn click_count(request: &ActionRequest) -> u32 {
         .and_then(|count| u32::try_from(count).ok())
         .unwrap_or(1)
         .max(1)
-}
-
-/// Scroll deltas for `input::scroll`, from `delta_x`/`delta_y` (wheel units;
-/// positive `delta_y` scrolls up and positive `delta_x` scrolls right, as on
-/// the other backends) or from `direction` plus `pages` (one notch per page,
-/// default one page, default direction down).
-pub(crate) fn scroll_deltas(request: &ActionRequest) -> Result<(i32, i32), BackendError> {
-    let arguments = &request.arguments;
-    let explicit_x = arguments.get("delta_x").and_then(serde_json::Value::as_f64);
-    let explicit_y = arguments.get("delta_y").and_then(serde_json::Value::as_f64);
-    if explicit_x.is_some() || explicit_y.is_some() {
-        return Ok((
-            wheel_units_to_lines(explicit_x.unwrap_or(0.0)).saturating_neg(),
-            wheel_units_to_lines(explicit_y.unwrap_or(0.0)),
-        ));
-    }
-    let pages = arguments
-        .get("pages")
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(1.0)
-        .max(1.0);
-    let units = WHEEL_UNITS_PER_NOTCH * pages;
-    match arguments
-        .get("direction")
-        .and_then(serde_json::Value::as_str)
-    {
-        Some("up" | "u") => Ok((0, wheel_units_to_lines(units))),
-        Some("down" | "d") | None => Ok((0, wheel_units_to_lines(-units))),
-        Some("left" | "l") => Ok((wheel_units_to_lines(units), 0)),
-        Some("right" | "r") => Ok((wheel_units_to_lines(-units), 0)),
-        Some(direction) => Err(BackendError::new(
-            BackendErrorCode::InvalidRequest,
-            format!("unsupported scroll direction: {direction}"),
-        )),
-    }
-}
-
-/// Converts contract wheel units to `input::scroll` lines. `input::scroll`
-/// moves content down for positive `delta_y` and right for positive
-/// `delta_x` (the CGEvent wheel convention), so a positive (upward) wheel
-/// delta keeps its sign. A non-zero delta always moves at least one line.
-fn wheel_units_to_lines(units: f64) -> i32 {
-    if units == 0.0 || !units.is_finite() {
-        return 0;
-    }
-    let lines = (units / WHEEL_UNITS_PER_NOTCH * LINES_PER_NOTCH).round();
-    let lines = if lines == 0.0 { units.signum() } else { lines };
-    lines.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
-}
-
-pub(crate) fn parse_keys(request: &ActionRequest) -> Result<Vec<String>, BackendError> {
-    let keys = if let Some(key) = request
-        .arguments
-        .get("key")
-        .and_then(serde_json::Value::as_str)
-    {
-        key.split('+').map(|part| part.trim().to_string()).collect()
-    } else if let Some(keys) = request
-        .arguments
-        .get("keys")
-        .and_then(serde_json::Value::as_array)
-    {
-        keys.iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>()
-    } else {
-        return Err(BackendError::new(
-            BackendErrorCode::InvalidRequest,
-            "press_key requires key or keys",
-        ));
-    };
-    if keys.is_empty() {
-        return Err(BackendError::new(
-            BackendErrorCode::InvalidRequest,
-            "press_key requires at least one key",
-        ));
-    }
-    Ok(keys)
 }
 
 #[cfg(test)]

@@ -17,9 +17,10 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use super::sck;
 use crate::{MacosDesktopBackend, permissions, windows};
 use latest::Latest;
-pub(crate) use ledger::{Match, Registry, Repaint, Witness, clock, compare};
+pub(crate) use ledger::{Match, Registry, Repaint, Witness, compare};
 pub use native::Pixels;
-use native::{Stream, Surface, now};
+use native::{Stream, Surface};
+use sky_cua_macos_core::clock::now;
 
 static STREAMS: Semaphore = Semaphore::const_new(2);
 static GENERATION: AtomicU64 = AtomicU64::new(1);

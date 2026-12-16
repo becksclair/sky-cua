@@ -8,9 +8,9 @@ license.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 image.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sky-cua-capture = { path = "../sky-cua-capture" }
+sky-cua-macos-core = { path = "../sky-cua-macos-core" }
 sky-cua-platform = { path = "../sky-cua-platform" }
 tokio.workspace = true
 tracing.workspace = true
@@ -21,10 +21,14 @@ dispatch2.workspace = true
 libc.workspace = true
 objc2.workspace = true
 objc2-app-kit.workspace = true
-objc2-application-services.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-core-media.workspace = true
 objc2-core-video.workspace = true
 objc2-foundation.workspace = true
 objc2-screen-capture-kit.workspace = true
+sky-cua-ax = { path = "../sky-cua-ax" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+sky-cua-ax = { path = "../sky-cua-ax", features = ["test-support"] }
+sky-cua-macos-core = { path = "../sky-cua-macos-core", features = ["test-support"] }

@@ -9,13 +9,13 @@ use serde_json::json;
 use sky_cua_platform::model::CuaCancellation;
 use sky_cua_platform::process::darwin::process_generation;
 
-use super::super::native::now;
 use super::super::tests::{released, stage, usage};
 use super::super::{Scope, sck};
 use super::tests::{DIRTY, STEPS};
 use super::*;
 use crate::capture::pixels::cg_image_to_rgb;
 use crate::{MacosDesktopBackend, windows};
+use sky_cua_macos_core::clock::now;
 
 const TILE: usize = 32;
 

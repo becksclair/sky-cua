@@ -2,13 +2,13 @@
 
 ## Listeners and enrollment
 
-The [listener](../../crates/sky-cua-service/src/phone/direct/mod.rs) accepts
+The [listener](../../crates/sky-cua-phone/src/direct/mod.rs) accepts
 wildcard binds for machines switching between WiFi and USB tethering.
 Enroll with a reachable interface address. The [companion validator](../../android/phone-companion/app/src/main/java/com/skycua/phonecompanion/direct/Enrollment.kt)
 checks the advertised endpoint separately. Public endpoints require TLS.
 
 `status(component="phone")` reports `DirectLanCandidates` for QR generation.
-An explicit `direct_advertised_endpoint` overrides [interface discovery](../../crates/sky-cua-service/src/phone/direct/lan.rs).
+An explicit `direct_advertised_endpoint` overrides [interface discovery](../../crates/sky-cua-phone/src/direct/lan.rs).
 Enrollment pins the endpoint. If DHCP changes the host address and the phone
 reports `HostUnreachable`, enroll again with the new address.
 

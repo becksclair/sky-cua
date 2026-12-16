@@ -124,7 +124,7 @@ setup messages that say exactly which state the extension install reached.
 - `crates/sky-cua-linux/src/doctor.rs` — input checks and socket probing
 - `crates/sky-cua-platform/src/model.rs` — `TerminalProcessInfo`,
   `DoctorInputReport`
-- `crates/sky-cua-client/src/mcp_tools.rs` — `doctor_summary`,
+- `crates/sky-cua-mcp/src/mcp_tools.rs` — `doctor_summary`,
   `push_input_diagnostics`
 - `crates/sky-cua-linux/src/app_match.rs` — `select_app`,
   `selector_match_score`, window enrichment

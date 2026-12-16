@@ -167,13 +167,23 @@ def test_platform_contracts_are_backend_independent() -> None:
 
 def test_macos_geometry_and_accessibility_boundaries() -> None:
     # CoreGraphics uses top-left global coordinates. AppKit geometry is bottom-left.
-    # Direct AX IPC can block, so keep raw element access inside the AX subsystem.
-    source = REPO_ROOT / "crates/sky-cua-macos/src"
-    for path in source.rglob("*.rs"):
-        relative = path.relative_to(source)
+    # Direct AX IPC can block, so keep raw element access inside the AX crate.
+    crates = REPO_ROOT / "crates"
+    sources = [
+        path
+        for crate in ("sky-cua-macos-core", "sky-cua-ax", "sky-cua-macos")
+        for path in (crates / crate / "src").rglob("*.rs")
+    ]
+    assert {path.relative_to(crates).parts[0] for path in sources} == {
+        "sky-cua-macos-core",
+        "sky-cua-ax",
+        "sky-cua-macos",
+    }
+    for path in sources:
+        relative = path.relative_to(crates)
         if path.name == "tests.rs" or path.stem.endswith("_tests"):
             continue
         code = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
         assert not re.search(r"\b(?:NSScreen|NSWindow)\b", code), relative
-        if relative.parts[0] != "ax":
+        if relative.parts[0] != "sky-cua-ax":
             assert not re.search(r"\bAXUIElement\w*\b", code), relative
