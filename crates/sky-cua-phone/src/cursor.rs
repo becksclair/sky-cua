@@ -27,7 +27,7 @@
 //! [`compose_synthetic_cursor`] paints the bundled agent cursor asset
 //! (`sky_cua_overlay_host::cursor_asset`) into an RGBA screenshot at a
 //! screenshot-pixel point, reusing the same hotspot/alpha-blend approach as
-//! `crate::overlay::synthetic_cursor` but operating on an in-memory image so the
+//! `sky-cua-service`'s `overlay::synthetic_cursor` but operating on an in-memory image so the
 //! phone lane stays independent of the desktop capture-file pipeline.
 
 use std::sync::LazyLock;
@@ -196,7 +196,7 @@ impl std::fmt::Display for CursorError {
 }
 
 /// Bundled agent cursor, decoded once and resized to the standard display size,
-/// matching `crate::overlay::synthetic_cursor`.
+/// matching `sky-cua-service`'s `overlay::synthetic_cursor`.
 static AGENT_CURSOR_IMAGE: LazyLock<Result<RgbaImage, String>> = LazyLock::new(|| {
     let image = image::load_from_memory(cursor_asset::AGENT_CURSOR_PNG)
         .map_err(|error| error.to_string())?
@@ -260,7 +260,7 @@ fn agent_cursor_image() -> Result<&'static RgbaImage, String> {
 
 /// Alpha-blend the cursor sprite onto `destination`, anchored at the hotspot.
 /// Returns whether any pixel was drawn. Mirrors
-/// `crate::overlay::synthetic_cursor::draw_cursor_image`.
+/// `sky-cua-service`'s `overlay::synthetic_cursor::draw_cursor_image`.
 fn draw_cursor_image(destination: &mut RgbaImage, cursor: &RgbaImage, x: f64, y: f64) -> bool {
     if !x.is_finite() || !y.is_finite() {
         return false;

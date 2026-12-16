@@ -1,7 +1,7 @@
 #![allow(clippy::empty_line_after_doc_comments)]
 //! `PhoneManager`: the service-owned phone runtime the daemon dispatches into.
 //!
-//! Mirrors the role `crate::browser` plays for the browser family, but as a
+//! Mirrors the role `sky-cua-browser` plays for the browser family, but as a
 //! single owned object the daemon holds behind a `tokio::sync::Mutex` (phone
 //! state — sessions, the capability cache, managed scrcpy/companion processes —
 //! is mutable and must be serialized).

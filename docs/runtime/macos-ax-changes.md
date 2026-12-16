@@ -48,7 +48,7 @@ uses one AX lane per process and retains one window per lane across up to
 
 ## Synthetic trace
 
-The replay in `ax/revision/tests.rs` uses object tokens, including two
+The replay in `crates/sky-cua-ax/src/revision/tests.rs` uses object tokens, including two
 different controls with the same label.
 
 | Read | Preorder tokens | Result |

@@ -1,6 +1,6 @@
 //! Phone module fallback for non-Unix platforms.
 //!
-//! Mirrors `src/browser/unsupported.rs`: phone-use depends on `adb`/companion/
+//! Mirrors `sky-cua-browser`'s stand-in: phone-use depends on `adb`/companion/
 //! scrcpy process control and (later) a Unix domain RPC to the companion, so on
 //! non-Unix hosts every request is answered with a structured "unsupported on
 //! this platform" diagnostic. The public surface (`PhoneManager::new` plus

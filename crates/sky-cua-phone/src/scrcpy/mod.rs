@@ -29,9 +29,8 @@ mod geometry;
 mod process;
 mod resolve;
 
-// The host-display phone-scale sizing policy is reached by the daemon (outside
-// `crate::phone`), so it carries crate visibility rather than the phone-internal
-// re-export the rest of the command surface uses.
+// The daemon reads the host-display phone-scale sizing policy, so it is public,
+// unlike the rest of the command surface.
 pub use command::host_scrcpy_default_max_size;
 // `scrcpy_window_title` is consumed by the manager's window-adoption lane (match a
 // pre-existing mirror window by its deterministic title); `WINDOW_TITLE_PREFIX`

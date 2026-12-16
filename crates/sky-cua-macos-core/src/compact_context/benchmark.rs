@@ -253,8 +253,8 @@ pub fn run_offline_benchmark(iterations: usize) -> BenchmarkReport {
     }
 }
 
-/// Deterministic synthetic AX round-trip estimator mirroring `ax/tree.rs`'s
-/// per-element read model (1 batch + optional role detail + action/settability
+/// Deterministic synthetic AX round-trip estimator mirroring
+/// `sky-cua-ax`'s `tree.rs` per-element read model (1 batch + optional role detail + action/settability
 /// probes). Explicitly an offline estimate, never live IPC.
 #[must_use]
 pub fn estimate_synthetic_ax_trips_full(snapshot: &SourceSnapshot) -> usize {
@@ -266,7 +266,7 @@ pub fn estimate_synthetic_ax_trips_full(snapshot: &SourceSnapshot) -> usize {
 }
 
 /// Deterministic synthetic incremental AX round-trip estimator mirroring
-/// `ax/revision/refresh.rs`: re-reads `refreshed_ids` plus their ancestor chain
+/// `sky-cua-ax`'s `revision/refresh.rs`: re-reads `refreshed_ids` plus their ancestor chain
 /// when `refreshed_ids` is present, otherwise falls back to a full walk estimate.
 #[must_use]
 pub fn estimate_synthetic_ax_trips_incremental(snapshot: &SourceSnapshot) -> usize {

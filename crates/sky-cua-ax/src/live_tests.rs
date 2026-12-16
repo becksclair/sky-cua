@@ -1,6 +1,6 @@
 //! Read-only live probes against applications already running on this
 //! desktop. Run with
-//! `cargo nextest run -p sky-cua-macos --run-ignored only live_ax --no-capture`.
+//! `cargo nextest run -p sky-cua-ax --run-ignored only live_ax --no-capture`.
 //! `SKY_CUA_AX_PROBE_APPS` overrides the comma-separated owner names probed.
 
 use std::time::Instant;
