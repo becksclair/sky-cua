@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 impl ServiceDaemon {
-    async fn sequence_current(
+    pub(super) async fn sequence_current(
         &self,
         context: &CuaRequestContext,
         plan: &MacSequence,
@@ -18,7 +18,9 @@ impl ServiceDaemon {
         snapshots
             .get_if_latest(&plan.snapshot_id)
             .is_some_and(|current| {
-                context.appshot_id.as_deref() == Some(authority.appshot_id.as_str())
+                authority.coverage.semantics_complete
+                    && !authority.coverage.projection_truncated
+                    && context.appshot_id.as_deref() == Some(authority.appshot_id.as_str())
                     && mac_cua::matches_owner(authority, &context.session_id, &plan.window, current)
             })
     }
@@ -178,7 +180,7 @@ impl ServiceDaemon {
                 }
             };
             let possible = match &result {
-                Ok(effect) => effect.possible_write,
+                Ok(effect) => effect.possible_write || effect.outcome != MacEffectOutcome::Refused,
                 Err(error) => error.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str(),
             };
             if !possible {
@@ -191,8 +193,14 @@ impl ServiceDaemon {
                 receipt.stop = Stop::Unknown;
                 break;
             };
-            if effect.outcome != MacEffectOutcome::Verified
-                || effect.reads == 0
+            let mut outcome = ActionOutcome {
+                success: true,
+                message: String::new(),
+                code: "Completed".into(),
+                diagnostics: vec![],
+                agent_cursor: None,
+            };
+            if !effect.consistent_with(&outcome)
                 || effect.revision <= receipt.revision.unwrap_or(0)
                 || interruption().is_some()
             {
@@ -206,17 +214,7 @@ impl ServiceDaemon {
                 effect,
             };
             receipt.verified.push(evidence.clone());
-            visual.finish(
-                &request,
-                &mut ActionOutcome {
-                    success: true,
-                    message: String::new(),
-                    code: String::new(),
-                    diagnostics: vec![],
-                    agent_cursor: None,
-                },
-                Some(&cancel),
-            );
+            visual.finish(&request, &mut outcome, Some(&cancel));
             if let Some(tx) = progress
                 && tx.try_send(evidence).is_err()
             {

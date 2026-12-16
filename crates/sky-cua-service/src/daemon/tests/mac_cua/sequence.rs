@@ -14,6 +14,8 @@ pub(super) enum Fault {
     Unknown,
     StaleEvidence,
     NoReadback,
+    BadCounts,
+    Contradiction,
     Pending,
 }
 
@@ -79,6 +81,8 @@ pub(super) async fn dispatch(
         }
         Fault::StaleEvidence => effect.revision = 2,
         Fault::NoReadback => effect.reads = 0,
+        Fault::BadCounts => effect.fallback_reads = 2,
+        Fault::Contradiction => effect.possible_write = false,
         Fault::Pending => effect.outcome = MacEffectOutcome::Pending,
         _ => {}
     }
@@ -156,6 +160,8 @@ async fn sequence_requires_new_readback_and_never_retries_uncertain_steps() {
         Fault::Pending,
         Fault::StaleEvidence,
         Fault::NoReadback,
+        Fault::BadCounts,
+        Fault::Contradiction,
         Fault::Unknown,
         Fault::WaitAfterThird,
     ] {
@@ -301,4 +307,27 @@ async fn sequence_dropped_progress_reader_stops_a_waiting_dispatch() {
     assert_eq!(r.skipped, [13, 14]);
     assert_eq!(backend.writes.load(Ordering::SeqCst), 2);
     assert!(daemon.desktop_lane.try_lock().is_ok());
+}
+
+#[tokio::test]
+async fn sequence_requires_original_authority_and_latest_observation_at_each_boundary() {
+    let (backend, daemon, frame) = setup(Fault::None).await;
+    let ServiceRequest::MacSequence { context, plan } = request(&frame) else {
+        unreachable!()
+    };
+    let mut authority = daemon
+        .snapshots
+        .lock()
+        .await
+        .consume_appshot(context.appshot_id.as_deref().unwrap())
+        .unwrap();
+    assert!(daemon.sequence_current(&context, &plan, &authority).await);
+    authority.action_snapshot.session_id = Some("foreign".into());
+    assert!(!daemon.sequence_current(&context, &plan, &authority).await);
+    authority.action_snapshot.session_id = Some(context.session_id.clone());
+    authority.coverage.projection_truncated = true;
+    assert!(!daemon.sequence_current(&context, &plan, &authority).await);
+    authority.coverage.projection_truncated = false;
+    daemon.snapshots.lock().await.store(backend.image());
+    assert!(!daemon.sequence_current(&context, &plan, &authority).await);
 }

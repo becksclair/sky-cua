@@ -39,12 +39,12 @@ final class Choice: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func accessibilityTitle() -> String? {
         // A live control read between presses, never the window-title readback.
-        if hits.count == 2 && fault == "pause" && window === documents.last {
+        if hits.count == 2 && fault == "pause" && self === buttons[2] {
             fault = ""
             try! Data().write(to: gate)
             Thread.sleep(forTimeInterval: 0.18)
         }
-        if hits.count == 2 && fault == "replace" && window === documents.last {
+        if hits.count == 2 && fault == "replace" && self === buttons[2] {
             fault = ""
             window!.title = "Elsewhere"
         }
