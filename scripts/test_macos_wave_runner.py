@@ -5,9 +5,11 @@ from __future__ import annotations
 import ast
 import json
 import re
+import signal
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -670,7 +672,7 @@ def test_wave_runs_its_own_copy_of_the_archive(
     monkeypatch.setattr(run_wave, "gather_inputs", lambda _: {})
     monkeypatch.setattr(run_wave, "check_trees", lambda *_: [])
     monkeypatch.setattr(run_wave, "git", lambda *_: REVISION)
-    monkeypatch.setattr(run_wave.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(run_wave, "catch_signals", lambda: None)
     args = ["--archive", str(archive), "--only", "menu", "--json", "--output"]
     assert run_wave.main([*args, str(tmp_path / "first")], box) == 3
     assert json.loads(capsys.readouterr().out)["suites"]["menu"]["status"] == "passed"
@@ -827,9 +829,22 @@ def test_sky_box_client_reads_the_documented_contract(
     assert not approver.consent(tmp_path, "screen-recording")
 
 
+@pytest.fixture
+def background_job() -> Iterator[None]:
+    """Start like `run_wave.py &` in a script, then restore this process."""
+    stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    before = [signal.signal(stop, signal.SIG_IGN) for stop in stops]
+    yield
+    for stop, handler in zip(stops, before, strict=True):
+        signal.signal(stop, handler)
+
+
+@pytest.mark.usefixtures("background_job")
 def test_interrupt_stops_the_whole_sky_box_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    run_wave.catch_signals()
+    assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
     program = tmp_path / "sky-box"
     program.write_text(
         "#!/bin/sh\ntrap 'touch stopped; exit 1' INT\ntouch started\nwhile :; do sleep 0.1; done\n"

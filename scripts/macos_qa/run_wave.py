@@ -349,6 +349,16 @@ class SkyBox:
         time.sleep(seconds)
 
 
+def catch_signals() -> None:
+    """Treat each stop request like Ctrl-C.
+
+    A shell starts background jobs with SIGINT ignored, and children inherit that. With a
+    handler here, a Sky Box run starts with the default action and can be interrupted.
+    """
+    for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, signal.default_int_handler)
+
+
 def host_conditions() -> dict[str, Any]:
     """What else decides a result. An unknown value never matches an earlier wave."""
     image = None
@@ -941,8 +951,7 @@ def main(argv: list[str] | None = None, box: SkyBox | None = None) -> int:
     if sha256_file(archive) != report["sha256"]:
         print("run_wave: the archive changed after its verification", file=sys.stderr)
         return 2
-    for stop in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(stop, signal.default_int_handler)
+    catch_signals()
     wave = Wave(
         plan,
         box,
