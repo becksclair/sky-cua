@@ -2,6 +2,7 @@
 // every input event on its own, and knows nothing about what a plan expects.
 // "person" runs a separate process that stands in for the person at the Mac.
 import AppKit
+import Carbon
 
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1" else { exit(2) }
 
@@ -22,6 +23,14 @@ func taps(of pid: pid_t) -> Int {
     return taps.prefix(Int(count)).filter { $0.tappingProcess == pid }.count
 }
 
+/// Counts keys, modifiers and buttons that the login session sees as down.
+func held() -> Int {
+    let state = CGEventSourceStateID.combinedSessionState
+    let keys = (0..<128).filter { CGEventSource.keyState(state, key: CGKeyCode($0)) }
+    let buttons = (0..<32).filter { CGEventSource.buttonState(state, button: CGMouseButton(rawValue: $0)!) }
+    return keys.count + buttons.count
+}
+
 if CommandLine.arguments[1] == "person" {
     let source = CGEventSource(stateID: .hidSystemState)!
     source.localEventsSuppressionInterval = 0
@@ -40,6 +49,7 @@ if CommandLine.arguments[1] == "person" {
             }
             emit(["posted": posted])
         case "taps": emit(["taps": taps(of: value)])
+        case "held": emit(["held": held()])
         default: exit(3)
         }
     }
@@ -114,9 +124,12 @@ emit(["event": "window", "window": document.windowNumber])
 
 Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { _ in
     guard let command = try? String(contentsOf: marker, encoding: .utf8) else { return }
-    if command == "hold" {
-        holdAfter = count + 2
-    } else {
+    switch command {
+    case "hold": holdAfter = count + 2
+    // While an app asks for secure input, no monitor may arm.
+    case "secure": precondition(EnableSecureEventInput() == noErr)
+    case "unsecure": precondition(DisableSecureEventInput() == noErr)
+    default:
         document.makeKeyAndOrderFront(nil)
         app.activate()
     }

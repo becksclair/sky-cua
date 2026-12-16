@@ -31,7 +31,8 @@ elif [[ $suite == appshot-fence ]]; then
     xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 scripts/macos_qa/Fence.swift -o "$stage/Fence"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
 elif [[ $suite == operator ]]; then
-    cargo nextest archive --locked -p sky-cua-macos -p sky-cua-service --lib --bin sky-cua-service --archive-file "$stage/probes.tar.zst"
+    # The times that the trial records include reading and encoding.
+    cargo nextest archive --locked --release -p sky-cua-macos -p sky-cua-service --lib --bin sky-cua-service --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
     for fixture in Fixture Operator; do
         xcrun swiftc -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"

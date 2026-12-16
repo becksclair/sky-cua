@@ -1,6 +1,6 @@
 //! Run only through "just verify-macos-smokes operator".
 //!
-//! Five real sessions, one after another, against one synthetic AppKit window.
+//! Seven real sessions, one after another, against one synthetic AppKit window.
 //! The planner is this file and calls no model. This side records what the
 //! daemon claimed and when. `operator_session.py` compares that with the log
 //! that the window keeps on its own.
@@ -13,6 +13,12 @@ use sky_cua_macos::MacosDesktopBackend;
 
 /// The first one also arms the monitor and fills the native caches.
 const RUNS: u64 = 11;
+/// How long the model took from a finished observation to a whole plan in the
+/// 28 recorded warm runs, in milliseconds. The planner here waits as long.
+const PLANNING_MS: [u64; 28] = [
+    382, 379, 324, 273, 338, 356, 297, 421, 497, 330, 308, 355, 368, 329, 416, 419, 498, 392, 422,
+    466, 629, 509, 523, 446, 396, 421, 409, 591,
+];
 /// Long enough for a late press to reach the window and its log.
 const QUIET: Duration = Duration::from_secs(1);
 const GRANT: Duration = Duration::from_secs(180);
@@ -32,9 +38,9 @@ fn live_operator_session() {
     let dir = unique_temp_dir("mac-operator");
     // SAFETY: nextest runs each test in its own process. Isolate artifacts.
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
-    // An unoptimized build reserves the stack of a whole native read at once.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        // An unoptimized build reserves the stack of a whole read at once.
         .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
@@ -102,6 +108,11 @@ impl Helper {
         self.ask("key", code.into())
     }
 
+    /// How many keys and buttons are down.
+    fn held(&mut self) -> u64 {
+        self.ask("held", 0)
+    }
+
     /// How many event taps this test process has installed.
     fn taps(&mut self) -> u64 {
         self.ask("taps", std::process::id())
@@ -124,6 +135,8 @@ struct Planned {
     ready: u64,
     early_read_holds: bool,
     snapshot_id: String,
+    /// The recorded planning time that was waited out, if any.
+    planner: serde_json::Value,
 }
 
 enum Ending {
@@ -157,6 +170,8 @@ impl Guest {
     }
 
     async fn sessions(mut self) {
+        self.unmonitored().await;
+
         let mut host = self.open("runs").await;
         let mut begun = now();
         for id in 1..=RUNS {
@@ -168,6 +183,7 @@ impl Guest {
         }
         self.end(host, Ending::Message).await;
 
+        self.planner_delays().await;
         self.escape().await;
         self.activity().await;
 
@@ -177,9 +193,66 @@ impl Guest {
             let plan = self.observe(&mut host, 1).await;
             self.check_armed();
             self.execute(&mut host, begun, plan).await;
+            // The last effects, read back from the window once more.
+            let plan = self.observe(&mut host, 2).await;
+            self.row("read", json!({"base": plan.base}));
             self.end(host, ending).await;
         }
         self.row("finish", json!({}));
+    }
+
+    /// macOS lets nothing listen while an app asks for secure input, so the
+    /// monitor cannot arm. The session must then run nothing.
+    async fn unmonitored(&mut self) {
+        self.command("secure").await;
+        let mut host = self.open("unmonitored").await;
+        assert_eq!(host.until(paused).await, PauseReason::Unmonitored);
+        let paused = now();
+        assert_eq!(self.helper.taps(), 0);
+        let presses = (1..)
+            .zip(KEYS)
+            .map(|(i, key)| (i, format!("Operator {i} {key}")));
+        let unseen = (Basis::default(), "unseen".into());
+        host.send(propose_presses(1, &unseen, &self.target.window, presses))
+            .await;
+        assert_eq!(host.until(refused).await, (1, Refusal::NotReady));
+        tokio::time::sleep(QUIET).await;
+
+        self.command("unsecure").await;
+        host.consent.resume().unwrap();
+        let resumed = now();
+        let plan = self.observe(&mut host, 2).await;
+        let read = |kind: &&Kind| matches!(kind, Kind::Planning { .. });
+        assert_eq!(host.seen.iter().filter(read).count(), 1);
+        self.check_armed();
+        self.row("unmonitored", json!({"paused": paused, "resumed": resumed}));
+        self.execute(&mut host, resumed, plan).await;
+        self.end(host, Ending::Message).await;
+    }
+
+    /// Each recorded planning time twice in a row: once from the early read,
+    /// and once from the finished observation as a host without it would.
+    async fn planner_delays(&mut self) {
+        let mut host = self.open("delays").await;
+        let mut begun = now();
+        let mut id = 0;
+        for (pair, delay) in PLANNING_MS.into_iter().enumerate() {
+            for overlap in [pair % 2 == 0, pair % 2 != 0] {
+                id += 1;
+                let mut plan = self.observe(&mut host, id).await;
+                if id == 1 {
+                    self.check_armed();
+                }
+                // A plan from a read that no longer holds is worth nothing.
+                let early = overlap && plan.early_read_holds;
+                let from = if early { plan.planning } else { plan.ready };
+                let until = from + delay * 1_000_000;
+                tokio::time::sleep(Duration::from_nanos(until.saturating_sub(now()))).await;
+                plan.planner = json!({"delay": delay, "overlap": overlap, "from": from});
+                begun = self.execute(&mut host, begun, plan).await;
+            }
+        }
+        self.end(host, Ending::Message).await;
     }
 
     /// Escape between two presses of one sequence. The window holds the check
@@ -271,8 +344,10 @@ impl Guest {
         host
     }
 
+    /// The monitor is there before any command, and the slot is taken.
     fn check_armed(&mut self) {
         assert_eq!(self.helper.taps(), 1);
+        self.row("armed", json!({"at": now()}));
         let window = self.target.window.clone();
         let other = DRAG_CALLER.sync_scope(Some(OWNER), || self.daemon.begin_operator(window));
         assert_eq!(other.err(), Some(Refusal::Busy));
@@ -301,7 +376,9 @@ impl Guest {
         let closed = now();
         assert!(!self.daemon.has_operator());
         eventually("the monitor is still there", || self.helper.taps() == 0).await;
-        let row = json!({"how": how, "closed": closed, "unmonitored": now()});
+        let unmonitored = now();
+        eventually("something is held down", || self.helper.held() == 0).await;
+        let row = json!({"how": how, "closed": closed, "unmonitored": unmonitored});
         self.row("end", row);
     }
 
@@ -341,6 +418,7 @@ impl Guest {
                 ready: at,
                 early_read_holds: holds,
                 snapshot_id: seen.1,
+                planner: json!(null),
             };
         }
     }
@@ -380,7 +458,8 @@ impl Guest {
         let done = now();
         let row = json!({"command": id, "base": plan.base, "begun": begun,
             "planning": plan.planning, "ready": plan.ready, "sent": sent, "done": done,
-            "early_read_holds": plan.early_read_holds, "verified": verified});
+            "early_read_holds": plan.early_read_holds, "planner": plan.planner,
+            "verified": verified});
         self.row("run", row);
         done
     }
