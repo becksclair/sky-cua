@@ -299,6 +299,18 @@ Missing or ambiguous bindings, protected editors and cases needing activation
 refuse before input. Changed observations remain stale. After a possible
 write, an interrupted or unverified selection has an unknown outcome.
 
+For background-only typing and selection shortcuts, the editor must expose
+exactly one range in `AXSelectedTextRanges` matching `AXSelectedTextRange`.
+Sky checks this at observation, before input or a no-op, and at readback.
+In an AppKit fixture, the singular range alone hid a second selection.
+An empty or malformed list cannot establish one selection. These reads
+are separate, so they cannot make an edit atomic.
+
+Ordinary shortcuts still accept a consistent singular range when the
+editor explicitly reports the list attribute as unsupported. In that case
+Sky cannot detect a hidden second selection. A missing value for the list
+is ambiguous and blocks both shortcut paths.
+
 An ordinary AppKit text view can mark its content as protected without
 changing its role. The shortcut path checks `AXContainsProtectedContent`
 when identifying the editor and again after reading its selection.

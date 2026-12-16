@@ -353,9 +353,25 @@ pub(super) struct Selection {
     range: (isize, isize),
     length: isize,
     first_line: bool,
+    confirmed_single: bool,
 }
 
 impl Selection {
+    fn require_single(&self) -> Result<(), BackendError> {
+        self.confirmed_single.then_some(()).ok_or_else(|| BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "The editor must report exactly one selection for background-only input. No input sent.",
+        ))
+    }
+
+    fn check_insertion(&self, actual: &Self) -> Result<(), BackendError> {
+        // Wrapping changes the line without changing the expected UTF-16 position.
+        if actual.range != self.range || actual.length != self.length || !actual.confirmed_single {
+            return Err(stale("editor selection changed"));
+        }
+        Ok(())
+    }
+
     fn destination(&self, key: Shortcut) -> Option<((isize, isize), &'static str)> {
         match key {
             Shortcut::SelectAll => Some(((0, self.length), "Accessibility selected all text")),
@@ -376,7 +392,10 @@ impl Selection {
     }
 
     fn verify(&self, after: &Self, destination: (isize, isize)) -> Result<(), BackendError> {
-        if after.range == destination && after.length == self.length {
+        if after.range == destination
+            && after.length == self.length
+            && after.confirmed_single == self.confirmed_single
+        {
             Ok(())
         } else {
             Err(unknown())
@@ -495,6 +514,7 @@ impl AxRuntime {
             Snapshot::Foreground => return Ok(None),
             Snapshot::Incomplete => return Err(unsupported()),
             Snapshot::ProtectionUnverified => return Err(unverified_protection()),
+            Snapshot::Editor { ref selection, .. } if strict => selection.require_single()?,
             Snapshot::Editor { .. } => (),
         }
         let chord = keymap::parse_chord(keys)?;
@@ -719,6 +739,7 @@ mod tests {
             range: (5, 0),
             length: "sky🌙text".encode_utf16().count() as isize,
             first_line: true,
+            confirmed_single: true,
         };
         assert_eq!(before.destination(SelectAll).unwrap().0, (0, 9));
         assert_eq!(before.destination(ControlA).unwrap().0, (0, 0));

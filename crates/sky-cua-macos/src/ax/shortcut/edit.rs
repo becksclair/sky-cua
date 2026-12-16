@@ -118,6 +118,7 @@ impl AxRuntime {
                 else {
                     return Err(unavailable());
                 };
+                selection.require_single()?;
                 let front = windows::front_process_pid()
                     .filter(|p| *p != pid)
                     .ok_or_else(unavailable)?;
@@ -126,10 +127,7 @@ impl AxRuntime {
                 let recipient =
                     || check_recipient(context, guard, &observed.scope.root, focus, process, front);
                 let check_selection = |expected: &Selection| -> Result<(), BackendError> {
-                    let actual = selection::read(focus, false)?;
-                    if actual.range != expected.range || actual.length != expected.length {
-                        return Err(stale("editor selection changed"));
-                    }
+                    expected.check_insertion(&selection::read(focus, false)?)?;
                     recipient()
                 };
                 let verify = || -> Result<(), BackendError> {

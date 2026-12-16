@@ -89,7 +89,9 @@ AppKit scroll pane. The pane needs a writable vertical bar and one measurable
 document. Sky checks movement of both and sends nothing at a confirmed edge.
 
 Use `press_key` in the existing focused, unprotected AppKit text area of
-the inactive app's key window. A unique enabled standard menu binding
+the inactive app's key window. For background-only shortcuts and typing,
+the editor must expose a list containing exactly one selection that matches
+its current range. A unique enabled standard menu binding
 permits `Cmd+A`, `Cmd+Down` from a caret or `Cmd+Up`. These set and verify
 the selection directly. `Ctrl+A` posts a process key pair only from a
 first-line caret with no matching menu binding. Both installed callers

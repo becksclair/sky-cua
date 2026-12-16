@@ -36,8 +36,8 @@ fn read_with(
     let length = slot(&values, offset)?
         .and_then(integer)
         .ok_or_else(unsupported)?;
-    // A null list can hide multiple selections. Only an explicitly
-    // unsupported attribute allows us to rely on the singular range.
+    // A null list can hide multiple selections. Ordinary shortcuts alone
+    // can use the singular range if the attribute is explicitly unsupported.
     let ranges = values.get(offset + 1).ok_or_else(unsupported)?;
     let singular = slot(&values, offset + 2);
     let ranges = match ranges {
@@ -75,6 +75,7 @@ fn read_with(
         range,
         length,
         first_line,
+        confirmed_single: ranges.is_some(),
     })
 }
 
@@ -141,11 +142,33 @@ mod tests {
             let current = sample(with_line, ranges(3), 3).unwrap();
             assert_eq!(current.first_line, with_line);
             assert_eq!(current.range, (3, 0));
+            let singular = sample(with_line, Err(AxErr::ATTRIBUTE_UNSUPPORTED), 3).unwrap();
+            assert_ne!(current, singular);
+            assert_eq!(current.range, singular.range);
+            current.require_single().unwrap();
             assert_eq!(
-                sample(with_line, Err(AxErr::ATTRIBUTE_UNSUPPORTED), 3).unwrap(),
-                current
+                singular.require_single().unwrap_err().code,
+                unsupported().code
+            );
+            current.check_insertion(&current).unwrap();
+            assert_eq!(
+                current.check_insertion(&singular).unwrap_err().code,
+                "SnapshotStale"
             );
         }
+    }
+
+    #[test]
+    fn losing_the_singleton_invalidates_a_matching_destination() {
+        let start = sample(true, ranges(3), 3).unwrap();
+        let end = sample(true, Err(AxErr::ATTRIBUTE_UNSUPPORTED), 0).unwrap();
+        assert_eq!(
+            start.verify(&end, (0, 0)).unwrap_err().code,
+            "CuaActionOutcomeUnknown"
+        );
+        // An ordinary shortcut can still verify a consistent singular-only editor.
+        let ordinary = sample(true, Err(AxErr::ATTRIBUTE_UNSUPPORTED), 3).unwrap();
+        ordinary.verify(&end, (0, 0)).unwrap();
     }
 
     #[test]
