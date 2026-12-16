@@ -117,6 +117,42 @@ class Scene:
           ...{json.dumps(fields)}}}).catch(e=>({{code:e.code,message:e.message,retry:e.retry}})))""",
         )
 
+    def primary_range(self, case: str) -> None:
+        command("reset")
+        command(case)
+        field = control(self.observe(case)["projection"], "text", "Primary range")
+        disjoint = case in {"primary-disjoint", "list-before"}
+        if disjoint:
+            command("hide-secondary")
+        before = state("primary-state")
+        n = len(events())
+        result = self.js(
+            case, "select_text", element_index=field["element_index"], offset=1, length=2
+        )
+        time.sleep(0.2)
+        after = state("primary-state")
+        rows = events()[n:]
+        save(case, {"before": before, "after": after, "events": rows, "outcome": result})
+
+        # The primary range is readable even when the editor cannot prove it is unique.
+        assert field["text"]["selections"] == [{"start_offset": 5, "end_offset": 6}]
+        assert field["text"]["caret_offset"] == 6 and "set_value" in field["semantic_actions"]
+        assert ("select_text" in field["semantic_actions"]) == case.startswith("list-")
+        expected = [[5, 1], [8, 1]] if disjoint else [[5, 1]]
+        assert before == {"focused": True, "unchanged": True, "ranges": expected}
+        if case in {"list-valid", "list-after"}:
+            verify_events(rows, self.owner, "range")
+            if case == "list-after":
+                assert result["code"] == UNKNOWN and result["retry"] == "never", result
+                expected = [[1, 2], [8, 1]]
+            else:
+                assert result["success"], result
+                expected = [[1, 2]]
+        else:
+            verify_events(rows, self.owner, None)
+            assert result["code"] == UNSUPPORTED and result["retry"] == "never", result
+        assert after == {**before, "ranges": expected}
+
     def set_value(self, case: str, error: str | None) -> None:
         command("reset")
         command("empty")
@@ -526,6 +562,15 @@ def run_indexed() -> None:
                 scene.report.check(
                     case, lambda case=case, error=error: scene.set_value(case, error)
                 )
+            for case in (
+                "primary-single",
+                "primary-disjoint",
+                "primary-after",
+                "list-valid",
+                "list-before",
+                "list-after",
+            ):
+                scene.report.check(case, lambda case=case: scene.primary_range(case))
             run("emoji", "editor", "range", offset=1, length=2)
             run("multiline", "editor", "range", offset=3, length=4)
             run("caret", "editor", "range", offset=7, length=0)

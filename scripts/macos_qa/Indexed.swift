@@ -95,6 +95,41 @@ final class Field: NSTextField, NSTextFieldDelegate {
     }
 }
 
+// A custom accessibility surface can expose only the first of several
+// selections. The backing text view is the independent source of truth.
+final class PrimaryRange: NSView {
+    let storage = NSTextView()
+    var hideAfterWrite = false
+    var publishList = false
+    override var acceptsFirstResponder: Bool { true }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
+    override func isAccessibilityProtectedContent() -> Bool { false }
+    override func accessibilityValue() -> Any? { storage.string }
+    override func setAccessibilityValue(_ value: Any?) { storage.setAccessibilityValue(value) }
+    override func accessibilityNumberOfCharacters() -> Int { storage.string.utf16.count }
+    override func accessibilitySelectedTextRange() -> NSRange { storage.selectedRange() }
+    override func setAccessibilitySelectedTextRange(_ range: NSRange) {
+        emit("range", window!, 0)
+        storage.setSelectedRange(range)
+        if publishList { expose(storage.selectedRanges) }
+        if hideAfterWrite { hideSecondary() }
+    }
+
+    // Only the legacy per-instance override removes this attribute entirely.
+    // The modern setter with nil leaves it supported and returns AXNoValue.
+    func expose(_ ranges: [NSValue]?) {
+        _ = accessibilitySetOverrideValue(ranges, forAttribute: .selectedTextRanges)
+    }
+
+    func hideSecondary() {
+        if publishList { expose(nil) }
+        storage.selectedRanges = [NSValue(range: storage.selectedRange()),
+                                  NSValue(range: NSRange(location: 8, length: 1))]
+    }
+}
+
 final class Editor: NSTextView {
     var identifierNumber = 0
     var drift = false
@@ -259,10 +294,34 @@ details.target = details
 row.addSubview(details)
 owner.contentView!.addSubview(row)
 var sheet: NSWindow?
+var primary: PrimaryRange?
 let command = directory.appendingPathComponent("Indexed")
 Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     guard let op = try? String(contentsOf: command, encoding: .utf8) else { return }
     switch op {
+    case "primary-single", "primary-disjoint", "primary-after", "list-valid", "list-before", "list-after":
+        let frame = NSRect(x: 300, y: 180, width: 185, height: 50)
+        let view = PrimaryRange(frame: frame)
+        primary = view
+        view.storage.string = "123456789"
+        view.storage.setSelectedRange(NSRange(location: 5, length: 1))
+        view.setAccessibilityLabel("Primary range")
+        view.setAccessibilityEnabled(true)
+        view.publishList = op.hasPrefix("list-")
+        if view.publishList { view.expose(view.storage.selectedRanges) }
+        view.hideAfterWrite = op.hasSuffix("-after")
+        owner.contentView!.addSubview(view)
+        owner.makeFirstResponder(view)
+    case "hide-secondary": primary!.hideSecondary()
+    case "primary-state":
+        let view = primary!
+        let state: [String: Any] = [
+            "focused": owner.firstResponder === view,
+            "unchanged": view.storage.string == "123456789",
+            "ranges": view.storage.selectedRanges.map { [$0.rangeValue.location, $0.rangeValue.length] }
+        ]
+        try! JSONSerialization.data(withJSONObject: state).write(
+            to: directory.appendingPathComponent("state"), options: .atomic)
     case "empty", "seed", "field":
         if op == "field" {
             clear.stringValue = "replace"
@@ -356,6 +415,8 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         sheet!.orderOut(nil)
         sheet = nil
     default:
+        primary?.removeFromSuperview()
+        primary = nil
         clear.removeFromSuperview()
         editors[2].rangeFault = ""
         editors[2].rangeReads = []
