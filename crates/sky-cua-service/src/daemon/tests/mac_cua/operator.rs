@@ -13,7 +13,7 @@ use sky_cua_platform::early_read::{self, EarlyTree};
 use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
     AppShotEnvelope, MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch,
-    ObservationClose, ObservationEvidence as Evidence,
+    ObservationCause, ObservationClose, ObservationConfidence, ObservationEvidence as Evidence,
 };
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -62,6 +62,13 @@ enum Change {
     Sheet,
     LostConfidence,
     Unreadable,
+}
+
+/// A read that supports no input, for the session or for anyone else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Weak {
+    ReadOnly,
+    Truncated,
 }
 
 /// A stand-in for the person at the Mac and the monitor that notices them.
@@ -118,6 +125,7 @@ struct Desktop {
     pixels: Option<Gate>,
     /// Applies to one read.
     change: Arc<Mutex<Option<Change>>>,
+    weak: Arc<Mutex<Option<Weak>>>,
     jitter: Option<Arc<Mutex<Rng>>>,
 }
 
@@ -141,6 +149,7 @@ impl Desktop {
             cleanup: None,
             pixels: None,
             change: Arc::default(),
+            weak: Arc::default(),
             jitter: None,
         }
     }
@@ -173,6 +182,10 @@ impl Desktop {
                 .focused_app
                 .as_ref()
                 .and_then(|app| app.window_title.as_deref()),
+            window_bounds: state
+                .capture
+                .as_ref()
+                .and_then(|capture| capture.logical_rect.as_ref()),
             elements: &state.elements,
         });
         if let Some(gate) = &self.pixels {
@@ -198,10 +211,12 @@ impl Desktop {
 
     /// Every observation has a mark, and the mark never changes by itself.
     fn mark(&self) -> Option<ObservationMark> {
-        sequence::mark(&WindowBackend {
+        let mut mark = sequence::mark(&WindowBackend {
             fault: Some(sequence::Fault::Lose(usize::MAX, |_| {})),
             ..self.window.clone()
-        })
+        })?;
+        mark.authority.accessibility = *self.weak.lock().unwrap() != Some(Weak::ReadOnly);
+        Some(mark)
     }
 
     fn count_outside(&self) -> ActionOutcome {
@@ -320,6 +335,13 @@ impl DesktopBackend for Desktop {
             self.finish_read(&state).await?;
         }
         self.swap_labels(&mut state);
+        if *self.weak.lock().unwrap() == Some(Weak::Truncated) {
+            state.diagnostics.push(DiagnosticEntry {
+                code: "AccessibilityTreeTruncated".into(),
+                message: String::new(),
+                details: None,
+            });
+        }
         Ok(state)
     }
 
@@ -343,18 +365,24 @@ impl DesktopBackend for Desktop {
         if self.takes(Change::Moved) {
             now.frame.x += 1.0;
         }
-        let evidence = |change, otherwise| {
-            if self.takes(change) {
-                otherwise
-            } else {
-                Evidence::Unchanged
-            }
+        let lost = self.takes(Change::LostConfidence);
+        let attachments = if self.takes(Change::Sheet) {
+            Evidence::Changed
+        } else if lost {
+            Evidence::Unconfirmed
+        } else {
+            Evidence::Unchanged
         };
         ObservationClose {
             now: Some(now),
-            attachments: evidence(Change::Sheet, Evidence::Changed),
-            pixels: evidence(Change::LostConfidence, Evidence::Unconfirmed),
-            semantics: Evidence::Unchanged,
+            attachments,
+            // Nothing previews the window, so no read is ever verified.
+            pixels: Evidence::Missing,
+            semantics: if lost {
+                Evidence::Unconfirmed
+            } else {
+                Evidence::Unchanged
+            },
             effect_pending: false,
         }
     }
@@ -511,10 +539,18 @@ impl Host {
     }
 
     async fn ready(&mut self) -> (Basis, String) {
+        self.finished().await.0
+    }
+
+    /// The finished observation, and whether the early read still holds.
+    async fn finished(&mut self) -> ((Basis, String), bool) {
         self.until(|kind| match kind {
             Kind::Ready {
-                basis, snapshot_id, ..
-            } => Some((*basis, snapshot_id.clone())),
+                basis,
+                snapshot_id,
+                early_read_holds,
+                ..
+            } => Some(((*basis, snapshot_id.clone()), *early_read_holds)),
             _ => None,
         })
         .await
@@ -999,8 +1035,8 @@ async fn operator_steering_withdraws_a_queued_press_and_keeps_one_in_flight() {
     assert_eq!(host.desktop.presses(), [(2, 0), (3, 0)]);
 }
 
-/// Holds a plan made from the Accessibility tree of a read that has no
-/// pixels yet.
+/// Holds a read that has its Accessibility tree and no pixels yet, and returns
+/// what a host can plan from. Sending that plan now gets it refused.
 async fn planned_early() -> (Host, Gate, (Basis, String)) {
     let gate = Gate::default();
     let mut host = Host::begin(Desktop {
@@ -1016,72 +1052,115 @@ async fn planned_early() -> (Host, Gate, (Basis, String)) {
     assert_eq!(names[..2], [Some("North".into()), Some("South".into())]);
 
     host.send(propose(1, &early)).await;
-    // This refusal shows that the first plan has arrived and waits.
-    host.send(propose(2, &early)).await;
-    assert_eq!(host.until(refused).await, (2, Refusal::Busy));
-    assert!(host.desktop.presses().is_empty());
+    assert_eq!(host.until(refused).await, (1, Refusal::NotReady));
     (host, gate, early)
 }
 
 #[tokio::test]
-async fn operator_runs_an_early_plan_once_the_whole_read_confirms_it() {
-    let (mut host, gate, early) = planned_early().await;
-    gate.release.notify_one();
-    assert_eq!(host.ready().await, early);
-    assert_eq!(host.until(done).await, 1);
-    assert_eq!(host.desktop.presses(), all(1));
+async fn operator_runs_an_early_plan_once_ready_says_that_it_holds() {
+    // Less evidence is no difference. Every press still checks its live target.
+    for change in [None, Some(Change::LostConfidence)] {
+        let (mut host, gate, early) = planned_early().await;
+        *host.desktop.change.lock().unwrap() = change;
+        gate.release.notify_one();
+        assert_eq!(host.finished().await, (early.clone(), true), "{change:?}");
+        assert!(host.desktop.change.lock().unwrap().is_none(), "{change:?}");
+        assert!(host.desktop.presses().is_empty(), "{change:?}");
+
+        host.send(propose(2, &early)).await;
+        assert_eq!(host.until(done).await, 2, "{change:?}");
+        assert_eq!(host.desktop.presses(), all(2), "{change:?}");
+    }
 }
 
 #[tokio::test]
-async fn operator_drops_an_early_plan_when_the_window_changed_under_it() {
-    for change in [
-        Change::LabelSwap,
-        Change::Moved,
-        Change::Sheet,
-        Change::LostConfidence,
-    ] {
+async fn operator_refuses_an_early_plan_when_the_window_changed_under_it() {
+    for change in [Change::LabelSwap, Change::Moved, Change::Sheet] {
         let (mut host, gate, early) = planned_early().await;
         *host.desktop.change.lock().unwrap() = Some(change);
         gate.release.notify_one();
-        let dropped = host.until(refused).await;
-        assert_eq!(dropped, (1, Refusal::Stale), "{change:?}");
-        if matches!(change, Change::Moved | Change::Sheet) {
+        let repeated = matches!(change, Change::Moved | Change::Sheet);
+        if repeated {
             // The service discards that read and takes a new one.
             assert_ne!(host.planning().await.1, early.1, "{change:?}");
             gate.reached.notified().await;
             gate.release.notify_one();
         }
-        let ready = host.ready().await;
-        assert!(ready.0.observation > early.0.observation, "{change:?}");
+        let (ready, holds) = host.finished().await;
+        // After a repeat, the flag speaks for the second early read.
+        assert_eq!(holds, repeated, "{change:?}");
         assert!(host.desktop.change.lock().unwrap().is_none(), "{change:?}");
-        assert!(host.desktop.presses().is_empty(), "{change:?}");
 
-        // A plan against the finished observation can still run. The same
-        // plan is enough when only the evidence was missing.
-        if change == Change::LostConfidence {
-            assert_eq!(ready.1, early.1);
-            host.send(propose(3, &ready)).await;
-            assert_eq!(host.until(done).await, 3);
-            assert_eq!(host.desktop.presses(), all(3));
-        }
+        // A host that sends the old plan anyway presses nothing.
+        host.send(propose(2, &early)).await;
+        let sent = host.until(refused).await;
+        assert_eq!(sent, (2, Refusal::Stale), "{change:?}");
+        assert!(host.desktop.presses().is_empty(), "{change:?}");
+        host.send(propose(3, &ready)).await;
+        assert_eq!(host.until(done).await, 3, "{change:?}");
+        assert_eq!(host.desktop.presses(), all(3), "{change:?}");
     }
 }
 
 #[tokio::test]
-async fn operator_drops_an_early_plan_when_the_read_fails_or_the_user_stops_it() {
-    let (mut host, gate, _) = planned_early().await;
+async fn operator_refuses_an_early_plan_after_a_failed_read_or_a_stop() {
+    let (mut host, gate, early) = planned_early().await;
     *host.desktop.change.lock().unwrap() = Some(Change::Unreadable);
     gate.release.notify_one();
-    assert_eq!(host.until(refused).await, (1, Refusal::Stale));
     assert_eq!(host.until(paused).await, PauseReason::ObservationFailed);
+    host.consent.resume().unwrap();
+    gate.reached.notified().await;
+    gate.release.notify_one();
+    host.ready().await;
+    host.send(propose(2, &early)).await;
+    assert_eq!(host.until(refused).await, (2, Refusal::Stale));
     assert!(host.desktop.presses().is_empty());
 
     let (mut host, gate, _) = planned_early().await;
     host.control.stop();
-    assert_eq!(host.until(refused).await, (1, Refusal::Stale));
     gate.release.notify_one();
     assert_eq!(host.closed().await, CloseReason::Requested);
     assert!(host.desktop.presses().is_empty());
+}
+
+/// The session may not ask for more than a sequence does, or an ordinary
+/// window would never qualify. It may not ask for less either.
+#[tokio::test]
+async fn operator_needs_the_same_observation_as_any_sequence() {
+    let (mut host, ready) = Host::authorized(Desktop::new()).await;
+    let shown = |kind: &Kind| match kind {
+        Kind::Ready { appshot_id, .. } => Some(appshot_id.clone()),
+        _ => None,
+    };
+    let appshot = host.seen.iter().find_map(shown).unwrap();
+    let status = {
+        let snapshots = host.daemon.snapshots.lock().await;
+        let shot = snapshots.appshot(&appshot).unwrap();
+        shot.observation.clone().unwrap()
+    };
+    assert_eq!(status.confidence, ObservationConfidence::Unverified);
+    assert_eq!(status.causes, [ObservationCause::FrameFenceUnavailable]);
+    host.send(propose(1, &ready)).await;
+    assert_eq!(host.until(done).await, 1);
+
+    let (_, sequence) = WRITES[2];
+    for weak in [None, Some(Weak::ReadOnly), Some(Weak::Truncated)] {
+        let desktop = Desktop::new();
+        *desktop.weak.lock().unwrap() = weak;
+        let daemon = daemon_with_backend(Box::new(desktop.clone()));
+        let shot = observed(&daemon, window()).await;
+        daemon.handle(request(&sequence(&shot))).await;
+        assert_eq!(desktop.presses().is_empty(), weak.is_some(), "{weak:?}");
+
+        let mut host = Host::begin(desktop).await;
+        host.consent.authorize(Scope::Mutation, TTL);
+        if weak.is_some() {
+            let reason = host.until(paused).await;
+            assert_eq!(reason, PauseReason::ObservationFailed, "{weak:?}");
+        } else {
+            host.ready().await;
+        }
+    }
 }
 
 #[tokio::test]

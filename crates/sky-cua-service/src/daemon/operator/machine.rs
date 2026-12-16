@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sky_cua_platform::model::{
     CuaCancellation, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStop as Stop,
-    MacWindowTarget,
+    MacWindowTarget, RectF,
 };
 use tokio::time::Instant;
 
@@ -67,18 +67,17 @@ pub struct Observation {
     pub appshot_id: String,
     pub snapshot_id: String,
     pub actionable: bool,
-    /// Nothing changed between the Accessibility read and the pixels. Missing
-    /// evidence does not count.
-    pub verified: bool,
+    /// Where the window was, in desktop points.
+    pub bounds: Option<RectF>,
     pub controls: Arc<ControlMap>,
 }
 
-/// An observation whose read has not finished.
-struct Draft {
-    snapshot_id: String,
-    controls: Arc<ControlMap>,
-    /// Waits for the finished observation. Nothing has been admitted.
-    held: Option<Command>,
+/// The Accessibility part of a read that has not finished. It supports
+/// planning and no command.
+pub struct Draft {
+    pub snapshot_id: String,
+    pub bounds: Option<RectF>,
+    pub controls: Arc<ControlMap>,
 }
 
 pub struct ReadTicket {
@@ -264,18 +263,11 @@ impl Machine {
         }
         self.touch(now);
         match message.body {
-            Body::Propose { command } => return self.admit(*command, now).ok().flatten(),
+            Body::Propose { command } => return self.admit(*command, now).ok(),
             Body::Revise {} => self.revise(),
             Body::Cancel { command } => {
                 if let Some(run) = self.running.as_ref().filter(|run| run.command == command) {
                     run.stop.between_steps.cancel();
-                } else if let Some(held) = self.take_held(|held| held.id == command) {
-                    self.emit(Kind::Cancelled {
-                        command,
-                        reason: CancelReason::Requested,
-                        verified: vec![],
-                        skipped: held.plan.steps().iter().map(|step| step.id).collect(),
-                    });
                 }
             }
             Body::Pause {} => self.pause(PauseReason::Requested),
@@ -293,14 +285,12 @@ impl Machine {
             run.superseded = true;
             run.stop.between_steps.cancel();
         }
-        self.refuse_held();
         // The observation still holds, so a new plan needs no new read.
         self.revision(Cause::Intent);
     }
 
-    /// Returns the command to run now. `None` means that it waits for the
-    /// read in progress.
-    pub fn admit(&mut self, command: Command, now: Instant) -> Result<Option<Admitted>, Refusal> {
+    /// The only way to a running command.
+    pub fn admit(&mut self, command: Command, now: Instant) -> Result<Admitted, Refusal> {
         let repeated = command.id <= self.last_command;
         self.last_command = self.last_command.max(command.id);
         let checked = if repeated {
@@ -308,20 +298,21 @@ impl Machine {
         } else {
             self.check(&command, now)
         };
-        if let Err(reason) = checked {
-            return Err(self.refuse(command.id, reason));
-        }
         // An observation supports one command.
-        if let Some(observation) = self.observation.take() {
-            return Ok(Some(self.start(command, observation)));
-        }
-        if let Some(draft) = &mut self.draft {
-            draft.held = Some(command);
-        }
-        Ok(None)
-    }
+        let observation = checked.and_then(|()| self.observation.take().ok_or(Refusal::NotReady));
+        let observation = match observation {
+            Ok(observation) => observation,
+            Err(reason) => {
+                if !self.over() {
+                    self.emit(Kind::Refused {
+                        command: command.id,
+                        reason,
+                    });
+                }
+                return Err(reason);
+            }
+        };
 
-    fn start(&mut self, command: Command, observation: Observation) -> Admitted {
         let stop = Stops::default();
         self.phase = Phase::Working;
         self.running = Some(Running {
@@ -331,20 +322,18 @@ impl Machine {
             superseded: false,
             stop: stop.clone(),
         });
-        Admitted {
+        Ok(Admitted {
             command: command.id,
             session: self.session.clone(),
             appshot_id: observation.appshot_id,
             plan: command.plan,
             stop,
-        }
+        })
     }
 
     fn check(&self, command: &Command, now: Instant) -> Result<(), Refusal> {
-        let current = match (self.phase, &self.observation, &self.draft) {
-            (Phase::Ready, Some(observation), _) => &observation.snapshot_id,
-            (Phase::Observing, _, Some(draft)) if draft.held.is_none() => &draft.snapshot_id,
-            (Phase::Observing, _, Some(_)) => return Err(Refusal::Busy),
+        let current = match (self.phase, &self.observation) {
+            (Phase::Ready, Some(observation)) => &observation.snapshot_id,
             _ if self.running.is_some() => return Err(Refusal::Busy),
             _ => return Err(Refusal::NotReady),
         };
@@ -358,23 +347,6 @@ impl Machine {
             return Err(Refusal::OutOfScope);
         }
         command.plan.validate().map_err(|_| Refusal::Invalid)
-    }
-
-    fn refuse(&mut self, command: u64, reason: Refusal) -> Refusal {
-        if !self.over() {
-            self.emit(Kind::Refused { command, reason });
-        }
-        reason
-    }
-
-    fn take_held(&mut self, accept: impl FnOnce(&mut Command) -> bool) -> Option<Command> {
-        self.draft.as_mut()?.held.take_if(accept)
-    }
-
-    fn refuse_held(&mut self) {
-        if let Some(held) = self.take_held(|_| true) {
-            self.refuse(held.id, Refusal::Stale);
-        }
     }
 
     /// What a planner may see of the current observation, finished or not.
@@ -408,68 +380,48 @@ impl Machine {
     }
 
     /// The Accessibility part of a read. A repeated read replaces it.
-    pub fn drafted(&mut self, ticket: u64, snapshot_id: &str, controls: ControlMap) {
+    pub fn drafted(&mut self, ticket: u64, draft: Draft) {
         if !self.is_reading(ticket) {
             return;
         }
-        self.refuse_held();
         self.basis.observation += 1;
-        self.draft = Some(Draft {
-            snapshot_id: snapshot_id.to_owned(),
-            controls: Arc::new(controls),
-            held: None,
-        });
         self.emit(Kind::Planning {
             basis: self.basis,
-            snapshot_id: snapshot_id.to_owned(),
+            snapshot_id: draft.snapshot_id.clone(),
         });
+        self.draft = Some(draft);
     }
 
-    /// Returns the command that waited for this observation, if it may run.
-    pub fn observed(
-        &mut self,
-        ticket: u64,
-        observation: Result<Observation, PauseReason>,
-        now: Instant,
-    ) -> Option<Admitted> {
+    pub fn observed(&mut self, ticket: u64, observation: Result<Observation, PauseReason>) {
         // An interruption since the read began makes its result void.
         if !self.is_reading(ticket) {
-            return None;
+            return;
         }
         self.reading = None;
         let observation = match observation {
             Ok(observation) if observation.actionable => observation,
             result => {
                 self.pause(result.err().unwrap_or(PauseReason::ObservationFailed));
-                return None;
+                return;
             }
         };
-        let confirmed = self.draft.as_ref().is_some_and(|draft| {
-            observation.verified
-                && draft.snapshot_id == observation.snapshot_id
+        let early_read_holds = self.draft.take().is_some_and(|draft| {
+            draft.snapshot_id == observation.snapshot_id
+                && draft.bounds == observation.bounds
                 && draft.controls == observation.controls
         });
-        if !confirmed {
-            // Makes every plan from the draft stale, even one still to arrive.
-            self.refuse_held();
+        if !early_read_holds {
+            // Makes every plan from the early read stale.
             self.basis.observation += 1;
         }
-        let held = self.draft.take().and_then(|draft| draft.held);
         self.phase = Phase::Ready;
         self.emit(Kind::Ready {
             basis: self.basis,
             appshot_id: observation.appshot_id.clone(),
             snapshot_id: observation.snapshot_id.clone(),
+            early_read_holds,
         });
         self.observation = Some(observation);
-
-        let held = held?;
-        if let Err(reason) = self.check(&held, now) {
-            self.refuse(held.id, reason);
-            return None;
-        }
-        let observation = self.observation.take()?;
-        Some(self.start(held, observation))
     }
 
     pub fn step(&mut self, command: u64, step: MacSequenceEvidence) {
@@ -559,7 +511,6 @@ impl Machine {
     fn invalidate(&mut self) {
         self.basis.control += 1;
         self.observation = None;
-        self.refuse_held();
         self.draft = None;
         if let Some((_, cancel)) = self.reading.take() {
             cancel.cancel();

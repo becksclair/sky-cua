@@ -110,21 +110,44 @@ window title, and the index, role, name, state and actions of each control. It
 leaves out values, text, positions and native references. The map stays in this
 process. How it reaches a model is for #179.
 
-One command can wait for the rest of the read. It runs only if the finished
-observation
+A command sent before the read has finished is refused as `not_ready`. There is
+one way to a running command: the finished observation.
 
-- has the same snapshot and an equal control map
-- is `verified`, so a live preview and a second Accessibility read agreed
-- still passes every check in the list above
+`ready` carries `early_read_holds`. The daemon sets it when the finished
+observation has the snapshot, window bounds and control map of the last
+`planning` event. A moved window, a replaced owner or a new sheet discards the
+read, so the next one has a new snapshot and its own `planning` event.
 
-Anything else refuses the command as `stale` and sends nothing: a changed
-label, a moved window, a new sheet, missing evidence, a repeated read, new
-intent or any interruption.
+- **True:** the basis is unchanged. The host sends the plan it already made.
+- **False:** the basis is new. The host plans again. An old plan sent anyway is
+  refused as `stale`.
 
-Without a live preview of the window, no observation is `verified`. `ready`
-then arrives with a new basis and the same snapshot, so the host can send the
-same plan again at once. That command has the evidence that every command has
-today.
+The flag compares. It does not prove that nothing changed during the read, and
+it grants nothing. Every press still checks its live target.
+
+### What an observation needs
+
+The session asks for exactly what `run_sequence` asks for:
+
+- the Accessibility tree is complete and its projection is not truncated
+- `reuse` is `revalidate`, so the read had Accessibility access
+
+Neither asks for `verified`, which needs a live preview. Ordinary windows are
+therefore `unverified` and still qualify.
+
+### Left out: waiting plans and a session preview
+
+An earlier version let one command wait inside the daemon for the read to
+finish, and opened a preview so that the read could be `verified`. Both were
+removed:
+
+- **It saved no time.** In all 28 recorded runs the read had finished before the
+  plan arrived.
+- **Ordinary windows never qualified.** A window with standard title bar buttons
+  reached `verified` in 0 of 20 reads, as
+  [the fence research](../research/2026-12-macos-appshot-fence.md) shows.
+- **It slowed every read.** A live preview adds about 61 ms to the read of a
+  still window: 113.4 ms instead of 52.5 ms at the median.
 
 ## Phases
 
@@ -134,7 +157,6 @@ today.
 | `Stopped` | mutation granted | `Observing` | `revision` |
 | `Observing` | Accessibility part of a read | `Observing` | `planning` |
 | `Observing` | usable read | `Ready` | `ready` |
-| `Observing` | usable read confirms a waiting command | `Working` | `ready` |
 | `Observing` | failed or read-only result | `Paused` | `paused` |
 | `Ready` | command admitted | `Working` | none |
 | `Working` | step proven | `Working` | `verified` |
@@ -180,6 +202,4 @@ median and gives up checking the whole plan before the first press.
 ## Not built yet
 
 - **Session presence.** The loop does not hold or refresh it.
-- **Preview.** The session does not open one, so early plans are confirmed only
-  while something else previews the window.
 - **Live proof.** Nothing here has run against a real window.

@@ -175,6 +175,7 @@ impl MacosDesktopBackend {
                 early_read::publish(EarlyTree {
                     snapshot_id: &snapshot_id,
                     window_title: window.title.as_deref(),
+                    window_bounds: Some(&window.bounds),
                     elements: &tree.elements,
                 });
             }

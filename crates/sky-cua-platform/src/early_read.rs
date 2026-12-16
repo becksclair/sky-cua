@@ -8,13 +8,16 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use crate::model::ElementNode;
+use crate::model::{ElementNode, RectF};
 
-/// Complete as far as the read could tell. Bounds are not in capture pixels.
+/// Complete as far as the read could tell. Element bounds are not in capture
+/// pixels.
 #[derive(Debug, Clone, Copy)]
 pub struct EarlyTree<'a> {
     pub snapshot_id: &'a str,
     pub window_title: Option<&'a str>,
+    /// In desktop points.
+    pub window_bounds: Option<&'a RectF>,
     pub elements: &'a [ElementNode],
 }
 

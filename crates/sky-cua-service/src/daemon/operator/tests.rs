@@ -5,8 +5,8 @@ use super::machine::{Admitted, IDLE, JOURNAL};
 use super::*;
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
-    MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequence, MacSequenceEvidence,
-    MacSequenceStop,
+    CoordinateSpace, MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequence,
+    MacSequenceEvidence, MacSequenceStop, RectF,
 };
 
 pub(in crate::daemon) const OWNER: Caller = (15, 1);
@@ -114,11 +114,7 @@ impl Bench {
 
     fn observe(&mut self) {
         let ticket = self.m.begin_read().expect("a read was due");
-        let now = self.now;
-        let held = self
-            .m
-            .observed(ticket.number, observation(ticket.number), now);
-        assert!(held.is_none());
+        self.m.observed(ticket.number, observation(ticket.number));
         assert_eq!(self.m.phase(), Phase::Ready);
     }
 
@@ -156,7 +152,7 @@ impl Bench {
         }
     }
 
-    fn admit(&mut self, command: Command) -> Result<Option<Admitted>, Refusal> {
+    fn admit(&mut self, command: Command) -> Result<Admitted, Refusal> {
         self.m.admit(command, self.now)
     }
 
@@ -165,7 +161,6 @@ impl Bench {
         self.admit(command)
             .map_err(|reason| format!("{reason:?}"))
             .unwrap()
-            .expect("the command waits for a read")
     }
 
     fn finish(&mut self, id: u64, receipt: Option<MacSequenceReceipt>) {
@@ -185,8 +180,26 @@ fn observation(number: u64) -> Result<Observation, PauseReason> {
         appshot_id: format!("appshot-{number}"),
         snapshot_id: format!("snapshot-{number}"),
         actionable: true,
-        verified: true,
+        bounds: bounds(0.0),
         controls: Arc::new(controls("North")),
+    })
+}
+
+fn draft(number: u64, label: &str) -> Draft {
+    Draft {
+        snapshot_id: format!("snapshot-{number}"),
+        bounds: bounds(0.0),
+        controls: Arc::new(controls(label)),
+    }
+}
+
+fn bounds(x: f64) -> Option<RectF> {
+    Some(RectF {
+        x,
+        y: 0.0,
+        width: 400.0,
+        height: 200.0,
+        space: CoordinateSpace::DesktopLogical,
     })
 }
 
@@ -237,14 +250,12 @@ fn transcript_covers_every_event_and_matches_the_machine() {
     assert!(!send(&mut bench.m), "cancel");
     bench.finish(3, receipt(MacSequenceStop::Cancelled, &[], None, &[11]));
     let ticket = bench.m.begin_read().unwrap();
-    bench
-        .m
-        .drafted(ticket.number, "snapshot-4", controls("North"));
+    bench.m.drafted(ticket.number, draft(4, "North"));
     assert!(!send(&mut bench.m), "the read has not finished");
-    let held = bench.m.observed(ticket.number, observation(4), now);
-    assert_eq!(held.unwrap().command, 4);
-    bench.m.step(4, evidence(11, 8));
-    bench.finish(4, receipt(MacSequenceStop::Unknown, &[11], Some(12), &[]));
+    bench.m.observed(ticket.number, observation(4));
+    assert!(send(&mut bench.m), "the same plan");
+    bench.m.step(5, evidence(11, 8));
+    bench.finish(5, receipt(MacSequenceStop::Unknown, &[11], Some(12), &[]));
 
     let expected: Vec<_> = script.iter().filter_map(|line| line.get("event")).collect();
     let (missed, events) = bench.m.events_since(0);
@@ -422,12 +433,7 @@ fn an_interruption_voids_reads_and_only_consent_resumes() {
     let old = bench.m.begin_read().unwrap();
     bench.m.pause(PauseReason::Activity);
     assert!(old.cancel.is_cancelled());
-    assert!(
-        bench
-            .m
-            .observed(old.number, observation(1), bench.now)
-            .is_none()
-    );
+    bench.m.observed(old.number, observation(1));
     assert_eq!(bench.m.phase(), Phase::Paused);
 
     // Renewed or withdrawn authority leaves the pause in force.
@@ -440,19 +446,9 @@ fn an_interruption_voids_reads_and_only_consent_resumes() {
 
     bench.m.resume(bench.now).unwrap();
     let fresh = bench.m.begin_read().unwrap();
-    assert!(
-        bench
-            .m
-            .observed(old.number, observation(1), bench.now)
-            .is_none()
-    );
+    bench.m.observed(old.number, observation(1));
     assert_eq!(bench.m.phase(), Phase::Observing);
-    assert!(
-        bench
-            .m
-            .observed(fresh.number, observation(2), bench.now)
-            .is_none()
-    );
+    bench.m.observed(fresh.number, observation(2));
     assert_eq!(bench.m.phase(), Phase::Ready);
 }
 
@@ -471,7 +467,7 @@ fn an_observation_that_supports_no_input_pauses() {
         let mut bench = Bench::begin();
         bench.m.authorize(Scope::Mutation, TTL, bench.now);
         let ticket = bench.m.begin_read().unwrap();
-        assert!(bench.m.observed(ticket.number, result, bench.now).is_none());
+        bench.m.observed(ticket.number, result);
         assert_eq!(bench.last(), Kind::Paused { reason });
     }
 }
@@ -582,81 +578,69 @@ fn limits_expire_without_a_message() {
     );
 }
 
-/// One command waits for a read whose Accessibility part has arrived.
-fn waiting() -> (Bench, u64) {
+/// A read whose Accessibility part has arrived and whose pixels have not.
+fn reading() -> (Bench, u64) {
     let mut bench = Bench::begin();
     bench.m.authorize(Scope::Mutation, TTL, bench.now);
     let ticket = bench.m.begin_read().unwrap().number;
-    bench.m.drafted(ticket, "snapshot-1", controls("North"));
-    let command = bench.command(1);
-    assert!(matches!(bench.admit(command), Ok(None)));
+    bench.m.drafted(ticket, draft(1, "North"));
     assert_eq!(bench.m.phase(), Phase::Observing);
     (bench, ticket)
 }
 
 #[test]
-fn an_early_plan_runs_only_when_the_finished_observation_confirms_it() {
-    let (mut bench, ticket) = waiting();
-    let early = bench.basis();
-    let mut other = bench.command(2);
-    assert_eq!(bench.admit(other.clone()).err(), Some(Refusal::Busy));
-    let again = bench.command(1);
-    assert_eq!(bench.admit(again).err(), Some(Refusal::Duplicate));
-    let held = bench.m.observed(ticket, observation(1), bench.now).unwrap();
-    assert_eq!((held.command, held.appshot_id.as_str()), (1, "appshot-1"));
-    assert_eq!(bench.m.phase(), Phase::Working);
-    assert_eq!(bench.basis(), early);
-    other.id = 3;
-    assert_eq!(bench.admit(other).err(), Some(Refusal::Busy));
-
+fn an_early_plan_runs_only_against_a_finished_read_that_still_matches_it() {
     type Change = fn(&mut Observation);
-    let differences: [(&str, Change); 4] = [
-        ("label", |o| o.controls = Arc::new(controls("South"))),
-        ("title", |o| {
+    let cases: [(&str, bool, Change); 5] = [
+        ("unchanged", true, |_| {}),
+        ("label", false, |o| o.controls = Arc::new(controls("South"))),
+        ("title", false, |o| {
             Arc::make_mut(&mut o.controls).window_title = None;
         }),
-        ("snapshot", |o| o.snapshot_id = "snapshot-9".into()),
-        ("confidence", |o| o.verified = false),
+        ("bounds", false, |o| o.bounds = bounds(1.0)),
+        ("snapshot", false, |o| o.snapshot_id = "snapshot-9".into()),
     ];
-    for (name, change) in differences {
-        let (mut bench, ticket) = waiting();
-        let early = bench.command(2);
+    for (name, holds, change) in cases {
+        let (mut bench, ticket) = reading();
+        let mut early = bench.command(1);
+        let sent = bench.admit(early.clone());
+        assert_eq!(sent.err(), Some(Refusal::NotReady), "{name}");
+
         let mut result = observation(1).unwrap();
         change(&mut result);
-        let held = bench.m.observed(ticket, Ok(result), bench.now);
-        assert!(held.is_none(), "{name}");
-        let refused = Kind::Refused {
-            command: 1,
-            reason: Refusal::Stale,
+        bench.m.observed(ticket, Ok(result));
+        let Kind::Ready {
+            early_read_holds, ..
+        } = bench.last()
+        else {
+            panic!("{name}")
         };
-        assert!(bench.kinds().contains(&refused), "{name}");
-        // A plan that was still on its way is stale too.
-        assert_eq!(bench.admit(early).err(), Some(Refusal::Stale), "{name}");
-        // The finished observation supports a plan of its own.
-        bench.run(3);
+        assert_eq!(early_read_holds, holds, "{name}");
+        early.id = 2;
+        let sent = bench.admit(early);
+        assert_eq!(sent.is_ok(), holds, "{name}");
+        if !holds {
+            assert_eq!(sent.err(), Some(Refusal::Stale), "{name}");
+            bench.run(3);
+        }
     }
 
-    let (mut bench, ticket) = waiting();
-    let late = bench.now + TTL;
-    assert!(bench.m.observed(ticket, observation(1), late).is_none());
+    // Without an early read there is nothing to confirm.
     assert!(matches!(
-        bench.last(),
-        Kind::Refused {
-            command: 1,
-            reason: Refusal::NoGrant
+        Bench::ready().last(),
+        Kind::Ready {
+            early_read_holds: false,
+            ..
         }
     ));
 }
 
 #[test]
-fn every_interruption_drops_a_waiting_plan() {
+fn every_interruption_makes_an_early_plan_stale() {
     type Interrupt = fn(&mut Bench, u64);
-    let interruptions: [(&str, Interrupt); 8] = [
+    let interruptions: [(&str, Interrupt); 7] = [
         ("intent", |b, _| {
             b.m.receive(OWNER, message(Body::Revise {}), b.now);
-        }),
-        ("cancel", |b, _| {
-            b.m.receive(OWNER, message(Body::Cancel { command: 1 }), b.now);
         }),
         ("pause", |b, _| b.m.pause(PauseReason::Activity)),
         ("revoke", |b, _| b.m.revoke(Scope::Mutation)),
@@ -665,45 +649,41 @@ fn every_interruption_drops_a_waiting_plan() {
         }),
         ("stop", |b, _| b.m.close(CloseReason::Requested)),
         ("repeated read", |b, ticket| {
-            b.m.drafted(ticket, "snapshot-1", controls("North"));
+            b.m.drafted(ticket, draft(1, "North"));
         }),
         ("failed read", |b, ticket| {
-            assert!(
-                b.m.observed(ticket, Err(PauseReason::ObservationFailed), b.now)
-                    .is_none()
-            );
+            b.m.observed(ticket, Err(PauseReason::ObservationFailed));
         }),
     ];
     for (name, interrupt) in interruptions {
-        let (mut bench, ticket) = waiting();
+        let (mut bench, ticket) = reading();
+        let mut early = bench.command(1);
         interrupt(&mut bench, ticket);
-        let ended = bench.kinds().iter().any(|kind| {
-            matches!(
-                kind,
-                Kind::Refused { command: 1, .. } | Kind::Cancelled { command: 1, .. }
-            )
-        });
-        assert!(ended, "{name}");
-        let held = bench.m.observed(ticket, observation(1), bench.now);
-        assert!(held.is_none(), "{name}");
+        bench.m.observed(ticket, observation(1));
+        assert!(bench.admit(early.clone()).is_err(), "{name}");
+
+        // Not even a new grant and a new read make it current.
+        bench.m.authorize(Scope::Mutation, TTL, bench.now);
+        let _ = bench.m.resume(bench.now);
+        if let Some(next) = bench.m.begin_read() {
+            bench.m.observed(next.number, observation(1));
+        }
+        early.id = 2;
+        assert!(bench.admit(early).is_err(), "{name}");
     }
 }
 
 #[test]
 fn a_planner_sees_only_the_current_controls() {
-    let (mut bench, ticket) = waiting();
+    let (mut bench, ticket) = reading();
     let shown = bench.m.controls("snapshot-1").unwrap();
     assert_eq!(*shown, controls("North"));
     assert!(bench.m.controls("snapshot-0").is_none());
-    assert!(
-        bench
-            .m
-            .observed(ticket, observation(1), bench.now)
-            .is_some()
-    );
+    bench.m.observed(ticket, observation(1));
+    assert!(bench.m.controls("snapshot-1").is_some());
+    bench.run(1);
     assert!(bench.m.controls("snapshot-1").is_none(), "used up");
     let mut bench = Bench::ready();
-    assert!(bench.m.controls("snapshot-1").is_some());
     bench.m.pause(PauseReason::Activity);
     assert!(bench.m.controls("snapshot-1").is_none());
 
@@ -721,66 +701,70 @@ fn a_planner_sees_only_the_current_controls() {
 /// Derives authority from the events alone and compares it with the machine.
 #[test]
 fn random_orders_never_admit_or_keep_a_stale_command() {
-    let mut overlapped = 0;
-    for seed in 0..10_000 {
+    let mut early_plans = 0;
+    for seed in 0..20_000 {
         let mut rng = Rng(seed);
         let mut bench = Bench::ready();
         let mut tickets = vec![];
-        let mut history = vec![bench.command(0)];
         let mut running: Option<(u64, Admitted)> = None;
-        // The basis that a command needs, and whether its read has finished.
-        let mut authority = Some((bench.basis(), true));
-        let mut held = None;
+        // The basis that a command needs.
+        let mut authority = Some(bench.basis());
+        // What the newest read showed, and whether it has finished.
+        let (mut shown, mut finished) = ("North", true);
+        let mut history = vec![(bench.command(0), shown, finished)];
         let mut drafts = std::collections::HashMap::new();
         let mut next_id = 0;
         let mut seen = bench.m.seq();
 
         for _ in 0..40 {
             let mut started = None;
-            match rng.below(14) {
+            match rng.below(16) {
                 0 | 1 => tickets.extend(bench.m.begin_read()),
                 2 | 3 if !tickets.is_empty() => {
-                    let ticket = tickets.swap_remove(rng.below(tickets.len()));
+                    let number = tickets.swap_remove(rng.below(tickets.len())).number;
                     // Most windows have not changed since the early read.
-                    let drafted = drafts.get(&ticket.number).filter(|_| rng.below(4) > 0);
-                    let label = *drafted.unwrap_or(&["North", "South"][rng.below(2)]);
-                    let verified = rng.below(4) > 0;
-                    let result = observation(ticket.number).map(|o| Observation {
-                        verified,
+                    let drafted = drafts.get(&number).copied();
+                    let label = drafted
+                        .filter(|_| rng.below(4) > 0)
+                        .unwrap_or(["North", "South"][rng.below(2)]);
+                    let current = bench.m.is_reading(number);
+                    let result = observation(number).map(|o| Observation {
                         controls: Arc::new(controls(label)),
                         ..o
                     });
-                    if let Some(job) = bench.m.observed(ticket.number, result, bench.now) {
-                        assert!(verified, "seed {seed}: ran without evidence");
-                        assert_eq!(drafts.get(&ticket.number), Some(&label), "seed {seed}");
-                        assert_eq!(held.take(), Some(job.command), "seed {seed}");
-                        overlapped += 1;
-                        started = Some((job.command, job));
+                    bench.m.observed(number, result);
+                    if current {
+                        let Kind::Ready {
+                            early_read_holds, ..
+                        } = bench.last()
+                        else {
+                            panic!("seed {seed}")
+                        };
+                        assert_eq!(early_read_holds, drafted == Some(label), "seed {seed}");
+                        shown = label;
                     }
                 }
-                4..=6 => {
-                    let current = rng.below(3) > 0;
-                    let mut command = if current {
-                        bench.command(0)
-                    } else {
-                        history[rng.below(history.len())].clone()
+                op @ (4..=6 | 14 | 15) => {
+                    let early = history.iter().rfind(|(_, _, finished)| !finished);
+                    let (mut command, planned_from, from_finished) = match early {
+                        Some(early) if op > 13 => early.clone(),
+                        _ if rng.below(3) > 0 => (bench.command(0), shown, finished),
+                        _ => history[rng.below(history.len())].clone(),
                     };
                     let repeated = rng.below(4) == 0;
                     next_id += u64::from(!repeated);
                     command.id = next_id;
-                    history.push(command.clone());
-                    let finished = authority
-                        .filter(|(basis, _)| *basis == command.basis)
-                        .filter(|_| !repeated && running.is_none() && held.is_none())
-                        .map(|(_, finished)| finished);
-                    match (bench.admit(command), finished) {
-                        (Ok(Some(job)), Some(true)) => started = Some((next_id, job)),
-                        (Ok(None), Some(false)) => held = Some(next_id),
-                        (Err(_), None) => {}
-                        (result, _) => panic!(
-                            "seed {seed}: {finished:?} but {:?}",
-                            result.map(|job| job.is_some())
-                        ),
+                    history.push((command.clone(), planned_from, from_finished));
+                    let expected =
+                        authority == Some(command.basis) && !repeated && running.is_none();
+                    match bench.admit(command) {
+                        Ok(job) => {
+                            assert!(expected, "seed {seed}: ran without authority");
+                            assert_eq!(planned_from, shown, "seed {seed}: the window changed");
+                            early_plans += u64::from(!from_finished);
+                            started = Some((next_id, job));
+                        }
+                        Err(reason) => assert!(!expected, "seed {seed}: {reason:?}"),
                     }
                 }
                 7 => {
@@ -815,8 +799,10 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                     let number = tickets[rng.below(tickets.len())].number;
                     let label = ["North", "South"][rng.below(2)];
                     drafts.insert(number, label);
-                    let snapshot = format!("snapshot-{number}");
-                    bench.m.drafted(number, &snapshot, controls(label));
+                    if bench.m.is_reading(number) {
+                        shown = label;
+                    }
+                    bench.m.drafted(number, draft(number, label));
                 }
                 _ => {}
             }
@@ -827,32 +813,28 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                 seen += 1;
                 assert_eq!(event.seq, seen, "seed {seed}");
                 let ends = match event.event {
-                    Kind::Planning { basis, .. } => {
+                    Kind::Planning { .. } => {
                         assert!(running.is_none(), "seed {seed}: planning during a command");
-                        assert_eq!(held, None, "seed {seed}: an old plan still waits");
-                        authority = Some((basis, false));
+                        assert_eq!(authority, None, "seed {seed}");
+                        finished = false;
                         false
                     }
                     Kind::Ready { basis, .. } => {
                         assert!(running.is_none(), "seed {seed}: ready during a command");
-                        authority = Some((basis, true));
+                        authority = Some(basis);
+                        finished = true;
                         false
                     }
                     Kind::Revision {
                         basis,
                         cause: Cause::Intent,
                     } => {
-                        authority = authority.map(|(_, finished)| (basis, finished));
+                        authority = authority.map(|_| basis);
                         true
                     }
                     Kind::Revision { .. } | Kind::Paused { .. } => {
                         authority = None;
                         true
-                    }
-                    // A repeated ID leaves the plan that already has it alone.
-                    Kind::Refused { command, reason } if reason != Refusal::Duplicate => {
-                        held = held.filter(|held| *held != command);
-                        false
                     }
                     Kind::Closed { .. } => {
                         assert!(running.is_none(), "seed {seed}: closed before the drain");
@@ -862,9 +844,6 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                     }
                     _ => false,
                 };
-                if ends {
-                    assert_eq!(held, None, "seed {seed}: a stale plan still waits");
-                }
                 if let (true, Some((_, job))) = (ends, &running) {
                     assert!(
                         job.stop.now.is_cancelled() || job.stop.between_steps.is_cancelled(),
@@ -878,7 +857,7 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
             }
         }
     }
-    assert!(overlapped > 100, "only {overlapped} early plans ran");
+    assert!(early_plans > 50, "only {early_plans} early plans ran");
 }
 
 #[test]

@@ -159,9 +159,7 @@ pub enum Kind {
         cause: Cause,
     },
     /// Planning can start from this snapshot's [`ControlMap`], but the read
-    /// has not finished. A command from this basis waits for `ready` and is
-    /// refused unless the finished observation confirms what it was planned
-    /// from.
+    /// has not finished. A command sent before `ready` is refused.
     Planning {
         basis: Basis,
         snapshot_id: String,
@@ -171,6 +169,10 @@ pub enum Kind {
         basis: Basis,
         appshot_id: String,
         snapshot_id: String,
+        /// The window, its bounds and its controls are still those of the last
+        /// `planning` event, and so is the basis. A plan made from it can be
+        /// sent now. If false, plan again: the earlier plan is stale.
+        early_read_holds: bool,
     },
     /// The command never reached the writer.
     Refused {

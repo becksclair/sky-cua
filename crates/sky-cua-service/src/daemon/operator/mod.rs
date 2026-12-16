@@ -10,8 +10,7 @@ use sky_cua_platform::early_read;
 use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
     AppShotCaptureFlags, AppShotEnvelope, MacEffectOutcome, MacOperation, MacSequenceEvidence,
-    MacSequenceReceipt, MacSequenceStop as Stop, MacWindowTarget, ObservationConfidence,
-    ObservationReuse,
+    MacSequenceReceipt, MacSequenceStop as Stop, MacWindowTarget, ObservationReuse,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{OnceCell, mpsc, watch};
@@ -21,7 +20,7 @@ use super::sequence::SequenceWatch;
 use super::*;
 use crate::snapshot_manager::{Caller, caller};
 use contract::{CloseReason, ControlMap, Event, Intake, PauseReason, Plan, Press, Refusal};
-use machine::{Admitted, Machine, Observation, Phase, ReadTicket, Scope, Stops};
+use machine::{Admitted, Draft, Machine, Observation, Phase, ReadTicket, Scope, Stops};
 
 pub(super) mod contract;
 pub(super) mod machine;
@@ -274,7 +273,7 @@ impl ServiceDaemon {
         let mut bytes = [0; 4096];
         let mut open = true;
         let local = Local::new();
-        let mut read: Option<BoxFuture<'_, Option<Job>>> = None;
+        let mut read: Option<BoxFuture<'_, ()>> = None;
         let mut work: Option<BoxFuture<'_, ()>> = None;
         loop {
             let wake = control.with(|m| m.expire(Instant::now()));
@@ -302,12 +301,7 @@ impl ServiceDaemon {
                         control.with(|m| m.close(CloseReason::Disconnected));
                     }
                 },
-                job = drive(&mut read) => {
-                    read = None;
-                    if let Some(job) = job {
-                        work = Some(Box::pin(self.run_for_operator(job)));
-                    }
-                }
+                () = drive(&mut read) => read = None,
                 () = drive(&mut work) => work = None,
                 _ = latest.changed() => {}
                 () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {}
@@ -315,17 +309,9 @@ impl ServiceDaemon {
         }
     }
 
-    /// Returns the command that was planned during the read, if it may run.
-    async fn read_for_operator(
-        &self,
-        control: &Control,
-        ticket: ReadTicket,
-        local: &Local,
-    ) -> Option<Job> {
+    async fn read_for_operator(&self, control: &Control, ticket: ReadTicket, local: &Local) {
         let observation = self.observe_for_operator(control, &ticket, local).await;
-        control
-            .with(|m| m.observed(ticket.number, observation, Instant::now()))
-            .map(|admitted| Job::new(control, admitted))
+        control.with(|m| m.observed(ticket.number, observation));
     }
 
     async fn observe_for_operator(
@@ -364,8 +350,12 @@ impl ServiceDaemon {
         let listener = Arc::new({
             let (control, number) = (control.clone(), ticket.number);
             move |tree: early_read::EarlyTree<'_>| {
-                let controls = ControlMap::new(tree.window_title, tree.elements);
-                control.with(|m| m.drafted(number, tree.snapshot_id, controls));
+                let draft = Draft {
+                    snapshot_id: tree.snapshot_id.to_owned(),
+                    bounds: tree.window_bounds.cloned(),
+                    controls: Arc::new(ControlMap::new(tree.window_title, tree.elements)),
+                };
+                control.with(|m| m.drafted(number, draft));
             }
         });
         let shot = match early_read::scope(listener, capture).await {
@@ -386,12 +376,17 @@ impl ServiceDaemon {
 
     async fn operator_observation(&self, shot: &AppShotEnvelope) -> Option<Observation> {
         let snapshot_id = &shot.action_snapshot.snapshot_id;
-        let controls = {
+        let (bounds, controls) = {
             let snapshots = self.snapshots.lock().await;
             let snapshot = snapshots.get(snapshot_id)?;
             let app = snapshot.focused_app.as_ref();
             let title = app.and_then(|app| app.window_title.as_deref());
-            ControlMap::new(title, &snapshot.elements)
+            let capture = snapshot.capture.as_ref()?;
+            let bounds = capture.source_logical_rect.as_ref();
+            (
+                bounds.or(capture.logical_rect.as_ref()).cloned(),
+                ControlMap::new(title, &snapshot.elements),
+            )
         };
         let status = shot.observation.as_ref();
         Some(Observation {
@@ -400,8 +395,7 @@ impl ServiceDaemon {
             actionable: shot.coverage.semantics_complete
                 && !shot.coverage.projection_truncated
                 && status.is_none_or(|status| status.reuse == ObservationReuse::Revalidate),
-            verified: status
-                .is_some_and(|status| status.confidence == ObservationConfidence::Verified),
+            bounds,
             controls: Arc::new(controls),
         })
     }
