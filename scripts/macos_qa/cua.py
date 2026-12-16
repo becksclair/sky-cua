@@ -484,16 +484,28 @@ def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     print("Return changed key window and no suffix was posted", flush=True)
 
 
-def settled_typing(desktop: Desktop, label: str, window: int, text: str) -> Payload:
-    """Type once and save what settled, so the caller judges only kept evidence."""
+def settled_typing(
+    desktop: Desktop, label: str, window: int, text: str, *, replace: str | None = None
+) -> Payload:
+    """Type once and save what settled, so the caller judges only kept evidence.
+
+    With `replace`, set that editor's value after the fixture withdraws its
+    setter, which leaves only the physical click, Select All and typing.
+    """
     log = EVIDENCE / "Repl.log"
     before, prior = fixture_rows(), len(log.read_text().splitlines())
     shot = desktop.observe(window)
+    tool, fields = "desktop_keyboard", {"operation": "type_text", "text": text}
+    if replace:
+        field = control(shot, "text", replace)
+        assert "set_value" in field["semantic_actions"], field
+        command = CONTROL / "Repl"
+        command.write_text("withdraw")
+        wait_for(lambda: not command.exists(), "setter withdrawal")
+        tool, fields = "desktop_set_value", {"element_index": field["element_index"], "value": text}
     error = None
     try:
-        result = desktop.call(
-            "desktop_keyboard", operation="type_text", text=text, **appshot_action_fences(shot)
-        )
+        result = desktop.call(tool, **fields, **appshot_action_fences(shot))
     except ToolFailure as failure:
         result = failure.result
         error = result.get("code", "missing code")
@@ -610,6 +622,39 @@ def multiline_typing(desktop: Desktop) -> None:
     print("Return and its suffix edited the original text view", flush=True)
 
 
+def multiline_replacement(desktop: Desktop) -> None:
+    """A late Select All must cover the original text before any replacement key."""
+    with fixture("Repl", "replacement") as pid:
+        owner = desktop.window(pid, "Repl 0")
+        bring_forward("Repl", pid)
+        record = settled_typing(
+            desktop, "replacement-multiline", owner, "one\ntwo", replace="Multiline Repl"
+        )
+        sibling, main = expected_rows(0)
+        assert record["before"] == [sibling, [*main, "start end", "{5, 0}"]], record
+        assert record["error"] is None and "CGEvent" in record["result"]["message"], record
+
+        # One Select All, applied before the first key, and no replay of either.
+        edits = [e for e in record["events"] if "edit" in e]
+        hold, release, selected, *keys = edits
+        assert [e["edit"] for e in edits] == ["hold", "release", "selected", *["key"] * len(keys)]
+        assert "".join(e["typed"] for e in keys) == "one\rtwo", record
+        assert selected["uptime"] - hold["uptime"] >= 0.065, record
+
+        # The focus click left one caret. Accessibility still reported it after
+        # the chord ended, so success required waiting for the selection.
+        caret = hold["selections"]
+        assert len(caret) == 1 and caret[0].endswith(", 0}"), record
+        assert release["selections"] == caret and set(release["reads"]) == set(caret), record
+        assert hold["text"] == release["text"] == "start end", record
+        for event in (selected, keys[0]):
+            assert (event["text"], event["selections"]) == ("start end", ["{0, 9}"]), record
+
+        assert record["after"] == [sibling, [*main, "one\ntwo", "{7, 0}"]], record
+        assert record["front"] == pid, record
+    print("Replacement waited for a late Select All and left the sibling alone", flush=True)
+
+
 def focus_owner(front: int, target: int, peer: int, cover: int | None) -> str:
     if front == target:
         return "fixture"
@@ -711,6 +756,7 @@ def run_cua(suite: str, *, steal_focus: bool = False) -> None:
                 assert service_pid() == peer
                 desktop_typing(desktop, delays=(0, 0.12))
                 multiline_typing(desktop)
+                multiline_replacement(desktop)
                 assert service_pid() == peer
         launcher = LAUNCHER.parent / "node_repl"
         assert launcher.resolve() == INSTALL / "bin/node_repl"

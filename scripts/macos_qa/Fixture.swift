@@ -193,6 +193,63 @@ final class Counter: NSButton {
     }
 }
 
+// Click-to-edit, so the value setter can go away after an observation. Select
+// All waits on the run loop while accessibility keeps reporting the old caret.
+final class HeldEditor: NSTextView {
+    var held = false
+    var chordEnded = false
+    var reads = [String]()
+    var selections: [String] { selectedRanges.map { NSStringFromRange($0.rangeValue) } }
+
+    // AppKit can change these while the text is not editable.
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { nil }
+    override func isAccessibilityEnabled() -> Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        isEditable = true
+        return super.becomeFirstResponder()
+    }
+
+    func note(_ phase: String, _ extra: [String: Any] = [:]) {
+        let state: [String: Any] = ["edit": phase, "text": string, "selections": selections,
+                                    "uptime": ProcessInfo.processInfo.systemUptime]
+        emit(state.merging(extra) { $1 })
+    }
+
+    override func accessibilitySelectedTextRanges() -> [NSValue]? {
+        // Only reads after the whole chord can be waiting for its effect.
+        if held && chordEnded { reads += selections }
+        return super.accessibilitySelectedTextRanges()
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if held && !event.modifierFlags.contains(.command) { chordEnded = true }
+        super.flagsChanged(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, event.modifierFlags.contains(.command),
+              event.charactersIgnoringModifiers == "a" else {
+            return super.performKeyEquivalent(with: event)
+        }
+        note("hold")
+        held = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(65)) {
+            self.held = false
+            self.note("release", ["reads": self.reads])
+            self.selectAll(nil)
+            self.note("selected")
+        }
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        note("key", ["typed": event.characters ?? ""])
+        super.keyDown(with: event)
+    }
+}
+
 func makeWindow(_ name: String, frame: NSRect, show: Bool = true) -> TestWindow {
     let window = TestWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable],
                             backing: .buffered, defer: false)
@@ -247,9 +304,12 @@ if role == "Takeover" {
     emit(["width": display.frame.width, "height": display.frame.height, "scale": display.backingScaleFactor])
 }
 // Opt-in: a real text view, where Return is an edit, with the caret inside its text.
-if role == "Repl", args.dropFirst(3).first == "multiline" {
+if role == "Repl", let mode = args.dropFirst(3).first, ["multiline", "replacement"].contains(mode) {
     let scroll = NSTextView.scrollableTextView()
     scroll.frame = NSRect(x: 55, y: 210, width: 280, height: 90)
+    if mode == "replacement" {
+        scroll.documentView = HeldEditor(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    }
     let text = scroll.documentView as! NSTextView
     text.isRichText = false
     text.enabledTextCheckingTypes = 0
@@ -321,7 +381,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         if command == "read" {
             let state = windows.map { window in
                 [window.label, String(window.count), window.editor!.stringValue]
-                    + (window.text.map { [$0.string, NSStringFromRange($0.selectedRange())] } ?? [])
+                    + (window.text.map { [$0.string, $0.selectedRanges.map { NSStringFromRange($0.rangeValue) }.joined(separator: " ")] } ?? [])
             }
             try! JSONSerialization.data(withJSONObject: state).write(
                 to: control.appendingPathComponent("readback"), options: .atomic)
@@ -329,6 +389,12 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         }
         if command == "publish" {
             main.title = "\(main.label) \(main.count)"
+            return
+        }
+        if command == "withdraw" {
+            // Focus another field, so that only a click can make this one editable.
+            main.makeFirstResponder(main.editor)
+            main.text!.isEditable = false
             return
         }
         if command == "sheet" {
