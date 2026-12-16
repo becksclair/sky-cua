@@ -90,6 +90,8 @@ pub enum Kind {
         command: u64,
         step: MacSequenceEvidence,
         remaining: usize,
+        /// The proof came after newer intent, so the press may have too.
+        after_intent: bool,
     },
     /// Newer intent stopped the command between steps.
     Superseded {

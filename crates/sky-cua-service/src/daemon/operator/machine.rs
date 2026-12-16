@@ -370,10 +370,12 @@ impl Machine {
         };
         run.verified += 1;
         let remaining = run.steps.len().saturating_sub(run.verified);
+        let after_intent = run.superseded;
         self.emit(Kind::Verified {
             command,
             step,
             remaining,
+            after_intent,
         });
     }
 

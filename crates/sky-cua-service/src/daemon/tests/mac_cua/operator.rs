@@ -5,7 +5,7 @@ use crate::daemon::operator::contract::{
     Basis, Body, CancelReason, Cause, CloseReason, Command, Kind, Message, PauseReason, Refusal,
 };
 use crate::daemon::operator::machine::{JOURNAL, Scope};
-use crate::daemon::operator::tests::{OWNER, Rng};
+use crate::daemon::operator::tests::{OWNER, Rng, window};
 use crate::daemon::operator::{Consent, Control, Subscriber};
 use crate::snapshot_manager::DRAG_CALLER;
 use sky_cua_platform::model::{MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch};
@@ -199,13 +199,6 @@ impl DesktopBackend for Desktop {
     }
 }
 
-fn target() -> MacWindowTarget {
-    MacWindowTarget {
-        window_id: "34".into(),
-        pid: 42,
-    }
-}
-
 /// A local stand-in for the host and its model provider.
 struct Host {
     daemon: Arc<ServiceDaemon>,
@@ -229,7 +222,7 @@ impl Host {
 
     async fn attach(desktop: Desktop, daemon: Arc<ServiceDaemon>) -> Result<Self, Refusal> {
         let (operator, consent) =
-            DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(target()))?;
+            DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(window()))?;
         let control = operator.control();
         let mut events = control.subscribe();
         let (_, first) = events.next().await;
@@ -352,7 +345,7 @@ fn propose(id: u64, (basis, snapshot): &(Basis, String)) -> Body {
         })
         .collect();
     let plan = serde_json::from_value(json!({
-        "window": target(),
+        "window": window(),
         "snapshot_id": snapshot,
         "deadline_unix_ms": chrono::Utc::now().timestamp_millis() + 4_000,
         "background_only": false,
@@ -573,7 +566,7 @@ async fn operator_slot_admits_one_of_two_racing_callers() {
             let (daemon, start) = (daemon.clone(), start.clone());
             tokio::spawn(async move {
                 start.wait().await;
-                DRAG_CALLER.sync_scope(Some(owner), || daemon.begin_operator(target()))
+                DRAG_CALLER.sync_scope(Some(owner), || daemon.begin_operator(window()))
             })
         };
         let (a, b) = tokio::join!(race((15, 1)), race((16, 1)));
@@ -582,7 +575,7 @@ async fn operator_slot_admits_one_of_two_racing_callers() {
         assert_eq!(a.err().or(b.err()), Some(Refusal::Busy));
     }
     assert_eq!(
-        daemon.begin_operator(target()).err(),
+        daemon.begin_operator(window()).err(),
         Some(Refusal::NotOwner)
     );
 }
@@ -592,7 +585,7 @@ async fn operator_serves_only_the_caller_that_began_it() {
     let desktop = Desktop::new();
     let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
     let (operator, consent) = DRAG_CALLER
-        .sync_scope(Some(OWNER), || daemon.begin_operator(target()))
+        .sync_scope(Some(OWNER), || daemon.begin_operator(window()))
         .unwrap();
     let control = operator.control();
     let mut events = control.subscribe();

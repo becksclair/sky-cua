@@ -22,10 +22,18 @@ impl Rng {
     }
 }
 
-fn window() -> MacWindowTarget {
+pub(in crate::daemon) fn window() -> MacWindowTarget {
     MacWindowTarget {
         window_id: "34".into(),
         pid: 42,
+    }
+}
+
+fn message(body: Body) -> Message {
+    Message {
+        v: 1,
+        session: "synthetic".into(),
+        body,
     }
 }
 
@@ -178,8 +186,8 @@ fn transcript_covers_every_event_and_matches_the_machine() {
     bench.m.authorize(Scope::Mutation, TTL, now);
     bench.observe();
     assert!(send(&mut bench.m));
-    bench.m.step(1, evidence(11, 7));
     assert!(!send(&mut bench.m), "revise");
+    bench.m.step(1, evidence(11, 7));
     bench.finish(
         1,
         receipt(MacSequenceStop::Cancelled, &[11], Some(11), &[12]),
@@ -230,11 +238,7 @@ fn admission_needs_every_match_at_once() {
         (Refusal::Stale, |_, c| c.basis.observation -= 1),
         (Refusal::Stale, |_, c| c.basis.control -= 1),
         (Refusal::Stale, |b, _| {
-            let revise = Message {
-                v: 1,
-                session: "synthetic".into(),
-                body: Body::Revise {},
-            };
+            let revise = message(Body::Revise {});
             assert!(b.m.receive(OWNER, revise, b.now).is_none());
         }),
         (Refusal::Duplicate, |_, c| c.id = 0),
@@ -427,11 +431,6 @@ fn close_waits_for_the_drain_and_an_uncertain_write_ends_the_session() {
 
 #[test]
 fn new_intent_stops_between_steps_and_a_pause_stops_at_once() {
-    let message = |body| Message {
-        v: 1,
-        session: "synthetic".into(),
-        body,
-    };
     for body in [Body::Revise {}, Body::Cancel { command: 1 }] {
         let mut bench = Bench::ready();
         let job = bench.run(1);
@@ -517,11 +516,7 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                     }
                 }
                 7 => {
-                    let revise = Message {
-                        v: 1,
-                        session: "synthetic".into(),
-                        body: Body::Revise {},
-                    };
+                    let revise = message(Body::Revise {});
                     bench.m.receive(OWNER, revise, bench.now);
                 }
                 8 => bench.m.pause(PauseReason::Activity),
@@ -599,11 +594,7 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
 fn the_journal_stays_bounded_and_reports_what_a_reader_missed() {
     let mut bench = Bench::ready();
     for _ in 0..3 * JOURNAL {
-        let revise = Message {
-            v: 1,
-            session: "synthetic".into(),
-            body: Body::Revise {},
-        };
+        let revise = message(Body::Revise {});
         bench.m.receive(OWNER, revise, bench.now);
     }
     bench.m.close(CloseReason::Requested);

@@ -77,6 +77,7 @@ closes the session.
 New intent and a command cancel end the plan at the next step boundary. The
 step in flight finishes and proves its effect, so steering keeps the session
 usable. One press from the old plan can therefore still land after new intent.
+Its `verified` event then says `after_intent`.
 
 ## Not built yet
 
