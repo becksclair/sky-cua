@@ -1,7 +1,7 @@
 //! Uses the same session-scoped Mac AppShot and cancellable transport as drag_between.
 use super::post_action::{
-    PostActionTarget, attach_post_action_observation, default_include_observation,
-    is_uncertain_outcome_code,
+    PostActionTarget, PostActionWaitPolicy, attach_post_action_observation,
+    default_include_observation, is_uncertain_outcome_code,
 };
 use super::*;
 use sky_cua_platform::model::{CuaRequestContext, MacEffect, MacOperation, MacWindowTarget};
@@ -94,6 +94,7 @@ pub(super) fn handle(
                     service,
                     model,
                     press.include_observation,
+                    PostActionWaitPolicy::SingleCapture,
                     target,
                     result,
                 ))
@@ -109,6 +110,7 @@ pub(super) fn handle(
                     service,
                     model,
                     press.include_observation,
+                    PostActionWaitPolicy::SingleCapture,
                     target,
                     result,
                 ))
@@ -125,6 +127,7 @@ pub(super) fn handle(
                 service,
                 model,
                 press.include_observation,
+                PostActionWaitPolicy::SingleCapture,
                 target,
                 result,
             ))

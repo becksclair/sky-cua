@@ -25,8 +25,8 @@ State-changing macOS MCP actions return fresh `appshot_id`, `snapshot_id`, and
 what changed in the controls by default (with an image only when controls cannot
 explain the result; pass `include_observation=false` to opt out), so a separate
 `observe` after each action is not needed unless the update is unavailable, the
-window closed, another window opened, or the app updates asynchronously after
-the immediate capture. An accepted input alone never proves the intended result:
+window closed, another window opened, or the app updates more than about a
+second later. An accepted input alone never proves the intended result:
 post-action updates report `changed` or `unchanged`, and only a checked `press`
 receipt reports `verified`. If using the installed Node REPL, start the service
 through the desktop client first and use

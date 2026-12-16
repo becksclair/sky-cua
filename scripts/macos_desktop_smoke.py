@@ -67,6 +67,7 @@ SUITES = (
     "electron",
     "effects",
     "checked-effects",
+    "fast-actions",
     "sequence",
     "overlay",
     "menu",
@@ -134,6 +135,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--steal-focus requires cua-screen-only")
     if args.repetitions < 1 and "sequence" in args.suites:
         parser.error("sequence needs at least one warm repetition")
+    if args.repetitions < 1 and "fast-actions" in args.suites:
+        parser.error("fast-actions needs at least one timed repetition")
     if (args.repetitions < 1 or args.block < 0) and "effects" in args.suites:
         parser.error("effects needs a nonnegative block and at least one warm repetition")
     if args.phase:
@@ -225,6 +228,17 @@ def run_suite(suite: str, args: argparse.Namespace) -> None:
         CONTROL.mkdir(mode=0o700)
         try:
             run_checked(args.repetitions)
+        finally:
+            shutil.rmtree(CONTROL)
+        return
+    if suite == "fast-actions":
+        from macos_qa.fast_actions import run_fast_actions
+        from macos_qa.packaging import record_archive
+
+        record_archive()
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_fast_actions(args.repetitions)
         finally:
             shutil.rmtree(CONTROL)
         return

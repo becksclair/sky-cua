@@ -1,4 +1,6 @@
 use std::fmt::Write as _;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
@@ -79,6 +81,26 @@ pub trait McpService {
         self.call(request)
     }
 
+    /// Monotonic milliseconds for client-side deadlines and waits.
+    fn now_ms(&self) -> u64 {
+        monotonic_now_ms()
+    }
+
+    /// Sleeps up to `duration_ms` in short slices, returning `false` if cancelled.
+    fn sleep_cancellable_ms(&self, duration_ms: u64) -> bool {
+        const CANCEL_POLL_SLICE_MS: u64 = 20;
+        let mut remaining = duration_ms;
+        while remaining > 0 {
+            if self.is_cancelled() {
+                return false;
+            }
+            let slice = remaining.min(CANCEL_POLL_SLICE_MS);
+            std::thread::sleep(Duration::from_millis(slice));
+            remaining -= slice;
+        }
+        !self.is_cancelled()
+    }
+
     /// Whether the backing client drives the private isolated desktop. Tools
     /// scoped to the isolated desktop (e.g. `desktop_launch_app`) gate on this.
     /// Defaults to `false` so non-isolated harnesses need not override it.
@@ -89,6 +111,11 @@ pub trait McpService {
     fn env(&self) -> Env {
         Env::process()
     }
+}
+
+fn monotonic_now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// The daemon connection behind one MCP server. Calls run concurrently, each on
@@ -1046,10 +1073,16 @@ fn handle_action_call(
                 "isError": !outcome.success
             });
             if should_observe {
+                let wait_policy = if outcome.success {
+                    post_action::PostActionWaitPolicy::WaitForChange
+                } else {
+                    post_action::PostActionWaitPolicy::SingleCapture
+                };
                 Ok(post_action::attach_post_action_observation(
                     service,
                     model,
                     include_observation,
+                    wait_policy,
                     target,
                     result,
                 ))
@@ -1079,6 +1112,7 @@ fn handle_action_call(
                     service,
                     model,
                     include_observation,
+                    post_action::PostActionWaitPolicy::SingleCapture,
                     target,
                     result,
                 ))
