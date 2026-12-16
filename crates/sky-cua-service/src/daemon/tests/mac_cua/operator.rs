@@ -440,6 +440,23 @@ async fn operator_without_consent_reads_and_presses_nothing() {
 }
 
 #[tokio::test]
+async fn operator_revocation_bars_a_plan_that_was_ready_to_run() {
+    let (mut host, ready) = Host::authorized(Desktop::new()).await;
+    host.control.revoke(Scope::Mutation);
+    host.send(propose(1, &ready)).await;
+    assert_eq!(host.until(refused).await, (1, Refusal::NotReady));
+
+    // A new grant starts from a new observation.
+    host.consent.authorize(Scope::Mutation, TTL);
+    let fresh = host.ready().await;
+    host.send(propose(2, &ready)).await;
+    assert_eq!(host.until(refused).await, (2, Refusal::Stale));
+    host.send(propose(3, &fresh)).await;
+    assert_eq!(host.until(done).await, 3);
+    assert_eq!(host.desktop.presses(), all(3));
+}
+
+#[tokio::test]
 async fn operator_steering_keeps_the_proof_in_flight_and_a_new_plan_can_follow() {
     let gate = Gate::default();
     let desktop = Desktop {
