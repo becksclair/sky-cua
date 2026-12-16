@@ -163,6 +163,14 @@ def test_version_only_release_reuses_candidate_evidence(
     assert comparison["identical_sha256"] == identical
     assert comparison["identical_files"] == len(identical)
 
+    suites = report["component_comparison"]
+    assert suites["baseline_sha256"] == sha256_file(candidate.archive)
+    assert suites["unchanged_components"] == sorted(verify.COMPONENTS)
+    assert suites["changed_components"] == suites["changed_harness"] == []
+    assert suites["changed_sources"] == []
+    assert suites["required_suites"].keys() == set(verify.ALWAYS_FRESH)
+    assert set(suites["reusable_suites"]) == verify.SUITES.keys() - set(verify.ALWAYS_FRESH)
+
 
 def test_candidate_needs_its_own_receipt_and_a_release_tag(
     payload: Path, candidate: Candidate, capsys: pytest.CaptureFixture[str], tmp_path: Path
@@ -263,3 +271,126 @@ def test_tag_must_be_a_version_only_child_of_the_candidate(
     if damage == "lightweight tag":
         _git("update-ref", f"refs/tags/{TAG}", verify._revision(TAG))
     _compare(payload, candidate, capsys, error=error)
+
+
+def _report(**changes: Any) -> dict[str, Any]:
+    """The comparable part of an archive report."""
+    return {
+        "sha256": "a" * 64,
+        "components": dict.fromkeys(verify.COMPONENTS, "1"),
+        "unclassified_files": [],
+        "harness": {"scripts/macos_desktop_smoke.py": "1", "scripts/macos_qa/sequence.py": "1"},
+        "sources": {"Cargo.lock": "1", "crates": "1"},
+        **changes,
+    }
+
+
+def _required(**changes: Any) -> dict[str, list[str]]:
+    result = verify.compare_components(_report(), _report(sha256="b" * 64, **changes))
+    required = result["required_suites"]
+    assert set(result["reusable_suites"]) == verify.SUITES.keys() - required.keys()
+    assert required.keys() >= set(verify.ALWAYS_FRESH)
+    return required
+
+
+def test_unchanged_components_reuse_all_but_the_identity_suites() -> None:
+    assert _required().keys() == set(verify.ALWAYS_FRESH)
+    # The same archive has the same identity, so an interrupted wave can resume.
+    same = verify.compare_components(_report(), _report())
+    assert same["required_suites"] == {}
+    # Two unknown archives are not the same archive.
+    unknown = verify.compare_components(_report(sha256=None), _report(sha256=None))
+    assert unknown["required_suites"].keys() == set(verify.ALWAYS_FRESH)
+
+
+@pytest.mark.parametrize("component", verify.COMPONENTS)
+def test_changed_component_reruns_exactly_the_suites_that_use_it(component: str) -> None:
+    required = _required(components={**_report()["components"], component: "2"})
+    users = {name for name, suite in verify.SUITES.items() if component in suite.components}
+    assert required.keys() == users | set(verify.ALWAYS_FRESH)
+    assert all(f"changed {component}" in required[name] for name in users)
+    # These decide every real effect on the desktop, so they can never miss a reason.
+    if component in ("rust_service", "sky_cua_js", "cua_node"):
+        assert {"sequence", "checked-effects", "effects", "cua"} <= required.keys()
+    if component in ("skills", "browser_client"):
+        assert "browse" in required and "sequence" not in required
+
+
+def test_changed_harness_reruns_its_owner_or_everything() -> None:
+    harness = _report()["harness"]
+    owned = _required(harness={**harness, "scripts/macos_qa/sequence.py": "2"})
+    assert owned.keys() == {"sequence", *verify.ALWAYS_FRESH}
+    for shared in (
+        {**harness, "scripts/macos_desktop_smoke.py": "2"},
+        {**harness, "scripts/macos_qa/added.py": "1"},
+        {"scripts/macos_qa/sequence.py": "1"},
+        {},
+        None,
+    ):
+        assert _required(harness=shared).keys() == verify.SUITES.keys()
+
+
+def test_changed_sources_rerun_the_suites_compiled_from_them() -> None:
+    compiled = {name for name, suite in verify.SUITES.items() if suite.source}
+    assert {"observation", "appshot-fence", "native-timing"} <= compiled
+    for sources in ({"Cargo.lock": "1", "crates": "2"}, {"crates": "1"}, {}, None):
+        assert _required(sources=sources).keys() == compiled | set(verify.ALWAYS_FRESH)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"unclassified_files": ["bin/new-helper"]},
+        {"unclassified_files": None},
+        {"components": None},
+        {"components": {}},
+        {"components": dict.fromkeys([*verify.COMPONENTS][1:], "1")},
+        {"components": {**dict.fromkeys(verify.COMPONENTS, "1"), "new": "1"}},
+    ],
+)
+def test_anything_unknown_reruns_every_suite(changes: dict[str, Any]) -> None:
+    for before, after in ((_report(), _report(**changes)), (_report(**changes), _report())):
+        result = verify.compare_components(before, after)
+        assert result["reusable_suites"] == []
+        assert result["required_suites"].keys() == verify.SUITES.keys()
+
+
+def test_compare_components_reads_an_earlier_passing_report(
+    payload: Path, candidate: Candidate, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    prior = json.loads(candidate.receipt.read_bytes())
+    _release(payload, candidate)
+    released = tmp_path / "released.tar.gz"
+    standalone._archive_payload(payload, released)
+    report = tmp_path / "prior.json"
+    args = ["--archive", str(released), "--expected", TAG, "--compare-components", str(report)]
+
+    def run(content: Any) -> tuple[int, dict[str, Any]]:
+        _write(report, content)
+        capsys.readouterr()
+        return verify.main(args), json.loads(capsys.readouterr().out)
+
+    code, result = run(prior)
+    assert code == 0
+    assert result["component_comparison"]["baseline_sha256"] == sha256_file(candidate.archive)
+    assert result["component_comparison"]["required_suites"].keys() == set(verify.ALWAYS_FRESH)
+
+    # A report from before this feature passes, but has nothing to reuse.
+    old = {k: v for k, v in prior.items() if k not in ("components", "harness", "sources")}
+    code, result = run(old)
+    assert code == 0 and result["component_comparison"]["reusable_suites"] == []
+    for wrong in (
+        [],
+        {**prior, "release_eligible": False},
+        {**prior, "target": "linux-x64"},
+        {**prior, "first_mismatch": "failed"},
+    ):
+        code, result = run(wrong)
+        assert code == 1 and "passing archive report" in result["first_mismatch"]
+        assert "component_comparison" not in result
+
+    _write(report, prior)
+    args += ["--candidate-archive", str(candidate.archive)]
+    args += ["--candidate-receipt", str(candidate.receipt)]
+    assert verify.main(args) == 1
+    assert "already compares" in json.loads(capsys.readouterr().out)["first_mismatch"]

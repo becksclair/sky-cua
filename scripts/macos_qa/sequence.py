@@ -36,8 +36,35 @@ CASES = {
     "Keypad": ["3", "1", "4", "2"],
     "Reading List": ["Beloved", "Dune", "Persuasion", "Middlemarch"],
 }
+ROUTES = ["sequence", "single", "point"]
+FAULTS = [
+    "foreign",
+    "removed",
+    "duplicate",
+    "branch",
+    "echo",
+    "replace",
+    "move",
+    "unplug",
+    "cancel",
+    "disconnect",
+    "lost-reply",
+    "late",
+]
+# Warm trials per route for each kind of run. Both run every fault case once.
+REPETITIONS = {"fast": 5, "benchmark": 100}
 COUNTER = itertools.count()
 MS = 1_000_000
+
+
+def schedule(repetitions: int, rng: random.Random) -> list[tuple[int, str]]:
+    """One application's trials in order. Pair -1 is a fault case and pair 0 the cold set."""
+    tasks = [(-1, "covered"), *((0, route) for route in ROUTES)]
+    for pair in range(1, repetitions + 1):
+        tasks.extend((pair, route) for route in rng.sample(ROUTES, 3))
+    # Cancellation deliberately withdraws cursor feedback. Keep the
+    # positive cohort contiguous, then inject cancellation and loss.
+    return [*tasks, *((-1, case) for case in FAULTS), (-1, "sheet")]
 
 
 def expected(app: str) -> list[str]:
@@ -474,28 +501,7 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
             with driver("visible", pid, stages, title=app) as client:
                 test = Trial(app, pid, client)
                 test.cursor()
-                cases = [
-                    "foreign",
-                    "removed",
-                    "duplicate",
-                    "branch",
-                    "echo",
-                    "replace",
-                    "move",
-                    "unplug",
-                    "cancel",
-                    "disconnect",
-                    "lost-reply",
-                    "late",
-                ]
-                tasks = [(-1, "covered")] + [(0, r) for r in ["sequence", "single", "point"]]
-                for pair in range(1, repetitions + 1):
-                    tasks.extend((pair, r) for r in rng.sample(["sequence", "single", "point"], 3))
-                # Cancellation deliberately withdraws cursor feedback. Keep the
-                # positive cohort contiguous, then inject cancellation and loss.
-                tasks.extend((-1, c) for c in cases)
-                tasks.append((-1, "sheet"))
-                for pair, route in tasks:
+                for pair, route in schedule(repetitions, rng):
                     (CONTROL / "gate").unlink(missing_ok=True)
                     mode = "pause" if route in {"disconnect", "cancel"} else route
                     bring_forward(role, pid, mode)

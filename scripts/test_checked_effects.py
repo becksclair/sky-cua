@@ -1,6 +1,8 @@
 """Mutation tests for the independent installed effect ledger."""
 
-from macos_qa.checked_effects import correct
+import pytest
+
+from macos_qa.checked_effects import REFUSE, SUCCESS, correct, schedule
 
 
 def test_checked_effect_needs_one_matching_publication_before_recognition() -> None:
@@ -47,3 +49,25 @@ def test_checked_effect_needs_one_matching_publication_before_recognition() -> N
     assert correct(refused)
     assert not correct(refused | {"diverted": False})
     assert not correct(refused | {"callbacks": 1})
+
+
+@pytest.mark.parametrize("repetitions", [0, 5, 100])
+def test_every_schedule_covers_each_success_refusal_and_unknown_outcome(repetitions: int) -> None:
+    trials = schedule(repetitions)
+    modes = {mode for _, mode, _ in trials}
+    assert modes > SUCCESS | REFUSE
+    assert modes - SUCCESS - REFUSE == {
+        "absent",
+        "ambiguous",
+        "cancel",
+        "getter-after",
+        "late",
+        "protected",
+        "redirect",
+        "value-absent",
+    }
+    once = [trial for trial in trials if trial[2] < 0]
+    assert len(once) == len(set(once)) == 19
+    for n in range(repetitions + 1):
+        block = [(via, mode) for via, mode, i in trials if i == n]
+        assert len(block) == len(set(block)) == 9
