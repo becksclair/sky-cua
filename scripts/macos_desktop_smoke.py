@@ -62,6 +62,7 @@ def main() -> None:
             "electron",
             "effects",
             "checked-effects",
+            "sequence",
             "overlay",
             "menu",
             "cold",
@@ -174,6 +175,7 @@ def main() -> None:
     if suite in (
         "packaging",
         "effects",
+        "sequence",
         "launch",
         "browse",
         "exclusion",
@@ -183,6 +185,17 @@ def main() -> None:
         from macos_qa.packaging import record_archive
 
         record_archive()
+    if suite == "sequence":
+        from macos_qa.sequence import run_sequence
+
+        if args.repetitions < 1:
+            parser.error("sequence needs at least one warm repetition")
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_sequence(args.repetitions)
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite == "effects":
         from macos_qa.effects import run_effects
 
