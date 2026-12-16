@@ -317,7 +317,8 @@ if role == "Takeover" {
     emit(["width": display.frame.width, "height": display.frame.height, "scale": display.backingScaleFactor])
 }
 // Opt-in: a real text view, where Return is an edit, with the caret inside its text.
-if role == "Repl", let mode = args.dropFirst(3).first, ["multiline", "replacement"].contains(mode) {
+@MainActor func addTextView(_ mode: String) {
+    precondition(main.text == nil)
     let scroll = NSTextView.scrollableTextView()
     scroll.frame = NSRect(x: 55, y: 210, width: 280, height: 90)
     if mode == "replacement" {
@@ -334,6 +335,9 @@ if role == "Repl", let mode = args.dropFirst(3).first, ["multiline", "replacemen
     main.contentView!.addSubview(scroll)
     main.text = text
     main.makeFirstResponder(text)
+}
+if role == "Repl", let mode = args.dropFirst(3).first, ["multiline", "replacement"].contains(mode) {
+    MainActor.assumeIsolated { addTextView(mode) }
 }
 // The cover's run loop keeps sampling while the MCP call blocks the driver.
 // Limit the trace to the two fixture processes and normal-layer windows.
@@ -398,6 +402,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
             }
             try! JSONSerialization.data(withJSONObject: state).write(
                 to: control.appendingPathComponent("readback"), options: .atomic)
+            return
+        }
+        if command == "multiline" {
+            MainActor.assumeIsolated { addTextView(command) }
             return
         }
         if command == "publish" {

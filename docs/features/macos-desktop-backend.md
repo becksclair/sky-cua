@@ -756,7 +756,10 @@ through that key before sending the rest. The same editor must report a
 single selection, the expected text length and caret in UTF-16 units, and
 the exact new characters in the inserted range. Only the inserted range is
 read. Without a readable single selection, Sky refuses before typing a
-prefix. For a physical replacement, it also waits for Select All to cover
+prefix. This can include a standard one-line text field that reports a
+caret but cannot rule out another selection. Send a navigation key as
+a separate action and observe the next recipient before typing into it.
+For a physical replacement, Sky also waits for Select All to cover
 the original text before typing. If the editor cannot show an edit,
 rewrites it or handles the key as a command, typing can stop after a
 partial write. Extra readbacks count toward the deadline. A final Return or

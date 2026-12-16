@@ -461,9 +461,21 @@ def redirects() -> list[Payload]:
     return [json.loads(row) for row in log.splitlines() if '"redirect"' in row]
 
 
+def focus_multiline(count: int, value: str) -> list[list[str]]:
+    """Use a native text view for an edit that requires a confirmed single selection."""
+    command = CONTROL / "Repl"
+    command.write_text("multiline")
+    wait_for(lambda: not command.exists(), "multiline focus")
+    sibling, main = expected_rows(count, value)
+    expected = [sibling, [*main, "start end", "{5, 0}"]]
+    assert fixture_rows() == expected
+    return expected
+
+
 def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     # Return changes the key window synchronously. A stray suffix 'k' would
     # increment the new recipient's independent counter.
+    expected = focus_multiline(5, "verified reply")
     prior = len(redirects())
     (CONTROL / "redirect").touch()
     target = {"pid": pid, "window_id": str(owner)}
@@ -478,7 +490,7 @@ def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     seen = redirects()[prior:]
     assert len(seen) == 1 and seen[0]["keyWindow"] == sibling, seen
     assert result == "SKY_CUA_ACTION_OUTCOME_UNKNOWN", result
-    readback(5, "verified reply")
+    assert fixture_rows() == expected
     state = sample()
     assert state["buttons"] == state["modifiers"] == 0
     print("Return changed key window and no suffix was posted", flush=True)
@@ -600,6 +612,19 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
         finally:
             plain.unlink()
 
+        # The stock one-line editor has a caret but supplies no proof that
+        # there is just one selection. Even the prefix must be withheld.
+        marker.write_text("0")
+        try:
+            refused = settled_typing(desktop, "typing-no-selection", owner, "a\nk")
+        finally:
+            marker.unlink()
+        assert refused["error"] == "ActionUnsupportedForEnvironment", refused
+        assert "single selection" in refused["result"]["message"], refused
+        assert refused["before"] == refused["after"] == expected_rows(0, value), refused
+        assert not refused["events"], refused
+
+        expected = focus_multiline(0, value)
         # Settle and judge each case before starting any further input.
         for delay in delays:
             for route, front in (("hid", pid), ("process", cover)):
@@ -622,7 +647,7 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
                 if front != cover:
                     assert moves[0]["keyBefore"] == owner, record
                     assert moves[0]["keyWindow"] == sibling, record
-                assert record["before"] == record["after"] == expected_rows(0, value), record
+                assert record["before"] == record["after"] == expected, record
                 assert record["error"] == "CuaActionOutcomeUnknown", record
                 assert record["front"] == front, record
 
@@ -633,7 +658,7 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
         wait_for(lambda: len([w for w in sample()["windows"] if w["pid"] == pid]) == 3, "sheet")
         type_text(shot, "k", "SnapshotStale")
         time.sleep(0.5)
-        readback(0, value)
+        assert fixture_rows() == expected
         assert '"key":' not in (EVIDENCE / "Repl.log").read_text()
         state = sample()
         assert state["buttons"] == state["modifiers"] == 0
