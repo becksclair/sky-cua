@@ -219,7 +219,9 @@ def test_suites_that_start_the_node_repl_depend_on_it() -> None:
         suites = {
             node.value
             for node in ast.walk(branch.test)
-            if isinstance(node, ast.Constant) and node.value in verify.SUITES
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value in verify.SUITES
         }
         # cua-cancellation shares a branch with the others but talks to the client alone.
         if loads & users:
