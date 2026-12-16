@@ -108,6 +108,8 @@ pub struct Machine {
     draft: Option<Draft>,
     reads: u64,
     running: Option<Running>,
+    /// A server may still have a read, a press or the monitor open.
+    served: bool,
     last_command: u64,
     idle_at: Instant,
     journal: VecDeque<Event>,
@@ -129,6 +131,7 @@ impl Machine {
             draft: None,
             reads: 0,
             running: None,
+            served: false,
             last_command: 0,
             idle_at: now + IDLE,
             journal: VecDeque::with_capacity(JOURNAL),
@@ -144,6 +147,21 @@ impl Machine {
 
     pub fn window(&self) -> &MacWindowTarget {
         &self.window
+    }
+
+    /// Nothing may start any more. Native work may still have to drain.
+    pub fn over(&self) -> bool {
+        matches!(self.phase, Phase::Closing(_) | Phase::Closed)
+    }
+
+    /// Keeps the session from closing for good until `unserve`.
+    pub fn serve(&mut self) {
+        self.served = true;
+    }
+
+    pub fn unserve(&mut self) {
+        self.served = false;
+        self.settle();
     }
 
     pub fn seq(&self) -> u64 {
@@ -499,10 +517,6 @@ impl Machine {
         self.settle();
     }
 
-    fn over(&self) -> bool {
-        matches!(self.phase, Phase::Closing(_) | Phase::Closed)
-    }
-
     fn touch(&mut self, now: Instant) {
         self.idle_at = now + IDLE;
     }
@@ -520,10 +534,11 @@ impl Machine {
         }
     }
 
-    /// A close completes only after the last command has drained.
+    /// A close completes only after all native work has drained.
     fn settle(&mut self) {
         if let Phase::Closing(reason) = self.phase
             && self.running.is_none()
+            && !self.served
         {
             self.phase = Phase::Closed;
             self.emit(Kind::Closed { reason });

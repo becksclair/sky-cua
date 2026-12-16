@@ -18,7 +18,7 @@ use tokio::time::Instant;
 
 use super::sequence::SequenceWatch;
 use super::*;
-use crate::snapshot_manager::{Caller, caller};
+use crate::snapshot_manager::{Caller, DRAG_CALLER, caller};
 use contract::{CloseReason, ControlMap, Event, Intake, PauseReason, Plan, Press, Refusal};
 use machine::{Admitted, Draft, Machine, Observation, Phase, ReadTicket, Scope, Stops};
 
@@ -65,13 +65,16 @@ impl Control {
             .machine
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let open = !machine.over();
         let result = act(&mut machine);
         let seq = machine.seq();
+        // A close has no event until the drain, and the drain waits for it.
+        let closing = open && machine.over();
         drop(machine);
         self.0.latest.send_if_modified(|latest| {
             let newer = *latest < seq;
             *latest = seq.max(*latest);
-            newer
+            newer || closing
         });
         result
     }
@@ -107,6 +110,11 @@ impl Control {
         })
     }
 
+    /// From here on nothing can start. `closed` follows the native drain.
+    pub(super) fn over(&self) -> bool {
+        self.with(|m| m.over())
+    }
+
     pub(super) fn closed(&self) -> bool {
         self.with(|m| m.phase() == Phase::Closed)
     }
@@ -123,6 +131,8 @@ impl Control {
 impl Consent {
     pub(super) fn authorize(&self, scope: Scope, ttl: Duration) {
         self.0.with(|m| m.authorize(scope, ttl, Instant::now()));
+        // A renewal has no event, but it moves the next deadline.
+        self.0.0.latest.send_modify(|_| ());
     }
 
     pub(super) fn resume(&self) -> Result<(), Refusal> {
@@ -163,6 +173,23 @@ impl Subscriber {
         let (missed, events) = self.control.with(|m| m.events_since(seen));
         self.seen = events.last().map_or(seen, |event| event.seq);
         (missed, events)
+    }
+}
+
+/// Keeps the slot for a server until all its native work has ended. Declare it
+/// before anything that does such work, so it is dropped last.
+struct Served(Control);
+
+impl Served {
+    fn new(control: Control) -> Self {
+        control.with(Machine::serve);
+        Self(control)
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.0.with(Machine::unserve);
     }
 }
 
@@ -215,7 +242,7 @@ async fn drive<T>(task: &mut Option<BoxFuture<'_, T>>) -> T {
 
 impl ServiceDaemon {
     /// Claims the only session slot. It stays claimed through pauses and until
-    /// the last command has drained.
+    /// every read and command has drained.
     pub(super) fn begin_operator(
         &self,
         window: MacWindowTarget,
@@ -224,12 +251,20 @@ impl ServiceDaemon {
             return Err(Refusal::Unsupported);
         }
         let owner = caller().ok_or(Refusal::NotOwner)?;
+        let now = Instant::now();
+        let busy = |current: &Control| {
+            current.with(|m| {
+                // Nothing else notices this if nobody serves the session.
+                m.expire(now);
+                m.phase() != Phase::Closed
+            })
+        };
         let mut slot = self.operator.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.as_ref().is_some_and(|current| !current.closed()) {
+        if slot.as_ref().is_some_and(busy) {
             return Err(Refusal::Busy);
         }
         let session = uuid::Uuid::new_v4().to_string();
-        let machine = Machine::begin(session, owner, window, Instant::now());
+        let machine = Machine::begin(session, owner, window, now);
         let control = Control(Arc::new(Shared {
             latest: watch::Sender::new(machine.seq()),
             machine: Mutex::new(machine),
@@ -258,48 +293,67 @@ impl ServiceDaemon {
         }
     }
 
-    /// Runs until the session has closed and every read and write has drained.
+    /// Returns once the session has closed and every read and write has drained.
+    ///
+    /// The work runs in its own task. A transport that drops this future only
+    /// closes the session: the slot and the desktop lane stay taken until
+    /// native work has ended.
     pub(super) async fn serve_operator(
-        &self,
+        self: &Arc<Self>,
         operator: Operator,
-        mut input: impl AsyncRead + Unpin,
+        input: impl AsyncRead + Send + Unpin + 'static,
     ) {
-        let control = operator.control();
         let Some(owner) = caller() else {
             return;
         };
+        let served = Served::new(operator.control());
+        let daemon = self.clone();
+        let task = async move { daemon.run_operator(&served, owner, input).await };
+        let task = tokio::spawn(DRAG_CALLER.scope(Some(owner), task));
+        if let Err(error) = task.await {
+            tracing::error!(%error, "operator session failed");
+        }
+        drop(operator);
+    }
+
+    async fn run_operator(
+        &self,
+        Served(control): &Served,
+        owner: Caller,
+        mut input: impl AsyncRead + Unpin,
+    ) {
         let mut latest = control.0.latest.subscribe();
         let mut intake = Intake::default();
         let mut bytes = [0; 4096];
-        let mut open = true;
         let local = Local::new();
         let mut read: Option<BoxFuture<'_, ()>> = None;
         let mut work: Option<BoxFuture<'_, ()>> = None;
         loop {
             let wake = control.with(|m| m.expire(Instant::now()));
-            // A cancelled read still has to drain before the next one.
-            if read.is_none() {
-                if control.closed() {
+            let over = control.over();
+            if over {
+                intake = Intake::default();
+                if read.is_none() && work.is_none() {
                     return;
                 }
-                if let Some(ticket) = control.with(Machine::begin_read) {
-                    read = Some(Box::pin(self.read_for_operator(&control, ticket, &local)));
-                }
+            }
+            // A cancelled read still has to drain before the next one.
+            if read.is_none()
+                && let Some(ticket) = control.with(Machine::begin_read)
+            {
+                read = Some(Box::pin(self.read_for_operator(control, ticket, &local)));
             }
 
             // Fair on purpose. Constant input must not starve cleanup.
             tokio::select! {
-                count = input.read(&mut bytes), if open => match count {
+                count = input.read(&mut bytes), if !over => match count {
                     Ok(count) if count > 0 => {
                         intake.extend(&bytes[..count]);
-                        if let Some(job) = receive(&control, &mut intake, owner) {
+                        if let Some(job) = receive(control, &mut intake, owner) {
                             work = Some(Box::pin(self.run_for_operator(job)));
                         }
                     }
-                    _ => {
-                        open = false;
-                        control.with(|m| m.close(CloseReason::Disconnected));
-                    }
+                    _ => control.with(|m| m.close(CloseReason::Disconnected)),
                 },
                 () = drive(&mut read) => read = None,
                 () = drive(&mut work) => work = None,
@@ -521,11 +575,13 @@ impl ServiceDaemon {
     }
 }
 
-/// Applies every complete message. At most one command can be admitted,
-/// because admission uses up the observation.
+/// Applies every complete message until one ends the session. At most one
+/// command can be admitted, because admission uses up the observation.
 fn receive(control: &Control, intake: &mut Intake, owner: Caller) -> Option<Job> {
     let mut job = None;
-    while let Some(message) = intake.take() {
+    while !control.over()
+        && let Some(message) = intake.take()
+    {
         let Ok(message) = message else {
             control.with(|m| m.close(CloseReason::Malformed));
             break;

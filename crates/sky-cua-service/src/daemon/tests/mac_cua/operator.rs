@@ -8,6 +8,7 @@ use crate::daemon::operator::machine::{IDLE, JOURNAL, Scope};
 use crate::daemon::operator::tests::{OWNER, Rng, window};
 use crate::daemon::operator::{Consent, Control, Planner, Subscriber};
 use crate::snapshot_manager::DRAG_CALLER;
+use futures_util::FutureExt as _;
 use sky_cua_platform::backend::ActionTargeting;
 use sky_cua_platform::early_read::{self, EarlyTree};
 use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
@@ -79,7 +80,11 @@ struct Person {
     holds_input: AtomicBool,
     interruptions: AtomicU64,
     armed: AtomicUsize,
+    /// How often a finished read asked to arm the monitor again.
+    checks: AtomicUsize,
     disarmed: AtomicUsize,
+    session: Mutex<Option<Control>>,
+    disarmed_after_close: AtomicBool,
 }
 
 impl Person {
@@ -98,6 +103,7 @@ impl LocalControl for Monitor {
     }
 
     fn ready(&self, mark: u64) -> bool {
+        self.0.checks.fetch_add(1, Ordering::SeqCst);
         !self.0.holds_input.load(Ordering::SeqCst) && self.mark() == mark
     }
 }
@@ -105,6 +111,10 @@ impl LocalControl for Monitor {
 impl Drop for Monitor {
     fn drop(&mut self) {
         self.0.disarmed.fetch_add(1, Ordering::SeqCst);
+        let session = self.0.session.lock().unwrap();
+        if session.as_ref().is_some_and(Control::closed) {
+            self.0.disarmed_after_close.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -120,6 +130,8 @@ struct Desktop {
     activated: Arc<Mutex<Option<WindowTarget>>>,
     /// Holds this step after its press and before its proof.
     settle: Option<(usize, Gate)>,
+    /// Panics at this step, after its press.
+    crash: Option<usize>,
     /// Holds native cleanup after a cancelled press.
     cleanup: Option<Gate>,
     /// Holds every read after its Accessibility tree and before its pixels.
@@ -148,6 +160,7 @@ impl Desktop {
             outside: Arc::default(),
             activated: Arc::default(),
             settle: None,
+            crash: None,
             cleanup: None,
             pixels: None,
             change: Arc::default(),
@@ -245,6 +258,7 @@ impl Desktop {
             }
             log.push(Entry::Press { command, step });
         }
+        assert_ne!(self.crash, Some(step), "this step crashes");
         if let Some((held, gate)) = &self.settle
             && *held == step
         {
@@ -485,6 +499,7 @@ impl Host {
             DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(window()))?;
         let control = operator.control();
         let planner = operator.planner();
+        *desktop.person.session.lock().unwrap() = Some(control.clone());
         let mut events = control.subscribe();
         let (_, first) = events.next().await;
         let (client, server) = tokio::io::duplex(64);
@@ -601,12 +616,7 @@ impl Host {
     }
 
     async fn closed(&mut self) -> CloseReason {
-        let reason = self
-            .until(|kind| match kind {
-                Kind::Closed { reason } => Some(*reason),
-                _ => None,
-            })
-            .await;
+        let reason = self.until(end).await;
         assert!(matches!(self.seen.last(), Some(Kind::Closed { .. })));
         tokio::time::timeout(LIMIT, &mut self.served)
             .await
@@ -687,6 +697,20 @@ fn refused(kind: &Kind) -> Option<(u64, Refusal)> {
 fn paused(kind: &Kind) -> Option<PauseReason> {
     match kind {
         Kind::Paused { reason } => Some(*reason),
+        _ => None,
+    }
+}
+
+fn possible_write(kind: &Kind) -> Option<Option<u16>> {
+    match kind {
+        Kind::Unknown { possible_write, .. } => Some(*possible_write),
+        _ => None,
+    }
+}
+
+fn end(kind: &Kind) -> Option<CloseReason> {
+    match kind {
+        Kind::Closed { reason } => Some(*reason),
         _ => None,
     }
 }
@@ -871,19 +895,156 @@ async fn operator_losing_its_server_counts_as_a_possible_write() {
         settle: Some((1, gate.clone())),
         ..Desktop::new()
     };
-    let (mut host, ready) = Host::authorized(desktop).await;
+    let (mut host, ready) = Host::authorized(desktop.clone()).await;
     host.send(propose(1, &ready)).await;
     gate.reached.notified().await;
     host.served.abort();
-    let possible = host
+    assert!((&mut host.served).await.unwrap_err().is_cancelled());
+
+    // The press goes on without its transport, so nothing is free yet.
+    assert!(host.control.over() && !host.control.closed());
+    assert!(host.daemon.desktop_lane.try_lock().is_err());
+    let early = Host::attach(desktop.clone(), host.daemon.clone()).await;
+    assert_eq!(early.err(), Some(Refusal::Busy));
+
+    gate.release.notify_one();
+    assert_eq!(host.until(possible_write).await, Some(12));
+    assert_eq!(host.until(end).await, CloseReason::Disconnected);
+    assert!(host.daemon.desktop_lane.try_lock().is_ok());
+    assert_eq!(desktop.presses(), [(1, 0), (1, 1)]);
+    assert!(Host::attach(desktop, host.daemon.clone()).await.is_ok());
+}
+
+#[tokio::test]
+async fn operator_counts_a_crashed_step_as_a_possible_write() {
+    let desktop = Desktop {
+        crash: Some(1),
+        ..Desktop::new()
+    };
+    let (mut host, ready) = Host::authorized(desktop).await;
+    host.send(propose(1, &ready)).await;
+    let lost = host
         .until(|kind| match kind {
-            Kind::Unknown { possible_write, .. } => Some(*possible_write),
+            Kind::Unknown {
+                verified,
+                possible_write,
+                skipped,
+                ..
+            } => Some((verified.clone(), *possible_write, skipped.clone())),
             _ => None,
         })
         .await;
-    assert_eq!(possible, Some(12));
-    assert!(host.control.closed());
+    assert_eq!(lost, (vec![11], Some(12), vec![13, 14]));
+    assert_eq!(host.closed().await, CloseReason::UncertainWrite);
     assert_eq!(host.desktop.presses(), [(1, 0), (1, 1)]);
+}
+
+#[tokio::test]
+async fn operator_stop_during_a_read_keeps_the_slot_until_the_drain() {
+    let (mut host, gate, _) = planned_early().await;
+    let desktop = host.desktop.clone();
+    host.control.stop();
+    // The stop itself waits for nothing.
+    assert!(host.control.over() && host.daemon.reserved_window().is_none());
+
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!host.control.closed());
+    assert_eq!(desktop.person.disarmed.load(Ordering::SeqCst), 0);
+    let early = Host::attach(desktop.clone(), host.daemon.clone()).await;
+    assert_eq!(early.err(), Some(Refusal::Busy));
+
+    gate.release.notify_one();
+    assert_eq!(host.closed().await, CloseReason::Requested);
+    assert_eq!(desktop.person.disarmed.load(Ordering::SeqCst), 1);
+    assert!(!desktop.person.disarmed_after_close.load(Ordering::SeqCst));
+    assert!(Host::attach(desktop, host.daemon.clone()).await.is_ok());
+}
+
+/// Offers far more than a closing session may take.
+async fn flood(host: &mut Host) {
+    let mut taken = 0;
+    for _ in 0..2_000 {
+        let write = host.client.write(&[b'\n'; 64]).now_or_never();
+        taken += write.map_or(0, Result::unwrap);
+        tokio::task::yield_now().await;
+    }
+    // One read that ends the session, and what the pipe itself holds.
+    assert!(taken <= 256, "took {taken} bytes");
+}
+
+#[tokio::test]
+async fn operator_takes_no_input_once_it_is_closing() {
+    let gate = Gate::default();
+    let desktop = Desktop {
+        settle: Some((0, gate.clone())),
+        ..Desktop::new()
+    };
+    let (mut host, ready) = Host::authorized(desktop).await;
+    host.send(propose(1, &ready)).await;
+    gate.reached.notified().await;
+    flood(&mut host).await;
+    assert!(!host.control.closed());
+    gate.release.notify_one();
+    assert_eq!(host.closed().await, CloseReason::Malformed);
+    assert_eq!(host.desktop.presses(), [(1, 0)]);
+
+    for stopped in [false, true] {
+        let (mut host, gate, _) = planned_early().await;
+        if stopped {
+            host.control.stop();
+        }
+        flood(&mut host).await;
+        assert!(!host.control.closed());
+        gate.release.notify_one();
+        let reason = if stopped {
+            CloseReason::Requested
+        } else {
+            CloseReason::Malformed
+        };
+        assert_eq!(host.closed().await, reason);
+    }
+}
+
+#[tokio::test]
+async fn operator_grant_expiry_cancels_a_press_without_another_event() {
+    let gate = Gate::default();
+    let desktop = Desktop {
+        settle: Some((0, gate.clone())),
+        ..Desktop::new()
+    };
+    let (mut host, ready) = Host::authorized(desktop).await;
+    host.send(propose_press(1, &ready)).await;
+    gate.reached.notified().await;
+
+    // The renewal ends before the press's own deadline.
+    tokio::time::pause();
+    let short = Duration::from_secs(1);
+    host.consent.authorize(Scope::Mutation, short);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(short).await;
+    let expired = |kind: &Kind| {
+        let expired = Cause::Expired;
+        matches!(kind, Kind::Revision { cause, .. } if *cause == expired).then_some(())
+    };
+    host.until(expired).await;
+    gate.release.notify_one();
+    assert_eq!(host.until(possible_write).await, Some(11));
+    assert_eq!(host.closed().await, CloseReason::UncertainWrite);
+}
+
+#[tokio::test]
+async fn operator_slot_frees_itself_when_nobody_serves_an_idle_session() {
+    let daemon = Arc::new(daemon_with_backend(Box::new(Desktop::new())));
+    let begin = || DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(window()));
+    let _unserved = begin().unwrap();
+    assert_eq!(begin().err(), Some(Refusal::Busy));
+    tokio::time::pause();
+    tokio::time::advance(IDLE).await;
+    assert!(begin().is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1039,11 +1200,7 @@ async fn operator_steering_withdraws_a_queued_press_and_keeps_one_in_flight() {
     gate.reached.notified().await;
     host.control.stop();
     gate.release.notify_one();
-    let possible = |kind: &Kind| match kind {
-        Kind::Unknown { possible_write, .. } => Some(*possible_write),
-        _ => None,
-    };
-    assert_eq!(host.until(possible).await, Some(11));
+    assert_eq!(host.until(possible_write).await, Some(11));
     assert_eq!(host.closed().await, CloseReason::Requested);
     assert_eq!(host.desktop.presses(), [(2, 0), (3, 0)]);
 }
@@ -1185,7 +1342,7 @@ async fn operator_escape_stops_at_once_and_activity_pauses_until_a_resume() {
         let (mut host, gate, _) = planned_early().await;
         host.desktop.person.does(what);
         // Nothing else has run since, so this needed no task or queue.
-        assert!(host.control.closed());
+        assert!(host.control.over());
         gate.release.notify_one();
         assert_eq!(host.closed().await, reason);
         assert!(host.desktop.presses().is_empty());
@@ -1200,14 +1357,16 @@ async fn operator_escape_stops_at_once_and_activity_pauses_until_a_resume() {
         gate.release.notify_one();
         gate.reached.notified().await;
     }
+    let person = host.desktop.person.clone();
+    let interrupted = person.checks.load(Ordering::SeqCst);
+    assert_eq!(interrupted, 0, "an interrupted read armed the monitor");
     gate.release.notify_one();
     let ready = host.ready().await;
+    assert_eq!(person.checks.load(Ordering::SeqCst), 1);
     assert!(host.desktop.presses().is_empty());
     host.send(propose(3, &ready)).await;
     assert_eq!(host.until(done).await, 3);
     assert_eq!(host.desktop.presses(), all(3));
-
-    let person = host.desktop.person.clone();
     assert_eq!(person.armed.load(Ordering::SeqCst), 1);
     host.control.stop();
     gate.release.notify_one();

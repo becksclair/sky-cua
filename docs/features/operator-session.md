@@ -33,7 +33,11 @@ Preview, mutation and guidance are separate grants with their own expiry and
 generation. Only mutation starts reads and commands.
 
 The daemon holds one session at a time across all callers and windows. The slot
-stays taken through pauses and until the last native step has drained.
+stays taken through pauses and until every read and press has drained and the
+takeover guard is disarmed.
+
+The session runs in a task of its own. A transport that goes away closes the
+session and cannot cut its native work short.
 
 ## When a command can run
 
@@ -170,7 +174,9 @@ removed:
 | `Working` | uncertain write | `Closed` | `unknown`, `closed` |
 | any open phase | stop, disconnect, idle or bad input | `Closing`, then `Closed` | `closed` |
 
-`closed` is always last and follows the native drain.
+`closed` is always last and follows the native drain. A stop takes effect before
+that: from then on the session takes no input, starts nothing and reserves no
+window.
 
 ## Two kinds of stop
 
