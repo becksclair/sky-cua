@@ -149,7 +149,7 @@ Local checks
 
 ```bash
 just verify-rust
-uv run ruff format --check scripts && uv run ruff check scripts && uv run basedpyright && uv run pytest
+uv run ruff format --check scripts && uv run ruff check scripts && uv run ty check scripts && uv run pytest
 python3 scripts/build_plugin.py
 python3 scripts/live_agentic_loop_smoke.py
 python3 scripts/live_targeted_screenshot_smoke.py

@@ -32,30 +32,119 @@ fn step(regions: &mut Regions, source: Source, frame: &impl Rows, request: Reque
 
 /// Written from the definition, without the production spans or scale path.
 fn reference(frame: &Frame, whole: (u32, u32)) -> RgbImage {
-    let axis = |at: u32, from: u32, to: u32| {
-        let step = f64::from(from) / f64::from(to);
-        (f64::from(at) * step, f64::from(at + 1) * step)
-    };
-    RgbImage::from_fn(whole.0, whole.1, |x, y| {
-        let (left, right) = axis(x, frame.width, whole.0);
-        let (top, bottom) = axis(y, frame.height, whole.1);
-        let mut sum = [0.0; 3];
-        let mut total = 0.0;
-        for sy in top as u32..(bottom.ceil() as u32).min(frame.height) {
-            let row = frame.row(sy as usize).unwrap();
-            for sx in left as u32..(right.ceil() as u32).min(frame.width) {
-                let overlap = |from: f64, to: f64, at: u32| {
-                    to.min(f64::from(at) + 1.0) - from.max(f64::from(at))
-                };
-                let weight = overlap(top, bottom, sy) * overlap(left, right, sx);
-                for (channel, sum) in sum.iter_mut().enumerate() {
-                    *sum += weight * f64::from(row[sx as usize * 4 + 2 - channel]);
-                }
-                total += weight;
+    let mut raw = vec![0_u8; whole.0 as usize * whole.1 as usize * 3];
+    if frame.width == whole.0 && frame.height == whole.1 {
+        for y in 0..whole.1 as usize {
+            let src = frame.row(y).unwrap();
+            let dst = &mut raw[y * whole.0 as usize * 3..(y + 1) * whole.0 as usize * 3];
+            for (dst_px, src_px) in dst
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0)
+            {
+                dst_px[0] = src_px[2];
+                dst_px[1] = src_px[1];
+                dst_px[2] = src_px[0];
             }
         }
-        image::Rgb(sum.map(|sum| (sum / total).round() as u8))
-    })
+        return RgbImage::from_raw(whole.0, whole.1, raw).unwrap();
+    }
+
+    let build_spans = |from: u32, to: u32| -> (Vec<(usize, std::ops::Range<usize>)>, Vec<f64>) {
+        let step = f64::from(from) / f64::from(to);
+        let mut spans = Vec::with_capacity(to as usize);
+        let mut weights = Vec::with_capacity(to as usize * 3);
+        for at in 0..to {
+            let start = f64::from(at) * step;
+            let end = f64::from(at + 1) * step;
+            let first = start as u32;
+            let last = (end.ceil() as u32).min(from);
+            let weight_start = weights.len();
+            for src in first..last {
+                weights.push(end.min(f64::from(src) + 1.0) - start.max(f64::from(src)));
+            }
+            spans.push((first as usize, weight_start..weights.len()));
+        }
+        (spans, weights)
+    };
+
+    let (x_spans, x_weights) = build_spans(frame.width, whole.0);
+    let (y_spans, y_weights) = build_spans(frame.height, whole.1);
+    let row_bytes = whole.0 as usize * 3;
+    let mut src_rows: Vec<&[u8]> = Vec::new();
+
+    for (y, (sy_start, y_range)) in y_spans.iter().enumerate() {
+        let wy_slice = &y_weights[y_range.clone()];
+        src_rows.clear();
+        for sy in *sy_start..(*sy_start + wy_slice.len()) {
+            src_rows.push(frame.row(sy).unwrap());
+        }
+        let dst_row = &mut raw[y * row_bytes..(y + 1) * row_bytes];
+        for (dst_px, (sx_start, x_range)) in dst_row.as_chunks_mut::<3>().0.iter_mut().zip(&x_spans)
+        {
+            let wx_slice = &x_weights[x_range.clone()];
+            let sx_byte_start = *sx_start * 4;
+            let mut r = 0.0;
+            let mut g = 0.0;
+            let mut b = 0.0;
+            let mut total = 0.0;
+            for (&wy, row) in wy_slice.iter().zip(&src_rows) {
+                let mut offset = sx_byte_start;
+                for &wx in wx_slice {
+                    let weight = wy * wx;
+                    r += weight * f64::from(row[offset + 2]);
+                    g += weight * f64::from(row[offset + 1]);
+                    b += weight * f64::from(row[offset]);
+                    total += weight;
+                    offset += 4;
+                }
+            }
+            dst_px[0] = (r / total).round() as u8;
+            dst_px[1] = (g / total).round() as u8;
+            dst_px[2] = (b / total).round() as u8;
+        }
+    }
+    RgbImage::from_raw(whole.0, whole.1, raw).unwrap()
+}
+
+#[test]
+fn reference_matches_direct_definition_exactly() {
+    let direct = |frame: &Frame, whole: (u32, u32)| -> RgbImage {
+        let axis = |at: u32, from: u32, to: u32| {
+            let step = f64::from(from) / f64::from(to);
+            (f64::from(at) * step, f64::from(at + 1) * step)
+        };
+        RgbImage::from_fn(whole.0, whole.1, |x, y| {
+            let (left, right) = axis(x, frame.width, whole.0);
+            let (top, bottom) = axis(y, frame.height, whole.1);
+            let mut sum = [0.0; 3];
+            let mut total = 0.0;
+            for sy in top as u32..(bottom.ceil() as u32).min(frame.height) {
+                let row = frame.row(sy as usize).unwrap();
+                for sx in left as u32..(right.ceil() as u32).min(frame.width) {
+                    let overlap = |from: f64, to: f64, at: u32| {
+                        to.min(f64::from(at) + 1.0) - from.max(f64::from(at))
+                    };
+                    let weight = overlap(top, bottom, sy) * overlap(left, right, sx);
+                    for (channel, sum) in sum.iter_mut().enumerate() {
+                        *sum += weight * f64::from(row[sx as usize * 4 + 2 - channel]);
+                    }
+                    total += weight;
+                }
+            }
+            image::Rgb(sum.map(|sum| (sum / total).round() as u8))
+        })
+    };
+
+    for ((size, scale), whole) in [
+        (((720, 450), 1), (720, 450)),
+        (((720, 450), 2), (180, 113)),
+        (((765, 473), 1), (191, 118)),
+    ] {
+        let frame = Scene::new(size, scale).draw();
+        assert_eq!(reference(&frame, whole), direct(&frame, whole));
+    }
 }
 
 fn worst(a: &RgbImage, b: &RgbImage) -> u8 {

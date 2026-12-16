@@ -8,30 +8,22 @@ the two fixture copies also lives in `test_overlay_spec_codegen.py`.
 
 from __future__ import annotations
 
+import io
 import json
 import math
+import shutil
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 import generate_motion_fixtures as gmf
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = gmf.REPO_ROOT
 GENERATOR = REPO_ROOT / "scripts" / "generate_motion_fixtures.py"
-CANONICAL = REPO_ROOT / "resources" / "overlay" / "agent_overlay_motion_fixtures.json"
-ANDROID_COPY = (
-    REPO_ROOT
-    / "android"
-    / "phone-companion"
-    / "app"
-    / "src"
-    / "test"
-    / "resources"
-    / "overlay"
-    / "agent_overlay_motion_fixtures.json"
-)
 
 # Snapshot of the hand-maintained families that predate the generator, in file
 # order. The generator must never rewrite or reorder them.
@@ -51,50 +43,60 @@ PRE_EXISTING_FAMILIES = (
 GENERATED_FAMILIES = ("mover_trajectory", "approach_angle", "wrap_radians", "trail_resample")
 
 
+@pytest.fixture(autouse=True)
+def isolated_generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each xdist worker mutates its own copy instead of racing on the checkout.
+    for name in ("SPEC_PATH", "CANONICAL_OUT", "ANDROID_OUT"):
+        source = getattr(gmf, name)
+        target = tmp_path / source.relative_to(REPO_ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        monkeypatch.setattr(gmf, name, target)
+    monkeypatch.setattr(gmf, "REPO_ROOT", tmp_path)
+
+
 def _run_generator(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    cmd = [sys.executable, str(GENERATOR), *args]
-    return subprocess.run(
-        cmd,
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=check,
-    )
-
-
-@pytest.fixture
-def restore_fixture_copies():
-    """Restore both fixture copies after a test mutates them."""
-    canonical = CANONICAL.read_bytes()
-    android = ANDROID_COPY.read_bytes()
-    try:
-        yield
-    finally:
-        CANONICAL.write_bytes(canonical)
-        ANDROID_COPY.write_bytes(android)
+    cmd = [str(GENERATOR), *args]
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with patch.object(sys, "argv", cmd), redirect_stdout(stdout), redirect_stderr(stderr):
+        try:
+            code = gmf.main()
+        except SystemExit as exc:
+            assert isinstance(exc.code, int)
+            code = exc.code
+    result = subprocess.CompletedProcess(cmd, code, stdout.getvalue(), stderr.getvalue())
+    if check:
+        result.check_returncode()
+    return result
 
 
 def test_check_passes_when_fresh() -> None:
-    _run_generator()
-    result = _run_generator("--check")
+    # Verify the real checked-in fixture copies are up to date (read-only).
+    result = subprocess.run(
+        [sys.executable, str(GENERATOR), "--check"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     assert result.returncode == 0
     assert "up to date" in result.stdout
 
 
-def test_check_fails_when_android_copy_diverges(restore_fixture_copies: None) -> None:
+def test_check_fails_when_android_copy_diverges() -> None:
     _run_generator()
-    ANDROID_COPY.write_bytes(ANDROID_COPY.read_bytes() + b"\n")
+    gmf.ANDROID_OUT.write_bytes(gmf.ANDROID_OUT.read_bytes() + b"\n")
     result = _run_generator("--check", check=False)
     assert result.returncode == 1
     assert "stale or missing" in result.stderr
 
 
-def test_check_fails_when_generated_family_is_hand_edited(restore_fixture_copies: None) -> None:
+def test_check_fails_when_generated_family_is_hand_edited() -> None:
     _run_generator()
-    text = CANONICAL.read_text(encoding="utf-8")
+    text = gmf.CANONICAL_OUT.read_text(encoding="utf-8")
     mutated = text.replace('"name": "straight_arrival"', '"name": "straight_arrivalx"', 1)
     assert mutated != text
-    CANONICAL.write_text(mutated, encoding="utf-8")
+    gmf.CANONICAL_OUT.write_text(mutated, encoding="utf-8")
     result = _run_generator("--check", check=False)
     assert result.returncode == 1
     assert "stale or missing" in result.stderr
@@ -102,16 +104,16 @@ def test_check_fails_when_generated_family_is_hand_edited(restore_fixture_copies
 
 def test_regeneration_is_byte_idempotent() -> None:
     _run_generator()
-    first_canonical = CANONICAL.read_bytes()
-    first_android = ANDROID_COPY.read_bytes()
+    first_canonical = gmf.CANONICAL_OUT.read_bytes()
+    first_android = gmf.ANDROID_OUT.read_bytes()
     _run_generator()
-    assert CANONICAL.read_bytes() == first_canonical
-    assert ANDROID_COPY.read_bytes() == first_android
+    assert gmf.CANONICAL_OUT.read_bytes() == first_canonical
+    assert gmf.ANDROID_OUT.read_bytes() == first_android
 
 
 def test_both_copies_are_written_byte_identical() -> None:
     _run_generator()
-    assert CANONICAL.read_bytes() == ANDROID_COPY.read_bytes()
+    assert gmf.CANONICAL_OUT.read_bytes() == gmf.ANDROID_OUT.read_bytes()
 
 
 def test_f32_round_trips_known_binary32_values() -> None:
@@ -143,7 +145,7 @@ def test_flip_rule_accepts_samples_clear_of_flips() -> None:
 
 def test_new_families_present_and_pre_existing_untouched() -> None:
     _run_generator()
-    data = json.loads(CANONICAL.read_text(encoding="utf-8"))
+    data = json.loads(gmf.CANONICAL_OUT.read_text(encoding="utf-8"))
 
     families = list(data["fixtures"].keys())
     assert families == list(PRE_EXISTING_FAMILIES + GENERATED_FAMILIES)
@@ -162,7 +164,7 @@ def test_new_families_present_and_pre_existing_untouched() -> None:
 
 def test_generated_families_have_expected_shape() -> None:
     _run_generator()
-    data = json.loads(CANONICAL.read_text(encoding="utf-8"))
+    data = json.loads(gmf.CANONICAL_OUT.read_text(encoding="utf-8"))
     fixtures = data["fixtures"]
 
     trajectory_names = [case["name"] for case in fixtures["mover_trajectory"]]

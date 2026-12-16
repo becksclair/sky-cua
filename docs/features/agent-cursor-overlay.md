@@ -746,7 +746,7 @@ uv run python scripts/generate_overlay_spec.py --check
 uv run python scripts/generate_motion_fixtures.py --check
 uv run ruff format --check scripts
 uv run ruff check scripts
-uv run basedpyright
+uv run ty check scripts
 uv run pytest scripts/test_agent_cursor_smokes.py scripts/test_overlay_pointer_animations.py scripts/test_overlay_motion_animations.py scripts/test_generate_motion_fixtures.py scripts/test_overlay_spec_codegen.py
 cd android/phone-companion && JAVA_HOME=/usr/lib/jvm/java-21-openjdk ANDROID_SDK_ROOT="$HOME/Android/Sdk" ./gradlew :app:testDebugUnitTest --offline
 python3 scripts/build_plugin.py

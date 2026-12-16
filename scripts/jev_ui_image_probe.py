@@ -8,6 +8,7 @@ import io
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw
 
@@ -23,7 +24,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     if (out / "frozen.json").exists():
         raise FileExistsError("Refusing to overwrite image probe evidence")
-    cases = []
+    cases: list[dict[str, Any]] = []
     for color in ["red", "blue"]:
         started = time.perf_counter()
         im = Image.new("RGB", (320, 240), "white")

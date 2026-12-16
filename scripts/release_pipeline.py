@@ -232,7 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    handler = cast(Any, args.handler)
+    handler = args.handler
     return cast(int, handler(args))
 
 
