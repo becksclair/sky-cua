@@ -11,7 +11,7 @@ mod phone_direct;
 mod phone_features;
 mod sequence;
 mod service;
-pub use sequence::*;
+
 pub use appshot::{
     AppShotActionSnapshot, AppShotBrowserCaptureOutcome, AppShotBrowserCaptureStatus,
     AppShotBrowserReadiness, AppShotBrowserReadinessState, AppShotCapture, AppShotConsistency,
@@ -98,6 +98,10 @@ pub use phone_features::{
 };
 mod mac_effect;
 pub use mac_effect::{MacEffect, MacEffectOutcome, MacEffectReceipt};
+pub use sequence::{
+    MacSequence, MacSequenceDispatch, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStep,
+    MacSequenceStop,
+};
 pub use service::{
     APPSHOT_CAPTURE_CAPABILITY_V1, AppShotAccessibilityStatus, AppShotApplication,
     AppShotCaptureFlags, AppShotCaptureResult, AppShotImage, BROWSER_CONTROL_CAPABILITY_V1,

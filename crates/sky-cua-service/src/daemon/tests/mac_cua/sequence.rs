@@ -279,3 +279,26 @@ async fn sequence_socket_loss_during_write_or_during_final_reply_cannot_replay()
         assert!(daemon.desktop_lane.try_lock().is_ok());
     }
 }
+
+#[tokio::test]
+async fn sequence_dropped_progress_reader_stops_a_waiting_dispatch() {
+    let (backend, daemon, frame) = setup(Fault::WaitBeforeThird).await;
+    let ServiceRequest::MacSequence { context, plan } = request(&frame) else {
+        unreachable!()
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let work = daemon.run_sequence(context, &plan, CuaCancellation::new(), Some(&tx));
+    let lost = async {
+        backend.down.notified().await;
+        drop(rx);
+    };
+    let (response, ()) =
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(work, lost) })
+            .await
+            .unwrap();
+    let r = receipt(response);
+    assert_eq!(r.stop, Stop::Cancelled);
+    assert_eq!(r.skipped, [13, 14]);
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 2);
+    assert!(daemon.desktop_lane.try_lock().is_ok());
+}

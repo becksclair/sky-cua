@@ -8,6 +8,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 impl ServiceDaemon {
+    async fn sequence_current(
+        &self,
+        context: &CuaRequestContext,
+        plan: &MacSequence,
+        authority: &sky_cua_platform::model::AppShotEnvelope,
+    ) -> bool {
+        let snapshots = self.snapshots.lock().await;
+        snapshots
+            .get_if_latest(&plan.snapshot_id)
+            .is_some_and(|current| {
+                context.appshot_id.as_deref() == Some(authority.appshot_id.as_str())
+                    && mac_cua::matches_owner(authority, &context.session_id, &plan.window, current)
+            })
+    }
+
     pub(super) async fn run_sequence(
         &self,
         context: CuaRequestContext,
@@ -81,7 +96,7 @@ impl ServiceDaemon {
                 return response(receipt);
             }
         };
-        let snapshot = {
+        let (snapshot, authority) = {
             let mut snapshots = self.snapshots.lock().await;
             let Ok(source) = mac_cua::owned_snapshot(
                 &snapshots,
@@ -96,11 +111,15 @@ impl ServiceDaemon {
                 return response(receipt);
             }
             let source = source.clone();
-            snapshots.consume_appshot(appshot);
-            source
+            (
+                source,
+                snapshots
+                    .consume_appshot(appshot)
+                    .expect("checked while locked"),
+            )
         };
         for (position, step) in plan.steps.iter().enumerate() {
-            if !self.snapshots.lock().await.is_latest(&plan.snapshot_id) {
+            if !self.sequence_current(&context, plan, &authority).await {
                 break;
             }
             let interruption = || {
@@ -140,9 +159,19 @@ impl ServiceDaemon {
                 cancel.clone(),
             );
             tokio::pin!(work);
+            let interrupted = async {
+                if let Some(tx) = progress {
+                    tokio::select! {
+                        () = tx.closed() => {},
+                        () = tokio::time::sleep_until(deadline) => {},
+                    }
+                } else {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            };
             let result = tokio::select! {
                 result = &mut work => result,
-                () = tokio::time::sleep_until(deadline) => {
+                () = interrupted => {
                     cancel.cancel();
                     // Never drop a possible write. Drain the native lane first.
                     work.await

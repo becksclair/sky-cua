@@ -685,6 +685,14 @@ impl DesktopBackend for MacosDesktopBackend {
         true
     }
 
+    async fn execute_sequence_step(
+        &self,
+        dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,
+        cancellation: sky_cua_platform::model::CuaCancellation,
+    ) -> Result<sky_cua_platform::model::MacEffectReceipt, BackendError> {
+        cua::Turn::run(cancellation, self.ax.sequence_press(dispatch)).await
+    }
+
     async fn execute_cua_action(
         &self,
         request: sky_cua_platform::model::CuaBackendRequest,
