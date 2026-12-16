@@ -672,6 +672,24 @@ def test_sky_box_client_reads_the_documented_contract(
     with pytest.raises(WaveError, match="cannot release"):
         box.release(tmp_path)
 
+    # An interrupted run holds its locks until its guest operation has ended.
+    naps: list[float] = []
+    monkeypatch.setattr(box, "sleep", naps.append)
+    answer(
+        """echo "$@" >> calls
+        case $(wc -l < calls) in
+            *1) echo 'sky-box: Another guest command is using this worktree' >&2; exit 1 ;;
+            *3) echo 'sky-box: Finish the active guest operation first' >&2; exit 1 ;;
+        esac
+        echo '{"lease_id": "1"}'"""
+    )
+    box.release(tmp_path)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == ["status", "status", *["release --lease 1"] * 2] and len(naps) == 2
+    answer("echo 'sky-box: Another guest command is using this worktree' >&2; exit 1")
+    with pytest.raises(WaveError, match="still busy"):
+        box.release(tmp_path)
+
     assert not box.consent(tmp_path, "accessibility")
     approver = SkyBox(0, "/bin/test accessibility =")
     assert approver.consent(tmp_path, "accessibility")

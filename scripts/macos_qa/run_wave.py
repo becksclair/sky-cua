@@ -160,6 +160,8 @@ FAST_SECONDS = {"sequence": 130, "checked-effects": 70}
 DONE = ("passed", "reused", "deferred")
 QUIET_LOAD = 0.75  # of the host's cores
 QUIET_READINGS = 3
+# Sky Box refuses commands while an interrupted run still holds these locks.
+BUSY = ("Another guest command is using", "Finish the active guest operation first")
 
 
 class WaveError(RuntimeError):
@@ -253,8 +255,17 @@ class SkyBox:
                 f"Sky Box exited {run.returncode} without a result. See {log}"
             ) from None
 
+    def command(self, tree: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run a short Sky Box command, after any operation that is still ending."""
+        for _ in range(60):
+            run = subprocess.run([SKY_BOX, *args], cwd=tree, capture_output=True, text=True)
+            if not any(reason in run.stderr for reason in BUSY):
+                return run
+            self.sleep(2)
+        raise WaveError(f"Sky Box is still busy in {tree}")
+
     def lease(self, tree: Path) -> str | None:
-        run = subprocess.run([SKY_BOX, "status"], cwd=tree, capture_output=True, text=True)
+        run = self.command(tree, "status")
         if run.returncode == 0:
             return json.loads(run.stdout)["lease_id"]
         if "has no leased guest" in run.stderr:
@@ -263,8 +274,7 @@ class SkyBox:
 
     def release(self, tree: Path) -> None:
         if lease := self.lease(tree):
-            command = [SKY_BOX, "--wait", "120", "release", "--lease", lease]
-            run = subprocess.run(command, cwd=tree, capture_output=True, text=True)
+            run = self.command(tree, "release", "--lease", lease)
             if run.returncode:
                 raise WaveError(f"cannot release the guest of {tree}: {run.stderr.strip()}")
 
@@ -885,10 +895,15 @@ def main(argv: list[str] | None = None, box: SkyBox | None = None) -> int:
         conditions=conditions,
         quiet_wait=args.quiet_wait,
     )
-    with contextlib.ExitStack() as stack:
-        if len(plan.lanes) > len(lanes):
-            lanes.append(stack.enter_context(second_lane(output, revision, box.release)))
-        code = wave.run(lanes[: len(plan.lanes)], ROOT)
+    try:
+        with contextlib.ExitStack() as stack:
+            if len(plan.lanes) > len(lanes):
+                lanes.append(stack.enter_context(second_lane(output, revision, box.release)))
+            code = wave.run(lanes[: len(plan.lanes)], ROOT)
+    except (WaveError, OSError, subprocess.SubprocessError) as error:
+        # A guest that is still leased keeps its worktree, so that it can be released.
+        wave.error(str(error))
+        code = wave.finish()
     if args.json:
         print(json.dumps(wave.summary, indent=2))
     else:
