@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2_application_services::AXIsProcessTrusted;
@@ -5,7 +6,7 @@ use sky_cua_platform::diagnostics::BackendError;
 use sky_cua_platform::process::darwin::{ProcessGeneration, process_generation};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-use super::{Baseline, Delta, Dirty, Identity, Revision};
+use super::{Baseline, Delta, Dirty, Identity, Revision, WalkMeta};
 use crate::ax::lane::{DEADLINE_GRACE, JobGuard, LaneContext};
 use crate::ax::observer::{Observer, Pending};
 use crate::ax::ownership::{Scope, inspect};
@@ -21,14 +22,16 @@ use crate::{permissions, windows};
 // One window per lane. Changing windows resets lineage rather than keeping
 // another tree alive. The permits are independent of one-shot read eviction.
 pub(super) static SLOTS: Semaphore = Semaphore::const_new(refs::READS_TOTAL);
+static TRACKER_SESSION: AtomicU64 = AtomicU64::new(1);
 const RESYNC: Duration = Duration::from_secs(1);
 
 pub(in crate::ax) struct Tracker {
-    owner: ProcessGeneration,
+    pub(in crate::ax) session_id: String,
+    pub(in crate::ax) owner: ProcessGeneration,
     observer: Option<Observer>,
-    previous: Option<(MacWindow, Scope, Baseline)>,
+    pub(in crate::ax) previous: Option<(MacWindow, Scope, Baseline)>,
     last_full: Instant,
-    last_used: Instant,
+    pub(in crate::ax) last_used: Instant,
     // Release capacity after the source and retained handles.
     _slot: SemaphorePermit<'static>,
 }
@@ -57,6 +60,7 @@ impl Tracker {
             .map_err(|_| stale("AX observer limit reached"))?;
         Ok(Self {
             _slot: slot,
+            session_id: format!("ax-{}", TRACKER_SESSION.fetch_add(1, Ordering::Relaxed)),
             owner,
             observer: Observer::start(context.pid, &context.app, deadline),
             previous: None,
@@ -66,7 +70,7 @@ impl Tracker {
     }
 }
 
-fn current(
+pub(in crate::ax) fn current(
     context: &LaneContext,
     guard: &JobGuard<'_>,
     id: u32,
@@ -95,6 +99,19 @@ impl AxRuntime {
         target: Option<Identity>,
         budget: TreeBudget,
     ) -> Result<Delta, BackendError> {
+        self.changes_with_meta(pid, id, base, target, budget)
+            .await
+            .map(|(delta, _)| delta)
+    }
+
+    pub(crate) async fn changes_with_meta(
+        &self,
+        pid: i32,
+        id: u32,
+        base: Option<Revision>,
+        target: Option<Identity>,
+        budget: TreeBudget,
+    ) -> Result<(Delta, WalkMeta), BackendError> {
         let inner = self.inner.clone();
         let deadline = Instant::now() + budget.deadline;
         self.inner
@@ -181,6 +198,14 @@ impl AxRuntime {
                     if after.bounds != window.bounds || live != scope || tracker.expired() {
                         return Err(stale("AX scope changed during refresh"));
                     }
+                    let walk_truncated = walk.tree.truncated;
+                    let walk_timed_out = walk.tree.timed_out;
+                    let walk_incomplete = walk.stats.incomplete;
+                    let walk_web_gap = walk.tree.web_gap;
+                    let repeated_root = walk
+                        .handles
+                        .first()
+                        .is_some_and(|root| walk.handles[1..].contains(root));
                     // A destroyed token reappearing in the walk may identify
                     // a replacement. Even an identical stamp cannot certify it.
                     let base = previous
@@ -191,12 +216,23 @@ impl AxRuntime {
                     delta.unsupported = unsupported;
                     delta.refreshed = refreshed;
                     delta.dirty_to_readable = pending.since.map(|instant| instant.elapsed());
+                    let meta = WalkMeta {
+                        session_id: tracker.session_id.clone(),
+                        window_title: window.title.clone(),
+                        window_bounds: window.bounds.clone(),
+                        truncated: walk_truncated,
+                        timed_out: walk_timed_out,
+                        incomplete: walk_incomplete,
+                        web_gap: walk_web_gap,
+                        repeated_root,
+                        observer_lost: pending.lost,
+                    };
                     if !delta.partial {
                         tracker.previous = Some((window, scope, tree));
                     }
                     tracker.last_used = Instant::now();
                     context.tracker.replace(Some(tracker));
-                    Ok(delta)
+                    Ok((delta, meta))
                 },
             )
             .await

@@ -115,6 +115,38 @@ impl MacosDesktopBackend {
             .await
     }
 
+    /// Pull a bounded, read-only compact control map or revisioned delta for
+    /// one process and window. Never publishes an AppShot, never evicts
+    /// retained action handles or observations, and grants no action authority.
+    pub async fn accessibility_compact_changes(
+        &self,
+        session: &mut ax::compact::CompactAccessibilitySession,
+        pid: i32,
+        window_id: u32,
+        request: &crate::compact_context::ProjectionRequest,
+    ) -> Result<ax::compact::CompactContextPull, BackendError> {
+        session
+            .pull_on_runtime(&self.ax, pid, window_id, request, ax::TreeBudget::default())
+            .await
+    }
+
+    /// Execute a targeted, typed, read-only detail query (allowlisted
+    /// attributes or parameterized text range/line/bounds) for one control in
+    /// the current retained revision. Enforces positive live scope, identity,
+    /// and protection checks before and after every AX getter.
+    pub async fn accessibility_control_detail(
+        &self,
+        scope: &crate::compact_context::ScopeKey,
+        revision: u64,
+        id: &crate::compact_context::ScopedControlId,
+        query: &crate::compact_context::ControlDetailQuery,
+        budget: &crate::compact_context::CompactContextBudget,
+    ) -> Result<crate::compact_context::ControlDetailResult, BackendError> {
+        self.ax
+            .read_control_detail(scope, revision, id, query, budget)
+            .await
+    }
+
     /// Watches `input`'s window after background input and says so when it
     /// may still come forward.
     fn follow_order(

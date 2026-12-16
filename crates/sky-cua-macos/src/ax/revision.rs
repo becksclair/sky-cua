@@ -15,7 +15,7 @@ use sky_cua_platform::model::ElementNode;
 use super::element::AxElement;
 use super::identity::Stamp;
 use super::tree::WalkOutput;
-pub(super) use refresh::Tracker;
+pub(super) use refresh::{Tracker, current};
 
 static SERIAL: AtomicU64 = AtomicU64::new(1);
 
@@ -23,6 +23,28 @@ static SERIAL: AtomicU64 = AtomicU64::new(1);
 pub struct Revision(u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Identity(u64);
+
+impl Revision {
+    #[must_use]
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub(in crate::ax) fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+impl Identity {
+    #[must_use]
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub(in crate::ax) fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -80,6 +102,10 @@ impl Projection {
         self.revision.filter(|_| !self.partial)
     }
 
+    pub fn is_partial(&self) -> bool {
+        self.partial
+    }
+
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }
@@ -129,14 +155,30 @@ impl Projection {
     }
 }
 
-struct Baseline {
-    view: Projection,
-    handles: Vec<AxElement>,
-    stamps: Vec<Stamp>,
+pub(in crate::ax) struct Baseline {
+    pub(in crate::ax) view: Projection,
+    pub(in crate::ax) handles: Vec<AxElement>,
+    pub(in crate::ax) stamps: Vec<Stamp>,
+    pub(in crate::ax) identity_gap: bool,
+}
+
+/// Read-only walk metadata paired with a `#166` `Delta` for compact context
+/// projection without changing `Delta`'s public struct layout.
+#[derive(Debug, Clone)]
+pub(crate) struct WalkMeta {
+    pub session_id: String,
+    pub window_title: Option<String>,
+    pub window_bounds: sky_cua_platform::model::RectF,
+    pub truncated: bool,
+    pub timed_out: bool,
+    pub incomplete: bool,
+    pub web_gap: Option<super::WebGap>,
+    pub repeated_root: bool,
+    pub observer_lost: bool,
 }
 
 impl Baseline {
-    fn index(&self, id: Identity) -> Option<usize> {
+    pub(in crate::ax) fn index(&self, id: Identity) -> Option<usize> {
         self.view.nodes.iter().position(|row| row.id == id)
     }
 
@@ -217,6 +259,7 @@ impl Baseline {
                 },
                 handles: walk.handles,
                 stamps: walk.stamps,
+                identity_gap: walk.stats.identity_gap,
             },
             delta,
         )

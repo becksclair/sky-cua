@@ -48,6 +48,7 @@ def main() -> None:
             "native",
             "appshot",
             "ax-revisions",
+            "compact-context",
             "observation",
             "signed-observation",
             "engines",
@@ -346,7 +347,7 @@ def main() -> None:
             run_cold(report, missing)
         elif suite == "overlay":
             report.check("overlay_stacking", stacking)
-        elif suite not in ("observation", "ax-revisions"):
+        elif suite not in ("observation", "ax-revisions", "compact-context"):
             with fixture("Target") as target:
                 bring_forward("Target", target)
                 if suite in ("probes", "all"):
@@ -365,6 +366,14 @@ def main() -> None:
                     report.check(
                         name, lambda name=name: probe(name, **env), ", ".join(sorted(missing))
                     )
+        if suite == "compact-context":
+            with fixture("CompactContext", binary="CompactContext") as pid:
+                env = {"COMPACT_PID": str(pid), "COMPACT_DIR": str(CONTROL)}
+                report.check(
+                    "compact_context_and_detail",
+                    lambda: probe("compact_context_and_detail", **env),
+                    ", ".join(sorted(missing)),
+                )
         if suite in ("observation", "all"):
             report.check("observation", observation, ", ".join(sorted(missing)))
     finally:

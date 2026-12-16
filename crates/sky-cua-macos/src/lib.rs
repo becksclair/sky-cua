@@ -4,6 +4,7 @@
 //! target so their unit tests run in any workspace gate; everything that
 //! touches macOS frameworks is gated on `target_os = "macos"`.
 
+pub mod compact_context;
 pub mod coords;
 pub mod keymap;
 pub mod power_assertions;
@@ -57,5 +58,7 @@ pub fn default_http_browser() -> Option<(String, std::path::PathBuf)> {
     })
 }
 
+#[cfg(target_os = "macos")]
+pub use ax::compact as compact_accessibility;
 #[cfg(target_os = "macos")]
 pub use ax::revision as accessibility;

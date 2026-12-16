@@ -10,6 +10,8 @@
 mod actions;
 mod background;
 mod chromium;
+pub mod compact;
+mod detail;
 mod element;
 mod gesture;
 mod identity;
