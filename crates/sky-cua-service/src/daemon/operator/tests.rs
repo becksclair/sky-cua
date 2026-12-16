@@ -683,9 +683,10 @@ fn a_planner_sees_only_the_current_controls() {
     assert!(bench.m.controls("snapshot-1").is_some());
     bench.run(1);
     assert!(bench.m.controls("snapshot-1").is_none(), "used up");
-    let mut bench = Bench::ready();
-    bench.m.pause(PauseReason::Activity);
-    assert!(bench.m.controls("snapshot-1").is_none());
+    for mut bench in [Bench::ready(), reading().0] {
+        bench.m.pause(PauseReason::Activity);
+        assert!(bench.m.controls("snapshot-1").is_none());
+    }
 
     let node: sky_cua_platform::model::ElementNode = serde_json::from_value(json!({
         "element_index": 0, "role": "text field", "name": "Code", "value": "secret",

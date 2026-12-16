@@ -219,6 +219,10 @@ fn the_owner_hears_each_interruption_and_resumes_around_its_own_observation() {
     assert!(!session.ready(mark));
     assert!(session.ready(session.mark()));
     assert_eq!(control.phase(), Phase::Armed);
+    assert!(
+        !session.ready(mark),
+        "armed again, but for a later observation"
+    );
 
     let mark = session.mark();
     control.pause();

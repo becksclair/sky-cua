@@ -137,6 +137,8 @@ struct Desktop {
     /// Writes that carry no operator command.
     outside: Arc<AtomicUsize>,
     activated: Arc<Mutex<Option<WindowTarget>>>,
+    /// The last check of a read before it is published.
+    sampled: Arc<Notify>,
     /// Holds this step after its press and before its proof.
     settle: Option<(usize, Gate)>,
     /// Panics at this step, after its press.
@@ -167,6 +169,7 @@ impl Desktop {
             cleanups: Arc::default(),
             outside: Arc::default(),
             activated: Arc::default(),
+            sampled: Arc::default(),
             settle: None,
             crash: None,
             cleanup: None,
@@ -383,6 +386,7 @@ impl DesktopBackend for Desktop {
     }
 
     async fn sample_observation(&self, _: &ObservationMark) -> Option<ObservationMark> {
+        self.sampled.notify_one();
         self.mark()
     }
 
@@ -1475,6 +1479,29 @@ async fn operator_escape_stops_at_once_and_activity_pauses_until_a_resume() {
     gate.release.notify_one();
     assert_eq!(host.closed().await, CloseReason::Requested);
     assert_eq!(person.disarmed.load(Ordering::SeqCst), 1);
+}
+
+/// Such a read still succeeds, because it no longer looks for a stop.
+#[tokio::test]
+async fn operator_never_arms_the_monitor_for_a_read_that_a_pause_overtook() {
+    let (mut host, gate, early) = planned_early().await;
+    let daemon = host.daemon.clone();
+    let publishing = daemon.snapshots.lock().await;
+    gate.release.notify_one();
+    let sampled = host.desktop.sampled.clone();
+    tokio::time::timeout(LIMIT, sampled.notified())
+        .await
+        .unwrap();
+    host.control.pause(PauseReason::Requested);
+    drop(publishing);
+    assert_eq!(host.until(paused).await, PauseReason::Requested);
+
+    drop(daemon.desktop_lane.lock().await);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(daemon.snapshots.lock().await.get(&early.1).is_some());
+    assert_eq!(host.desktop.person.checks.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
