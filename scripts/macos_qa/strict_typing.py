@@ -99,6 +99,8 @@ def insert(session: Session, report: Results, caller: str, key: bool, mode: str)
     if mode == "unsupported":
         text += "\t"
     args = {"key": "x"} if key else {"text": text}
+    # These count what the action itself reads. The look that follows it reads too.
+    measured = {"include_observation": False} if mode in ("strict", "protect-prefix") else {}
     late = mode in ("late", "late-peer", "late-selection")
     expected = None
     if mode in ("protected", "explicit", "unsupported", "nonkey"):
@@ -136,7 +138,7 @@ def insert(session: Session, report: Results, caller: str, key: bool, mode: str)
                 "desktop_keyboard",
                 action,
                 strict=strict,
-                mcp={"operation": action, **args},
+                mcp={"operation": action, **args, **measured},
                 js=args,
                 expected=expected,
                 interrupt=marker if mode == "cancel" else None,
