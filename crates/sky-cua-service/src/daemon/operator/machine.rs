@@ -403,7 +403,8 @@ impl Machine {
                 )
             }
         };
-        let interrupted = run.stop.now.is_cancelled();
+        // The turn cancels its token whenever it ends, so the token cannot tell.
+        let interrupted = self.phase != Phase::Working;
         match stop {
             Stop::Complete => {}
             Stop::Unknown => {

@@ -446,6 +446,15 @@ fn new_intent_stops_between_steps_and_a_pause_stops_at_once() {
     let job = bench.run(1);
     bench.m.receive(OWNER, message(Body::Pause {}), bench.now);
     assert!(job.stop.now.is_cancelled());
+
+    // The turn guard cancels the same token when a run ends by itself.
+    let mut bench = Bench::ready();
+    let job = bench.run(1);
+    bench.m.receive(OWNER, message(Body::Revise {}), bench.now);
+    job.stop.now.cancel();
+    let half = receipt(MacSequenceStop::Cancelled, &[11], Some(11), &[12]);
+    bench.finish(1, half);
+    assert!(matches!(bench.last(), Kind::Superseded { command: 1, .. }));
 }
 
 #[test]
