@@ -239,7 +239,11 @@ done
 if ((${#packages[@]})); then
     cargo build --locked "${packages[@]}"
     for name in "${daemon[@]}"; do
-        ! needed "$name" || put "target/debug/$name" "$name"
+        needed "$name" || continue
+        put "target/debug/$name" "$name"
+        # A clone keeps its old time, and the freshness gate in the guest compares that
+        # with the sources. A checkout makes those newer without a new link.
+        touch "$stage/$name"
     done
 fi
 

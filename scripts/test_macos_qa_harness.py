@@ -55,13 +55,15 @@ if [[ $1 == nextest ]]; then
     done
     echo '{"rust-binaries":{'"${rows#,}"'}}'
 else
-    touch target/debug/sky-cua-{client,service,overlay-host}
+    # Cargo leaves a binary that is already current at its old modification time.
+    touch -t 200001010000 target/debug/sky-cua-{client,service,overlay-host}
 fi
 """,
     "uv": 'echo "$PWD/python/bin/python3.12"',
     "rsync": 'echo rsync >>calls.log; mkdir -p "${*: -1}/python3.12"; touch "${*: -1}/python3.12/os.py"',
     # The BSD forms of these are what the script uses on a Mac.
-    "cp": '[[ $1 != -c ]] || shift; exec /bin/cp "$@"',
+    # A clone keeps the modification time of its source.
+    "cp": '[[ $1 != -c ]] || { shift; set -- -p "$@"; }; exec /bin/cp "$@"',
     "stat": "echo 1 1",
 }
 
@@ -134,6 +136,15 @@ def test_a_suite_stages_exactly_what_it_runs(stage, suite: str, expected: set[st
     staged, calls = stage(suite)
     assert staged == expected
     assert any(line.startswith("cargo build") for line in calls) == bool(DAEMON & expected)
+
+
+def test_a_binary_that_cargo_confirmed_is_newer_than_its_sources(stage, tmp_path: Path) -> None:
+    sources = tmp_path / "Cargo.toml"
+    sources.touch()
+    stage("ax-revisions")
+    for name in DAEMON:
+        staged = tmp_path / "target/macos-qa" / name
+        assert staged.stat().st_mtime >= sources.stat().st_mtime, name
 
 
 def test_an_unchanged_fixture_is_never_compiled_again(stage, tmp_path: Path) -> None:
