@@ -401,9 +401,15 @@ impl Machine {
         })
     }
 
+    /// False once anything has interrupted that read. Its token cannot tell,
+    /// because the capture also cancels it at a normal end.
+    pub fn is_reading(&self, ticket: u64) -> bool {
+        matches!(&self.reading, Some((number, _)) if *number == ticket)
+    }
+
     /// The Accessibility part of a read. A repeated read replaces it.
     pub fn drafted(&mut self, ticket: u64, snapshot_id: &str, controls: ControlMap) {
-        if self.reading.as_ref().map(|(number, _)| *number) != Some(ticket) {
+        if !self.is_reading(ticket) {
             return;
         }
         self.refuse_held();
@@ -427,7 +433,7 @@ impl Machine {
         now: Instant,
     ) -> Option<Admitted> {
         // An interruption since the read began makes its result void.
-        if self.reading.as_ref().map(|(number, _)| *number) != Some(ticket) {
+        if !self.is_reading(ticket) {
             return None;
         }
         self.reading = None;

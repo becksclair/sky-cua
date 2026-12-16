@@ -722,7 +722,7 @@ fn a_planner_sees_only_the_current_controls() {
 #[test]
 fn random_orders_never_admit_or_keep_a_stale_command() {
     let mut overlapped = 0;
-    for seed in 0..3_000 {
+    for seed in 0..10_000 {
         let mut rng = Rng(seed);
         let mut bench = Bench::ready();
         let mut tickets = vec![];
@@ -741,7 +741,9 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                 0 | 1 => tickets.extend(bench.m.begin_read()),
                 2 | 3 if !tickets.is_empty() => {
                     let ticket = tickets.swap_remove(rng.below(tickets.len()));
-                    let label = ["North", "South"][rng.below(2)];
+                    // Most windows have not changed since the early read.
+                    let drafted = drafts.get(&ticket.number).filter(|_| rng.below(4) > 0);
+                    let label = *drafted.unwrap_or(&["North", "South"][rng.below(2)]);
                     let verified = rng.below(4) > 0;
                     let result = observation(ticket.number).map(|o| Observation {
                         verified,

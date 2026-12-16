@@ -378,7 +378,7 @@ impl ServiceDaemon {
         };
         let observation = observation.ok_or(PauseReason::ObservationFailed)?;
         // A read that was interrupted must not arm the monitor again.
-        if ticket.cancel.is_cancelled() || !local.ready(mark) {
+        if !control.with(|m| m.is_reading(ticket.number)) || !local.ready(mark) {
             return Err(PauseReason::Activity);
         }
         Ok(observation)
