@@ -206,6 +206,22 @@ def test_the_build_refuses_unknown_and_incompatible_suites(stage) -> None:
     assert any(line.startswith("cargo nextest") and "--release" in line for line in calls)
 
 
+def test_a_batch_never_tests_another_suites_archive(stage, tmp_path: Path) -> None:
+    for name in ("release", "cua"):
+        (tmp_path / name).write_text(name)
+    env = {"MACOS_QA_CUA_ARCHIVE": str(tmp_path / "cua")}
+    archive = tmp_path / "target/macos-qa/sky-cua-darwin-arm64.tar.gz"
+    stage("cua cua-denied", **env)
+    assert archive.read_text() == "cua"
+
+    # These install the checkout's own build, and shortcuts installs nothing.
+    for other in ("display-recovery", "shortcuts"):
+        output = stage(f"cua {other}", code=2, **env)[1]
+        assert any("These suites test different packages" in line for line in output)
+        stage(f"cua {other}", MACOS_QA_ARCHIVE=str(tmp_path / "release"), **env)
+        assert archive.read_text() == "release"
+
+
 SERVER = """#!{python}
 import json, os, pathlib, sys, time
 assert sys.argv[1:] == ["sample-serve"]

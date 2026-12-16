@@ -27,10 +27,21 @@ selected() {
     return 1
 }
 
+# The release archive a suite names. An empty answer means one built from this checkout.
+archive_for() {
+    local archive=
+    case $1 in
+        browse) archive=${MACOS_QA_BROWSE_ARCHIVE:-} ;;
+        cua | cua-cancellation | cua-denied | cua-screen-only) archive=${MACOS_QA_CUA_ARCHIVE:-} ;;
+    esac
+    echo "${MACOS_QA_ARCHIVE:-$archive}"
+}
+
 needs=" "
 need() {
     local name
     for name; do
+        if [[ $name == archive ]]; then archives+=("$(archive_for "$suite")"); fi
         needed "$name" || needs+="$name "
     done
 }
@@ -111,6 +122,15 @@ for suite in "${suites[@]}"; do
         *) fail "Unknown macOS QA suite: $suite" 2 ;;
     esac
 done
+
+# The stage holds one archive, and shortcuts picks its target by whether it is there.
+if needed archive; then
+    mixed="These suites test different packages. Set MACOS_QA_ARCHIVE or run them separately."
+    for archive in "${archives[@]}"; do
+        [[ $archive == "${archives[0]}" ]] || fail "$mixed" 2
+    done
+    ! selected shortcuts || [[ -n ${MACOS_QA_ARCHIVE:-} ]] || fail "$mixed" 2
+fi
 
 # Leftovers from another suite would only make the guest archive larger. Clones
 # make restaging free, so everything except the Python runtime starts over.
@@ -257,12 +277,7 @@ if selected upgrade-denied || { selected browse && [[ -n ${MACOS_QA_NODE_ONLY:-}
     put "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" node-only.tar.gz
 fi
 if needed archive; then
-    archive=${MACOS_QA_ARCHIVE:-}
-    if [[ -z $archive ]] && selected browse; then
-        archive=${MACOS_QA_BROWSE_ARCHIVE:-}
-    elif [[ -z $archive ]] && selected cua cua-cancellation cua-denied cua-screen-only; then
-        archive=${MACOS_QA_CUA_ARCHIVE:-}
-    fi
+    archive=${archives[0]}
     if [[ -z $archive ]]; then
         SKY_CUA_MACOS_SIGNING_IDENTITY=- "$python" install.py build
         archive=dist/sky-cua-darwin-arm64.tar.gz
