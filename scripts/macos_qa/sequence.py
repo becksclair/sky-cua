@@ -46,6 +46,22 @@ def check_hits(app: str, owner: int, hits: list[Payload], count: int) -> None:
         last = hit["ns"]
 
 
+def final_record(app: str, final_observation: int) -> Payload:
+    prior = ledger()
+    if app == "Keypad":
+        return prior
+    command = CONTROL / app.replace(" ", "")
+    pending = command.with_suffix(".pending")
+    pending.write_text("inspect-order")
+    pending.replace(command)
+    wait_for(lambda: not command.exists(), "final accessible order")
+    record = ledger()
+    assert record["clock"] > final_observation
+    assert record["hits"] == prior["hits"]
+    assert record["documentOrder"] == prior["documentOrder"]
+    return record
+
+
 def check_order(app: str, record: Payload) -> None:
     order = list("1234") if app == "Keypad" else ["Dune", "Middlemarch", "Persuasion", "Beloved"]
     for hit, name in zip(record["hits"], CASES[app], strict=True):
@@ -441,7 +457,7 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                         if route != "point":
                             assert row["before"]["pointer"] == row["after"]["pointer"]
                         if pair >= 0:
-                            row["ledger"] = ledger()
+                            row["ledger"] = final_record(app, row["final_observation"])
                             check_order(app, row["ledger"])
                         row["ok"] = True
                     finally:
