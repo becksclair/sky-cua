@@ -44,26 +44,26 @@ for suite in "${suites[@]}"; do
         sampler) need tests Fixture VirtualDisplay ;;
         probes | takeover) need tests Fixture ;;
         compact-context) need tests Fixture CompactContext ;;
-        ax-revisions) need tests Fixture Revisions ;;
-        dialogs) need tests $daemon Fixture Revisions Dialogs ;;
+        ax-revisions) need tests "${daemon[@]}" Fixture Revisions ;;
+        dialogs) need tests "${daemon[@]}" Fixture Revisions Dialogs ;;
         dialogs-installed) need tests archive Fixture Dialogs ;;
-        appshot) need tests $daemon Fixture Dialogs ;;
-        observation | native) need tests $daemon Fixture ;;
-        engines | chromium | electron) need tests $daemon Fixture engines ;;
-        all) need tests $daemon Fixture Dialogs engines ;;
+        appshot) need tests "${daemon[@]}" Fixture Dialogs ;;
+        observation | native) need tests "${daemon[@]}" Fixture ;;
+        engines | chromium | electron) need tests "${daemon[@]}" Fixture engines ;;
+        all) need tests "${daemon[@]}" Fixture Dialogs engines ;;
         overlay) need tests sky-cua-overlay-host Fixture OverlayFixture OrderTrace.dylib ;;
-        menu) need tests $daemon Fixture OverlayFixture ;;
-        cold) need tests $daemon Fixture ColdCover engines ;;
-        scroll) need tests $daemon Fixture ScrollFixture engines ;;
+        menu) need tests "${daemon[@]}" Fixture OverlayFixture ;;
+        cold) need tests "${daemon[@]}" Fixture ColdCover engines ;;
+        scroll) need tests "${daemon[@]}" Fixture ScrollFixture engines ;;
         shortcuts)
             # It checks the installed package whenever an archive is staged.
             need tests Fixture Shortcuts engines
-            if [[ -n ${MACOS_QA_ARCHIVE:-} ]]; then need archive; else need $daemon; fi
+            if [[ -n ${MACOS_QA_ARCHIVE:-} ]]; then need archive; else need "${daemon[@]}"; fi
             ;;
         native-timing)
             : "${MACOS_QA_CHROMIUM_APP:?Set the Brave application path}"
             : "${MACOS_QA_ELECTRON_ZIP:?Set the Electron archive path}"
-            need tests $daemon Fixture Shortcuts Timing engines
+            need tests "${daemon[@]}" Fixture Shortcuts Timing engines
             ;;
         preview) need tests service-tests sky-cua-overlay-host ExclusionFixture OverlayFixture ;;
         preview-regions)
@@ -75,7 +75,7 @@ for suite in "${suites[@]}"; do
             : "${MACOS_QA_FENCE_BASE:?Set the archive to compare latency with}"
             need tests service-tests archive Fixture Fence
             ;;
-        presence) need $daemon ;;
+        presence) need "${daemon[@]}" ;;
         launch) need archive Fixture LaunchFixture ;;
         packaging) need archive ;;
         # Builds its own tools below.
@@ -211,12 +211,12 @@ for line in sys.stdin:
 fi
 
 packages=()
-for name in $daemon; do
+for name in "${daemon[@]}"; do
     ! needed "$name" || packages+=(-p "$name")
 done
 if ((${#packages[@]})); then
     cargo build --locked "${packages[@]}"
-    for name in $daemon; do
+    for name in "${daemon[@]}"; do
         ! needed "$name" || put "target/debug/$name" "$name"
     done
 fi

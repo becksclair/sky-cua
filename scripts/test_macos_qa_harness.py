@@ -20,6 +20,7 @@ from macos_qa import probes
 SOURCES = Path(__file__).parent / "macos_qa"
 DAEMON = {"sky-cua-client", "sky-cua-service", "sky-cua-overlay-host"}
 TESTS = {"tests/sky-cua-macos"}
+BOTH = TESTS | DAEMON | {"Fixture", "CompactContext", "Revisions"}
 
 # Stand-ins for the Apple and Rust toolchains. Every call is logged.
 TOOLS = {
@@ -116,7 +117,7 @@ def compiled(calls: list[str]) -> set[str]:
     [
         ("preflight", TESTS),
         ("compact-context", TESTS | {"Fixture", "CompactContext"}),
-        ("ax-revisions", TESTS | {"Fixture", "Revisions"}),
+        ("ax-revisions", TESTS | DAEMON | {"Fixture", "Revisions"}),
         ("dialogs", TESTS | DAEMON | {"Fixture", "Revisions", "Dialogs"}),
         ("presence", DAEMON),
         ("", TESTS | DAEMON | {"Fixture", "Dialogs"}),
@@ -125,8 +126,8 @@ def compiled(calls: list[str]) -> set[str]:
             "overlay",
             TESTS | {"sky-cua-overlay-host", "Fixture", "OverlayFixture", "OrderTrace.dylib"},
         ),
-        ("compact-context ax-revisions", TESTS | {"Fixture", "CompactContext", "Revisions"}),
-        ("compact-context,ax-revisions", TESTS | {"Fixture", "CompactContext", "Revisions"}),
+        ("compact-context ax-revisions", BOTH),
+        ("compact-context,ax-revisions", BOTH),
     ],
 )
 def test_a_suite_stages_exactly_what_it_runs(stage, suite: str, expected: set[str]) -> None:
