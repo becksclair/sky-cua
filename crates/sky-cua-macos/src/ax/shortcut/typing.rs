@@ -1,4 +1,4 @@
-//! Evidence needed to keep typing across a Return or Tab. No event is
+//! Evidence of plain input and of edits across a Return or Tab. No event is
 //! repeated here. The first responder and protection are checked around
 //! each edit, and no document content leaves this AX job.
 use super::*;
@@ -23,7 +23,86 @@ pub(in crate::ax) fn typing_selection(focus: &AxElement) -> Result<Selection, Ba
     value.confirmed_single.then_some(value).ok_or_else(single)
 }
 
+/// Only check a plain insertion at an observed, writable native field.
+/// The primary caret cannot rule out other selections. It can disprove
+/// delivery, but never authorizes a suffix or a verified effect.
+pub(in crate::ax) fn plain_field(
+    focus: &AxElement,
+    root: &AxElement,
+    guard: &JobGuard<'_>,
+) -> Result<Option<Selection>, BackendError> {
+    use crate::ax::ownership::optional_attribute;
+    let role = optional_attribute("AXRole", focus.copy_attribute(&cf_string("AXRole")))?;
+    if role.as_deref().and_then(as_string).as_deref() != Some("AXTextField")
+        || optional_attribute("AXValue", focus.is_settable(&cf_string("AXValue")))? != Some(true)
+        || !native_editor_path(focus, root, guard)?
+    {
+        return Ok(None);
+    }
+    match selection::read(focus, false) {
+        Ok(before) => Ok((before.range.1 == 0).then_some(before)),
+        Err(error) if error.code == BackendErrorCode::ActionUnsupportedForEnvironment.as_str() => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn poll_editor(
+    confirm: impl Fn() -> Result<(), BackendError>,
+) -> impl Fn() -> Result<(), BackendError> {
+    let start = Instant::now();
+    move || {
+        if start.elapsed() >= EDIT_WAIT {
+            return Err(unknown());
+        }
+        std::thread::sleep(Duration::from_millis(8));
+        confirm()
+    }
+}
+
 impl Selection {
+    pub(in crate::ax) fn wait_for_plain_text(
+        &self,
+        focus: &AxElement,
+        units: usize,
+        confirm: impl Fn() -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
+        self.check_plain(
+            units,
+            || selection::read(focus, false),
+            poll_editor(confirm),
+        )
+    }
+
+    fn check_plain(
+        &self,
+        units: usize,
+        mut read: impl FnMut() -> Result<Self, BackendError>,
+        mut wait: impl FnMut() -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
+        let expected = self.after_inserting(isize::try_from(units).map_err(|_| unknown())?)?;
+        loop {
+            let actual = read()?;
+            if self.confirmed_single != actual.confirmed_single {
+                return Err(unknown());
+            }
+            if actual.range == expected.range && actual.length == expected.length {
+                return Ok(());
+            }
+            // The final edit can still be queued behind a visible prefix.
+            // Never count a selection change or just a caret move as entry.
+            let added = actual.length - self.length;
+            if added < 0
+                || actual.length >= expected.length
+                || actual.range != (self.range.0 + added, 0)
+            {
+                return Err(unknown());
+            }
+            wait()?;
+        }
+    }
+
     // Poll only the exact old state. A third state, a changed recipient or
     // an unreadable selection ends the operation immediately.
     fn wait_for_edit(
@@ -48,18 +127,7 @@ impl Selection {
         expected: Self,
         confirm: impl Fn() -> Result<(), BackendError>,
     ) -> Result<Self, BackendError> {
-        let start = Instant::now();
-        self.wait_for_edit(
-            expected,
-            || typing_selection(focus),
-            || {
-                if start.elapsed() >= EDIT_WAIT {
-                    return Err(unknown());
-                }
-                std::thread::sleep(Duration::from_millis(8));
-                confirm()
-            },
-        )
+        self.wait_for_edit(expected, || typing_selection(focus), poll_editor(confirm))
     }
 
     fn all(&self) -> Self {
@@ -128,6 +196,50 @@ fn check_units(value: &CFType, units: &[u16]) -> Result<(), BackendError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_line_field_must_advance_by_the_whole_insertion() {
+        let after = |n: isize| Selection {
+            range: (10 + n, 0),
+            length: 13 + n,
+            first_line: false,
+            confirmed_single: false,
+        };
+        let before = after(0);
+        let mut delayed = [after(0), after(20), after(40), after(47)].into_iter();
+        before
+            .check_plain(47, || Ok(delayed.next().unwrap()), || Ok(()))
+            .unwrap();
+        assert!(delayed.next().is_none());
+        for actual in [
+            after(0),
+            after(20),
+            after(48),
+            Selection {
+                range: (13, 0),
+                ..after(0)
+            },
+            Selection {
+                range: (57, 0),
+                ..after(20)
+            },
+            Selection {
+                confirmed_single: true,
+                ..after(47)
+            },
+        ] {
+            assert!(
+                before
+                    .check_plain(47, || Ok(actual.clone()), || Err(unknown()))
+                    .is_err()
+            );
+        }
+        assert!(
+            before
+                .check_plain(47, || Err(unknown()), || panic!("retried failed read"))
+                .is_err()
+        );
+    }
 
     #[test]
     fn delayed_select_all_must_settle_before_the_first_replacement() {

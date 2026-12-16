@@ -127,7 +127,24 @@ impl KeyboardRecipient {
                 .ok_or_else(|| stale("no selection to verify typing"))
         };
         let edit = match &probe.check {
-            TextCheck::Recipient => return Ok(current),
+            TextCheck::Recipient => {
+                current.edit = probe.previous.as_ref().and_then(|p| p.edit.clone());
+                return Ok(current);
+            }
+            TextCheck::PlainStart => {
+                let Some((scope, _)) = observed else {
+                    return Ok(current);
+                };
+                let before = super::shortcut::plain_field(&current.focus, scope.active(), guard)?;
+                confirm()?;
+                current.edit = before;
+                return Ok(current);
+            }
+            TextCheck::PlainEnd(units) => {
+                previous()?.wait_for_plain_text(&current.focus, *units, confirm)?;
+                confirm()?;
+                return Ok(current);
+            }
             TextCheck::Start => super::shortcut::typing_selection(&current.focus)?,
             TextCheck::Replace => previous()?.wait_for_select_all(&current.focus, confirm)?,
             TextCheck::Inserted(units) => {
@@ -363,6 +380,15 @@ impl AxRuntime {
         fallback_keys: Option<&[String]>,
         probe: KeyboardProbe,
     ) -> Result<KeyboardRecipient, BackendError> {
+        // Unreadable fields and non-editor recipients have no initial
+        // range. Do not turn their ordinary post into an editor assertion.
+        if let KeyboardProbe {
+            check: crate::input::TextCheck::PlainEnd(_),
+            previous: Some(recipient @ KeyboardRecipient { edit: None, .. }),
+        } = probe
+        {
+            return Ok(recipient);
+        }
         let (_, focused) = self
             .validate_surface(
                 request,

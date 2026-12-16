@@ -366,6 +366,8 @@ pub(crate) fn plain_segments(text: &str) -> Option<Vec<String>> {
 pub(crate) enum TextCheck {
     #[default]
     Recipient,
+    PlainStart,
+    PlainEnd(usize),
     Start,
     Replace,
     Inserted(Vec<u16>),
@@ -419,7 +421,13 @@ fn post_text_segments(
     // Prove the edits through the last such key with a suffix. Proving the
     // preceding chunks prevents a late prefix from standing in for the key.
     let boundary = last_key_with_suffix(&segments);
-    let mut check = if boundary.is_some() {
+    let plain = segments.iter().try_fold(0, |count, segment| match segment {
+        TextSegment::Unicode(units) => Some(count + units.len()),
+        TextSegment::Key(_) => None,
+    });
+    let mut check = if plain.is_some() {
+        TextCheck::PlainStart
+    } else if boundary.is_some() {
         TextCheck::Start
     } else {
         TextCheck::Recipient
@@ -449,6 +457,16 @@ fn post_text_segments(
             });
         }
         check = next;
+    }
+    // A successful post is not an edit. No more events may be sent from
+    // this point, even when the editor has not moved at all.
+    if let Some(units) = plain {
+        recheck(TextCheck::PlainEnd(units)).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "The macOS text edit could not be confirmed. Observe again. Do not repeat.",
+            )
+        })?;
     }
     Ok(())
 }
@@ -855,6 +873,54 @@ mod tests {
         .expect_err("must not type in the new key window");
         assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
         assert!(matches!(posted.as_slice(), [TextSegment::Key(_)]));
+    }
+
+    #[test]
+    fn plain_readback_counts_utf16_units_once_after_all_chunks() {
+        let chunks = plan::text_segments(&("a".repeat(19) + "🦀"));
+        let sent = std::cell::Cell::new(0);
+        let done = std::cell::Cell::new(false);
+        post_text_segments(
+            chunks,
+            |check| {
+                match (sent.get(), check) {
+                    (0, TextCheck::PlainStart) | (1, TextCheck::Recipient) => (),
+                    (2, TextCheck::PlainEnd(21)) => assert!(!done.replace(true)),
+                    _ => panic!("unexpected editor check"),
+                }
+                Ok(())
+            },
+            |_| {
+                sent.set(sent.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(done.get());
+    }
+
+    #[test]
+    fn plain_text_does_not_report_completion_or_retry_a_missing_edit() {
+        let chunks = plan::text_segments(&"a".repeat(45));
+        let sent = std::cell::Cell::new(0);
+        let result = post_text_segments(
+            chunks,
+            |_| {
+                if sent.get() == 3 {
+                    return Err(BackendError::new(
+                        BackendErrorCode::SnapshotStale,
+                        "the focused editor did not change",
+                    ));
+                }
+                Ok(())
+            },
+            |_| {
+                sent.set(sent.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(sent.get(), 3);
+        assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
     }
 
     #[test]

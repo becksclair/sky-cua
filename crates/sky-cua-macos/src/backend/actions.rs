@@ -307,7 +307,9 @@ pub(super) fn perform(
         }
         PhysicalInput::TypeText(text) => {
             input::type_text(keys, &text, &cancelled, recheck_text)?;
-            Ok(success("CGEvent text completed"))
+            Ok(success(
+                "CGEvent text posted. Check the result before further input.",
+            ))
         }
         PhysicalInput::PressKeys(chord) => {
             input::press_keys_checked(keys, &chord, &cancelled, check_focus)?;
@@ -355,10 +357,14 @@ pub(super) fn perform(
                 )
             } else {
                 input::type_text(Route::HidTap, &value, &cancelled, |check| {
-                    recheck_text(match check {
-                        input::TextCheck::Start => input::TextCheck::Replace,
-                        other => other,
-                    })
+                    // Select All may still be queued. Its pending selection
+                    // cannot be used as the baseline of a plain insertion.
+                    match check {
+                        input::TextCheck::PlainStart => check_focus(),
+                        input::TextCheck::PlainEnd(_) => Ok(()),
+                        input::TextCheck::Start => recheck_text(input::TextCheck::Replace),
+                        other => recheck_text(other),
+                    }
                 })
             };
             replace.map_err(|_| {

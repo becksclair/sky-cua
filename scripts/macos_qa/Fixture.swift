@@ -82,6 +82,9 @@ final class TestWindow: NSWindow {
     var count = 0
     var editor: NSTextField?
     var text: NSTextView?
+    var selections: [String] {
+        (editor?.currentEditor() as? NSTextView)?.selectedRanges.map { NSStringFromRange($0.rangeValue) } ?? []
+    }
 
     override func sendEvent(_ event: NSEvent) {
         if label == "Takeover" {
@@ -103,16 +106,25 @@ final class TestWindow: NSWindow {
             }
         }
         if event.type == .keyDown, (role == "Repl" || role == "Cover"),
-           FileManager.default.fileExists(atPath: control.appendingPathComponent("plain-typing").path) {
-            // Only synthetic fixture windows. Record delivery without storing key contents.
+           let mode = try? String(contentsOf: control.appendingPathComponent("plain-typing"), encoding: .utf8) {
+            // Only synthetic fixture windows. Record delivery without storing key contents,
+            // except for the fixed text that the focused one-line editor must never receive.
             let started = ProcessInfo.processInfo.systemUptime
             let active = app.isActive, key = app.keyWindow?.windowNumber ?? -1
             let length = editor?.currentEditor()?.string.utf16.count ?? -1
-            super.sendEvent(event)
-            emit(["plain": label, "window": windowNumber, "uptime": started, "keyWindow": key,
-                  "active": active, "units": event.characters?.utf16.count ?? 0,
-                  "before": length, "after": editor?.currentEditor()?.string.utf16.count ?? -1,
-                  "field": editor?.stringValue.utf16.count ?? -1])
+            var swallowed = false
+            if mode == "swallow", label == "Repl", let editor, editor.isEditable, let field = editor.currentEditor() {
+                swallowed = firstResponder === field
+            }
+            if !swallowed { super.sendEvent(event) }
+            var row: [String: Any] = [
+                "plain": label, "window": windowNumber, "uptime": started, "keyWindow": key,
+                "active": active, "units": event.characters?.utf16.count ?? 0,
+                "before": length, "after": editor?.currentEditor()?.string.utf16.count ?? -1,
+                "field": editor?.stringValue.utf16.count ?? -1, "selections": selections
+            ]
+            if swallowed { row["swallowed"] = event.characters ?? "" }
+            emit(row)
             return
         }
         if label == "Cover" && [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
@@ -396,6 +408,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     }
     if role == "Repl" {
         if command == "read" {
+            if FileManager.default.fileExists(atPath: control.appendingPathComponent("plain-typing").path) {
+                emit(["read": main.label, "selections": main.selections,
+                      "uptime": ProcessInfo.processInfo.systemUptime])
+            }
             let state = windows.map { window in
                 [window.label, String(window.count), window.editor!.stringValue]
                     + (window.text.map { [$0.string, $0.selectedRanges.map { NSStringFromRange($0.rangeValue) }.joined(separator: " ")] } ?? [])

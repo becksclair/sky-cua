@@ -541,6 +541,68 @@ def settled_typing(
     return record
 
 
+def plain_typing(
+    desktop: Desktop, label: str, shot: Payload, cover: int, text: str, mode: str | None = ""
+) -> Payload:
+    """Type once and save both readbacks and every receiver's log before any judgment.
+
+    A `mode` makes the fixtures log each key, and "swallow" also makes the
+    focused one-line editor drop it. None leaves their usual key handling.
+    """
+    logs = [EVIDENCE / f"{name}.log" for name in ("Repl", "Cover")]
+    prior = [len(log.read_text().splitlines()) for log in logs]
+    marker = CONTROL / "plain-typing"
+    if mode is not None:
+        marker.write_text(mode)
+    error = None
+    try:
+        started = time.monotonic()
+        try:
+            result = desktop.call(
+                "desktop_keyboard", operation="type_text", text=text, **appshot_action_fences(shot)
+            )
+        except ToolFailure as failure:
+            result = failure.result
+            error = result.get("code", "missing code")
+        except RuntimeError as failure:
+            # A lost reply says nothing about which keys were delivered.
+            result, error = {}, str(failure)
+        returned = time.monotonic()
+        time.sleep(0.5)
+        first = fixture_rows()
+        observed = time.monotonic()
+        time.sleep(max(0, returned + 2 - observed))
+        final = fixture_rows()
+        settled = time.monotonic()
+    finally:
+        marker.unlink(missing_ok=True)
+    rows = [
+        json.loads(row)
+        for log, start in zip(logs, prior, strict=True)
+        for row in log.read_text().splitlines()[start:]
+        if row.startswith("{")
+    ]
+    state = sample()
+    record = {
+        "label": label,
+        "error": error,
+        "result": result,
+        "started": started,
+        "returned": returned,
+        "observed": observed,
+        "settled": settled,
+        "first": first,
+        "final": final,
+        "owner": int(shot["window_id"]),
+        "events": [e for e in rows if "plain" in e],
+        "other": [e for e in rows if "plain" not in e],
+        "front": state["front"],
+        "cover": [w for w in state["windows"] if w["pid"] == cover and w["layer"] == 0],
+    }
+    save(label, record)
+    return record
+
+
 def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
     """Hold ordinary desktop MCP typing to the same recipient as a JS turn.
 
@@ -549,15 +611,6 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
     marker = CONTROL / "redirect"
     with fixture("Repl") as pid, fixture("Cover", "full") as cover:
         owner, sibling = desktop.window(pid, "Repl 0"), desktop.window(pid, "Sibling 0")
-
-        def type_text(shot: Payload, text: str, expected_error: str | None = None) -> None:
-            desktop.call(
-                "desktop_keyboard",
-                operation="type_text",
-                text=text,
-                expected_error=expected_error,
-                **appshot_action_fences(shot),
-            )
 
         bring_forward("Repl", pid)
         shot = desktop.observe(owner)
@@ -577,40 +630,30 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
         text = " and typed in several parts by the desktop tool"
         value = "Repl original" + text
         shot = desktop.observe(owner)
-        plain = CONTROL / "plain-typing"
-        plain.touch()
-        try:
-            sent = time.monotonic()
-            type_text(shot, text)
-            returned = time.monotonic()
-            time.sleep(0.5)
-            first = fixture_rows()
-            observed = time.monotonic()
-            time.sleep(max(0, returned + 2 - observed))
-            final = fixture_rows()
-            events = [
-                json.loads(row)
-                for name in ("Repl", "Cover")
-                for row in (EVIDENCE / f"{name}.log").read_text().splitlines()
-                if row.startswith("{") and '"plain":' in row
-            ]
-            save(
-                "typing-plain",
-                {
-                    "started": sent,
-                    "returned": returned,
-                    "observed": observed,
-                    "first": first,
-                    "final": final,
-                    "owner": owner,
-                    "events": events,
-                    "front": sample()["front"],
-                },
-            )
-            assert first == final == expected_rows(0, value), (first, final, events)
-            assert events and all(e["window"] == owner for e in events), events
-        finally:
-            plain.unlink()
+        plain = plain_typing(desktop, "typing-plain", shot, cover, text)
+        assert plain["error"] is None, plain
+        assert plain["first"] == plain["final"] == expected_rows(0, value), plain
+        assert plain["events"] and all(e["window"] == owner for e in plain["events"]), plain
+
+        # The same focused editor now drops every key. Posting them all proves
+        # nothing, so the result must be unknown and nothing may be repeated.
+        text = " but none of these dropped words may ever reach an editor"
+        shot = desktop.observe(owner)
+        lost = plain_typing(desktop, "typing-plain-swallowed", shot, cover, text, "swallow")
+        assert lost["error"] == "CuaActionOutcomeUnknown", lost
+        assert lost["first"] == lost["final"] == expected_rows(0, value), lost
+        segments = [text[i : i + 20] for i in range(0, len(text), 20)]
+        assert [e.get("swallowed") for e in lost["events"]] == segments, lost
+        caret = [f"{{{len(value)}, 0}}"]
+        for event in lost["events"]:
+            assert event["active"] and event["window"] == event["keyWindow"] == owner, lost
+            assert event["before"] == event["after"] == event["field"] == len(value), lost
+            assert event["selections"] == caret, lost
+        # Both readbacks and nothing else, such as a key or click on the cover.
+        assert [e.get("read") for e in lost["other"]] == ["Repl", "Repl"], lost
+        assert all(e["selections"] == caret for e in lost["other"]), lost
+        assert [w["title"] for w in lost["cover"]] == ["Cover 0"], lost
+        assert lost["cover"] == plain["cover"] and lost["front"] == pid, lost
 
         # The stock one-line editor has a caret but supplies no proof that
         # there is just one selection. Even the prefix must be withheld.
@@ -656,9 +699,9 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
         shot = desktop.observe(owner)
         (CONTROL / "Repl").write_text("sheet")
         wait_for(lambda: len([w for w in sample()["windows"] if w["pid"] == pid]) == 3, "sheet")
-        type_text(shot, "k", "SnapshotStale")
-        time.sleep(0.5)
-        assert fixture_rows() == expected
+        stale = plain_typing(desktop, "typing-plain-stale", shot, cover, "k", None)
+        assert stale["error"] == "SnapshotStale", stale
+        assert stale["first"] == stale["final"] == expected, stale
         assert '"key":' not in (EVIDENCE / "Repl.log").read_text()
         state = sample()
         assert state["buttons"] == state["modifiers"] == 0
