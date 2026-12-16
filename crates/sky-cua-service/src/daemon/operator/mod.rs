@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{OnceCell, mpsc, watch};
 use tokio::time::Instant;
 
+use super::observation::torn;
 use super::sequence::SequenceWatch;
 use super::*;
 use crate::snapshot_manager::{Caller, DRAG_CALLER, caller};
@@ -453,6 +454,7 @@ impl ServiceDaemon {
             actionable: shot.coverage.semantics_complete
                 && !shot.coverage.projection_truncated
                 && status.is_none_or(|status| status.reuse == ObservationReuse::Revalidate),
+            changed: status.is_some_and(|status| torn(&status.causes).is_some()),
             bounds,
             controls: Arc::new(controls),
         })

@@ -67,6 +67,8 @@ pub struct Observation {
     pub appshot_id: String,
     pub snapshot_id: String,
     pub actionable: bool,
+    /// The window's content was seen to change during the read.
+    pub changed: bool,
     /// Where the window was, in desktop points.
     pub bounds: Option<RectF>,
     pub controls: Arc<ControlMap>,
@@ -423,10 +425,13 @@ impl Machine {
                 return;
             }
         };
+        // One snapshot is one read, so its controls need no comparison. Its
+        // bounds do: the tree and the pixels can disagree about a window that
+        // moved away and came back.
         let early_read_holds = self.draft.take().is_some_and(|draft| {
-            draft.snapshot_id == observation.snapshot_id
+            !observation.changed
+                && draft.snapshot_id == observation.snapshot_id
                 && draft.bounds == observation.bounds
-                && draft.controls == observation.controls
         });
         if !early_read_holds {
             // Makes every plan from the early read stale.

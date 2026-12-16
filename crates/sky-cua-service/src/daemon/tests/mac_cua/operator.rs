@@ -56,12 +56,18 @@ impl Gate {
     }
 }
 
-/// What happens to the window between its Accessibility read and its pixels.
+/// What the desktop notices about the window after its Accessibility read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Change {
-    LabelSwap,
+    /// Accessibility changed. Lasts until the test clears it.
+    Controls,
+    /// The window repainted. Lasts until the test clears it.
+    Repaint,
     Moved,
+    /// The window moved during the read and was back at its end.
+    MovedBack,
     Sheet,
+    /// Everything that only lacks proof.
     LostConfidence,
     Unreadable,
 }
@@ -137,7 +143,6 @@ struct Desktop {
     cleanup: Option<Gate>,
     /// Holds every read after its Accessibility tree and before its pixels.
     pixels: Option<Gate>,
-    /// Applies to one read.
     change: Arc<Mutex<Option<Change>>>,
     weak: Arc<Mutex<Option<Weak>>>,
     jitter: Option<Arc<Mutex<Rng>>>,
@@ -191,7 +196,7 @@ impl Desktop {
             .is_some()
     }
 
-    async fn finish_read(&self, state: &AppStateSnapshot) -> Result<(), BackendError> {
+    async fn finish_read(&self, state: &mut AppStateSnapshot) -> Result<(), BackendError> {
         early_read::publish(EarlyTree {
             snapshot_id: &state.snapshot_id,
             window_title: state
@@ -214,15 +219,17 @@ impl Desktop {
                 "no pixels",
             ));
         }
+        if self.takes(Change::MovedBack) {
+            let capture = state.capture.as_mut().unwrap();
+            let mut elsewhere = capture.logical_rect.clone().unwrap();
+            elsewhere.x += 1.0;
+            capture.source_logical_rect = Some(elsewhere);
+        }
         Ok(())
     }
 
-    fn swap_labels(&self, state: &mut AppStateSnapshot) {
-        if !state.elements.is_empty() && self.takes(Change::LabelSwap) {
-            let north = state.elements[0].name.take();
-            state.elements[0].name = state.elements[1].name.take();
-            state.elements[1].name = north;
-        }
+    fn sees(&self, change: Change) -> bool {
+        *self.change.lock().unwrap() == Some(change)
     }
 
     /// Every observation has a mark, and the mark never changes by itself.
@@ -340,9 +347,9 @@ impl DesktopBackend for Desktop {
         target: Option<WindowTarget>,
         display: Option<DisplayTarget>,
     ) -> Result<AppStateSnapshot, BackendError> {
-        let state = self.window.screenshot(target, display).await?;
+        let mut state = self.window.screenshot(target, display).await?;
         // Only the Mac reads the tree and the pixels together.
-        self.finish_read(&state).await?;
+        self.finish_read(&mut state).await?;
         Ok(state)
     }
 
@@ -353,9 +360,8 @@ impl DesktopBackend for Desktop {
     ) -> Result<AppStateSnapshot, BackendError> {
         let mut state = self.window.get_app_state_for_window(window, mode).await?;
         if mode == CaptureScreenMode::Always {
-            self.finish_read(&state).await?;
+            self.finish_read(&mut state).await?;
         }
-        self.swap_labels(&mut state);
         if *self.weak.lock().unwrap() == Some(Weak::Truncated) {
             state.diagnostics.push(DiagnosticEntry {
                 code: "AccessibilityTreeTruncated".into(),
@@ -387,6 +393,7 @@ impl DesktopBackend for Desktop {
             now.frame.x += 1.0;
         }
         let lost = self.takes(Change::LostConfidence);
+        now.focused ^= lost;
         let attachments = if self.takes(Change::Sheet) {
             Evidence::Changed
         } else if lost {
@@ -397,14 +404,20 @@ impl DesktopBackend for Desktop {
         ObservationClose {
             now: Some(now),
             attachments,
-            // Nothing previews the window, so no read is ever verified.
-            pixels: Evidence::Missing,
-            semantics: if lost {
-                Evidence::Unconfirmed
+            // Nothing ever confirms the pixels, so no read is ever verified.
+            pixels: if self.sees(Change::Repaint) {
+                Evidence::Changed
+            } else {
+                Evidence::Missing
+            },
+            semantics: if self.sees(Change::Controls) {
+                Evidence::Changed
+            } else if lost || self.sees(Change::Repaint) {
+                Evidence::Missing
             } else {
                 Evidence::Unchanged
             },
-            effect_pending: false,
+            effect_pending: lost,
         }
     }
 
@@ -1246,30 +1259,49 @@ async fn operator_runs_an_early_plan_once_ready_says_that_it_holds() {
 
 #[tokio::test]
 async fn operator_refuses_an_early_plan_when_the_window_changed_under_it() {
-    for change in [Change::LabelSwap, Change::Moved, Change::Sheet] {
-        let (mut host, gate, early) = planned_early().await;
+    // The service accepts a second read in a row that saw a change.
+    for (change, lasts) in [
+        (Change::Controls, false),
+        (Change::Controls, true),
+        (Change::Repaint, false),
+        (Change::Repaint, true),
+        (Change::MovedBack, true),
+        (Change::Moved, false),
+        (Change::Sheet, false),
+    ] {
+        let name = format!("{change:?}, lasts: {lasts}");
+        let (mut host, gate, first) = planned_early().await;
         *host.desktop.change.lock().unwrap() = Some(change);
         gate.release.notify_one();
-        let repeated = matches!(change, Change::Moved | Change::Sheet);
-        if repeated {
+        let mut early = first.clone();
+        if change != Change::MovedBack {
             // The service discards that read and takes a new one.
-            assert_ne!(host.planning().await.1, early.1, "{change:?}");
+            early = host.planning().await;
+            assert_ne!(early.1, first.1, "{name}");
             gate.reached.notified().await;
+            if !lasts {
+                *host.desktop.change.lock().unwrap() = None;
+            }
             gate.release.notify_one();
         }
-        let (ready, holds) = host.finished().await;
         // After a repeat, the flag speaks for the second early read.
-        assert_eq!(holds, repeated, "{change:?}");
-        assert!(host.desktop.change.lock().unwrap().is_none(), "{change:?}");
+        let (ready, holds) = host.finished().await;
+        assert_eq!(holds, !lasts, "{name}");
+        assert_eq!(ready == early, holds, "{name}");
 
-        // A host that sends the old plan anyway presses nothing.
-        host.send(propose(2, &early)).await;
+        // A host that sends an old plan anyway presses nothing.
+        host.send(propose(2, &first)).await;
         let sent = host.until(refused).await;
-        assert_eq!(sent, (2, Refusal::Stale), "{change:?}");
-        assert!(host.desktop.presses().is_empty(), "{change:?}");
-        host.send(propose(3, &ready)).await;
-        assert_eq!(host.until(done).await, 3, "{change:?}");
-        assert_eq!(host.desktop.presses(), all(3), "{change:?}");
+        assert_eq!(sent, (2, Refusal::Stale), "{name}");
+        if !holds {
+            host.send(propose(3, &early)).await;
+            let sent = host.until(refused).await;
+            assert_eq!(sent, (3, Refusal::Stale), "{name}");
+        }
+        assert!(host.desktop.presses().is_empty(), "{name}");
+        host.send(propose(4, &ready)).await;
+        assert_eq!(host.until(done).await, 4, "{name}");
+        assert_eq!(host.desktop.presses(), all(4), "{name}");
     }
 }
 

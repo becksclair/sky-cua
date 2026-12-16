@@ -180,16 +180,17 @@ fn observation(number: u64) -> Result<Observation, PauseReason> {
         appshot_id: format!("appshot-{number}"),
         snapshot_id: format!("snapshot-{number}"),
         actionable: true,
+        changed: false,
         bounds: bounds(0.0),
-        controls: Arc::new(controls("North")),
+        controls: Arc::new(controls()),
     })
 }
 
-fn draft(number: u64, label: &str) -> Draft {
+fn draft(number: u64) -> Draft {
     Draft {
         snapshot_id: format!("snapshot-{number}"),
         bounds: bounds(0.0),
-        controls: Arc::new(controls(label)),
+        controls: Arc::new(controls()),
     }
 }
 
@@ -203,11 +204,11 @@ fn bounds(x: f64) -> Option<RectF> {
     })
 }
 
-fn controls(name: &str) -> ControlMap {
+fn controls() -> ControlMap {
     let control = Control {
         element_index: 0,
         role: "button".into(),
-        name: Some(name.into()),
+        name: Some("North".into()),
         state_flags: vec!["enabled".into()],
         semantic_actions: vec!["click".into()],
     };
@@ -250,7 +251,7 @@ fn transcript_covers_every_event_and_matches_the_machine() {
     assert!(!send(&mut bench.m), "cancel");
     bench.finish(3, receipt(MacSequenceStop::Cancelled, &[], None, &[11]));
     let ticket = bench.m.begin_read().unwrap();
-    bench.m.drafted(ticket.number, draft(4, "North"));
+    bench.m.drafted(ticket.number, draft(4));
     assert!(!send(&mut bench.m), "the read has not finished");
     bench.m.observed(ticket.number, observation(4));
     assert!(send(&mut bench.m), "the same plan");
@@ -583,7 +584,7 @@ fn reading() -> (Bench, u64) {
     let mut bench = Bench::begin();
     bench.m.authorize(Scope::Mutation, TTL, bench.now);
     let ticket = bench.m.begin_read().unwrap().number;
-    bench.m.drafted(ticket, draft(1, "North"));
+    bench.m.drafted(ticket, draft(1));
     assert_eq!(bench.m.phase(), Phase::Observing);
     (bench, ticket)
 }
@@ -591,12 +592,9 @@ fn reading() -> (Bench, u64) {
 #[test]
 fn an_early_plan_runs_only_against_a_finished_read_that_still_matches_it() {
     type Change = fn(&mut Observation);
-    let cases: [(&str, bool, Change); 5] = [
+    let cases: [(&str, bool, Change); 4] = [
         ("unchanged", true, |_| {}),
-        ("label", false, |o| o.controls = Arc::new(controls("South"))),
-        ("title", false, |o| {
-            Arc::make_mut(&mut o.controls).window_title = None;
-        }),
+        ("content", false, |o| o.changed = true),
         ("bounds", false, |o| o.bounds = bounds(1.0)),
         ("snapshot", false, |o| o.snapshot_id = "snapshot-9".into()),
     ];
@@ -623,6 +621,8 @@ fn an_early_plan_runs_only_against_a_finished_read_that_still_matches_it() {
             assert_eq!(sent.err(), Some(Refusal::Stale), "{name}");
             bench.run(3);
         }
+        let shown = bench.m.controls("snapshot-1");
+        assert!(shown.is_none(), "{name}: the command used it up");
     }
 
     // Without an early read there is nothing to confirm.
@@ -649,7 +649,7 @@ fn every_interruption_makes_an_early_plan_stale() {
         }),
         ("stop", |b, _| b.m.close(CloseReason::Requested)),
         ("repeated read", |b, ticket| {
-            b.m.drafted(ticket, draft(1, "North"));
+            b.m.drafted(ticket, draft(1));
         }),
         ("failed read", |b, ticket| {
             b.m.observed(ticket, Err(PauseReason::ObservationFailed));
@@ -677,7 +677,7 @@ fn every_interruption_makes_an_early_plan_stale() {
 fn a_planner_sees_only_the_current_controls() {
     let (mut bench, ticket) = reading();
     let shown = bench.m.controls("snapshot-1").unwrap();
-    assert_eq!(*shown, controls("North"));
+    assert_eq!(*shown, controls());
     assert!(bench.m.controls("snapshot-0").is_none());
     bench.m.observed(ticket, observation(1));
     assert!(bench.m.controls("snapshot-1").is_some());
@@ -709,10 +709,10 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
         let mut running: Option<(u64, Admitted)> = None;
         // The basis that a command needs.
         let mut authority = Some(bench.basis());
-        // What the newest read showed, and whether it has finished.
-        let (mut shown, mut finished) = ("North", true);
+        // Numbers what the newest read showed, and whether it has finished.
+        let (mut shown, mut finished) = (0, true);
         let mut history = vec![(bench.command(0), shown, finished)];
-        let mut drafts = std::collections::HashMap::new();
+        let mut drafts = std::collections::HashSet::new();
         let mut next_id = 0;
         let mut seen = bench.m.seq();
 
@@ -722,16 +722,10 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                 0 | 1 => tickets.extend(bench.m.begin_read()),
                 2 | 3 if !tickets.is_empty() => {
                     let number = tickets.swap_remove(rng.below(tickets.len())).number;
-                    // Most windows have not changed since the early read.
-                    let drafted = drafts.get(&number).copied();
-                    let label = drafted
-                        .filter(|_| rng.below(4) > 0)
-                        .unwrap_or(["North", "South"][rng.below(2)]);
+                    // Most windows hold still during a read.
+                    let changed = rng.below(4) == 0;
                     let current = bench.m.is_reading(number);
-                    let result = observation(number).map(|o| Observation {
-                        controls: Arc::new(controls(label)),
-                        ..o
-                    });
+                    let result = observation(number).map(|o| Observation { changed, ..o });
                     bench.m.observed(number, result);
                     if current {
                         let Kind::Ready {
@@ -740,8 +734,9 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                         else {
                             panic!("seed {seed}")
                         };
-                        assert_eq!(early_read_holds, drafted == Some(label), "seed {seed}");
-                        shown = label;
+                        let holds = drafts.contains(&number) && !changed;
+                        assert_eq!(early_read_holds, holds, "seed {seed}");
+                        shown += u64::from(!holds);
                     }
                 }
                 op @ (4..=6 | 14 | 15) => {
@@ -797,12 +792,11 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                 }
                 12 | 13 if !tickets.is_empty() => {
                     let number = tickets[rng.below(tickets.len())].number;
-                    let label = ["North", "South"][rng.below(2)];
-                    drafts.insert(number, label);
                     if bench.m.is_reading(number) {
-                        shown = label;
+                        drafts.insert(number);
+                        shown += 1;
                     }
-                    bench.m.drafted(number, draft(number, label));
+                    bench.m.drafted(number, draft(number));
                 }
                 _ => {}
             }

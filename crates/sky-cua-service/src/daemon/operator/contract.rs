@@ -169,9 +169,14 @@ pub enum Kind {
         basis: Basis,
         appshot_id: String,
         snapshot_id: String,
-        /// The window, its bounds and its controls are still those of the last
-        /// `planning` event, and so is the basis. A plan made from it can be
-        /// sent now. If false, plan again: the earlier plan is stale.
+        /// True: the controls of the last `planning` event come from the same
+        /// read as this observation, and the daemon saw nothing in that read
+        /// contradict them. That does not prove that the window has not
+        /// changed since. A plan made from them can be sent with the basis it
+        /// was planned from. Never copy a newer basis onto it: if `revise`
+        /// came in between, the plan is stale even though this is true.
+        ///
+        /// False: plan again. The earlier plan is stale.
         early_read_holds: bool,
     },
     /// The command never reached the writer.

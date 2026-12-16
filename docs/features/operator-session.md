@@ -93,9 +93,9 @@ Limits:
 While the mutation grant is live, paused or not, every other caller's write to
 the shared window fails with `WindowInOperatorSession`. That covers
 `mac_action`, `mac_sequence`, desktop actions, window activation and a drag that
-ends in the window. A desktop drag from another window is refused unless it is
-certain to end inside that window. The check runs with the desktop lane held, so
-a write that queued before the grant is refused too.
+ends in the window. A desktop drag from another window is refused unless it
+would end inside that window. The check runs with the desktop lane held, so a
+write that queued before the grant is refused too.
 
 Reads, stops, cancels and writes to other windows work as before. A read by
 another caller still replaces the latest snapshot, so it can make a command end
@@ -105,8 +105,12 @@ The check applies expiry and the 60 second idle limit itself. Revocation, a
 stop, expiry, idleness and a lost session all free the window, even when nothing
 serves the session.
 
-It does not cover browser tools, which do not use the desktop lane. A sheet
-with its own window ID counts as another window.
+A drag is checked before the button goes down. If the shared window comes to the
+front after that, the drag stops but its button is released where it stands,
+which can be over the shared window.
+
+The check does not cover browser tools, which do not use the desktop lane. A
+sheet with its own window ID counts as another window.
 
 ## Planning before the pixels arrive
 
@@ -119,17 +123,38 @@ process. How it reaches a model is for #179.
 A command sent before the read has finished is refused as `not_ready`. There is
 one way to a running command: the finished observation.
 
-`ready` carries `early_read_holds`. The daemon sets it when the finished
-observation has the snapshot, window bounds and control map of the last
-`planning` event. A moved window, a replaced owner or a new sheet discards the
-read, so the next one has a new snapshot and its own `planning` event.
+`ready` carries `early_read_holds`.
 
-- **True:** the basis is unchanged. The host sends the plan it already made.
+- **True:** the controls of the last `planning` event come from the same read as
+  this observation, and the daemon saw nothing in that read contradict them. The
+  host sends the plan it already made, with the basis it was planned from.
 - **False:** the basis is new. The host plans again. An old plan sent anyway is
   refused as `stale`.
 
-The flag compares. It does not prove that nothing changed during the read, and
-it grants nothing. Every press still checks its live target.
+The host must never copy a newer basis onto an old plan. If `revise` arrives
+between `planning` and `ready`, the flag can be true while the intent number has
+moved. The old plan is then stale, because it follows the old intent.
+
+On a Mac both events use one Accessibility read, so comparing their controls
+could not find a change. The flag depends on what can differ:
+
+| The daemon saw | Result |
+| --- | --- |
+| A change of window, owner, display or sheet | The read is discarded. The next one has its own snapshot and `planning` |
+| `semantics_changed` or `frame_changed` | The first such read is discarded. A second in a row is accepted, and the flag is false |
+| The window in two places, although it ended where it began | The flag is false |
+
+`frame_changed` counts because a repaint ends the check before the controls are
+read again, so a change in them would go unreported.
+
+The other causes leave the flag true. `focus_changed` says which window is in
+front, not what it shows. The rest only say that something could not be
+confirmed, and an ordinary window always has one of them.
+
+True is therefore no proof that the window is still the same. Without a live
+preview from another caller, the daemon cannot see a change in the controls at
+all. A sequence compares the whole live tree before each press. A single press
+checks only its own control.
 
 ### What an observation needs
 
