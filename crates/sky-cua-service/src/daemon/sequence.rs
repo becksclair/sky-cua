@@ -7,6 +7,15 @@ use sky_cua_platform::model::{
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
+/// Lets a caller follow a sequence and end it between steps.
+#[derive(Clone, Copy)]
+pub(super) struct SequenceWatch<'a> {
+    pub(super) progress: &'a tokio::sync::mpsc::Sender<MacSequenceEvidence>,
+    /// The step in flight still proves its effect, so the result stays known.
+    /// Cancelling the whole run instead makes a press in flight `Unknown`.
+    pub(super) superseded: &'a CuaCancellation,
+}
+
 impl ServiceDaemon {
     pub(super) async fn sequence_current(
         &self,
@@ -30,8 +39,9 @@ impl ServiceDaemon {
         context: CuaRequestContext,
         plan: &MacSequence,
         cancel: CuaCancellation,
-        progress: Option<&tokio::sync::mpsc::Sender<MacSequenceEvidence>>,
+        watch: Option<SequenceWatch<'_>>,
     ) -> ServiceResponse {
+        let progress = watch.map(|watch| watch.progress);
         if !self.backend.supports_mac_cua() {
             return mac_cua::unsupported(&context);
         }
@@ -149,6 +159,10 @@ impl ServiceDaemon {
             };
             if let Some(stop) = interruption() {
                 receipt.stop = stop;
+                break;
+            }
+            if watch.is_some_and(|watch| watch.superseded.is_cancelled()) {
+                receipt.stop = Stop::Cancelled;
                 break;
             }
             let started = Instant::now();
