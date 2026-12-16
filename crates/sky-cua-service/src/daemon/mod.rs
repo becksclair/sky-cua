@@ -108,6 +108,7 @@ pub struct ServiceDaemon {
     desktop_lane: tokio::sync::Mutex<()>,
     socket_path: PathBuf,
     cua_cancellations: std::sync::Mutex<HashMap<(String, String), CuaCancellation>>,
+    operator: std::sync::Mutex<Option<operator::Control>>,
     cua_screenshot_planes: std::sync::Mutex<HashMap<String, CuaScreenshotCoordinatePlane>>,
     browser_health_paths: BTreeMap<String, String>,
     browser_control_mode: Result<crate::browser::BrowserControlMode, DiagnosticEntry>,
@@ -176,6 +177,9 @@ mod mac_cua;
 mod sequence;
 use mac_cua::PendingAction;
 mod observation;
+// Only tests reach it until a host binding exists (#179).
+#[cfg_attr(not(test), allow(dead_code))]
+mod operator;
 mod phone;
 mod session_presence;
 
@@ -227,6 +231,7 @@ impl ServiceDaemon {
             desktop_lane: tokio::sync::Mutex::new(()),
             socket_path,
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
+            operator: Default::default(),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
             browser_health_paths: sky_cua_platform::config::browser_health_paths(None)
                 .unwrap_or_default(),
@@ -483,6 +488,7 @@ impl ServiceDaemon {
             desktop_lane: tokio::sync::Mutex::new(()),
             socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
+            operator: Default::default(),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
             browser_health_paths: Default::default(),
             browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),

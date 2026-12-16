@@ -1,0 +1,673 @@
+use super::contract::{Basis, Body, CancelReason, Cause, Command, Kind, Malformed, Message};
+use super::machine::{Admitted, IDLE, JOURNAL};
+use super::*;
+use serde_json::{Value, json};
+use sky_cua_platform::model::{
+    MacEffectOutcome, MacEffectReceipt, MacSequence, MacSequenceEvidence,
+};
+
+pub(in crate::daemon) const OWNER: Caller = (15, 1);
+const TTL: Duration = Duration::from_secs(30);
+
+/// Seeded, so a failing schedule can be repeated.
+pub(in crate::daemon) struct Rng(pub u64);
+
+impl Rng {
+    pub(in crate::daemon) fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % limit as u64) as usize
+    }
+}
+
+fn window() -> MacWindowTarget {
+    MacWindowTarget {
+        window_id: "34".into(),
+        pid: 42,
+    }
+}
+
+fn plan(snapshot_id: &str) -> MacSequence {
+    serde_json::from_value(json!({
+        "window": window(),
+        "snapshot_id": snapshot_id,
+        "deadline_unix_ms": 1_800_000_000_000_u64,
+        "background_only": false,
+        "reversible_presses": ["North", "South"],
+        "steps": [
+            {"id":11,"element_index":0,"effect":{"kind":"window_title","expected":"Nörth 東"}},
+            {"id":12,"element_index":1,"effect":{"kind":"window_title","expected":"South"}},
+        ],
+    }))
+    .unwrap()
+}
+
+fn evidence(id: u16, revision: u64) -> MacSequenceEvidence {
+    MacSequenceEvidence {
+        id,
+        elapsed_us: 21_000,
+        effect: MacEffectReceipt {
+            outcome: MacEffectOutcome::Verified,
+            possible_write: true,
+            revision,
+            reads: 1,
+            fallback_reads: 0,
+        },
+    }
+}
+
+fn receipt(
+    stop: MacSequenceStop,
+    verified: &[u16],
+    wrote: Option<u16>,
+    skipped: &[u16],
+) -> Option<MacSequenceReceipt> {
+    Some(MacSequenceReceipt {
+        stop,
+        verified: verified.iter().map(|id| evidence(*id, 1)).collect(),
+        last_possible_write: wrote,
+        skipped: skipped.to_vec(),
+        revision: None,
+    })
+}
+
+struct Bench {
+    m: Machine,
+    now: Instant,
+}
+
+impl Bench {
+    fn begin() -> Self {
+        let now = Instant::now();
+        let m = Machine::begin("synthetic".into(), OWNER, window(), now);
+        Self { m, now }
+    }
+
+    /// Authorized, with one current observation.
+    fn ready() -> Self {
+        let mut bench = Self::begin();
+        bench.m.authorize(Scope::Mutation, TTL, bench.now);
+        bench.observe();
+        bench
+    }
+
+    fn observe(&mut self) {
+        let ticket = self.m.begin_read().expect("a read was due");
+        self.m.observed(&ticket, observation(ticket.number));
+        assert_eq!(self.m.phase(), Phase::Ready);
+    }
+
+    fn kinds(&self) -> Vec<Kind> {
+        let (_, events) = self.m.events_since(0);
+        events.into_iter().map(|event| event.event).collect()
+    }
+
+    fn last(&self) -> Kind {
+        self.kinds().pop().unwrap()
+    }
+
+    fn basis(&self) -> Basis {
+        let basis = |kind: &Kind| match kind {
+            Kind::Ready { basis, .. } | Kind::Revision { basis, .. } => Some(*basis),
+            _ => None,
+        };
+        self.kinds().iter().rev().find_map(basis).unwrap()
+    }
+
+    fn command(&self, id: u64) -> Command {
+        let snapshot = |kind: &Kind| match kind {
+            Kind::Ready { snapshot_id, .. } => Some(snapshot_id.clone()),
+            _ => None,
+        };
+        let snapshot = self.kinds().iter().rev().find_map(snapshot).unwrap();
+        Command {
+            id,
+            basis: self.basis(),
+            plan: plan(&snapshot),
+        }
+    }
+
+    fn admit(&mut self, command: Command) -> Result<Admitted, Refusal> {
+        self.m.admit(command, self.now)
+    }
+
+    fn run(&mut self, id: u64) -> Admitted {
+        let command = self.command(id);
+        self.admit(command)
+            .map_err(|reason| format!("{reason:?}"))
+            .unwrap()
+    }
+
+    fn finish(&mut self, id: u64, receipt: Option<MacSequenceReceipt>) {
+        self.m.finish(id, receipt, self.now);
+    }
+
+    fn complete(&mut self, id: u64) {
+        self.finish(
+            id,
+            receipt(MacSequenceStop::Complete, &[11, 12], Some(12), &[]),
+        );
+    }
+}
+
+fn observation(number: u64) -> Option<Observation> {
+    Some(Observation {
+        appshot_id: format!("appshot-{number}"),
+        snapshot_id: format!("snapshot-{number}"),
+        actionable: true,
+    })
+}
+
+#[test]
+fn transcript_covers_every_event_and_matches_the_machine() {
+    let script: Vec<Value> = serde_json::from_str(include_str!("transcript-v1.json")).unwrap();
+    let mut host = script
+        .iter()
+        .filter_map(|line| line.get("host"))
+        .map(|line| {
+            let message: Message = serde_json::from_value(line.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&message).unwrap(), *line);
+            message
+        });
+    let mut bench = Bench::begin();
+    let now = bench.now;
+    let mut send = |m: &mut Machine| m.receive(OWNER, host.next().unwrap(), now).is_some();
+
+    bench.m.authorize(Scope::Mutation, TTL, now);
+    bench.observe();
+    assert!(send(&mut bench.m));
+    bench.m.step(1, evidence(11, 7));
+    assert!(!send(&mut bench.m), "revise");
+    bench.finish(
+        1,
+        receipt(MacSequenceStop::Cancelled, &[11], Some(11), &[12]),
+    );
+    bench.observe();
+    assert!(!send(&mut bench.m), "pause");
+    bench.m.resume(now).unwrap();
+    bench.observe();
+    assert!(!send(&mut bench.m), "stale proposal");
+    assert!(send(&mut bench.m));
+    assert!(!send(&mut bench.m), "cancel");
+    bench.finish(3, receipt(MacSequenceStop::Cancelled, &[], None, &[11, 12]));
+    bench.observe();
+    assert!(send(&mut bench.m));
+    bench.m.step(4, evidence(11, 8));
+    bench.finish(4, receipt(MacSequenceStop::Unknown, &[11], Some(12), &[]));
+
+    let expected: Vec<_> = script.iter().filter_map(|line| line.get("event")).collect();
+    let (missed, events) = bench.m.events_since(0);
+    assert_eq!(missed, 0);
+    let actual: Vec<_> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_eq!(actual.iter().collect::<Vec<_>>(), expected);
+    for kind in [
+        "begin",
+        "revision",
+        "ready",
+        "verified",
+        "superseded",
+        "paused",
+        "cancelled",
+        "unknown",
+        "closed",
+    ] {
+        assert!(
+            expected.iter().any(|event| event["event"]["type"] == kind),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn admission_needs_every_match_at_once() {
+    type Change = fn(&mut Bench, &mut Command);
+    let cases: [(Refusal, Change); 9] = [
+        (Refusal::Stale, |_, c| c.basis.observation -= 1),
+        (Refusal::Stale, |_, c| c.basis.control -= 1),
+        (Refusal::Stale, |b, _| {
+            let revise = Message {
+                v: 1,
+                session: "synthetic".into(),
+                body: Body::Revise {},
+            };
+            assert!(b.m.receive(OWNER, revise, b.now).is_none());
+        }),
+        (Refusal::Duplicate, |_, c| c.id = 0),
+        (Refusal::NoGrant, |b, _| b.now += TTL),
+        (Refusal::OutOfScope, |_, c| {
+            c.plan.window.window_id = "35".into()
+        }),
+        (Refusal::OutOfScope, |_, c| {
+            c.plan.snapshot_id = "snapshot-0".into()
+        }),
+        (Refusal::Invalid, |_, c| c.plan.steps[1].id = 11),
+        (Refusal::NotReady, |b, _| b.m.pause(PauseReason::Activity)),
+    ];
+    for (i, (expected, change)) in cases.into_iter().enumerate() {
+        let mut bench = Bench::ready();
+        let mut command = bench.command(1);
+        change(&mut bench, &mut command);
+        assert_eq!(bench.admit(command).err(), Some(expected), "case {i}");
+        assert!(matches!(bench.last(), Kind::Refused { reason, .. } if reason == expected));
+    }
+
+    let mut bench = Bench::ready();
+    let command = bench.command(1);
+    assert!(bench.admit(command).is_ok());
+}
+
+#[test]
+fn a_foreign_caller_or_session_closes_without_running() {
+    for (owner, session) in [((16, 1), "synthetic"), (OWNER, "earlier")] {
+        let mut bench = Bench::ready();
+        let message = Message {
+            v: 1,
+            session: session.into(),
+            body: Body::Propose {
+                command: Box::new(bench.command(1)),
+            },
+        };
+        assert!(bench.m.receive(owner, message, bench.now).is_none());
+        assert_eq!(
+            bench.last(),
+            Kind::Closed {
+                reason: CloseReason::Foreign
+            }
+        );
+    }
+}
+
+#[test]
+fn a_command_id_runs_once_even_with_a_current_basis() {
+    let mut bench = Bench::ready();
+    bench.run(5);
+    let again = bench.command(5);
+    assert_eq!(bench.admit(again).err(), Some(Refusal::Duplicate));
+    let second = bench.command(6);
+    assert_eq!(bench.admit(second).err(), Some(Refusal::Busy));
+    bench.complete(5);
+    bench.observe();
+    for id in [5, 6] {
+        let replay = bench.command(id);
+        assert_eq!(bench.admit(replay).err(), Some(Refusal::Duplicate));
+    }
+    bench.run(7);
+}
+
+#[test]
+fn sessions_start_stopped_and_grants_stay_separate() {
+    let mut bench = Bench::begin();
+    assert_eq!(bench.m.phase(), Phase::Stopped);
+    for scope in [Scope::Preview, Scope::Guidance] {
+        bench.m.authorize(scope, TTL, bench.now);
+        assert!(bench.m.begin_read().is_none(), "{scope:?}");
+    }
+    assert_eq!(bench.m.resume(bench.now), Err(Refusal::NotReady));
+    bench.m.authorize(Scope::Mutation, TTL, bench.now);
+    bench.observe();
+
+    let preview = bench.m.grant(Scope::Preview, bench.now).unwrap();
+    bench.m.revoke(Scope::Preview);
+    assert_eq!(bench.m.grant(Scope::Preview, bench.now), None);
+    assert_eq!(bench.m.phase(), Phase::Ready);
+    bench.m.authorize(Scope::Preview, TTL, bench.now);
+    assert_ne!(bench.m.grant(Scope::Preview, bench.now), Some(preview));
+
+    let job = bench.run(1);
+    bench.m.revoke(Scope::Mutation);
+    assert!(job.stop.now.is_cancelled());
+    assert_eq!(bench.m.phase(), Phase::Stopped);
+    assert!(bench.m.grant(Scope::Guidance, bench.now).is_some());
+}
+
+#[test]
+fn an_interruption_voids_reads_and_only_consent_resumes() {
+    let mut bench = Bench::begin();
+    bench.m.authorize(Scope::Mutation, TTL, bench.now);
+    let old = bench.m.begin_read().unwrap();
+    bench.m.pause(PauseReason::Activity);
+    assert!(old.cancel.is_cancelled());
+    bench.m.observed(&old, observation(1));
+    assert_eq!(bench.m.phase(), Phase::Paused);
+
+    // Renewed or withdrawn authority leaves the pause in force.
+    bench.m.authorize(Scope::Mutation, TTL, bench.now);
+    assert_eq!(bench.m.phase(), Phase::Paused);
+    bench.m.revoke(Scope::Mutation);
+    assert_eq!(bench.m.resume(bench.now), Err(Refusal::NoGrant));
+    bench.m.authorize(Scope::Mutation, TTL, bench.now);
+    assert_eq!(bench.m.phase(), Phase::Paused);
+
+    bench.m.resume(bench.now).unwrap();
+    let fresh = bench.m.begin_read().unwrap();
+    bench.m.observed(&old, observation(1));
+    assert_eq!(bench.m.phase(), Phase::Observing);
+    bench.m.observed(&fresh, observation(2));
+    assert_eq!(bench.m.phase(), Phase::Ready);
+}
+
+#[test]
+fn an_observation_that_supports_no_input_pauses() {
+    for result in [
+        None,
+        observation(1).map(|o| Observation {
+            actionable: false,
+            ..o
+        }),
+    ] {
+        let mut bench = Bench::begin();
+        bench.m.authorize(Scope::Mutation, TTL, bench.now);
+        let ticket = bench.m.begin_read().unwrap();
+        bench.m.observed(&ticket, result);
+        assert_eq!(
+            bench.last(),
+            Kind::Paused {
+                reason: PauseReason::ObservationFailed
+            }
+        );
+    }
+}
+
+#[test]
+fn close_waits_for_the_drain_and_an_uncertain_write_ends_the_session() {
+    let mut bench = Bench::ready();
+    let job = bench.run(1);
+    bench.m.close(CloseReason::Requested);
+    bench.m.close(CloseReason::Idle);
+    assert!(job.stop.now.is_cancelled());
+    assert_eq!(bench.m.phase(), Phase::Closing(CloseReason::Requested));
+    bench.finish(9, None);
+    assert_eq!(bench.m.phase(), Phase::Closing(CloseReason::Requested));
+    bench.finish(1, receipt(MacSequenceStop::Cancelled, &[], None, &[11, 12]));
+    let end = bench.kinds().split_off(3);
+    assert_eq!(
+        end,
+        [
+            Kind::Cancelled {
+                command: 1,
+                reason: CancelReason::Interrupted,
+                verified: vec![],
+                skipped: vec![11, 12]
+            },
+            Kind::Closed {
+                reason: CloseReason::Requested
+            },
+        ]
+    );
+
+    // A lost result after one proven step leaves the next one uncertain.
+    let mut bench = Bench::ready();
+    bench.run(1);
+    bench.m.step(1, evidence(11, 1));
+    bench.finish(1, None);
+    let end = bench.kinds().split_off(4);
+    assert_eq!(
+        end,
+        [
+            Kind::Unknown {
+                command: 1,
+                verified: vec![11],
+                possible_write: Some(12),
+                skipped: vec![]
+            },
+            Kind::Closed {
+                reason: CloseReason::UncertainWrite
+            },
+        ]
+    );
+    bench.m.authorize(Scope::Mutation, TTL, bench.now);
+    assert_eq!(bench.m.resume(bench.now), Err(Refusal::NotReady));
+    assert!(bench.m.begin_read().is_none());
+}
+
+#[test]
+fn new_intent_stops_between_steps_and_a_pause_stops_at_once() {
+    let message = |body| Message {
+        v: 1,
+        session: "synthetic".into(),
+        body,
+    };
+    for body in [Body::Revise {}, Body::Cancel { command: 1 }] {
+        let mut bench = Bench::ready();
+        let job = bench.run(1);
+        bench
+            .m
+            .receive(OWNER, message(Body::Cancel { command: 2 }), bench.now);
+        assert!(!job.stop.between_steps.is_cancelled());
+        bench.m.receive(OWNER, message(body), bench.now);
+        assert!(job.stop.between_steps.is_cancelled());
+        assert!(!job.stop.now.is_cancelled());
+    }
+    let mut bench = Bench::ready();
+    let job = bench.run(1);
+    bench.m.receive(OWNER, message(Body::Pause {}), bench.now);
+    assert!(job.stop.now.is_cancelled());
+}
+
+#[test]
+fn limits_expire_without_a_message() {
+    let mut bench = Bench::ready();
+    let job = bench.run(1);
+    assert_eq!(bench.m.expire(bench.now), Some(bench.now + TTL));
+    bench.m.expire(bench.now + TTL);
+    assert!(job.stop.now.is_cancelled());
+    assert!(matches!(
+        bench.last(),
+        Kind::Revision {
+            cause: Cause::Expired,
+            ..
+        }
+    ));
+
+    let mut bench = Bench::begin();
+    assert_eq!(bench.m.expire(bench.now), Some(bench.now + IDLE));
+    assert_eq!(bench.m.expire(bench.now + IDLE), None);
+    assert_eq!(
+        bench.last(),
+        Kind::Closed {
+            reason: CloseReason::Idle
+        }
+    );
+}
+
+/// Derives authority from the events alone and compares it with the machine.
+#[test]
+fn random_orders_never_admit_or_keep_a_stale_command() {
+    for seed in 0..3_000 {
+        let mut rng = Rng(seed);
+        let mut bench = Bench::ready();
+        let mut tickets = vec![];
+        let mut history = vec![bench.command(0)];
+        let mut running: Option<(u64, Admitted)> = None;
+        let mut authority = Some(bench.basis());
+        let mut next_id = 0;
+        let mut seen = bench.m.seq();
+
+        for _ in 0..40 {
+            let mut admitted = false;
+            match rng.below(12) {
+                0 | 1 => tickets.extend(bench.m.begin_read()),
+                2 | 3 if !tickets.is_empty() => {
+                    let ticket = tickets.swap_remove(rng.below(tickets.len()));
+                    bench.m.observed(&ticket, observation(ticket.number));
+                }
+                4..=6 => {
+                    let current = rng.below(3) > 0;
+                    let mut command = if current {
+                        bench.command(0)
+                    } else {
+                        history[rng.below(history.len())].clone()
+                    };
+                    let repeated = rng.below(4) == 0;
+                    next_id += u64::from(!repeated);
+                    command.id = next_id;
+                    history.push(command.clone());
+                    let allowed =
+                        !repeated && running.is_none() && authority == Some(command.basis);
+                    let result = bench.admit(command);
+                    assert_eq!(result.is_ok(), allowed, "seed {seed}: {:?}", result.err());
+                    if let Ok(job) = result {
+                        admitted = true;
+                        running = Some((next_id, job));
+                    }
+                }
+                7 => {
+                    let revise = Message {
+                        v: 1,
+                        session: "synthetic".into(),
+                        body: Body::Revise {},
+                    };
+                    bench.m.receive(OWNER, revise, bench.now);
+                }
+                8 => bench.m.pause(PauseReason::Activity),
+                9 => {
+                    let _ = bench.m.resume(bench.now);
+                }
+                10 if rng.below(4) == 0 => {
+                    bench.m.revoke(Scope::Mutation);
+                    bench.m.authorize(Scope::Mutation, TTL, bench.now);
+                }
+                11 => {
+                    if let Some((id, job)) = running.take() {
+                        let stopped =
+                            job.stop.now.is_cancelled() || job.stop.between_steps.is_cancelled();
+                        let result = match rng.below(20) {
+                            0 => None,
+                            _ if stopped => {
+                                receipt(MacSequenceStop::Cancelled, &[11], Some(11), &[12])
+                            }
+                            _ => receipt(MacSequenceStop::Complete, &[11, 12], Some(12), &[]),
+                        };
+                        bench.finish(id, result);
+                    } else if rng.below(6) == 0 {
+                        bench.m.close(CloseReason::Requested);
+                    }
+                }
+                _ => {}
+            }
+
+            if admitted {
+                authority = None;
+            }
+            let (missed, events) = bench.m.events_since(seen);
+            assert_eq!(missed, 0);
+            for event in events {
+                seen += 1;
+                assert_eq!(event.seq, seen, "seed {seed}");
+                let ends = match event.event {
+                    Kind::Ready { basis, .. } => {
+                        assert!(running.is_none(), "seed {seed}: ready during a command");
+                        authority = Some(basis);
+                        false
+                    }
+                    Kind::Revision {
+                        basis,
+                        cause: Cause::Intent,
+                    } => {
+                        authority = authority.map(|_| basis);
+                        true
+                    }
+                    Kind::Revision { .. } | Kind::Paused { .. } => {
+                        authority = None;
+                        true
+                    }
+                    Kind::Closed { .. } => {
+                        assert!(running.is_none(), "seed {seed}: closed before the drain");
+                        assert_eq!(seen, bench.m.seq(), "seed {seed}: closed is last");
+                        authority = None;
+                        false
+                    }
+                    _ => false,
+                };
+                if let (true, Some((_, job))) = (ends, &running) {
+                    assert!(
+                        job.stop.now.is_cancelled() || job.stop.between_steps.is_cancelled(),
+                        "seed {seed}: a stale command kept running"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_journal_stays_bounded_and_reports_what_a_reader_missed() {
+    let mut bench = Bench::ready();
+    for _ in 0..3 * JOURNAL {
+        let revise = Message {
+            v: 1,
+            session: "synthetic".into(),
+            body: Body::Revise {},
+        };
+        bench.m.receive(OWNER, revise, bench.now);
+    }
+    bench.m.close(CloseReason::Requested);
+    let (missed, events) = bench.m.events_since(0);
+    assert_eq!(events.len(), JOURNAL);
+    assert_eq!(missed + JOURNAL as u64, bench.m.seq());
+    assert!(matches!(bench.last(), Kind::Closed { .. }));
+}
+
+#[test]
+fn intake_waits_for_whole_lines_at_every_split() {
+    let bench = Bench::ready();
+    let messages = [
+        Message {
+            v: 1,
+            session: "Süd 東京".into(),
+            body: Body::Revise {},
+        },
+        Message {
+            v: 1,
+            session: "synthetic".into(),
+            body: Body::Propose {
+                command: Box::new(bench.command(1)),
+            },
+        },
+    ];
+    let mut wire = vec![];
+    for message in &messages {
+        serde_json::to_writer(&mut wire, message).unwrap();
+        wire.push(b'\n');
+    }
+    for split in 0..=wire.len() {
+        let mut intake = Intake::default();
+        let mut found = vec![];
+        for part in [&wire[..split], &wire[split..]] {
+            intake.extend(part);
+            while let Some(message) = intake.take() {
+                found.push(message.unwrap());
+            }
+        }
+        assert_eq!(found, messages, "split {split}");
+    }
+
+    // A complete object without its newline may still be cut off.
+    let mut intake = Intake::default();
+    intake.extend(&wire[..wire.len() - 1]);
+    assert_eq!(intake.take(), Some(Ok(messages[0].clone())));
+    assert_eq!(intake.take(), None);
+
+    let newer = json!({"v":2,"session":"s","body":{"type":"stop"}});
+    let extra = json!({"v":1,"session":"s","body":{"type":"stop","resume":true}});
+    let authority = json!({"v":1,"session":"s","body":{"type":"authorize"}});
+    let mut bad = [newer, extra, authority]
+        .map(|v| v.to_string().into_bytes())
+        .to_vec();
+    bad.push(b"{\"v\":1,\"session\":\"\xff\",\"body\":{\"type\":\"stop\"}}".to_vec());
+    bad.push(wire[..wire.len() / 2].to_vec());
+    bad.push(vec![b' '; 64 * 1024 + 1]);
+    for mut line in bad {
+        line.push(b'\n');
+        let mut intake = Intake::default();
+        intake.extend(&line);
+        // The half line holds one whole message before the broken one.
+        let last = std::iter::from_fn(|| intake.take()).last();
+        assert_eq!(last, Some(Err(Malformed)));
+    }
+}

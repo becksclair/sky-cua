@@ -1,4 +1,5 @@
 use super::*;
+mod operator;
 mod sequence;
 use sky_cua_platform::model::{MacOperation, MacWindowTarget, ObservationMark};
 
