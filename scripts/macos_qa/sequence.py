@@ -437,6 +437,10 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                         row["ledger"] = ledger()
                         row["ended"] = now()
                         evidence("trials", row)
+                        if not row["ok"] and stages and (CONTROL / "visible.jsonl").is_file():
+                            shutil.copyfile(
+                                CONTROL / "visible.jsonl", EVIDENCE / f"{role}-native.jsonl"
+                            )
                         if not row["ok"] and route == "sequence":
                             # An independent fresh read after the failed trial.
                             save(app + "-stopped", test.observe())

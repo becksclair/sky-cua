@@ -107,9 +107,11 @@ impl ServiceDaemon {
                 &plan.window,
                 &plan.snapshot_id,
             ) else {
+                tracing::info!(gate = "owner", "macOS sequence stopped");
                 return response(receipt);
             };
             if !snapshots.is_latest(&plan.snapshot_id) || !plan.grounded(source) {
+                tracing::info!(gate = "grounding", "macOS sequence stopped");
                 return response(receipt);
             }
             let source = source.clone();
@@ -123,6 +125,7 @@ impl ServiceDaemon {
         let mut title_label = None;
         for (position, step) in plan.steps.iter().enumerate() {
             if !self.sequence_current(&context, plan, &authority).await {
+                tracing::info!(gate = "current", "macOS sequence stopped");
                 break;
             }
             let interruption = || {
@@ -186,6 +189,7 @@ impl ServiceDaemon {
                 Err(error) => error.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str(),
             };
             if !possible {
+                tracing::info!(gate = "no_write", "macOS sequence stopped");
                 receipt.stop = interruption().unwrap_or(Stop::Refused);
                 break;
             }

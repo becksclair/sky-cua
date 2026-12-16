@@ -6,6 +6,16 @@ use sky_cua_platform::model::MacSequenceDispatch;
 
 const MAX_NODES: usize = 96;
 
+// Emit fixed gate codes only. Native error messages can include app content.
+fn denied(gate: &'static str) {
+    tracing::info!(gate, "macOS sequence stopped");
+}
+
+fn refusal(gate: &'static str) -> BackendError {
+    denied(gate);
+    stale("sequence preflight failed")
+}
+
 impl AxRuntime {
     pub(crate) async fn sequence_press(
         &self,
@@ -27,32 +37,30 @@ impl AxRuntime {
             .window
             .window_id
             .parse()
-            .map_err(|_| stale("invalid window"))?;
-        let observed = self.observed_window(Some(&snapshot.snapshot_id), window)?;
+            .map_err(|_| refusal("window_id"))?;
+        let observed = self
+            .observed_window(Some(&snapshot.snapshot_id), window)
+            .inspect_err(|_| denied("observation"))?;
         if !observed.window.focused
             || observed.scope.modal
             || observed.scope.attached.is_some()
             || snapshot.elements.len() > MAX_NODES
         {
-            return Err(stale("sequence requires a small focused document"));
+            return Err(refusal("document"));
         }
         let rights = permissions::status();
         if !rights.accessibility || !rights.screen_capture {
-            return Err(stale("sequence permission lost"));
+            return Err(refusal("permissions"));
         }
         let pid = observed.window.pid;
         let capture = snapshot
             .capture
             .as_ref()
-            .ok_or_else(|| stale("no window capture"))?
+            .ok_or_else(|| refusal("capture"))?
             .clone();
         let original = snapshot.elements.clone();
         let retained = {
-            let refs = self
-                .inner
-                .refs
-                .lock()
-                .map_err(|_| stale("missing references"))?;
+            let refs = self.inner.refs.lock().map_err(|_| refusal("references"))?;
             original
                 .iter()
                 .enumerate()
@@ -62,8 +70,8 @@ impl AxRuntime {
                         .as_deref()
                         .and_then(AxRef::parse)
                         .filter(|r| r.index == i && r.pid == pid)
-                        .ok_or_else(|| stale("missing original identity"))?;
-                    refs.bound(&key).ok_or_else(|| stale("expired control"))
+                        .ok_or_else(|| refusal("reference_key"))?;
+                    refs.bound(&key).ok_or_else(|| refusal("expired_reference"))
                 })
                 .collect::<Result<Vec<_>, BackendError>>()?
         };
@@ -73,26 +81,30 @@ impl AxRuntime {
             .focused_app
             .as_ref()
             .and_then(|app| app.window_title.clone())
-            .ok_or_else(|| stale("missing window title"))?;
+            .ok_or_else(|| refusal("baseline"))?;
         let title = prior.unwrap_or(&initial).to_owned();
         let pinned = *title_label;
         *title_label = self
             .inner
             .lanes
             .run_validation(pid, deadline, DEADLINE_GRACE, move |context, guard| {
-                if observed.validate(context, guard, None, None)? != Some(pid)
+                if observed
+                    .validate(context, guard, None, None)
+                    .inspect_err(|_| denied("authority"))?
+                    != Some(pid)
                     || crate::windows::front_process_pid() != Some(pid)
                 {
-                    return Err(stale("window lost focus"));
+                    return Err(refusal("focus"));
                 }
                 // Ask the original window directly. Never infer a title label
                 // from its name, location or position in the live walk.
-                let link = optional_element(&observed.scope.root, "AXTitleUIElement")?;
+                let link = optional_element(&observed.scope.root, "AXTitleUIElement")
+                    .inspect_err(|_| denied("title_link_read"))?;
                 let label = link
                     .as_ref()
                     .and_then(|target| retained.iter().position(|(handle, ..)| handle == target));
                 if position != 0 && label != pinned {
-                    return Err(stale("window title label was replaced"));
+                    return Err(refusal("title_link_changed"));
                 }
                 let budget = TreeBudget {
                     deadline: deadline.saturating_duration_since(Instant::now()),
@@ -107,7 +119,8 @@ impl AxRuntime {
                     deadline,
                     budget,
                     Some(&[]),
-                )?;
+                )
+                .inspect_err(|_| denied("walk"))?;
                 guard.ensure_wanted()?;
                 if !live.stats.standard_window
                     || live.stats.incomplete
@@ -117,9 +130,10 @@ impl AxRuntime {
                     || live.tree.timed_out
                     || live.handles.len() != original.len()
                 {
-                    return Err(stale("incomplete or changed document"));
+                    return Err(refusal("coverage"));
                 }
-                coords::project_element_bounds(&mut live.tree.elements, &capture)?;
+                coords::project_element_bounds(&mut live.tree.elements, &capture)
+                    .inspect_err(|_| denied("projection"))?;
                 let generation = crate::ax::process_generation(pid as u32);
                 let mut seen = [false; MAX_NODES];
                 for (i, (handle, stamp, owner)) in retained.iter().enumerate() {
@@ -129,7 +143,7 @@ impl AxRuntime {
                         .enumerate()
                         .filter(|(_, h)| *h == handle);
                     let Some((j, _)) = matches.next() else {
-                        return Err(stale("control disappeared"));
+                        return Err(refusal("object"));
                     };
                     let before = &original[i];
                     let after = &live.tree.elements[j];
@@ -143,10 +157,10 @@ impl AxRuntime {
                         TitleChange::Window(&title)
                     } else if label == Some(i) {
                         let Some(parent) = before.parent_index else {
-                            return Err(stale("window title label lost its parent"));
+                            return Err(refusal("title_parent"));
                         };
                         if !stamp.is_static_label() || retained[parent].0 != observed.scope.root {
-                            return Err(stale("unexpected window title label"));
+                            return Err(refusal("title_role"));
                         }
                         TitleChange::Label {
                             initial: &initial,
@@ -160,21 +174,41 @@ impl AxRuntime {
                         || matches.next().is_some()
                         || generation != Some(*owner)
                         || !stamp.reusable()
-                        || !stamp_matches
-                        || before.supports_editable_text
+                    {
+                        return Err(refusal("identity"));
+                    }
+                    if !stamp_matches {
+                        return Err(refusal(if root {
+                            "window_stamp"
+                        } else {
+                            "control_stamp"
+                        }));
+                    }
+                    if before.supports_editable_text
                         || before.parent_index.map(|p| &retained[p].0)
                             != after.parent_index.map(|p| &live.handles[p])
-                        || !unchanged(before, after, title_change)
                     {
-                        return Err(stale("document identity, state or lineage changed"));
+                        return Err(refusal("lineage_or_editable"));
+                    }
+                    if !unchanged(before, after, title_change) {
+                        return Err(refusal(if root {
+                            "window_state"
+                        } else if label == Some(i) {
+                            "title_state"
+                        } else {
+                            "control_state"
+                        }));
                     }
                     if indices.contains(&i) {
                         guard.ensure_wanted()?;
-                        let attrs = read(handle, deadline)?;
+                        let attrs =
+                            read(handle, deadline).inspect_err(|_| denied("control_read"))?;
                         if attrs.role.as_deref() != Some("AXButton") || attrs.subrole.is_some() {
+                            denied("button_role");
                             return Err(unsupported("Only ordinary buttons support sequences"));
                         }
-                        validate_control(before, &attrs, &capture, IndexedAction::Press)?;
+                        validate_control(before, &attrs, &capture, IndexedAction::Press)
+                            .inspect_err(|_| denied("button_eligibility"))?;
                     }
                 }
                 Ok(label)
@@ -193,6 +227,7 @@ impl AxRuntime {
             deadline,
         )
         .await
+        .inspect_err(|_| denied("checked_press"))
     }
 }
 
