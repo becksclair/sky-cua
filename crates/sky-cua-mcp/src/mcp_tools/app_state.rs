@@ -184,6 +184,7 @@ pub(super) fn handle_desktop_observe_appshot(
             target: Some(sky_cua_platform::model::MacWindowTarget { pid, window_id }),
             frontmost: false,
             flags,
+            background_only: false,
         }
     } else {
         ServiceRequest::AppShotCapture {
@@ -195,6 +196,9 @@ pub(super) fn handle_desktop_observe_appshot(
     };
     match service.call(&request)? {
         ServiceResponse::AppShotCapture { result } => {
+            if let Some(cache) = service.desktop_observations() {
+                cache.record_capture_result(&result);
+            }
             let mut appshot = result.appshot.map(|value| *value).ok_or_else(|| {
                 anyhow!("desktop AppShot response omitted its canonical envelope")
             })?;

@@ -71,6 +71,10 @@ pub struct ObservationStatus {
     /// One entry for each read discarded before this one. Input is never retried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<ObservationCause>,
+    /// Digest of the window image before Sky drew its cursor on it. Present only
+    /// when the drawn cursor is the one reason for `FrameUnconfirmed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undrawn_frame_sha256: Option<String>,
 }
 
 /// The state one read was taken against. Held by the service, never sent to a
@@ -172,6 +176,7 @@ mod tests {
             reuse: ObservationReuse::Revalidate,
             causes: vec![ObservationCause::FrameFenceUnavailable],
             rejected: vec![],
+            undrawn_frame_sha256: None,
         };
         let value = serde_json::to_value(&status).unwrap();
         assert_eq!(

@@ -466,20 +466,68 @@ pub(crate) fn build_tool_registry(
 
 /// Exact branches have their own closed property sets. Extend those as
 /// well as the flattened tools/list schema, only for the Mac surface.
-fn add_background_policy(schema: &mut Value) {
-    if schema["additionalProperties"] == false {
-        schema["properties"]["background_only"] = json!({
+fn add_macos_boolean_option(schema: &mut Value, name: &str, description: &str) {
+    add_macos_option(
+        schema,
+        name,
+        &json!({
             "type": "boolean",
-            "description": "macOS only. Require a verified inactive-window route. Use a writable numeric slider or vertical scrolling on a pane with a writable AX scroll bar or a fully visible named region of web text rows. In an existing, unprotected AppKit text editor, use Command+A/Down/Up, Control+A, short plain text or one unmodified lowercase ASCII letter on a matching layout. Other actions fail before input."
-        });
+            "description": description
+        }),
+    );
+}
+
+/// A branch that already defines the property keeps its own contract.
+fn add_macos_option(schema: &mut Value, name: &str, property: &Value) {
+    if schema["additionalProperties"] == false && schema["properties"].get(name).is_none() {
+        schema["properties"][name] = property.clone();
     }
     for key in ["allOf", "oneOf"] {
         if let Some(branches) = schema.get_mut(key).and_then(Value::as_array_mut) {
             for branch in branches {
-                add_background_policy(branch);
+                add_macos_option(branch, name, property);
             }
         }
     }
+}
+
+/// Agents that pick a window by PID and window ID repeat both on the action.
+/// Accept them as a check against the referenced observation.
+fn add_window_check(schema: &mut Value) {
+    add_macos_option(
+        schema,
+        "pid",
+        &json!({
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional check: refuse before input unless the observation named by appshot_id belongs to this process."
+        }),
+    );
+    add_macos_option(
+        schema,
+        "window_id",
+        &json!({
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional check: refuse before input unless the observation named by appshot_id belongs to this window."
+        }),
+    );
+}
+
+fn add_background_policy(schema: &mut Value) {
+    add_macos_boolean_option(
+        schema,
+        "background_only",
+        "macOS only. Require a verified inactive-window route. Use a writable numeric slider or vertical scrolling on a pane with a writable AX scroll bar or a fully visible named region of web text rows. In an existing, unprotected AppKit text editor, use Command+A/Down/Up, Control+A, short plain text or one unmodified lowercase ASCII letter on a matching layout. Other actions fail before input.",
+    );
+}
+
+fn add_include_observation(schema: &mut Value) {
+    add_macos_boolean_option(
+        schema,
+        "include_observation",
+        "macOS only. Defaults to true. After the action completes, capture the same window and return what changed plus fresh appshot_id and snapshot_id for the next action (with an image only when controls cannot explain the result). Set false to return only the action outcome.",
+    );
 }
 
 /// Swap `desktop_launch_app` to the macOS bundle contract, or withdraw it
@@ -510,13 +558,30 @@ fn apply_desktop_surface(
                 | "desktop_set_value"
         ) {
             let validation = validation_schemas.get_mut(name).expect("desktop schema");
+            let returns_observation = name != "activate_window";
             if name == "desktop_pointer" {
                 add_drag_between(validation, &mut tool["inputSchema"]);
+                tool["description"] = json!(
+                    "Click, secondary-click, or drag on macOS. For named Accessibility controls, prefer desktop_action (operation=\"press\" by element_index with an effect when the expected window title, value, or selected state is known, or operation=\"activate\" / \"perform_action\" otherwise). Use desktop_pointer with appshot_id, snapshot_id, and image x/y pixels for canvases, unlabeled controls, partial trees, secondary clicks, and drags (or drag_between across two observed windows). capture_desktop snapshot ids are rejected; observe again after any capture. Bare x/y with no snapshot_id are raw screen coordinates and should be used only when you have no snapshot. By default on macOS, returns what changed and fresh appshot_id/snapshot_id for the next action (set include_observation=false to opt out). Do not call with only operation."
+                );
             } else if name == "desktop_action" {
                 add_checked_press(validation, &mut tool["inputSchema"]);
+                tool["description"] = json!(
+                    "Preferred for named macOS controls. Use operation=\"press\" by element_index with exact pid, window_id, appshot_id, snapshot_id, and an expected effect (window_title, value, or selected) to verify the result in one call. When you know the control but not a supported effect, use operation=\"activate\" (invokes AXPress) or operation=\"perform_action\" for another named or indexed Accessibility action (e.g. showmenu, pick, increment, decrement). By default on macOS, returns what changed and fresh appshot_id/snapshot_id for the next action (set include_observation=false to opt out). Do not call with only operation."
+                );
+            } else if name == "desktop_scroll" {
+                tool["description"] = json!(
+                    "Scroll a snapshot-resolved desktop element on macOS. Pass direction and snapshot_id plus element_index, name, or text. Use the fresh snapshot_id and element_index returned with the action, or observe again if no update was returned."
+                );
             }
             add_background_policy(validation);
             add_background_policy(&mut tool["inputSchema"]);
+            if returns_observation {
+                add_include_observation(validation);
+                add_include_observation(&mut tool["inputSchema"]);
+                add_window_check(validation);
+                add_window_check(&mut tool["inputSchema"]);
+            }
         }
     }
     let Some(index) = tools

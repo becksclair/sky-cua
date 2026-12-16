@@ -27,6 +27,7 @@ mod checked_press;
 mod definitions;
 mod drag_between;
 mod phone;
+mod post_action;
 mod semantic_text;
 
 #[cfg(test)]
@@ -41,10 +42,13 @@ pub(crate) use definitions::{
 pub(crate) use definitions::{
     build_tool_definitions, tool_definitions, validation_tool_definitions,
 };
+pub(crate) use post_action::DesktopObservationCache;
 #[cfg(test)]
 mod browser_tests;
 #[cfg(test)]
 mod phone_tests;
+#[cfg(test)]
+mod post_action_tests;
 
 pub trait McpService {
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse>;
@@ -52,6 +56,29 @@ pub trait McpService {
     fn mac_session(&self) -> Option<String> {
         None
     }
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+
+    fn desktop_observations(&self) -> Option<&DesktopObservationCache> {
+        None
+    }
+
+    fn call_cancellable_read(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        if self.is_cancelled() {
+            return Ok(ServiceResponse::Error {
+                ok: false,
+                code: "Cancelled".to_string(),
+                message: "desktop observation cancelled before dispatch".to_string(),
+                session_id: None,
+                turn_id: None,
+                retry: Some("never".to_string()),
+            });
+        }
+        self.call(request)
+    }
+
     /// Whether the backing client drives the private isolated desktop. Tools
     /// scoped to the isolated desktop (e.g. `desktop_launch_app`) gate on this.
     /// Defaults to `false` so non-isolated harnesses need not override it.
@@ -76,6 +103,10 @@ pub trait DaemonClient: McpService + Clone + Send + Sync + 'static {
         cancel: std::sync::Arc<sky_cua_platform::model::CuaCancellation>,
         required_capabilities: &[&str],
     ) -> Result<ServiceResponse>;
+
+    /// Whether the host stopped reading, so no reply can reach it.
+    #[cfg(target_os = "macos")]
+    fn reader_gone(&self) -> bool;
 }
 
 #[cfg(test)]
@@ -760,6 +791,7 @@ fn handle_tool_call_with_browser_eval_policy(
                 Ok(target) => target,
                 Err(error) => return invalid_request_tool_error(error.to_string()),
             };
+            let target_pid = target.pid;
             match service.call(&ServiceRequest::ActivateWindow {
                 background_only,
                 target,
@@ -768,14 +800,21 @@ fn handle_tool_call_with_browser_eval_policy(
                 ServiceResponse::ActivateWindow {
                     outcome,
                     destination_appshot,
-                } => Ok(json!({
-                    "content": [{
-                        "type": "text",
-                        "text": action_summary(&outcome)
-                    }],
-                    "structuredContent": { "outcome": outcome, "destination_appshot": destination_appshot },
-                    "isError": !outcome.success
-                })),
+                } => {
+                    if let Some(appshot) = destination_appshot.as_deref()
+                        && let Some(cache) = service.desktop_observations()
+                    {
+                        cache.record_appshot(appshot, target_pid);
+                    }
+                    Ok(json!({
+                        "content": [{
+                            "type": "text",
+                            "text": action_summary(&outcome)
+                        }],
+                        "structuredContent": { "outcome": outcome, "destination_appshot": destination_appshot },
+                        "isError": !outcome.success
+                    }))
+                }
                 ServiceResponse::Error { code, message, .. } => tool_error(code, message),
                 other => Err(anyhow!(
                     "unexpected response for activate_window: {other:?}"
@@ -843,24 +882,39 @@ fn handle_tool_call_with_browser_eval_policy(
         "hold_session" | "unlock_session" | "release_session" | "session_presence_status" => {
             handle_session_presence_call(service, tool_name, arguments)
         }
-        "focus_element" => handle_action_call(service, ActionName::FocusElement, arguments),
-        "activate_element" => handle_action_call(service, ActionName::ActivateElement, arguments),
-        "select_element" => handle_action_call(service, ActionName::SelectElement, arguments),
-        "expand_element" => handle_action_call(service, ActionName::ExpandElement, arguments),
-        "collapse_element" => handle_action_call(service, ActionName::CollapseElement, arguments),
-        "toggle_element" => handle_action_call(service, ActionName::ToggleElement, arguments),
-        "click" => handle_action_call(service, ActionName::Click, arguments),
-        "perform_action" => handle_action_call(service, ActionName::PerformAction, arguments),
-        "perform_secondary_action" => {
-            handle_action_call(service, ActionName::PerformSecondaryAction, arguments)
+        "focus_element" => handle_action_call(service, model, ActionName::FocusElement, arguments),
+        "activate_element" => {
+            handle_action_call(service, model, ActionName::ActivateElement, arguments)
         }
-        "scroll" => handle_action_call(service, ActionName::Scroll, arguments),
-        "checked_press" => checked_press::handle(service, arguments),
-        "drag_between" => drag_between::handle(service, arguments),
-        "drag" => handle_action_call(service, ActionName::Drag, arguments),
-        "type_text" => handle_action_call(service, ActionName::TypeText, arguments),
-        "press_key" => handle_action_call(service, ActionName::PressKey, arguments),
-        "set_value" => handle_action_call(service, ActionName::SetValue, arguments),
+        "select_element" => {
+            handle_action_call(service, model, ActionName::SelectElement, arguments)
+        }
+        "expand_element" => {
+            handle_action_call(service, model, ActionName::ExpandElement, arguments)
+        }
+        "collapse_element" => {
+            handle_action_call(service, model, ActionName::CollapseElement, arguments)
+        }
+        "toggle_element" => {
+            handle_action_call(service, model, ActionName::ToggleElement, arguments)
+        }
+        "click" => handle_action_call(service, model, ActionName::Click, arguments),
+        "perform_action" => {
+            handle_action_call(service, model, ActionName::PerformAction, arguments)
+        }
+        "perform_secondary_action" => handle_action_call(
+            service,
+            model,
+            ActionName::PerformSecondaryAction,
+            arguments,
+        ),
+        "scroll" => handle_action_call(service, model, ActionName::Scroll, arguments),
+        "checked_press" => checked_press::handle(service, model, arguments),
+        "drag_between" => drag_between::handle(service, model, arguments),
+        "drag" => handle_action_call(service, model, ActionName::Drag, arguments),
+        "type_text" => handle_action_call(service, model, ActionName::TypeText, arguments),
+        "press_key" => handle_action_call(service, model, ActionName::PressKey, arguments),
+        "set_value" => handle_action_call(service, model, ActionName::SetValue, arguments),
         _ => tool_error("UnknownTool", format!("unknown tool: {tool_name}")),
     }
 }
@@ -917,9 +971,14 @@ fn session_presence_action_from_tool(
 
 fn handle_action_call(
     service: &impl McpService,
+    model: &ModelSessionInfo,
     action: ActionName,
     mut arguments: Value,
 ) -> Result<Value> {
+    let include_observation = parse_optional_bool(&arguments, "include_observation", true)?;
+    if let Some(map) = arguments.as_object_mut() {
+        map.remove("include_observation");
+    }
     let appshot_id = arguments
         .get("appshot_id")
         .and_then(Value::as_str)
@@ -929,13 +988,40 @@ fn handle_action_call(
         .get("snapshot_id")
         .and_then(Value::as_str)
         .and_then(optional_non_empty_string);
+    let explicit_pid = arguments
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    let explicit_window_id = arguments
+        .get("window_id")
+        .and_then(Value::as_str)
+        .and_then(optional_non_empty_string);
+    // Keyboard actions send these on as their own window target.
+    if !matches!(action, ActionName::TypeText | ActionName::PressKey)
+        && let Some(message) = post_action::take_window_check(
+            service,
+            &mut arguments,
+            &appshot_id,
+            snapshot_id.as_deref(),
+        )
+    {
+        return tool_error("ObservationWindowMismatch", message);
+    }
     normalize_action_coordinate_targets(&action, snapshot_id.is_some(), &mut arguments);
     normalize_action_selector_targets(&action, snapshot_id.is_some(), &mut arguments);
     let element_index = element_index_from_arguments(&arguments)
         .filter(|index| snapshot_id.is_some() || *index != 0);
+    let target = post_action::PostActionTarget {
+        appshot_id: appshot_id.clone(),
+        snapshot_id: snapshot_id.clone(),
+        explicit_pid,
+        explicit_window_id,
+        cross_window_note: None,
+        background_only: parse_optional_bool(&arguments, "background_only", false)?,
+    };
     let request = ActionRequest {
         action,
-        appshot_id: Some(appshot_id.to_string()),
+        appshot_id: Some(appshot_id),
         snapshot_id,
         element_index,
         arguments,
@@ -948,23 +1034,58 @@ fn handle_action_call(
     match service.call(&ServiceRequest::ExecuteAction {
         request: Box::new(request),
     })? {
-        ServiceResponse::ExecuteAction { outcome } => Ok(json!({
-            "content": [{
-                "type": "text",
-                "text": action_summary(&outcome)
-            }],
-            "structuredContent": outcome,
-            "isError": !outcome.success
-        })),
-        ServiceResponse::AppShotRequired { rejection } => Ok(json!({
-            "content": [{
-                "type": "text",
-                "text": rejection.message
-            }],
-            "structuredContent": rejection,
-            "isError": true
-        })),
-        ServiceResponse::Error { code, message, .. } => tool_error(code, message),
+        ServiceResponse::ExecuteAction { outcome } => {
+            let should_observe =
+                outcome.success || post_action::is_uncertain_outcome_code(&outcome.code);
+            let result = json!({
+                "content": [{
+                    "type": "text",
+                    "text": action_summary(&outcome)
+                }],
+                "structuredContent": outcome,
+                "isError": !outcome.success
+            });
+            if should_observe {
+                Ok(post_action::attach_post_action_observation(
+                    service,
+                    model,
+                    include_observation,
+                    target,
+                    result,
+                ))
+            } else {
+                Ok(result)
+            }
+        }
+        ServiceResponse::AppShotRequired { rejection } => {
+            if let Some(cache) = service.desktop_observations() {
+                // Recovery can return another window than the caller named.
+                cache.record_appshot(&rejection.fresh_appshot, None);
+            }
+            Ok(json!({
+                "content": [{
+                    "type": "text",
+                    "text": rejection.message
+                }],
+                "structuredContent": rejection,
+                "isError": true
+            }))
+        }
+        ServiceResponse::Error { code, message, .. } => {
+            let is_uncertain = post_action::is_uncertain_outcome_code(&code);
+            let result = tool_error(code, message)?;
+            if is_uncertain {
+                Ok(post_action::attach_post_action_observation(
+                    service,
+                    model,
+                    include_observation,
+                    target,
+                    result,
+                ))
+            } else {
+                Ok(result)
+            }
+        }
         other => Err(anyhow!("unexpected response for action call: {other:?}")),
     }
 }
@@ -1672,7 +1793,7 @@ mod tests {
             .as_object_mut()
             .expect("test action arguments object")
             .insert("appshot_id".to_string(), serde_json::json!("shot-test"));
-        handle_action_call(&service, action, arguments).unwrap();
+        handle_action_call(&service, &ModelSessionInfo::default(), action, arguments).unwrap();
 
         let mut requests = service.take_requests();
         assert_eq!(requests.len(), 1, "expected one ExecuteAction request");
@@ -1687,6 +1808,7 @@ mod tests {
         let service = FakeService::default();
         let error = handle_action_call(
             &service,
+            &ModelSessionInfo::default(),
             ActionName::Click,
             serde_json::json!({"x": 10.0, "y": 20.0}),
         )
@@ -1736,6 +1858,7 @@ mod tests {
         let service = FakeService::with_response(response);
         let result = handle_action_call(
             &service,
+            &ModelSessionInfo::default(),
             ActionName::Click,
             serde_json::json!({"appshot_id": "stale-shot", "x": 10.0, "y": 20.0}),
         )
@@ -2045,6 +2168,43 @@ mod tests {
             }
             args["background_only"] = json!("true");
             assert!(mac.validate_arguments(name, &args).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn mac_actions_accept_the_window_their_observation_came_from() {
+        let mac = macos_launch_registry(false);
+        let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+        for (name, mut args) in [
+            ("desktop_pointer", json!({"operation":"click","x":2,"y":3})),
+            (
+                "desktop_scroll",
+                json!({"direction":"down","element_index":1}),
+            ),
+            (
+                "desktop_action",
+                json!({"operation":"activate","element_index":1}),
+            ),
+            (
+                "desktop_action",
+                json!({"operation":"perform_action","element_index":1,"action_name":"pick"}),
+            ),
+            (
+                "desktop_semantic",
+                json!({"operation":"focus","element_index":1}),
+            ),
+            ("desktop_toggle", json!({"element_index":1})),
+            ("desktop_set_value", json!({"element_index":1,"value":"30"})),
+        ] {
+            args["appshot_id"] = json!("shot");
+            args["snapshot_id"] = json!("snapshot");
+            args["pid"] = json!(77);
+            args["window_id"] = json!("34");
+            assert!(mac.validate_arguments(name, &args).is_ok(), "{name}");
+            assert!(ordinary.validate_arguments(name, &args).is_err(), "{name}");
+            let advertised = &advertised_tool(&mac, name).unwrap()["inputSchema"]["properties"];
+            assert_eq!(advertised["pid"]["type"], "integer", "{name}");
+            assert_eq!(advertised["window_id"]["type"], "string", "{name}");
         }
     }
 

@@ -577,6 +577,9 @@ pub enum ServiceRequest {
         frontmost: bool,
         #[serde(default)]
         flags: AppShotCaptureFlags,
+        /// Follows a `background_only` action, so it takes no presence hold.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background_only: bool,
     },
     MacSequence {
         context: CuaRequestContext,

@@ -35,6 +35,11 @@ pub(super) fn handle_macos_launch(service: &impl McpService, arguments: &Value) 
             reused_running_instance,
             frontmost,
         } => {
+            if let Some(appshot) = destination_appshot.as_deref()
+                && let Some(cache) = service.desktop_observations()
+            {
+                cache.record_appshot(appshot, Some(pid));
+            }
             let verb = if reused_running_instance {
                 "Reused the running instance of"
             } else {

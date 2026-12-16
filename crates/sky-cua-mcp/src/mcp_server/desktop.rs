@@ -1,11 +1,14 @@
 //! Each MCP connection has its own request IDs. Resolve an ID to the
 //! original token synchronously, before dispatching or cancelling any work.
 use super::{Arc, HashMap, JsonRpcRequestId, Mutex, Result, ServiceRequest, Value};
-use crate::mcp_tools::{DaemonClient, McpService};
+use crate::mcp_tools::{DaemonClient, DesktopObservationCache, McpService};
 use sky_cua_platform::model::{CuaCancellation, MAC_BACKGROUND_ONLY_V1, ServiceResponse};
 
 #[derive(Clone, Default)]
-pub(super) struct Calls(Arc<Mutex<HashMap<JsonRpcRequestId, Arc<CuaCancellation>>>>);
+pub(super) struct Calls {
+    active: Arc<Mutex<HashMap<JsonRpcRequestId, Arc<CuaCancellation>>>>,
+    observations: Arc<DesktopObservationCache>,
+}
 
 impl Calls {
     pub(super) fn prepare<S: DaemonClient>(
@@ -17,7 +20,10 @@ impl Calls {
         let id = JsonRpcRequestId::from_value(message.get("id"));
         let cancel = Arc::new(CuaCancellation::new());
         if let Some(id) = &id {
-            self.0.lock().unwrap().insert(id.clone(), cancel.clone());
+            self.active
+                .lock()
+                .unwrap()
+                .insert(id.clone(), cancel.clone());
         }
         Call {
             service,
@@ -30,7 +36,7 @@ impl Calls {
 
     pub(super) fn cancel(&self, notification: &Value) {
         if let Some(id) = JsonRpcRequestId::from_value(notification.pointer("/params/requestId"))
-            && let Some(cancel) = self.0.lock().unwrap().get(&id)
+            && let Some(cancel) = self.active.lock().unwrap().get(&id)
         {
             cancel.cancel();
         }
@@ -48,7 +54,7 @@ pub(super) struct Call<S> {
 impl<S> Drop for Call<S> {
     fn drop(&mut self) {
         if let Some(id) = &self.id {
-            let mut active = self.calls.0.lock().unwrap();
+            let mut active = self.calls.active.lock().unwrap();
             if active.get(id).is_some_and(|c| Arc::ptr_eq(c, &self.cancel)) {
                 active.remove(id);
             }
@@ -59,6 +65,19 @@ impl<S> Drop for Call<S> {
 impl<S: DaemonClient> McpService for Call<S> {
     fn mac_session(&self) -> Option<String> {
         Some(format!("mcp-{}", self.connection))
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled() || self.service.reader_gone()
+    }
+
+    fn desktop_observations(&self) -> Option<&DesktopObservationCache> {
+        Some(&self.calls.observations)
+    }
+
+    fn call_cancellable_read(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        self.service
+            .call_mcp_action(request, self.cancel.clone(), &[])
     }
 
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {

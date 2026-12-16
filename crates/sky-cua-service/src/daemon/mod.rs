@@ -535,6 +535,7 @@ impl ServiceDaemon {
                 target,
                 frontmost,
                 flags,
+                background_only: _,
             } => {
                 self.capture_mac_appshot(
                     context,

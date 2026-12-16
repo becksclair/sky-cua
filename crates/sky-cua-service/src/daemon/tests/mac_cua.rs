@@ -216,6 +216,7 @@ fn capture() -> ServiceRequest {
         flags: AppShotCaptureFlags {
             include_ax_text: false,
         },
+        background_only: false,
     }
 }
 

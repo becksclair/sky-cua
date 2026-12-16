@@ -1,4 +1,8 @@
 //! Uses the same session-scoped Mac AppShot and cancellable transport as drag_between.
+use super::post_action::{
+    PostActionTarget, attach_post_action_observation, default_include_observation,
+    is_uncertain_outcome_code,
+};
 use super::*;
 use sky_cua_platform::model::{CuaRequestContext, MacEffect, MacOperation, MacWindowTarget};
 
@@ -13,9 +17,15 @@ struct Press {
     effect: MacEffect,
     #[serde(default)]
     background_only: bool,
+    #[serde(default = "default_include_observation")]
+    include_observation: bool,
 }
 
-pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Value> {
+pub(super) fn handle(
+    service: &impl McpService,
+    model: &ModelSessionInfo,
+    arguments: Value,
+) -> Result<Value> {
     let press: Press = match serde_json::from_value(arguments) {
         Ok(value) => value,
         Err(_) => return invalid_request_tool_error("Invalid checked press"),
@@ -34,6 +44,14 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
             "ActionUnsupportedForEnvironment",
             "Checked presses require macOS",
         );
+    };
+    let target = PostActionTarget {
+        appshot_id: press.appshot_id.clone(),
+        snapshot_id: Some(press.snapshot_id.clone()),
+        explicit_pid: Some(press.pid),
+        explicit_window_id: Some(press.window_id.clone()),
+        cross_window_note: None,
+        background_only: false,
     };
     let context = CuaRequestContext {
         session_id,
@@ -66,15 +84,50 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
             && snapshot_id == press.snapshot_id
             && receipt.consistent_with(&outcome) =>
         {
-            Ok(json!({
+            let should_observe = outcome.success || is_uncertain_outcome_code(&outcome.code);
+            let result = json!({
                 "content":[{"type":"text","text":action_summary(&outcome)}],
                 "structuredContent":{"outcome":outcome,"effect":receipt},"isError":!outcome.success
-            }))
+            });
+            if should_observe {
+                Ok(attach_post_action_observation(
+                    service,
+                    model,
+                    press.include_observation,
+                    target,
+                    result,
+                ))
+            } else {
+                Ok(result)
+            }
         }
-        ServiceResponse::Error { code, message, .. } => tool_error(code, message),
-        _ => tool_error(
-            "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
-            "Missing effect receipt. Observe again before continuing.",
-        ),
+        ServiceResponse::Error { code, message, .. } => {
+            let is_uncertain = is_uncertain_outcome_code(&code);
+            let result = tool_error(code, message)?;
+            if is_uncertain {
+                Ok(attach_post_action_observation(
+                    service,
+                    model,
+                    press.include_observation,
+                    target,
+                    result,
+                ))
+            } else {
+                Ok(result)
+            }
+        }
+        _ => {
+            let result = tool_error(
+                "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+                "Missing effect receipt. Observe again before continuing.",
+            )?;
+            Ok(attach_post_action_observation(
+                service,
+                model,
+                press.include_observation,
+                target,
+                result,
+            ))
+        }
     }
 }
