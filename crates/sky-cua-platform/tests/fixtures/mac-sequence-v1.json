@@ -1,0 +1,34 @@
+{
+  "request": {
+    "type": "mac_sequence",
+    "context": { "session_id": "ours", "turn_id": "act", "appshot_id": "shot" },
+    "plan": {
+      "window": { "pid": 42, "window_id": "34" },
+      "snapshot_id": "revision",
+      "deadline_unix_ms": 1800000000000,
+      "background_only": false,
+      "reversible_presses": ["North", "South", "East", "West"],
+      "steps": [
+        { "id": 11, "element_index": 0, "effect": { "kind": "window_title", "expected": "North" } },
+        { "id": 12, "element_index": 3, "effect": { "kind": "window_title", "expected": "West" } },
+        { "id": 13, "element_index": 1, "effect": { "kind": "window_title", "expected": "South" } },
+        { "id": 14, "element_index": 2, "effect": { "kind": "window_title", "expected": "East" } }
+      ]
+    }
+  },
+  "response": {
+    "type": "mac_sequence",
+    "session_id": "ours",
+    "turn_id": "act",
+    "snapshot_id": "revision",
+    "receipt": {
+      "stop": "unknown",
+      "verified": [
+        { "id": 11, "elapsed_us": 21000, "effect": { "outcome": "verified", "possible_write": true, "revision": 8, "reads": 1, "fallback_reads": 0 } }
+      ],
+      "last_possible_write": 12,
+      "skipped": [13, 14],
+      "revision": 8
+    }
+  }
+}

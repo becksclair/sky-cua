@@ -9,8 +9,9 @@ mod phone;
 mod phone_capability;
 mod phone_direct;
 mod phone_features;
+mod sequence;
 mod service;
-
+pub use sequence::*;
 pub use appshot::{
     AppShotActionSnapshot, AppShotBrowserCaptureOutcome, AppShotBrowserCaptureStatus,
     AppShotBrowserReadiness, AppShotBrowserReadinessState, AppShotCapture, AppShotConsistency,

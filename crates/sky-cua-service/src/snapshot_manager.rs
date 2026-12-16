@@ -110,6 +110,14 @@ impl SnapshotManager {
         }
     }
 
+    /// Reserve this authority once before a sequence can write. Keep the
+    /// snapshot order intact so no older observation becomes latest.
+    pub(crate) fn consume_appshot(&mut self, id: &str) {
+        self.appshots.remove(id);
+        self.appshot_order.retain(|key| key != id);
+        self.consume_drag_pair();
+    }
+
     pub fn appshot(&self, appshot_id: &str) -> Option<&AppShotEnvelope> {
         self.appshots.get(appshot_id)
     }

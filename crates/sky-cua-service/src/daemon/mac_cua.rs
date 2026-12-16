@@ -293,7 +293,7 @@ fn window_request(
     Ok(request)
 }
 
-fn owned_snapshot<'a>(
+pub(super) fn owned_snapshot<'a>(
     snapshots: &'a SnapshotManager,
     session: &str,
     appshot_id: Option<&str>,

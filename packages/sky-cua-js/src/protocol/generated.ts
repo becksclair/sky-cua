@@ -1757,6 +1757,7 @@ export const SERVICE_PROTOCOL = {
       "mac.press_key",
       "mac.scroll",
       "mac.select_text",
+      "mac.sequence.v1",
       "mac.set_value",
       "mac.type_text",
       "transport.max_frame_64_mib",

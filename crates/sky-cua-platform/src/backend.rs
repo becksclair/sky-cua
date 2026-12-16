@@ -231,6 +231,16 @@ pub trait DesktopBackend: Send + Sync {
     fn supports_mac_cua(&self) -> bool {
         false
     }
+    async fn execute_sequence_step(
+        &self,
+        _dispatch: crate::model::MacSequenceDispatch<'_>,
+        _cancellation: CuaCancellation,
+    ) -> Result<crate::model::MacEffectReceipt, BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "verified presses are unavailable for this backend",
+        ))
+    }
     async fn execute_cua_action(
         &self,
         _request: CuaBackendRequest,

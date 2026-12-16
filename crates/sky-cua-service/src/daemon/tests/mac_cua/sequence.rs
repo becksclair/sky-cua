@@ -1,0 +1,281 @@
+use super::*;
+use sky_cua_platform::model::{
+    MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch, MacSequenceReceipt,
+    MacSequenceStop as Stop,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Fault {
+    None,
+    Permission,
+    WaitBeforeThird,
+    WaitAfterThird,
+    Unknown,
+    StaleEvidence,
+    NoReadback,
+    Pending,
+}
+
+pub(super) fn controls() -> Vec<ElementNode> {
+    ["North", "South", "East", "West"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            serde_json::from_value(json!({
+                "element_index":i,"role":"button","name":name,"backend_ref":format!("ref-{i}"),
+                "state_flags":["enabled"],"semantic_actions":["click"],
+                "bounds":{"x":5,"y":1,"width":3,"height":3,"space":"stream_pixels"}
+            }))
+            .unwrap()
+        })
+        .collect()
+}
+
+pub(super) async fn dispatch(
+    backend: &WindowBackend,
+    dispatch: MacSequenceDispatch<'_>,
+    cancel: CuaCancellation,
+) -> Result<MacEffectReceipt, BackendError> {
+    let pos = dispatch.position;
+    assert!(!dispatch.plan.background_only);
+    assert_eq!(dispatch.snapshot.snapshot_id, dispatch.plan.snapshot_id);
+    assert_eq!(dispatch.plan.steps[pos].element_index, [0, 3, 1, 2][pos]);
+    let fault = if pos == 2 {
+        backend.fault.unwrap()
+    } else {
+        Fault::None
+    };
+    if matches!(fault, Fault::WaitBeforeThird) {
+        backend.down.notify_one();
+        cancel.cancelled().await;
+    }
+    if cancel.is_cancelled() || matches!(fault, Fault::Permission) {
+        return Err(BackendError::new(
+            BackendErrorCode::PermissionRequired,
+            "refused",
+        ));
+    }
+    assert_eq!(backend.writes.fetch_add(1, Ordering::SeqCst), pos);
+    let mut effect = MacEffectReceipt {
+        outcome: MacEffectOutcome::Verified,
+        possible_write: true,
+        revision: pos as u64 + 1,
+        reads: 1,
+        fallback_reads: 0,
+    };
+    match fault {
+        Fault::WaitAfterThird => {
+            backend.down.notify_one();
+            cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            backend.releases.fetch_add(1, Ordering::SeqCst);
+        }
+        Fault::Unknown => {
+            return Err(BackendError::new(
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "lost",
+            ));
+        }
+        Fault::StaleEvidence => effect.revision = 2,
+        Fault::NoReadback => effect.reads = 0,
+        Fault::Pending => effect.outcome = MacEffectOutcome::Pending,
+        _ => {}
+    }
+    Ok(effect)
+}
+
+async fn setup(fault: Fault) -> (WindowBackend, Arc<ServiceDaemon>, serde_json::Value) {
+    let backend = WindowBackend {
+        fault: Some(fault),
+        ..WindowBackend::new()
+    };
+    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let mut observation = capture();
+    let ServiceRequest::MacAppShot { flags, .. } = &mut observation else {
+        unreachable!()
+    };
+    flags.include_ax_text = true;
+    let ServiceResponse::AppShotCapture { result } = daemon.handle(observation).await else {
+        panic!("test capture")
+    };
+    let shot = result.appshot.unwrap();
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../sky-cua-platform/tests/fixtures/mac-sequence-v1.json"
+    ))
+    .unwrap();
+    let frame = &mut fixture["request"];
+    frame["plan"]["snapshot_id"] = json!(shot.action_snapshot.snapshot_id);
+    frame["context"]["appshot_id"] = json!(shot.appshot_id);
+    frame["plan"]["deadline_unix_ms"] = json!(chrono::Utc::now().timestamp_millis() + 4000);
+    (backend, daemon, frame.take())
+}
+
+fn receipt(reply: ServiceResponse) -> MacSequenceReceipt {
+    let ServiceResponse::MacSequence { receipt, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    receipt
+}
+
+#[tokio::test]
+async fn sequence_grounds_the_last_step_before_the_first_and_never_relaxes_strict() {
+    let (backend, daemon, frame) = setup(Fault::None).await;
+    for (field, value) in [
+        ("/context/session_id", json!("foreign")),
+        ("/context/appshot_id", json!("foreign")),
+        ("/plan/snapshot_id", json!("foreign")),
+        ("/plan/window/pid", json!(43)),
+        ("/plan/window/window_id", json!("35")),
+        ("/plan/reversible_presses/2", json!("Excluded")),
+        ("/plan/steps/3/element_index", json!(80)),
+        ("/plan/steps/0/effect/expected", json!("Fake window")),
+        ("/plan/background_only", json!(true)),
+    ] {
+        let mut bad = frame.clone();
+        *bad.pointer_mut(field).unwrap() = value;
+        if field == "/plan/background_only" {
+            assert!(!request_should_hold_presence(&request(&bad)));
+        }
+        let r = receipt(daemon.handle(request(&bad)).await);
+        assert_eq!(r.stop, Stop::Refused, "{field}");
+        assert_eq!(r.skipped, [11, 12, 13, 14]);
+    }
+    observe(&daemon).await;
+    assert_eq!(
+        receipt(daemon.handle(request(&frame)).await).stop,
+        Stop::Refused
+    );
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn sequence_requires_new_readback_and_never_retries_uncertain_steps() {
+    for fault in [
+        Fault::Permission,
+        Fault::Pending,
+        Fault::StaleEvidence,
+        Fault::NoReadback,
+        Fault::Unknown,
+        Fault::WaitAfterThird,
+    ] {
+        let (backend, daemon, mut frame) = setup(fault).await;
+        if matches!(fault, Fault::WaitAfterThird) {
+            frame["context"]["deadline_ms"] = json!(100);
+        }
+        let r = receipt(daemon.handle(request(&frame)).await);
+        let refused = matches!(fault, Fault::Permission);
+        assert_eq!(
+            r.stop,
+            if refused {
+                Stop::Refused
+            } else {
+                Stop::Unknown
+            },
+            "{fault:?}"
+        );
+        assert_eq!(r.revision, Some(2));
+        assert_eq!(
+            r.verified.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [11, 12]
+        );
+        assert_eq!(r.last_possible_write, Some(if refused { 12 } else { 13 }));
+        assert_eq!(r.skipped, if refused { vec![13, 14] } else { vec![14] });
+        assert_eq!(
+            receipt(daemon.handle(request(&frame)).await).stop,
+            Stop::Refused
+        );
+        assert_eq!(
+            backend.writes.load(Ordering::SeqCst),
+            if refused { 2 } else { 3 }
+        );
+        assert_eq!(
+            backend.releases.load(Ordering::SeqCst),
+            usize::from(matches!(fault, Fault::WaitAfterThird))
+        );
+        assert!(daemon.desktop_lane.try_lock().is_ok());
+    }
+}
+
+#[tokio::test]
+async fn sequence_queued_deadline_and_cancel_after_two_leave_exact_prefix() {
+    let (backend, daemon, mut frame) = setup(Fault::WaitBeforeThird).await;
+    let lane = daemon.desktop_lane.lock().await;
+    frame["context"]["deadline_ms"] = json!(15);
+    assert_eq!(
+        receipt(daemon.handle(request(&frame)).await).stop,
+        Stop::Deadline
+    );
+    drop(lane);
+    frame["context"]["deadline_ms"] = json!(3000);
+    let ServiceRequest::MacSequence { context, plan } = request(&frame) else {
+        unreachable!()
+    };
+    let (tx, mut rx) =
+        tokio::sync::mpsc::channel::<sky_cua_platform::model::MacSequenceEvidence>(4);
+    let cancel = async {
+        for id in [11, 12] {
+            assert_eq!(rx.recv().await.unwrap().id, id);
+        }
+        tokio::time::timeout(Duration::from_secs(2), backend.down.notified())
+            .await
+            .unwrap();
+        daemon
+            .handle(ServiceRequest::CancelTurn {
+                session_id: "ours".into(),
+                turn_id: "act".into(),
+                reason: "stop".into(),
+            })
+            .await
+    };
+    let work = daemon.run_sequence(context, &plan, CuaCancellation::new(), Some(&tx));
+    let (response, _) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(work, cancel) })
+            .await
+            .unwrap();
+    let r = receipt(response);
+    assert_eq!(r.stop, Stop::Cancelled);
+    assert_eq!(r.skipped, [13, 14]);
+    assert_eq!(r.last_possible_write, Some(12));
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn sequence_socket_loss_during_write_or_during_final_reply_cannot_replay() {
+    for fault in [Fault::WaitAfterThird, Fault::None] {
+        let (backend, daemon, mut frame) = setup(fault).await;
+        let (mut client, server) = tokio::io::duplex(64);
+        let task = tokio::spawn(crate::ipc_server::handle_stream(server, daemon.clone()));
+        client
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .unwrap();
+        if matches!(fault, Fault::None) {
+            assert_eq!(client.read_u8().await.unwrap(), b'{');
+        } else {
+            tokio::time::timeout(Duration::from_secs(2), backend.down.notified())
+                .await
+                .unwrap();
+        }
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt(daemon.handle(request(&frame)).await).stop,
+            Stop::Refused
+        );
+        frame["context"]["turn_id"] = json!("renewed");
+        assert_eq!(
+            receipt(daemon.handle(request(&frame)).await).stop,
+            Stop::Refused
+        );
+        assert_eq!(
+            backend.writes.load(Ordering::SeqCst),
+            if matches!(fault, Fault::None) { 4 } else { 3 }
+        );
+        assert!(daemon.cua_cancellations.lock().unwrap().is_empty());
+        assert!(daemon.desktop_lane.try_lock().is_ok());
+    }
+}

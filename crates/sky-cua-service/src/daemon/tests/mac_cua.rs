@@ -1,4 +1,5 @@
 use super::*;
+mod sequence;
 use sky_cua_platform::model::{MacOperation, MacWindowTarget};
 
 /// The captured window is covered. Looking up the frontmost window to
@@ -9,6 +10,7 @@ struct WindowBackend {
     writes: Arc<AtomicUsize>,
     releases: Arc<AtomicUsize>,
     down: Arc<Notify>,
+    fault: Option<sequence::Fault>,
 }
 
 impl WindowBackend {
@@ -21,6 +23,7 @@ impl WindowBackend {
             writes: Arc::default(),
             releases: Arc::default(),
             down: Arc::default(),
+            fault: None,
         }
     }
 
@@ -32,6 +35,9 @@ impl WindowBackend {
         capture.capture_scope = CaptureScope::Window;
         let mut state = snapshot(Some(capture), vec![]);
         state.snapshot_id = id;
+        if self.fault.is_some() {
+            state.elements = sequence::controls();
+        }
         state.focused_app = Some(FocusedApp {
             window_handle: Some("34".into()),
             ..fake_focused_app()
@@ -106,6 +112,14 @@ impl DesktopBackend for WindowBackend {
 
     async fn execute_action(&self, _: ActionRequest) -> Result<ActionOutcome, BackendError> {
         unreachable!()
+    }
+
+    async fn execute_sequence_step(
+        &self,
+        dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,
+        cancellation: CuaCancellation,
+    ) -> Result<sky_cua_platform::model::MacEffectReceipt, BackendError> {
+        sequence::dispatch(self, dispatch, cancellation).await
     }
 
     async fn execute_cua_action(

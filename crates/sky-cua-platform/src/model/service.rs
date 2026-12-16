@@ -45,6 +45,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.press_key",
     "mac.scroll",
     "mac.select_text",
+    "mac.sequence.v1",
     "mac.set_value",
     "mac.type_text",
     "transport.max_frame_64_mib",
@@ -577,6 +578,10 @@ pub enum ServiceRequest {
         #[serde(default)]
         flags: AppShotCaptureFlags,
     },
+    MacSequence {
+        context: CuaRequestContext,
+        plan: Box<super::MacSequence>,
+    },
     MacAction {
         #[serde(default, skip_serializing_if = "super::is_false")]
         background_only: bool,
@@ -803,6 +808,7 @@ impl ServiceRequest {
             | Self::SessionPresence { .. }
             | Self::McpAction { .. }
             | Self::ExecuteAction { .. }
+            | Self::MacSequence { .. }
             | Self::MacAction { .. }
             | Self::Click { .. }
             | Self::Drag { .. }
@@ -821,6 +827,12 @@ impl ServiceRequest {
 // boxing would churn the wire/model contract; revisit if size matters
 #[allow(clippy::large_enum_variant)]
 pub enum ServiceResponse {
+    MacSequence {
+        session_id: String,
+        turn_id: String,
+        snapshot_id: String,
+        receipt: super::MacSequenceReceipt,
+    },
     MacAction {
         session_id: String,
         turn_id: String,
