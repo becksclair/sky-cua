@@ -203,6 +203,61 @@ def test_gesture_evidence_requires_a_continuous_trace_through_settlement() -> No
             verify_sampling(partial, 0, 0.4)
 
 
+@pytest.mark.parametrize("stall", [None, "before", "during", "after"])
+def test_gesture_shorter_than_a_tick_keeps_a_continuous_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stall: str | None
+) -> None:
+    from macos_qa import gestures
+
+    clock = 100.0
+    ticks: list[dict[str, Any]] = []
+    monkeypatch.setattr(gestures, "CONTROL", tmp_path)
+    watch = tmp_path / "gesture-points"
+    stopped = stall == "before"
+
+    def advance(seconds: float) -> None:
+        # The cover samples every 45 ms and reports hits only while asked to.
+        nonlocal clock
+        end = clock + seconds
+        while (due := (ticks[-1]["time"] if ticks else 99.99) + 0.045) <= end:
+            clock = due
+            row = {"time": due, "order": [1], "buttons": 0}
+            ticks.append({**row, "hits": [7]} if watch.exists() and not stopped else row)
+        clock = end
+
+    monkeypatch.setattr(gestures.time, "time", lambda: clock)
+    monkeypatch.setattr(gestures.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(gestures.time, "sleep", advance)
+    monkeypatch.setattr(gestures, "lines", lambda _: list(ticks))
+    saved: dict[str, Any] = {}
+    monkeypatch.setattr(gestures, "save", saved.__setitem__)
+    state = {"buttons": 0, "front": 7, "pointer": [1, 2]}
+    monkeypatch.setattr(gestures, "sample", lambda *_: state)
+    sent = []
+
+    def refuse() -> dict[str, Any]:
+        nonlocal stopped
+        # Start just after a tick and return before the next one.
+        sent.append(clock)
+        assert clock - ticks[-1]["time"] < 0.02
+        stopped = stall == "during"
+        advance(0.25 if stopped else 0.02)
+        stopped = stall == "after"
+        return {"code": "SnapshotStale"}
+
+    def run() -> list[dict[str, Any]]:
+        return gestures.measure("refused", [(1.0, 2.0)], state, refuse)[2]
+
+    if stall:
+        with pytest.raises(TimeoutError if stall == "before" else AssertionError):
+            run()
+        assert len(sent) == (stall != "before")
+        return
+    during = run()
+    assert during[0]["time"] <= sent[0] < sent[0] + 0.02 < during[1]["time"]
+    assert saved["refused-outcome"]["start"] == sent[0]
+
+
 def test_drag_needs_both_cover_hits_and_no_transient_disruption() -> None:
     stack, pointer = [3, 2, 1], [41.0, 67.0]
     tick: dict[str, Any] = {
