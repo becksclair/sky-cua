@@ -443,14 +443,25 @@ visible. A nested list can move independently of the requested region.
 Strict scrolling rejects that layout even when only a single pixel of
 an outer row is visible next to the inner list.
 
-The installed `background_web` suite exercised both desktop MCP and Darwin
-JavaScript with Brave and Electron. A numbered row moved in the requested
+The installed `background_web` suite exercised strict scrolling through desktop
+MCP and Darwin JavaScript with Brave and Electron. A numbered row moved in the requested
 direction while the target remained fully covered, with no change to the
 outer page, sibling or foreground. Chromium can defer a DOM scroll event
 while covered. After the two-second settling period and independent AX
 readback, the fixture exposed a strip of the window to check exactly one
 corresponding inner-list event. Exposure alone produced none. The product
 never changes the cover or repeats a scroll to obtain a callback.
+
+Ordinary Electron scrolling can return `CuaActionOutcomeUnknown` when the
+entire window is covered. In matching tests before and after the strict
+scrolling change, all five ordinary MCP requests on each build had unchanged
+Accessibility positions after two seconds. Each moved once when part of
+the window became visible. Do not retry an uncertain scroll.
+
+For the ordinary Electron MCP comparison and page setup only, the fixture
+leaves the rightmost 350 points of the 720-point window visible. The scroll
+point and all numbered rows stay covered. All strict trials, including the
+no-input controls, keep the whole window covered through readback.
 
 Other secondary clicks and drags use the HID tap, as do pointer moves,
 physical scrolling, the `set_value` fallback and foreground-only chords. Posted moves did

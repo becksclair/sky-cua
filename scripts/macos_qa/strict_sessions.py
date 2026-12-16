@@ -90,7 +90,7 @@ class Session:
         covered_read = None
         published = after
         if self.verify_web_events and after["front"] == self.shield:
-            # Wait through full coverage before allowing a throttled renderer to publish.
+            # Keep the original cover in place through settlement and AX readback.
             # Only change the fixture bounds, never repeat a scroll.
             covered_read = self.desktop.observe(self.target)
             self.desktop.call("session_presence", operation="release")

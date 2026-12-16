@@ -6,7 +6,7 @@ from functools import partial
 
 from macos_qa.delivery import Desktop, Payload, engine_app, window_state
 from macos_qa.packaging import Cell
-from macos_qa.probes import BUILD, CONTROL, Results, bring_forward, fixture
+from macos_qa.probes import BUILD, CONTROL, Results, bring_forward, fixture, sample
 from macos_qa.scroll import element, positions
 from macos_qa.strict_sessions import REFUSAL, Session
 
@@ -14,6 +14,45 @@ from macos_qa.strict_sessions import REFUSAL, Session
 def event(title: str) -> tuple[int, float]:
     match = re.search(r"\((\d+) @ (\d+)\)", title)
     return (int(match[1]), int(match[2]) / 1000) if match else (0, 0.0)
+
+
+def check_cover(
+    session: Session, shot: Payload, point: tuple[float, float], *, partial_window: bool
+) -> None:
+    scene = sample(*point)
+    assert scene["hit"] == scene["front"] == session.shield
+    cover = window_state(scene, session.cover)["bounds"]
+    target = window_state(scene, session.target)["bounds"]
+    assert cover["X"] <= target["X"] and cover["Y"] <= target["Y"]
+    assert target["Y"] + target["Height"] <= cover["Y"] + cover["Height"]
+    right = cover["X"] + cover["Width"]
+    assert (target["X"] + target["Width"] > right) == partial_window
+    if partial_window:
+        rows = [
+            node
+            for node in shot["elements"]
+            if node.get("name") == "Inner list"
+            or (node.get("name") or "").startswith(("Inner row ", "Page row "))
+        ]
+        assert len(rows) == 1 + 120 + 200
+        assert all(node["bounds"]["space"] == "stream_pixels" for node in rows)
+        last = max(rows, key=lambda n: n["bounds"]["x"] + n["bounds"]["width"])
+        edge, _ = session.point("mcp", shot, last, offset=(1, 0.5))
+        assert edge[0] <= right
+
+
+def check_reference(session: Session, record: Payload, moved: str, stationary: str) -> None:
+    assert [d["code"] for d in record["result"]["diagnostics"]] == ["AccessibilityScroll"]
+    before, after, published = (record[k] for k in ("before", "after", "published"))
+    assert before["hit"] == before["front"] == after["hit"] == after["front"] == session.shield
+    assert not record["events"]
+    for window in (session.sibling, session.cover):
+        assert window_state(before, window) == window_state(after, window)
+    old = window_state(before, session.target)["title"]
+    new = window_state(published, session.target)["title"]
+    assert positions(new)[stationary] == positions(old)[stationary]
+    assert positions(new)[moved] > positions(old)[moved]
+    assert event(new)[0] == event(old)[0] + 1
 
 
 def web_rows(desktop: Desktop, cell: Cell, report: Results) -> None:
@@ -65,18 +104,24 @@ def web_rows(desktop: Desktop, cell: Cell, report: Results) -> None:
                             engine + "-" + caller + "-" + case,
                             partial(rows, report, session, engine, caller, case),
                         )
+                if engine == "electron":
+                    session.shield_command("strip")
                 shot = desktop.observe(target)
                 node = element(shot, "Page row 001")
-                session.action(
+                point, _ = session.point("mcp", shot, node)
+                check_cover(session, shot, point, partial_window=engine == "electron")
+                setup = session.action(
                     "mcp",
                     engine + "-rows-clip",
                     shot,
                     "desktop_scroll",
                     "scroll",
                     strict=False,
+                    point=point,
                     mcp={"element_index": node["element_index"], "direction": "down", "pages": 3},
                     js={},
                 )
+                check_reference(session, setup, "page", "inner")
                 for caller in ("mcp", "js"):
                     report.check(
                         engine + "-" + caller + "-clipped",
@@ -114,11 +159,16 @@ def nested_rows(shot: Payload) -> list[Payload]:
 
 def rows(report: Results, session: Session, engine: str, caller: str, case: str) -> None:
     label = f"{engine}-{caller}-rows-{case}"
+    reference = case == "ordinary" and caller == "mcp"
+    partial_window = reference and engine == "electron"
     if case == "foreground":
         session.desktop.call("activate_window", window_id=str(session.target))
         time.sleep(0.5)
     elif case == "ordinary":
-        # Settle the switch from the foreground reference back to full cover.
+        # Electron can defer ordinary AX reveals until part of its window is visible.
+        # Only the ordinary MCP reference and page setup use this narrower cover.
+        if partial_window:
+            session.shield_command("strip")
         time.sleep(0.5)
     before_shot = session.desktop.observe(session.target)
     nested = nested_rows(before_shot) if case == "nested" else None
@@ -133,6 +183,8 @@ def rows(report: Results, session: Session, engine: str, caller: str, case: str)
     node = element(shot, refused.get(case, "Inner list"))
     offset = (0.65 if case == "columns" else 0.18, {"stacked": 0.25, "nested": 0.75}.get(case, 0.5))
     point, pixels = session.point(caller, shot, node, offset=offset)
+    if case != "foreground":
+        check_cover(session, before_shot, point, partial_window=partial_window)
     direction = "up" if case in ("top", "up", "partial") else "down"
     expected = None
     if case == "stale":
@@ -166,6 +218,8 @@ def rows(report: Results, session: Session, engine: str, caller: str, case: str)
             interrupt=CONTROL / "page-changed" if case == "cancel" else None,
         )
     )
+    if reference:
+        check_reference(session, record, "inner", "page")
     if case in refused:
         reason = {
             "columns": "single column",
