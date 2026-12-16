@@ -395,9 +395,11 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                     "late",
                 ]
                 tasks = [(-1, "covered")] + [(0, r) for r in ["sequence", "single", "point"]]
-                tasks.extend((-1, c) for c in cases)
                 for pair in range(1, repetitions + 1):
                     tasks.extend((pair, r) for r in rng.sample(["sequence", "single", "point"], 3))
+                # Cancellation deliberately withdraws cursor feedback. Keep the
+                # positive cohort contiguous, then inject cancellation and loss.
+                tasks.extend((-1, c) for c in cases)
                 tasks.append((-1, "sheet"))
                 for pair, route in tasks:
                     (CONTROL / "gate").unlink(missing_ok=True)
