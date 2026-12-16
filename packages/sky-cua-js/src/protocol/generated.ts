@@ -192,12 +192,26 @@ export type MacOperation =
   | { kind: "set_value"; element_index: number; value: string }
   | { kind: "type_text"; text: string };
 
+export type MacEffect =
+  | { kind: "window_title"; expected: string }
+  | { kind: "value"; element_index: number; expected: string }
+  | { kind: "selected"; element_index: number; expected: boolean };
+
+export type MacEffectReceipt = {
+  outcome: "verified" | "already_at_boundary" | "refused" | "pending" | "unknown" | "no_predicate";
+  possible_write: boolean;
+  revision: number;
+  reads: number;
+  fallback_reads: number;
+};
+
 export type MacActionRequest = {
   type: "mac_action";
   context: RequestContext & { appshot_id: string };
   window: MacWindowTarget;
   snapshot_id: string;
   operation: MacOperation;
+  effect?: MacEffect;
   background_only?: boolean;
   post_action_sleep_ms: number;
 };
@@ -431,7 +445,7 @@ export type ServiceError = {
 
 export type ServiceResponse =
   | { type: "list_windows"; windows: MacWindow[]; diagnostics: WindowActionDiagnostic[] }
-  | { type: "mac_action"; session_id: string; turn_id: string; snapshot_id: string; outcome: WindowActionOutcome }
+  | { type: "mac_action"; session_id: string; turn_id: string; snapshot_id: string; outcome: WindowActionOutcome; effect?: MacEffectReceipt }
   | HealthResponse
   | ActionResponse
   | GetScreenshotResponse
@@ -1736,6 +1750,7 @@ export const SERVICE_PROTOCOL = {
       "mac.click",
       "mac.drag",
       "mac.drag_between.v1",
+      "mac.effect.v1",
       "mac.move",
       "mac.perform_action",
       "mac.press",
@@ -2004,7 +2019,36 @@ export const SERVICE_PROTOCOL = {
           "length": 3
         },
         "post_action_sleep_ms": 0
+      },
+      "checked_press": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "press",
+          "element_index": 1
+        },
+        "post_action_sleep_ms": 0,
+        "effect": {
+          "kind": "window_title",
+          "expected": "Document 2"
+        }
       }
+    },
+    "receipt": {
+      "outcome": "verified",
+      "possible_write": true,
+      "revision": 1,
+      "reads": 1,
+      "fallback_reads": 0
     }
   }
 } as const;

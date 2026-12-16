@@ -465,6 +465,40 @@ between two visible apps. It requires two consecutive exact-window observations,
 a clear physical path and the `mac.drag_between.v1` capability. The original
 `drag` still binds both points to a single observation.
 
+For a checked foreground press, observe a specific PID and window ID on
+the same session. Use desktop MCP `desktop_action` with `operation: "press"`,
+both IDs, the AppShot and snapshot IDs, the index and an `effect`.
+Darwin JavaScript accepts the same predicate on `press` and `perform_action`.
+The dispatch connection must advertise `mac.effect.v1`. The client never
+falls back to an unchecked write. This path excludes dialogs, background
+delivery and editor selection, which retain their separate policies.
+
+An effect specifies the complete `window_title`, or an observed control's
+`value` or `selected` state with its own `element_index`. Use a boolean for
+selection and exact strings of 1–256 UTF-8 bytes for titles or values.
+For a title check, the observed window server title and the live Accessibility
+title must agree before the press. Apps that expose different titles through
+these APIs require a different predicate.
+The verifier subscribes before dispatch, checks the observed baseline
+and refuses an already matching or changed state. After one possible
+write, the first targeted read runs immediately. A matching notification
+wakes a pending check. Silent applications get a targeted fallback every
+16 ms. Verification stops after 96 attempts or at the original deadline,
+including queue time. The MCP checked press budgets 1.5 seconds.
+
+Only an identity-checked transition to the expected state returns
+`verified`. A button can rename or disable itself during the press if the
+requested evidence remains independently verifiable. The window and its
+frame stay pinned. A move, resize, or change of focus after dispatch can
+leave the outcome unknown. A receipt records read counts and a local serial, without
+returning observed values or creating a new action snapshot. If the
+effect is unknown, stop and observe again without replaying the input.
+If no safe predicate exists, end the plan for a fresh observation.
+Unchecked presses retain their dispatch acknowledgement. The implicit
+Darwin JS 100 ms delay applies only to unchecked actions. Configured
+pacing still delays the reply after success and releases the writer
+before waiting. Every later request revalidates its own snapshot.
+
 For ordinary desktop MCP input, `notifications/cancelled` withdraws only
 the matching call on that connection. Killing the MCP client or closing its
 response reader also stops work. A caller can still end its request input
@@ -744,6 +778,17 @@ it would mark every replacement daemon stale as well. The daemon exits after
   `verify-rust-macos`.
 
 ## Verification
+
+- Pin a verified Darwin archive in `MACOS_QA_ARCHIVE`, set
+  `MACOS_QA_SUITE=checked-effects` and run
+  `sky-box test -- checked-effects --repetitions 10`. The first block
+  is cold. Each later block pairs both installed callers with a legacy
+  JS press and full-window polling on the same control. The synthetic
+  app records callbacks separately from publication. In `checked.json`,
+  `ax_trips` counts instrumented AX element requests through recognition
+  or failure, excluding observer registration and local timeout settings.
+  The panel and native pointer samples bracket actions. They do not
+  measure display scanout.
 
 - `just verify-rust` on macOS: `cargo fmt --check`, clippy with
   `-D warnings`, and `cargo nextest run` over every workspace member except

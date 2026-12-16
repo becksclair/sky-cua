@@ -69,6 +69,12 @@ impl std::fmt::Display for AxErr {
 }
 
 fn check(error: AXError) -> Result<(), AxErr> {
+    use sky_cua_platform::effect_trace::{Event, record};
+    record(0, Event::AxTrip);
+    status(error)
+}
+
+fn status(error: AXError) -> Result<(), AxErr> {
     if error == AXError::Success {
         Ok(())
     } else {
@@ -139,7 +145,7 @@ impl AxElement {
     /// timeout of its own). Local; no IPC.
     pub(crate) fn set_messaging_timeout(&self, seconds: f32) -> Result<(), AxErr> {
         // SAFETY: plain value argument on a valid element.
-        check(unsafe { self.0.set_messaging_timeout(seconds) })
+        status(unsafe { self.0.set_messaging_timeout(seconds) })
     }
 
     pub(crate) fn copy_attribute(&self, attribute: &CFString) -> Result<CFRetained<CFType>, AxErr> {

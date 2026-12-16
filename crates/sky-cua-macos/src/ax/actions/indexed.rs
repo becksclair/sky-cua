@@ -1,4 +1,6 @@
 //! One observed control, one AX operation. There is deliberately no physical plan.
+mod effect;
+
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +11,7 @@ use objc2_core_foundation::CFRange;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     ActionOutcome, AppStateSnapshot, CaptureInfo, CaptureScope, ElementNode, MacControlAction,
+    MacEffect, MacEffectReceipt,
 };
 
 use super::{begin_write, success};
@@ -158,6 +161,11 @@ fn validate_control(
     Ok(())
 }
 
+enum ResultKind {
+    Acknowledged(String),
+    Effect(MacEffectReceipt),
+}
+
 impl AxRuntime {
     /// Success means AX acknowledged the action, with verified readback for selection.
     /// All errors after the write boundary are uncertain, including a lost lane reply.
@@ -168,6 +176,54 @@ impl AxRuntime {
         index: usize,
         action: IndexedAction,
     ) -> Result<ActionOutcome, BackendError> {
+        match self
+            .run_indexed(snapshot, window, index, action, None)
+            .await?
+        {
+            ResultKind::Acknowledged(message) => Ok(success(message)),
+            ResultKind::Effect(_) => Err(unknown()),
+        }
+    }
+
+    /// The caller must await cleanup, including on cancellation. Only the
+    /// sequence executor may supply the last independently verified title.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn indexed_action_with_effect(
+        &self,
+        snapshot: &AppStateSnapshot,
+        window: u32,
+        index: usize,
+        action: IndexedAction,
+        effect: &MacEffect,
+        prior_title: Option<&str>,
+        deadline: Instant,
+    ) -> Result<MacEffectReceipt, BackendError> {
+        if matches!(action, IndexedAction::Select { .. }) {
+            return Err(unsupported("Selection already uses exact editor readback"));
+        }
+        match self
+            .run_indexed(
+                snapshot,
+                window,
+                index,
+                action,
+                Some((effect, prior_title, deadline)),
+            )
+            .await?
+        {
+            ResultKind::Effect(receipt) if Instant::now() < deadline => Ok(receipt),
+            _ => Err(unknown()),
+        }
+    }
+
+    async fn run_indexed(
+        &self,
+        snapshot: &AppStateSnapshot,
+        window: u32,
+        index: usize,
+        action: IndexedAction,
+        check: Option<(&MacEffect, Option<&str>, Instant)>,
+    ) -> Result<ResultKind, BackendError> {
         let node = control(&snapshot.elements, index)?.clone();
         let target = node
             .backend_ref
@@ -199,123 +255,154 @@ impl AxRuntime {
             .ok_or_else(|| stale("control reference expired"))?;
         let sent = Arc::new(AtomicBool::new(false));
         let writing = Arc::clone(&sent);
-        let deadline = Instant::now() + ACTION_WAIT;
-        let result = self
-            .inner
-            .lanes
-            .run(target.pid, ACTION_WAIT, move |context, guard| {
-                let initial_focus = observed.validate(context, guard, Some(&element), None)?;
-                let check_editor = || {
-                    guard.ensure_wanted()?;
-                    if !crate::ax::unprotected_element(&element)? {
-                        return Err(stale("editor became protected"));
-                    }
-                    if initial_focus != Some(target.pid)
-                        || optional_element(&context.app, "AXFocusedUIElement")?.as_ref()
-                            != Some(&element)
-                    {
-                        return Err(stale("editor lost focus"));
-                    }
-                    // An app can still report the old responder after a window switch.
-                    let focused = optional_element(&context.app, "AXFocusedWindow")?
-                        .ok_or_else(|| stale("editor lost its focused window"))?;
-                    if !observed.scope.owns_focus(&focused, guard)? {
-                        return Err(stale("focus left the observed window"));
-                    }
-                    Ok(())
-                };
-                let attrs = read(&element, deadline)?;
-                if matches!(action, IndexedAction::Select { .. })
-                    && node
-                        .semantic_actions
-                        .iter()
-                        .any(|name| name == "select_text")
-                    && attrs.focused != Some(true)
+        let deadline =
+            check.map_or_else(|| Instant::now() + ACTION_WAIT, |(_, _, deadline)| deadline);
+        let evidence = check
+            .map(|(effect, prior_title, _)| {
+                effect::Target::bind(
+                    self,
+                    snapshot,
+                    &observed,
+                    target,
+                    owner,
+                    effect,
+                    prior_title,
+                )
+            })
+            .transpose()?;
+        let job = move |context: &crate::ax::LaneContext, guard: &crate::ax::JobGuard<'_>| {
+            let watch = evidence
+                .as_ref()
+                .map(|target| target.watch(context, deadline));
+            let initial_focus = observed.validate(context, guard, Some(&element), None)?;
+            let check_editor = || {
+                guard.ensure_wanted()?;
+                if !crate::ax::unprotected_element(&element)? {
+                    return Err(stale("editor became protected"));
+                }
+                if initial_focus != Some(target.pid)
+                    || optional_element(&context.app, "AXFocusedUIElement")?.as_ref()
+                        != Some(&element)
                 {
                     return Err(stale("editor lost focus"));
                 }
-                validate_control(&node, &attrs, &capture, action)?;
-                let name = cf_string(action.names().1);
-                let selection = if let IndexedAction::Select { offset, length } = action {
-                    let content = node
-                        .text
-                        .as_ref()
-                        .and_then(vocab::selectable_text)
-                        .ok_or_else(|| unsupported("A complete unprotected editor is required"))?;
-                    let mut span = range(content, offset, length)?;
-                    // SAFETY: AXValue copies the matching CFRange during creation.
-                    let value = unsafe {
-                        AXValue::new(AXValueType::CFRange, NonNull::from(&mut span).cast())
+                // An app can still report the old responder after a window switch.
+                let focused = optional_element(&context.app, "AXFocusedWindow")?
+                    .ok_or_else(|| stale("editor lost its focused window"))?;
+                if !observed.scope.owns_focus(&focused, guard)? {
+                    return Err(stale("focus left the observed window"));
+                }
+                Ok(())
+            };
+            let attrs = read(&element, deadline)?;
+            if matches!(action, IndexedAction::Select { .. })
+                && node
+                    .semantic_actions
+                    .iter()
+                    .any(|name| name == "select_text")
+                && attrs.focused != Some(true)
+            {
+                return Err(stale("editor lost focus"));
+            }
+            validate_control(&node, &attrs, &capture, action)?;
+            let name = cf_string(action.names().1);
+            let selection = if let IndexedAction::Select { offset, length } = action {
+                let content = node
+                    .text
+                    .as_ref()
+                    .and_then(vocab::selectable_text)
+                    .ok_or_else(|| unsupported("A complete unprotected editor is required"))?;
+                let mut span = range(content, offset, length)?;
+                // SAFETY: AXValue copies the matching CFRange during creation.
+                let value =
+                    unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut span).cast()) }
+                        .ok_or_else(|| unsupported("Cannot encode selection"))?;
+                Some((value, span))
+            } else {
+                None
+            };
+            stamp.verify(&element)?;
+            if crate::ax::process_generation(owner.pid) != Some(owner) {
+                return Err(stale("control process identity changed"));
+            }
+            if !permissions::status().accessibility {
+                return Err(permissions::missing_permission_error(
+                    permissions::Permission::Accessibility,
+                ));
+            }
+            if selection.is_some() {
+                // AX getters can change protection or focus during validation.
+                check_editor()?;
+            }
+            if let Some(watch) = &watch {
+                watch.baseline(guard)?;
+                // A separate evidence getter can move the same retained
+                // control or withdraw its action without changing its stamp.
+                validate_control(&node, &read(&element, deadline)?, &capture, action)?;
+                watch.before_press(context, guard, &observed, &element, &stamp)?;
+            }
+            begin_write(&writing, guard)?;
+            if let Some((value, span)) = selection {
+                element
+                    .set_attribute(&name, &value)
+                    .map_err(|_| unknown())?;
+                // Some editors acknowledge the write before publishing
+                // the range. Only the unchanged old range warrants a reread.
+                let settle = deadline.min(Instant::now() + crate::ax::scroll::SETTLE);
+                loop {
+                    guard.ensure_wanted()?;
+                    if Instant::now() >= settle {
+                        return Err(unknown());
                     }
-                    .ok_or_else(|| unsupported("Cannot encode selection"))?;
-                    Some((value, span))
-                } else {
-                    None
-                };
-                stamp.verify(&element)?;
-                if crate::ax::process_generation(owner.pid) != Some(owner) {
-                    return Err(stale("control process identity changed"));
-                }
-                if !permissions::status().accessibility {
-                    return Err(permissions::missing_permission_error(
-                        permissions::Permission::Accessibility,
-                    ));
-                }
-                if selection.is_some() {
-                    // AX getters can change protection or focus during validation.
                     check_editor()?;
-                }
-                begin_write(&writing, guard)?;
-                if let Some((value, span)) = selection {
-                    element
-                        .set_attribute(&name, &value)
-                        .map_err(|_| unknown())?;
-                    // Some editors acknowledge the write before publishing
-                    // the range. Only the unchanged old range warrants a reread.
-                    let settle = deadline.min(Instant::now() + crate::ax::scroll::SETTLE);
-                    loop {
-                        guard.ensure_wanted()?;
-                        if Instant::now() >= settle {
-                            return Err(unknown());
-                        }
-                        check_editor()?;
-                        let after = read(&element, settle)?;
-                        // A readback getter can switch windows while publishing the range.
-                        check_editor()?;
-                        guard.ensure_wanted()?;
-                        if Instant::now() >= settle
-                            || !after.selection_settable
-                            || after.number_of_characters != attrs.number_of_characters
-                            || after.value != attrs.value
-                            || after.protected
-                            || after.subrole != attrs.subrole
-                            || after.role != attrs.role
-                        {
-                            return Err(unknown());
-                        }
-                        if after.selected_text_range == Some((span.location, span.length)) {
-                            break;
-                        }
-                        if after.selected_text_range != attrs.selected_text_range {
-                            return Err(unknown());
-                        }
-                        std::thread::sleep(
-                            Duration::from_millis(10)
-                                .min(settle.saturating_duration_since(Instant::now())),
-                        );
+                    let after = read(&element, settle)?;
+                    // A readback getter can switch windows while publishing the range.
+                    check_editor()?;
+                    guard.ensure_wanted()?;
+                    if Instant::now() >= settle
+                        || !after.selection_settable
+                        || after.number_of_characters != attrs.number_of_characters
+                        || after.value != attrs.value
+                        || after.protected
+                        || after.subrole != attrs.subrole
+                        || after.role != attrs.role
+                    {
+                        return Err(unknown());
                     }
-                    return Ok(success(format!(
-                        "Verified UTF-16 selection at offset {} with length {}.",
-                        span.location, span.length
-                    )));
+                    if after.selected_text_range == Some((span.location, span.length)) {
+                        break;
+                    }
+                    if after.selected_text_range != attrs.selected_text_range {
+                        return Err(unknown());
+                    }
+                    std::thread::sleep(
+                        Duration::from_millis(10)
+                            .min(settle.saturating_duration_since(Instant::now())),
+                    );
                 }
-                element.perform(&name).map_err(|_| unknown())?;
-                Ok(success(format!(
-                    "Accessibility acknowledged {}.",
-                    action.names().0
-                )))
-            })
-            .await;
+                return Ok(ResultKind::Acknowledged(format!(
+                    "Verified UTF-16 selection at offset {} with length {}.",
+                    span.location, span.length
+                )));
+            }
+            element.perform(&name).map_err(|_| unknown())?;
+            sky_cua_platform::effect_trace::record(
+                0,
+                sky_cua_platform::effect_trace::Event::AxActionReturn,
+            );
+            if let Some(watch) = watch {
+                return Ok(ResultKind::Effect(watch.verify(context, guard, &observed)));
+            }
+            Ok(ResultKind::Acknowledged(format!(
+                "Accessibility acknowledged {}.",
+                action.names().0
+            )))
+        };
+        let result = if check.is_some() {
+            self.inner.lanes.run_effect(target.pid, deadline, job).await
+        } else {
+            self.inner.lanes.run(target.pid, ACTION_WAIT, job).await
+        };
         result.map_err(|error| {
             if sent.load(Ordering::SeqCst) {
                 unknown()

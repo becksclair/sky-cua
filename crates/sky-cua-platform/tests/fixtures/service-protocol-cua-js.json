@@ -1078,6 +1078,7 @@
       "mac.click",
       "mac.drag",
       "mac.drag_between.v1",
+      "mac.effect.v1",
       "mac.move",
       "mac.perform_action",
       "mac.press",
@@ -1346,7 +1347,36 @@
           "length": 3
         },
         "post_action_sleep_ms": 0
+      },
+      "checked_press": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "press",
+          "element_index": 1
+        },
+        "post_action_sleep_ms": 0,
+        "effect": {
+          "kind": "window_title",
+          "expected": "Document 2"
+        }
       }
+    },
+    "receipt": {
+      "outcome": "verified",
+      "possible_write": true,
+      "revision": 1,
+      "reads": 1,
+      "fallback_reads": 0
     }
   }
 }

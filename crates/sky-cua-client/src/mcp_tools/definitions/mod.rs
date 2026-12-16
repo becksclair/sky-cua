@@ -506,6 +506,8 @@ fn apply_desktop_surface(
             let validation = validation_schemas.get_mut(name).expect("desktop schema");
             if name == "desktop_pointer" {
                 add_drag_between(validation, &mut tool["inputSchema"]);
+            } else if name == "desktop_action" {
+                add_checked_press(validation, &mut tool["inputSchema"]);
             }
             add_background_policy(validation);
             add_background_policy(&mut tool["inputSchema"]);

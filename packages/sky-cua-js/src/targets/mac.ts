@@ -1,9 +1,10 @@
+import { Buffer } from "node:buffer";
 import type { SkyConfig } from "../config";
 import { requestContext, setComputerUseResponseMeta, withSuspendedTimeout } from "../context";
 import { invalidArgument, SkyCuaError } from "../errors";
 import {
   type AppShotCaptureResult, type MacAppShot, type MacAppShotRequest,
-  type MacOperation, type MacWindow, type MacWindowTarget, type WindowActionOutcome
+  type MacEffect, type MacEffectReceipt, type MacOperation, type MacWindow, type MacWindowTarget, type WindowActionOutcome
 } from "../protocol/generated";
 import { SkyCuaTransport } from "../transport/ndjson-client";
 import {
@@ -18,8 +19,9 @@ export type MacCaptureInput = Omit<MacAppShotRequest, "type" | "context">;
 export type MacCaptureResult = AppShotCaptureResult & { appshot: MacAppShot; observation: MacObservation };
 
 type Kind = MacOperation["kind"];
-type Input<K extends Kind> = { observation: MacObservation; background_only?: boolean } & Omit<Extract<MacOperation, { kind: K }>, "kind">;
-type Action<K extends Kind> = (input: Input<K>, options?: MacOptions) => Promise<WindowActionOutcome>;
+type Input<K extends Kind> = { observation: MacObservation; background_only?: boolean } &
+  (K extends "press" | "perform_action" ? { effect?: MacEffect } : {}) & Omit<Extract<MacOperation, { kind: K }>, "kind">;
+type Action<K extends Kind> = (input: Input<K>, options?: MacOptions) => Promise<WindowActionOutcome & { effect?: MacEffectReceipt }>;
 type Capture = (input: MacCaptureInput, options?: MacOptions) => Promise<MacCaptureResult>;
 
 export type MacClient = { [K in Kind]: Action<K> } & {
@@ -68,6 +70,21 @@ function coordinate(value: unknown, name: string): number {
   return n;
 }
 
+function checkedEffect(value: unknown): MacEffect {
+  const input = recordInput(value, "effect");
+  const { kind, expected } = input;
+  assertKeys(input, kind === "window_title" ? ["kind", "expected"] : ["kind", "expected", "element_index"], "effect");
+  const element_index = optionalInteger(input.element_index, "effect.element_index", 0, 0xffff_ffff);
+  if (kind === "selected" && element_index !== undefined && typeof expected === "boolean") {
+    return { kind, expected, element_index };
+  }
+  if (typeof expected === "string" && expected.length > 0 && Buffer.byteLength(expected) <= 256) {
+    if (kind === "window_title") return { kind, expected };
+    if (kind === "value" && element_index !== undefined) return { kind, expected, element_index };
+  }
+  throw invalidArgument("Choose an exact window_title, value or selected effect with a bounded expectation.");
+}
+
 function checkedOperation(kind: Kind, value: Record<string, unknown>): MacOperation {
   const only = (...fields: string[]) => assertKeys(value, ["observation", "background_only", ...fields], kind);
   const point = () => ({ x: coordinate(value.x, "x"), y: coordinate(value.y, "y") });
@@ -78,10 +95,10 @@ function checkedOperation(kind: Kind, value: Record<string, unknown>): MacOperat
   };
   switch (kind) {
     case "press":
-      only("element_index");
+      only("element_index", "effect");
       return { kind, element_index: required("element_index") };
     case "perform_action": {
-      only("element_index", "action");
+      only("element_index", "action", "effect");
       const { action } = value;
       if (action !== "show_menu" && action !== "pick" && action !== "increment" && action !== "decrement") {
         throw invalidArgument("Choose show_menu, pick, increment or decrement.");
@@ -187,6 +204,7 @@ export function createMacClient(config: SkyConfig): MacClient {
         throw new SkyCuaError("SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE", "Cross-window drag requires foreground pointer input.");
       }
       const operation = checkedOperation(kind, value);
+      const effect = value.effect === undefined ? undefined : checkedEffect(value.effect);
       const observation = recordInput(value.observation, "observation");
       assertKeys(observation, ["window_id", "pid", "snapshot_id", "appshot_id"], "observation");
       const window = identity(observation);
@@ -195,17 +213,32 @@ export function createMacClient(config: SkyConfig): MacClient {
       const response = await withSuspendedTimeout(() => transport.request({
         type: "mac_action", context, window, snapshot_id, operation,
         ...(background_only && { background_only }),
-        post_action_sleep_ms: config.post_action_sleep_ms
+        ...(effect && { effect }),
+        post_action_sleep_ms: effect && config.implicitMacDwell ? 0 : config.post_action_sleep_ms
       }, {
         context, signal: signalFor(options),
         requiredCapabilities: [operation.kind === "drag_between" ? "mac.drag_between.v1" : `mac.${operation.kind}`,
+          ...(effect ? ["mac.effect.v1" as const] : []),
           "turn.cancel", "action.post_action_sleep_ms", ...(background_only ? ["mac.background_only.v1" as const] : [])]
       }));
       try {
         if (response.type !== "mac_action") throw invalidArgument("Missing Mac action result.");
         const outcome = windowActionOutcome(response.outcome);
+        const receipt = response.effect;
+        if (effect && receipt) {
+          assertKeys(recordInput(receipt, "effect receipt"), ["outcome", "possible_write", "revision", "reads", "fallback_reads"], "effect receipt");
+        }
+        if (effect && (!receipt || receipt.possible_write !== true ||
+            outcome.code !== (outcome.success ? "Completed" : "SKY_CUA_ACTION_OUTCOME_UNKNOWN") ||
+            receipt.outcome !== (outcome.success ? "verified" : "unknown") ||
+            !Number.isSafeInteger(receipt.revision) || receipt.revision < (outcome.success ? 1 : 0) ||
+            !Number.isSafeInteger(receipt.reads) || receipt.reads > 0xffff_ffff || receipt.reads < (outcome.success ? 1 : 0) ||
+            !Number.isSafeInteger(receipt.fallback_reads) || receipt.fallback_reads < 0 ||
+            receipt.fallback_reads > receipt.reads)) {
+          throw invalidArgument("Missing or inconsistent effect receipt.");
+        }
         setComputerUseResponseMeta();
-        return outcome;
+        return effect ? { ...outcome, effect: receipt } : outcome;
       } catch (cause) {
         throw new SkyCuaError("SKY_CUA_ACTION_OUTCOME_UNKNOWN", "Invalid Mac action reply. Observe before continuing.", {
           session_id: context.session_id, turn_id: context.turn_id, cause

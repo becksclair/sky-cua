@@ -470,6 +470,43 @@ pub(super) fn desktop_keyboard_constraints() -> Value {
     )
 }
 
+pub(super) fn add_checked_press(schema: &mut Value, advertised: &mut Value) {
+    let props = &mut schema["properties"];
+    props["operation"]["enum"]
+        .as_array_mut()
+        .expect("action operations")
+        .push(json!("press"));
+    props["pid"] = json!({"type":"integer","minimum":1});
+    props["window_id"] = non_empty_string_schema();
+    let text = json!({"type":"string","minLength":1,"maxLength":256});
+    let index = json!({"type":"integer","minimum":0});
+    props["effect"] = json!({
+        "description":"press only. Observe with exact pid and window_id on this connection. Require a transition to an exact value (1–256 UTF-8 bytes) or selection on the same foreground window. Stop on uncertainty. Never retry a possible write.",
+        "oneOf":[
+            {"type":"object","additionalProperties":false,"required":["kind","expected"],
+                "properties":{"kind":{"const":"window_title"},"expected":text}},
+            {"type":"object","additionalProperties":false,"required":["kind","element_index","expected"],
+                "properties":{"kind":{"const":"value"},"element_index":index,"expected":text}},
+            {"type":"object","additionalProperties":false,"required":["kind","element_index","expected"],
+                "properties":{"kind":{"const":"selected"},"element_index":index,"expected":{"type":"boolean"}}}
+        ]
+    });
+    advertised["properties"] = props.clone();
+    let fields = [
+        "pid",
+        "window_id",
+        "appshot_id",
+        "snapshot_id",
+        "element_index",
+        "effect",
+    ];
+    let branch = exact_branch_schema(props, &[("operation", "press")], &fields, &fields);
+    schema["allOf"][0]["oneOf"]
+        .as_array_mut()
+        .expect("action branches")
+        .push(branch);
+}
+
 pub(super) fn desktop_action_properties() -> Value {
     action_tool_properties(merge_properties(
         json!({

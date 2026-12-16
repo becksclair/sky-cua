@@ -247,6 +247,63 @@ impl Lanes {
         }
     }
 
+    /// Expire a queued verification job, but drain a job that won admission.
+    /// Returning while AXPerformAction is still in flight could let a second
+    /// writer overlap the first one. No late read can establish success.
+    pub(super) async fn run_effect<T, F>(
+        &self,
+        pid: i32,
+        deadline: Instant,
+        job: F,
+    ) -> Result<T, BackendError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&LaneContext, &JobGuard<'_>) -> Result<T, BackendError> + Send + 'static,
+    {
+        let turn = crate::backend::cua::Turn::current();
+        let cancellation = turn
+            .as_ref()
+            .map(|t| t.cancellation.clone())
+            .unwrap_or_default();
+        let (sender, mut receiver) = oneshot::channel();
+        let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let running = claimed.clone();
+        self.submit(
+            pid,
+            Admission::Ordinary,
+            Box::new(move |context| {
+                if running.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let result = {
+                    let expired = || sender.is_closed() || Instant::now() >= deadline;
+                    let guard = JobGuard {
+                        abandoned: &expired,
+                        turn,
+                    };
+                    guard.ensure_wanted().and_then(|()| job(context, &guard))
+                };
+                let _ = sender.send(result);
+            }),
+        )?;
+        let result = tokio::select! {
+            result = &mut receiver => Some(result),
+            () = tokio::time::sleep_until(deadline.into()) => None,
+            () = cancellation.cancelled() => None,
+        };
+        match result {
+            Some(reply) => reply,
+            None if claimed.swap(true, Ordering::SeqCst) => receiver.await,
+            None => {
+                return Err(BackendError::new(
+                    BackendErrorCode::DesktopRequestDeadlineExceeded,
+                    "Effect request stopped before AX lane admission",
+                ));
+            }
+        }
+        .map_err(|_| BackendError::new(BackendErrorCode::Internal, "AX effect lane exited"))?
+    }
+
     /// One cancellable preview inspection. Dropping this waiter must not
     /// detach the lane (it might still be running an unrelated action).
     pub(super) async fn probe<T, F>(&self, pid: i32, job: F) -> Result<T, BackendError>
@@ -545,6 +602,57 @@ mod tests {
                 .is_pending()
         );
         assert_eq!(queue.try_iter().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn effect_lane_skips_expired_queued_input_and_drains_an_admitted_write() {
+        let lanes = Lanes::default();
+        let (entered, started) = oneshot::channel();
+        let (resume, wait) = mpsc::channel();
+        let (drained, cleanup) = oneshot::channel();
+        let cancel = sky_cua_platform::model::CuaCancellation::new();
+        let task = tokio::spawn({
+            let lanes = lanes.clone();
+            let cancel = cancel.clone();
+            async move {
+                crate::backend::cua::Turn::run(
+                    cancel,
+                    lanes.run_effect(
+                        -169,
+                        Instant::now() + Duration::from_secs(3),
+                        move |_, guard| {
+                            guard.begin_write()?;
+                            entered.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                            drained.send(()).unwrap();
+                            guard.ensure_wanted()
+                        },
+                    ),
+                )
+                .await
+            }
+        });
+        started.await.unwrap();
+        cancel.cancel();
+        let late = lanes
+            .run_effect(
+                -169,
+                Instant::now() + Duration::from_millis(10),
+                |_, _| -> Result<(), BackendError> { panic!("expired action reached lane") },
+            )
+            .await;
+        assert!(late.is_err());
+        assert!(!task.is_finished());
+        resume.send(()).unwrap();
+        assert_eq!(
+            task.await.unwrap().unwrap_err().code,
+            "CuaActionOutcomeUnknown"
+        );
+        cleanup.await.unwrap();
+        lanes
+            .run(-169, Duration::from_secs(1), |_, _| Ok(()))
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -565,6 +565,7 @@ impl ServiceDaemon {
                 window,
                 snapshot_id,
                 operation,
+                effect,
                 post_action_sleep_ms,
             } => {
                 if !self.backend.supports_mac_cua() {
@@ -593,6 +594,7 @@ impl ServiceDaemon {
                         window,
                         snapshot_id,
                         operation,
+                        effect,
                         post_action_sleep_ms,
                     },
                     peer.unwrap_or_default(),
@@ -834,7 +836,12 @@ impl ServiceDaemon {
             Err(error) => return *error,
         };
         let cancellation = &turn.cancellation;
-        let backend_future = self.dispatch_cua(&context, &action, cancellation.clone());
+        let backend_future = self.dispatch_cua(
+            &context,
+            &action,
+            cancellation.clone(),
+            turn.deadline.into_std(),
+        );
         tokio::pin!(backend_future);
         let deadline = tokio::time::sleep_until(turn.deadline);
         tokio::pin!(deadline);
@@ -851,6 +858,28 @@ impl ServiceDaemon {
             }
         };
         drop(desktop_lane);
+        // Caller-requested dwell delays only this reply. No further input can
+        // run on this turn, and the next request must pass the snapshot fence.
+        let mut deadline_elapsed = deadline_elapsed;
+        if let PendingAction::Window {
+            post_action_sleep_ms: ms,
+            ..
+        } = &action
+            && *ms != 0
+            && !deadline_elapsed
+            && matches!(
+                &result,
+                Ok(CuaBackendResponse::Window(outcome) | CuaBackendResponse::Effect(outcome, _))
+                    if outcome.success
+            )
+        {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => {},
+                () = &mut deadline => { deadline_elapsed = true; cancellation.cancel(); },
+                () = tokio::time::sleep(Duration::from_millis(u64::from(*ms))) => {},
+            }
+        }
         let response = match result {
             Err(error) => {
                 if error.code == "CuaActionOutcomeUnknown" {
@@ -891,12 +920,15 @@ impl ServiceDaemon {
                 ok: true,
                 screenshots,
             },
-            Ok(CuaBackendResponse::Action | CuaBackendResponse::Window(_))
-                if (deadline_elapsed || cancellation.is_cancelled())
-                    && !matches!(
-                        &action,
-                        PendingAction::Desktop(CuaActionRequest::Move { .. })
-                    ) =>
+            Ok(
+                CuaBackendResponse::Action
+                | CuaBackendResponse::Window(_)
+                | CuaBackendResponse::Effect(_, _),
+            ) if (deadline_elapsed || cancellation.is_cancelled())
+                && !matches!(
+                    &action,
+                    PendingAction::Desktop(CuaActionRequest::Move { .. })
+                ) =>
             {
                 debug!(
                     session_id = %context.session_id,

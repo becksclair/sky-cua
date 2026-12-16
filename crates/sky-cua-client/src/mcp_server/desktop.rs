@@ -63,6 +63,20 @@ impl McpService for Call {
 
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
         if let ServiceRequest::MacAction {
+            effect: Some(_), ..
+        } = request
+        {
+            return self.service.call_mcp_action(
+                request,
+                self.cancel.clone(),
+                &[
+                    sky_cua_platform::model::MAC_EFFECT_V1,
+                    "mac.press",
+                    "turn.cancel",
+                ],
+            );
+        }
+        if let ServiceRequest::MacAction {
             operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
             ..
         } = request

@@ -45,6 +45,10 @@ impl Pending {
         self.since.get_or_insert_with(Instant::now);
         let list = match name {
             "AXValueChanged" | "AXSelectedTextChanged" => &mut self.targets,
+            "AXTitleChanged" | "AXSelectedChildrenChanged" | "AXSelectedRowsChanged" => {
+                self.rescan = true;
+                &mut self.targets
+            }
             "AXUIElementDestroyed" => {
                 self.rescan = true;
                 &mut self.destroyed
@@ -91,6 +95,15 @@ pub(super) struct Observer {
 
 impl Observer {
     pub fn start(pid: i32, app: &AxElement, deadline: Instant) -> Option<Self> {
+        Self::subscribe(pid, app, deadline, NOTIFICATIONS)
+    }
+
+    pub fn subscribe(
+        pid: i32,
+        app: &AxElement,
+        deadline: Instant,
+        names: &[&'static str],
+    ) -> Option<Self> {
         let run_loop = CFRunLoop::current()?;
         let mut raw = ptr::null_mut();
         // SAFETY: valid callback and out pointer. The create rule gives us +1.
@@ -110,7 +123,7 @@ impl Observer {
             pending: Box::default(),
         };
         let data = ptr::from_ref(&*this.pending).cast_mut().cast();
-        for &name in NOTIFICATIONS {
+        for &name in names {
             if Instant::now() >= deadline {
                 break;
             }
@@ -135,6 +148,10 @@ impl Observer {
             .copied()
             .filter(|n| !observer.is_some_and(|o| o.registered.contains(n)))
             .collect()
+    }
+
+    pub fn wait(&self, duration: std::time::Duration) {
+        CFRunLoop::run_in_mode(Some(&self.mode), duration.as_secs_f64(), true);
     }
 
     pub fn pump(&self) {
