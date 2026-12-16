@@ -1,0 +1,53 @@
+//! Evidence for a single attempted Mac mutation. Never returns observed content.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MacEffect {
+    WindowTitle {
+        expected: String,
+    },
+    Value {
+        element_index: usize,
+        expected: String,
+    },
+    Selected {
+        element_index: usize,
+        expected: bool,
+    },
+}
+
+impl MacEffect {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::WindowTitle { expected } | Self::Value { expected, .. }
+                if !(1..=256).contains(&expected.len()) =>
+            {
+                Err("Expected effect text must be 1 to 256 UTF-8 bytes")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MacEffectOutcome {
+    Verified,
+    AlreadyAtBoundary,
+    Refused,
+    Pending,
+    Unknown,
+    NoPredicate,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MacEffectReceipt {
+    pub outcome: MacEffectOutcome,
+    pub possible_write: bool,
+    /// Serial of the last targeted read. Never an actionable snapshot.
+    pub revision: u64,
+    pub reads: u32,
+    pub fallback_reads: u32,
+}

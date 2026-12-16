@@ -542,11 +542,14 @@ where
             Ok(
                 request @ (ServiceRequest::MacAction { .. } | ServiceRequest::MacAppShot { .. }),
             ) => {
-                // MCP drag_between uses the Mac wire format on a dedicated
+                // MCP drag_between and checked presses use a dedicated
                 // socket. A half-close still expects a final outcome there.
                 let can_read_outcome = matches!(
                     &request,
                     ServiceRequest::MacAction {
+                        effect: Some(_),
+                        ..
+                    } | ServiceRequest::MacAction {
                         operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
                         ..
                     }

@@ -247,6 +247,63 @@ impl Lanes {
         }
     }
 
+    /// Expire a queued verification job, but drain a job that won admission.
+    /// Returning while AXPerformAction is still in flight could let a second
+    /// writer overlap the first one. No late read can establish success.
+    pub(super) async fn run_effect<T, F>(
+        &self,
+        pid: i32,
+        deadline: Instant,
+        job: F,
+    ) -> Result<T, BackendError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&LaneContext, &JobGuard<'_>) -> Result<T, BackendError> + Send + 'static,
+    {
+        let turn = crate::backend::cua::Turn::current();
+        let cancellation = turn
+            .as_ref()
+            .map(|t| t.cancellation.clone())
+            .unwrap_or_default();
+        let (sender, mut receiver) = oneshot::channel();
+        let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let running = claimed.clone();
+        self.submit(
+            pid,
+            Admission::Ordinary,
+            Box::new(move |context| {
+                if running.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let result = {
+                    let expired = || sender.is_closed() || Instant::now() >= deadline;
+                    let guard = JobGuard {
+                        abandoned: &expired,
+                        turn,
+                    };
+                    guard.ensure_wanted().and_then(|()| job(context, &guard))
+                };
+                let _ = sender.send(result);
+            }),
+        )?;
+        let result = tokio::select! {
+            result = &mut receiver => Some(result),
+            () = tokio::time::sleep_until(deadline.into()) => None,
+            () = cancellation.cancelled() => None,
+        };
+        match result {
+            Some(reply) => reply,
+            None if claimed.swap(true, Ordering::SeqCst) => receiver.await,
+            None => {
+                return Err(BackendError::new(
+                    BackendErrorCode::DesktopRequestDeadlineExceeded,
+                    "Effect request stopped before AX lane admission",
+                ));
+            }
+        }
+        .map_err(|_| BackendError::new(BackendErrorCode::Internal, "AX effect lane exited"))?
+    }
+
     /// One cancellable preview inspection. Dropping this waiter must not
     /// detach the lane (it might still be running an unrelated action).
     pub(super) async fn probe<T, F>(&self, pid: i32, job: F) -> Result<T, BackendError>

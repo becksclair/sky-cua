@@ -128,6 +128,7 @@ impl DesktopBackend for WindowBackend {
             operation,
             snapshot,
             background_only,
+            ..
         } = action
         else {
             panic!()

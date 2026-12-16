@@ -12,9 +12,9 @@ use super::{
     AgentCursorState, AppInfo, AppSelector, AppShotEnvelope, AppShotRequired, AppStateSnapshot,
     BrowserRequest, BrowserResponse, BrowserSessionIdentity, CaptureBackendKind, CaptureScope,
     CaptureScreenMode, DiagnosticEntry, DisplayRef, DisplayTarget, DoctorReport, EnvironmentInfo,
-    InputBackendKind, PhoneEnrollmentPayload, PhoneRequest, PhoneResponse, PixelSize,
-    SessionPresenceIntent, SessionPresenceStatus, WindowInfo, WindowTarget,
-    WindowTargetingSetupReport,
+    InputBackendKind, MacEffect, MacEffectReceipt, PhoneEnrollmentPayload, PhoneRequest,
+    PhoneResponse, PixelSize, SessionPresenceIntent, SessionPresenceStatus, WindowInfo,
+    WindowTarget, WindowTargetingSetupReport,
 };
 use crate::config::BrowserControlMode;
 
@@ -24,6 +24,7 @@ pub const CUA_SERVICE_MAX_DEADLINE_MS: u32 = 30_000;
 pub const CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX: u32 = 12;
 pub const BROWSER_CONTROL_CAPABILITY_V1: &str = "browser_control.v1";
 pub const APPSHOT_CAPTURE_CAPABILITY_V1: &str = "appshot_capture.v1";
+pub const MAC_EFFECT_V1: &str = "mac.effect.v1";
 pub const MAC_BACKGROUND_ONLY_V1: &str = "mac.background_only.v1";
 /// A separate set so an old or permission-denied service can never be
 /// mistaken for a Linux input backend. Grants are checked at dispatch.
@@ -37,6 +38,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.click",
     "mac.drag",
     "mac.drag_between.v1",
+    MAC_EFFECT_V1,
     "mac.move",
     "mac.perform_action",
     "mac.press",
@@ -513,6 +515,7 @@ pub enum CuaBackendRequest {
     Desktop(CuaActionRequest),
     Window {
         operation: MacOperation,
+        effect: Option<(MacEffect, std::time::Instant)>,
         background_only: bool,
         snapshot: Box<AppStateSnapshot>,
     },
@@ -522,6 +525,7 @@ pub enum CuaBackendRequest {
 pub enum CuaBackendResponse {
     Action,
     Window(Box<ActionOutcome>),
+    Effect(Box<ActionOutcome>, MacEffectReceipt),
     Screenshots(Vec<CuaScreenshot>),
 }
 
@@ -580,6 +584,8 @@ pub enum ServiceRequest {
         window: MacWindowTarget,
         snapshot_id: String,
         operation: MacOperation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<MacEffect>,
         #[serde(default)]
         post_action_sleep_ms: u32,
     },
@@ -815,6 +821,8 @@ pub enum ServiceResponse {
         session_id: String,
         turn_id: String,
         snapshot_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<MacEffectReceipt>,
         outcome: Box<ActionOutcome>,
     },
     Health {

@@ -2,7 +2,7 @@
 //! supplies the native backend with its capture transform and AX objects.
 use sky_cua_platform::effect_trace::{Event as Mark, record};
 use sky_cua_platform::model::{
-    AppShotCaptureFlags, CuaBackendRequest, MacOperation, MacWindowTarget,
+    AppShotCaptureFlags, CuaBackendRequest, MacEffect, MacOperation, MacWindowTarget,
 };
 
 use super::*;
@@ -14,6 +14,7 @@ pub(super) enum PendingAction {
         window: MacWindowTarget,
         snapshot_id: String,
         operation: MacOperation,
+        effect: Option<MacEffect>,
         post_action_sleep_ms: u32,
     },
 }
@@ -26,14 +27,34 @@ impl PendingAction {
     ) -> ServiceResponse {
         match (self, result) {
             (Self::Desktop(request), CuaBackendResponse::Action) => cua_action_response(request),
-            (Self::Window { snapshot_id, .. }, CuaBackendResponse::Window(outcome)) => {
-                ServiceResponse::MacAction {
-                    session_id: context.session_id.clone(),
-                    turn_id: context.turn_id.clone(),
-                    snapshot_id: snapshot_id.clone(),
-                    outcome,
-                }
-            }
+            (
+                Self::Window {
+                    snapshot_id,
+                    effect: Some(_),
+                    ..
+                },
+                CuaBackendResponse::Effect(outcome, effect),
+            ) => ServiceResponse::MacAction {
+                session_id: context.session_id.clone(),
+                turn_id: context.turn_id.clone(),
+                snapshot_id: snapshot_id.clone(),
+                outcome,
+                effect: Some(effect),
+            },
+            (
+                Self::Window {
+                    snapshot_id,
+                    effect: None,
+                    ..
+                },
+                CuaBackendResponse::Window(outcome),
+            ) => ServiceResponse::MacAction {
+                session_id: context.session_id.clone(),
+                turn_id: context.turn_id.clone(),
+                snapshot_id: snapshot_id.clone(),
+                outcome,
+                effect: None,
+            },
             _ => cua_error_response(
                 "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
                 "unexpected response after CUA dispatch",
@@ -154,44 +175,34 @@ impl ServiceDaemon {
         context: &CuaRequestContext,
         action: &PendingAction,
         cancellation: CuaCancellation,
+        deadline: std::time::Instant,
     ) -> Result<CuaBackendResponse, BackendError> {
         record(0, Mark::Writer);
-        let (request, pacing) = match action {
-            PendingAction::Desktop(request) => (CuaBackendRequest::Desktop(request.clone()), 0),
+        let request = match action {
+            PendingAction::Desktop(request) => CuaBackendRequest::Desktop(request.clone()),
             PendingAction::Window {
                 background_only,
                 window,
                 snapshot_id,
                 operation,
-                post_action_sleep_ms,
+                effect,
+                ..
             } => {
                 let mut snapshots = self.snapshots.lock().await;
-                (
-                    window_request(
-                        &mut snapshots,
-                        context,
-                        window,
-                        snapshot_id,
-                        operation,
-                        *background_only,
-                    )?,
-                    *post_action_sleep_ms,
-                )
+                window_request(
+                    &mut snapshots,
+                    context,
+                    window,
+                    snapshot_id,
+                    operation,
+                    *background_only,
+                    effect.clone().map(|e| (e, deadline)),
+                )?
             }
         };
         record(0, Mark::Validation);
         record(0, Mark::Dispatch);
-        let result = self
-            .backend
-            .execute_cua_action(request, cancellation.clone())
-            .await?;
-        if pacing != 0 {
-            tokio::select! {
-                () = cancellation.cancelled() => {},
-                () = tokio::time::sleep(Duration::from_millis(u64::from(pacing))) => {},
-            }
-        }
-        Ok(result)
+        self.backend.execute_cua_action(request, cancellation).await
     }
 }
 
@@ -202,6 +213,7 @@ fn window_request(
     snapshot_id: &str,
     operation: &MacOperation,
     background_only: bool,
+    effect: Option<(MacEffect, std::time::Instant)>,
 ) -> Result<CuaBackendRequest, BackendError> {
     let source = owned_snapshot(
         snapshots,
@@ -210,6 +222,20 @@ fn window_request(
         window,
         snapshot_id,
     )?;
+    if let Some((effect, _)) = &effect {
+        if !matches!(
+            operation,
+            MacOperation::Press { .. } | MacOperation::PerformAction { .. }
+        ) {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidRequest,
+                "Expected effects require an indexed control action",
+            ));
+        }
+        effect
+            .validate()
+            .map_err(|reason| BackendError::new(BackendErrorCode::InvalidRequest, reason))?;
+    }
     let MacOperation::DragBetween {
         from_x,
         from_y,
@@ -227,6 +253,7 @@ fn window_request(
         return Ok(CuaBackendRequest::Window {
             background_only,
             operation: operation.clone(),
+            effect,
             snapshot: Box::new(source.clone()),
         });
     };

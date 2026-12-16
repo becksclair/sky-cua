@@ -13,6 +13,7 @@ export type SkyTarget = "linux" | "mac";
 export type SkyConfig = {
   target: SkyTarget;
   post_action_sleep_ms: number;
+  implicitMacDwell?: boolean;
   mouse_size_px: number;
   service_socket_path?: string;
 };
@@ -126,6 +127,7 @@ export function resolveSkyConfig(): SkyConfig {
   }
   return {
     target,
+    ...(target === "mac" && file.post_action_sleep_ms === undefined && { implicitMacDwell: true }),
     post_action_sleep_ms: boundedInteger(
       file.post_action_sleep_ms,
       "post_action_sleep_ms",

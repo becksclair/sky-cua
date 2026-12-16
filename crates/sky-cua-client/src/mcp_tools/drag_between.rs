@@ -55,12 +55,14 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
             to_y: drag.to_y,
         },
         post_action_sleep_ms: 0,
+        effect: None,
     })? {
         ServiceResponse::MacAction {
             session_id,
             turn_id,
             snapshot_id,
             outcome,
+            effect: None,
         } if session_id == context.session_id
             && turn_id == context.turn_id
             && snapshot_id == drag.snapshot_id =>

@@ -53,6 +53,15 @@ impl Stamp {
         self.virtualized_parent || self.is_row()
     }
 
+    pub(super) fn supports_effect_value(&self) -> bool {
+        matches!(
+            self.role.as_deref(),
+            Some(
+                "AXStaticText" | "AXSlider" | "AXStepper" | "AXIncrementor" | "AXProgressIndicator"
+            )
+        ) && !super::vocab::is_secure(self.subrole.as_deref())
+    }
+
     pub(super) fn is_row(&self) -> bool {
         self.role.as_deref() == Some("AXRow")
     }

@@ -22,7 +22,7 @@ tokio::task_local! {
 
 #[derive(Clone, Default)]
 pub(crate) struct Turn {
-    cancellation: CuaCancellation,
+    pub(crate) cancellation: CuaCancellation,
     started: Arc<AtomicBool>,
     // JS turns pin both endpoints to a snapshot and supply their own
     // deadline. Desktop MCP keeps the ordinary drag and typing policies.
@@ -177,12 +177,54 @@ pub(super) async fn execute(
     }
     let CuaBackendRequest::Window {
         operation,
+        effect,
         background_only,
         snapshot,
     } = request
     else {
         return Err(invalid("macOS requires an exact window AppShot"));
     };
+    if let Some((effect, deadline)) = effect {
+        if background_only {
+            return Err(ax::background_unavailable(
+                "Verified indexed actions require foreground delivery",
+            ));
+        }
+        let (index, action) = match operation {
+            MacOperation::Press { element_index } => (element_index, ax::IndexedAction::Press),
+            MacOperation::PerformAction {
+                element_index,
+                action,
+            } => (element_index, ax::IndexedAction::Perform(action)),
+            _ => return Err(invalid("Expected effects require press or perform_action")),
+        };
+        let window = snapshot
+            .focused_app
+            .as_ref()
+            .and_then(|app| app.window_handle.as_deref())
+            .and_then(|id| id.parse().ok())
+            .filter(|id| *id != 0)
+            .ok_or_else(|| invalid("Missing effect window"))?;
+        let receipt = Turn::run(
+            cancellation,
+            backend.ax.indexed_action_with_effect(
+                &snapshot, window, index, action, &effect, None, deadline,
+            ),
+        )
+        .await?;
+        let mut outcome = actions::success("Verified the requested Accessibility transition.");
+        if receipt.outcome != sky_cua_platform::model::MacEffectOutcome::Verified {
+            outcome.success = false;
+            outcome.code = "SKY_CUA_ACTION_OUTCOME_UNKNOWN".into();
+            outcome.message =
+                "Effect not established after possible input. Observe again without retrying."
+                    .into();
+        }
+        return Ok(CuaBackendResponse::Effect(
+            Box::new(backend.report_raises(outcome)),
+            receipt,
+        ));
+    }
     let outcome = Turn::run(
         cancellation,
         dispatch(backend, operation, *snapshot, background_only),

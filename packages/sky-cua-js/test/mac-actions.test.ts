@@ -64,6 +64,10 @@ test("all negotiated Mac methods send the frozen Rust frames and preserve exact 
       return { type: "list_windows", windows: [window, { ...window, window_id: "35" }], diagnostics: [] };
     }
     if (request.type === "mac_appshot") return shot();
+    if (request.type === "mac_action" && request.effect) return {
+      type: "mac_action", ...context, snapshot_id: observation.snapshot_id, effect: SERVICE_PROTOCOL.mac.receipt,
+      outcome: { success: true, message: "verified", code: "Completed", diagnostics: [] }
+    };
     return undefined;
   });
   const apps = await client.list_apps();
@@ -86,6 +90,8 @@ test("all negotiated Mac methods send the frozen Rust frames and preserve exact 
   await client.press({ ...observed, element_index: 1 });
   await client.perform_action({ ...observed, element_index: 1, action: "show_menu" });
   await client.select_text({ ...observed, element_index: 1, offset: 2, length: 3 });
+  const verified = await client.press({ ...observed, element_index: 1, effect: SERVICE_PROTOCOL.mac.requests.checked_press.effect });
+  expect(verified.effect).toEqual(SERVICE_PROTOCOL.mac.receipt);
   expect(daemon.requests).toEqual([{ type: "health" }, ...Object.values(SERVICE_PROTOCOL.mac.requests)]);
   await client.perform_secondary_action({ ...observed, x: 5, y: 6 });
   const last = daemon.requests.at(-1);

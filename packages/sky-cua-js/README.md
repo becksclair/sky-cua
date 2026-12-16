@@ -71,6 +71,39 @@ change in the target. Reobserve after a dialog change, `SnapshotStale`, a new
 capture or a service restart. An old service can return
 `SKY_CUA_CAPABILITY_MISSING` before input.
 
+### Verify an expected transition
+
+For a known foreground change, supply an `effect` on `press` or
+`perform_action`. Both require `mac.effect.v1` on the dispatch connection.
+The desktop MCP equivalent is `desktop_action` with `operation: "press"`,
+the exact `pid`, `window_id`, `appshot_id`, `snapshot_id`, `element_index`
+and `effect`. Observe with that PID and window ID on the same connection first.
+
+```js
+const result = await sky.press({
+  observation, element_index,
+  effect: { kind: "window_title", expected: "Document 2" }
+});
+if (result.effect?.outcome !== "verified") throw new Error("Stop and observe again");
+```
+
+Use `window_title` for the whole title, `value` with an observed
+`element_index` for static text or numeric controls, or `selected` with an
+observed `element_index` and boolean `expected`. Strings are exact and limited
+to 1–256 UTF-8 bytes. The target must still have its observed state before
+the write. Preexisting matches, dialogs and unsupported modes refuse.
+Notifications trigger targeted reads. A changed value other than the
+expectation, lost focus, cancellation or expiry after possible input stops
+verification. Treat an unknown outcome as a possible write and never replay
+it. A receipt revision identifies a local read and cannot authorize input.
+
+Checked actions omit the implicit 100 ms delay. An explicit configuration
+value still delays the reply after verification. Linux, older clients and
+Mac actions without a predicate keep their existing pacing. A legacy press
+only acknowledges dispatch. If no safe predicate exists or the capability
+is unavailable, stop and obtain a fresh observation before deciding what
+to do next.
+
 ### Background-only actions
 
 Set `background_only: true` alongside `observation` on a Darwin action.
@@ -195,7 +228,7 @@ The package command supplies `--expose-gc`. Post-GC heap samples fail only when
 growth exceeds both the bounded allowance and per-iteration slope while at
 least 70% of samples continue rising. Screenshots are reads: requests contain
 no `post_action_sleep_ms`, while the facade retains its default 100ms pacing for
-mutating actions.
+mutating actions without an effect predicate.
 
 For a fast calculation, parity, and connection-semantics check that does not
 contact the real service, including exact path, bytes, dimensions, and data-URL

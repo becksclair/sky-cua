@@ -95,13 +95,15 @@ pub use phone_features::{
     PhoneStorageRequest, PhoneStorageResponse, PhoneStorageRoot, PhoneStorageRootKind,
     PhoneVideoProfile,
 };
+mod mac_effect;
+pub use mac_effect::{MacEffect, MacEffectOutcome, MacEffectReceipt};
 pub use service::{
     APPSHOT_CAPTURE_CAPABILITY_V1, AppShotAccessibilityStatus, AppShotApplication,
     AppShotCaptureFlags, AppShotCaptureResult, AppShotImage, BROWSER_CONTROL_CAPABILITY_V1,
     CUA_SERVICE_CAPABILITIES, CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX, CUA_SERVICE_MAX_DEADLINE_MS,
     CUA_SERVICE_PROTOCOL_VERSION, CUA_SERVICE_VERSION, CuaActionRequest, CuaBackendRequest,
     CuaBackendResponse, CuaCancelStatus, CuaCancellation, CuaMouseButton, CuaRequestContext,
-    CuaScreenshot, CuaScrollDirection, MAC_BACKGROUND_ONLY_V1, MAC_CUA_CAPABILITIES,
+    CuaScreenshot, CuaScrollDirection, MAC_BACKGROUND_ONLY_V1, MAC_CUA_CAPABILITIES, MAC_EFFECT_V1,
     MacControlAction, MacDragDestination, MacOperation, MacWindowTarget, ServiceRequest,
     ServiceResponse, SessionPresenceAction, browser_control_mode_capability,
     browser_control_mode_from_capabilities, cua_service_capabilities,

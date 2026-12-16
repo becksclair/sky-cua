@@ -23,6 +23,7 @@ mod app_launch;
 mod app_state;
 mod browser;
 mod browser_ranking;
+mod checked_press;
 mod definitions;
 mod drag_between;
 mod phone;
@@ -262,6 +263,7 @@ fn grouped_handler_call(tool_name: &str, arguments: Value) -> Result<GroupedHand
         },
         "desktop_action" => match take_required_branch(&mut arguments, "operation")?.as_str() {
             "activate" => ("activate_element", "activate".to_string()),
+            "press" => ("checked_press", "press".to_string()),
             "perform_action" => ("perform_action", "perform_action".to_string()),
             operation => return Err(anyhow!("unsupported desktop_action operation: {operation}")),
         },
@@ -845,6 +847,7 @@ fn handle_tool_call_with_browser_eval_policy(
             handle_action_call(service, ActionName::PerformSecondaryAction, arguments)
         }
         "scroll" => handle_action_call(service, ActionName::Scroll, arguments),
+        "checked_press" => checked_press::handle(service, arguments),
         "drag_between" => drag_between::handle(service, arguments),
         "drag" => handle_action_call(service, ActionName::Drag, arguments),
         "type_text" => handle_action_call(service, ActionName::TypeText, arguments),
