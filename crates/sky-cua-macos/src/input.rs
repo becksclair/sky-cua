@@ -385,8 +385,14 @@ pub(crate) fn type_text(
     }
     let segments = plan::text_segments(text);
     text_fits(segments.len(), MAX_TEXT_KEY_EVENTS)?;
-    let poster = Poster::new(route)?;
+    // Recheck the first recipient before creating the HID event source.
+    // Keep that source for the whole request, including all key-up events.
+    let mut source = None;
     post_text_segments(segments, recheck, |segment| {
+        let poster = match &source {
+            Some(poster) => poster,
+            None => source.insert(Poster::new(route)?),
+        };
         let (key_code, units, implied) = match &segment {
             TextSegment::Unicode(units) => (0, Some(units.as_slice()), 0),
             TextSegment::Key(code) => (*code, None, plan::implied_key_flags(*code)),

@@ -923,9 +923,12 @@ it would mark every replacement daemon stale as well. The daemon exits after
   fallback, AX readback, movement and service restart. It also checks
   explicit abort and actual MCP cancellation during a drag, cancellation of
   a queued key and a Return that redirects input to the other window.
-  Before installing the package, the run also sends ordinary MCP typing
-  through the QA daemon. It checks multi-part text, the same redirect on
-  both key routes and a sheet opened after the observation.
+  The installed MCP client and Node REPL use the same service for the
+  typing checks. The fixture records ordinary multi-part text, keys
+  deliberately ignored by a focused field, immediate and delayed focus
+  changes on both key routes, and a sheet opened after the observation.
+  It also checks a multiline insertion and a replacement where Select All
+  takes effect after the first selection read.
   It samples the stack independently. A targeted click that raises its
   window must report `WindowOrderChanged` even if the foreground app and
   pointer stayed put. The fixture also verifies exact activation,
