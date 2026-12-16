@@ -319,6 +319,15 @@ impl DesktopBackend for MacosDesktopBackend {
         ActionTargeting::RequestWindow
     }
 
+    fn drag_stays_in_window(&self, request: &ActionRequest) -> bool {
+        let end = Self::cursor_destination(request);
+        focus::captured_window_frame(request)
+            .zip(end)
+            .is_some_and(|(frame, (x, y))| {
+                (frame.x..frame.right()).contains(&x) && (frame.y..frame.bottom()).contains(&y)
+            })
+    }
+
     /// Runs once at daemon startup. It never prompts: a routine start must
     /// not raise consent dialogs or open System Settings. Missing grants are
     /// logged with their System Settings guidance; `setup_accessibility` is

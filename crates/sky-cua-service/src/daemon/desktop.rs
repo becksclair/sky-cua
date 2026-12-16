@@ -554,10 +554,14 @@ impl ServiceDaemon {
                     Ok(request) => request,
                     Err((code, message)) => return error_response(code, message),
                 };
+                // A drag can drop into any window on the screen.
+                let leaves = request.action == ActionName::Drag
+                    && !self.backend.drag_stays_in_window(&request);
                 let window = request
                     .resolved_focused_app
                     .as_ref()
-                    .and_then(|app| app.window_handle.as_deref());
+                    .and_then(|app| app.window_handle.as_deref())
+                    .filter(|_| !leaves);
                 if let Err(error) = self.check_reserved(window) {
                     return error_response(error.code, error.message);
                 }

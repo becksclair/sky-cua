@@ -117,6 +117,7 @@ struct Desktop {
     cleanups: Arc<AtomicUsize>,
     /// Writes that carry no operator command.
     outside: Arc<AtomicUsize>,
+    activated: Arc<Mutex<Option<WindowTarget>>>,
     /// Holds this step after its press and before its proof.
     settle: Option<(usize, Gate)>,
     /// Holds native cleanup after a cancelled press.
@@ -145,6 +146,7 @@ impl Desktop {
             revision: Arc::default(),
             cleanups: Arc::default(),
             outside: Arc::default(),
+            activated: Arc::default(),
             settle: None,
             cleanup: None,
             pixels: None,
@@ -296,8 +298,12 @@ impl DesktopBackend for Desktop {
         target: &WindowTarget,
     ) -> Result<WindowInfo, BackendError> {
         self.wander().await;
-        // A target without an ID, such as a title, names the shared window.
-        let id = target.window_id.clone().unwrap_or_else(|| "34".into());
+        let titled = if target.title.as_deref() == Some("Other window") {
+            "35"
+        } else {
+            "34"
+        };
+        let id = target.window_id.clone().unwrap_or_else(|| titled.into());
         let exact = WindowTarget {
             pid: Some(if id == "35" { 43 } else { 42 }),
             window_id: Some(id),
@@ -391,11 +397,18 @@ impl DesktopBackend for Desktop {
         ActionTargeting::RequestWindow
     }
 
+    fn drag_stays_in_window(&self, request: &ActionRequest) -> bool {
+        request.arguments["to_x"]
+            .as_f64()
+            .is_some_and(|x| x < 400.0)
+    }
+
     async fn execute_action(&self, _: ActionRequest) -> Result<ActionOutcome, BackendError> {
         Ok(self.count_outside())
     }
 
-    async fn activate_window(&self, _: WindowTarget) -> Result<ActionOutcome, BackendError> {
+    async fn activate_window(&self, target: WindowTarget) -> Result<ActionOutcome, BackendError> {
+        *self.activated.lock().unwrap() = Some(target);
         Ok(self.count_outside())
     }
 
@@ -1231,8 +1244,11 @@ async fn operator_works_only_while_something_watches_for_the_person() {
 
 type Write = fn(&AppShotEnvelope) -> serde_json::Value;
 
-/// Every way that another caller can write to the shared window.
-const WRITES: [(&str, Write); 5] = [
+/// Every request that can write to the shared window for another caller. The
+/// service refuses the raw `click`, `drag`, `move`, `press_key`, `scroll` and
+/// `type_text` requests on a Mac, with or without a session. A drag between
+/// windows needs two observations and has its own check below.
+const WRITES: [(&str, Write); 7] = [
     ("mac_action", |shot| {
         outside(
             shot,
@@ -1261,26 +1277,52 @@ const WRITES: [(&str, Write); 5] = [
         frame
     }),
     ("desktop action", |shot| {
-        let mut click = super::super::request(ActionName::Click, json!({"x": 5.0, "y": 1.0}));
-        click.appshot_id = Some(shot.appshot_id.clone());
-        click.snapshot_id = Some(shot.action_snapshot.snapshot_id.clone());
-        serde_json::to_value(ServiceRequest::ExecuteAction {
-            request: Box::new(click),
-        })
-        .unwrap()
+        desktop_action(shot, ActionName::Click, json!({"x": 5.0, "y": 1.0}))
     }),
-    ("activation by title", |_| {
-        serde_json::to_value(ServiceRequest::ActivateWindow {
-            target: WindowTarget {
-                title: Some("Fake window".into()),
-                ..Default::default()
-            },
-            context: None,
-            background_only: false,
-        })
-        .unwrap()
+    ("desktop drag", |shot| {
+        let ends = json!({"x": 5.0, "y": 1.0, "to_x": 9.0, "to_y": 1.0});
+        desktop_action(shot, ActionName::Drag, ends)
     }),
+    ("mcp action", |shot| {
+        through_mcp(desktop_action(
+            shot,
+            ActionName::Click,
+            json!({"x": 5.0, "y": 1.0}),
+        ))
+    }),
+    ("activation by title", |_| activation("Fake window")),
 ];
+
+fn activation(title: &str) -> serde_json::Value {
+    serde_json::to_value(ServiceRequest::ActivateWindow {
+        target: WindowTarget {
+            title: Some(title.into()),
+            ..Default::default()
+        },
+        context: None,
+        background_only: false,
+    })
+    .unwrap()
+}
+
+fn desktop_action(
+    shot: &AppShotEnvelope,
+    action: ActionName,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
+    let mut request = super::super::request(action, arguments);
+    request.appshot_id = Some(shot.appshot_id.clone());
+    request.snapshot_id = Some(shot.action_snapshot.snapshot_id.clone());
+    serde_json::to_value(ServiceRequest::ExecuteAction {
+        request: Box::new(request),
+    })
+    .unwrap()
+}
+
+fn through_mcp(mut frame: serde_json::Value) -> serde_json::Value {
+    frame["type"] = json!("mcp_action");
+    frame
+}
 
 fn outside(shot: &AppShotEnvelope, mut frame: serde_json::Value) -> serde_json::Value {
     frame["context"] = json!({"session_id": "ours", "turn_id": "outside",
@@ -1388,6 +1430,73 @@ async fn operator_window_refuses_other_writers_only_while_its_grant_is_live() {
         control.stop();
     }
     std::fs::remove_dir_all(&desktop.window.dir).unwrap();
+}
+
+#[tokio::test]
+async fn operator_window_refuses_a_drag_that_could_drop_into_it() {
+    let desktop = Desktop::new();
+    let daemon = daemon_with_backend(Box::new(desktop.clone()));
+    let (_operator, consent) = DRAG_CALLER
+        .sync_scope(Some(OWNER), || daemon.begin_operator(window()))
+        .unwrap();
+    let other = MacWindowTarget {
+        window_id: "35".into(),
+        pid: 43,
+    };
+    for granted in [false, true] {
+        if granted {
+            consent.authorize(Scope::Mutation, TTL);
+        }
+        // The other window ends at 400.
+        for (to_x, stays) in [(9.0, true), (500.0, false)] {
+            for mcp in [false, true] {
+                let shot = observed(&daemon, other.clone()).await;
+                let ends = json!({"x": 5.0, "y": 1.0, "to_x": to_x, "to_y": 1.0});
+                let mut frame = desktop_action(&shot, ActionName::Drag, ends);
+                if mcp {
+                    frame = through_mcp(frame);
+                }
+                let before = desktop.outside.load(Ordering::SeqCst);
+                let reply = daemon.handle(request(&frame)).await;
+                let wrote = desktop.outside.load(Ordering::SeqCst) - before;
+                assert_eq!(wrote == 1, stays || !granted, "{to_x} {mcp} {reply:?}");
+                if wrote == 0 {
+                    let ServiceResponse::Error { code, .. } = reply else {
+                        panic!("{reply:?}")
+                    };
+                    assert_eq!(code, "WindowInOperatorSession");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn operator_window_is_never_the_one_that_an_unclear_target_reaches() {
+    let desktop = Desktop::new();
+    let daemon = daemon_with_backend(Box::new(desktop.clone()));
+    assert!(daemon.check_reserved(None).is_ok());
+    let (_operator, consent) = DRAG_CALLER
+        .sync_scope(Some(OWNER), || daemon.begin_operator(window()))
+        .unwrap();
+    consent.authorize(Scope::Mutation, TTL);
+    let code = |window| daemon.check_reserved(window).err().map(|error| error.code);
+    assert_eq!(code(None), Some("WindowInOperatorSession"));
+    assert_eq!(code(Some("34")), Some("WindowInOperatorSession"));
+    assert_eq!(code(Some("35")), None);
+
+    // A title can name the shared window by the time it is used again.
+    let reply = daemon.handle(request(&activation("Other window"))).await;
+    assert!(
+        matches!(reply, ServiceResponse::ActivateWindow { .. }),
+        "{reply:?}"
+    );
+    let exact = WindowTarget {
+        window_id: Some("35".into()),
+        pid: Some(43),
+        ..Default::default()
+    };
+    assert_eq!(desktop.activated.lock().unwrap().take(), Some(exact));
 }
 
 #[tokio::test]

@@ -88,8 +88,9 @@ Limits:
 While the mutation grant is live, paused or not, every other caller's write to
 the shared window fails with `WindowInOperatorSession`. That covers
 `mac_action`, `mac_sequence`, desktop actions, window activation and a drag that
-ends in the window. The check runs with the desktop lane held, so a write that
-queued before the grant is refused too.
+ends in the window. A desktop drag from another window is refused unless it is
+certain to end inside that window. The check runs with the desktop lane held, so
+a write that queued before the grant is refused too.
 
 Reads, stops, cancels and writes to other windows work as before. A read by
 another caller still replaces the latest snapshot, so it can make a command end

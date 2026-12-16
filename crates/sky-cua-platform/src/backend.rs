@@ -38,6 +38,12 @@ pub trait DesktopBackend: Send + Sync {
         ActionTargeting::FocusedWindow
     }
 
+    /// Whether a drag is certain to end inside the window it starts in, at the
+    /// point that this backend would use. Any doubt is `false`.
+    fn drag_stays_in_window(&self, _request: &ActionRequest) -> bool {
+        false
+    }
+
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError>;
     async fn doctor(&self) -> Result<DoctorReport, BackendError> {
         let environment = self.probe_environment().await?;

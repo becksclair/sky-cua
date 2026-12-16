@@ -307,6 +307,47 @@ fn drag_target_prefers_the_resolved_target_element() {
 }
 
 #[test]
+fn a_drag_stays_in_its_window_only_when_its_end_is_certain() {
+    use sky_cua_platform::backend::DesktopBackend;
+
+    let backend = crate::backend::MacosDesktopBackend::new();
+    // The image also covers a dialog that hangs over the window's right edge.
+    let mut capture = capture_with_rect(100.0, 100.0, 500.0, 300.0, 2.0);
+    capture.source_logical_rect = Some(RectF {
+        width: 400.0,
+        ..capture.logical_rect.clone().unwrap()
+    });
+    let drag = |x: f64, y: f64, capture: &CaptureInfo| {
+        action_request(
+            ActionName::Drag,
+            serde_json::json!({ "x": 1.0, "y": 1.0, "to_x": x, "to_y": y }),
+            Some(capture.clone()),
+            None,
+        )
+    };
+    for (x, y, stays) in [
+        (0.0, 0.0, true),
+        (799.0, 599.0, true),
+        (800.0, 10.0, false),
+        (10.0, 600.0, false),
+        (-1.0, 10.0, false),
+        (10.0, -1.0, false),
+    ] {
+        let request = drag(x, y, &capture);
+        assert_eq!(backend.drag_stays_in_window(&request), stays, "{x}, {y}");
+    }
+
+    let mut onto = drag(5000.0, 5000.0, &capture);
+    onto.resolved_target_element = Some(element(10.0, 10.0, 20.0, 20.0));
+    assert!(backend.drag_stays_in_window(&onto));
+
+    capture.capture_scope = CaptureScope::PrimaryDisplay;
+    assert!(!backend.drag_stays_in_window(&drag(10.0, 10.0, &capture)));
+    onto.resolved_capture = None;
+    assert!(!backend.drag_stays_in_window(&onto));
+}
+
+#[test]
 fn drag_without_target_is_invalid() {
     let request = action_request(
         ActionName::Drag,
