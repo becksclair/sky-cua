@@ -192,7 +192,7 @@ def main() -> None:
             parser.error("sequence needs at least one warm repetition")
         CONTROL.mkdir(mode=0o700)
         try:
-            run_sequence(args.repetitions)
+            run_sequence(args.repetitions, stages=args.trace_stages)
         finally:
             shutil.rmtree(CONTROL)
         return

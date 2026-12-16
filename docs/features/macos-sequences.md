@@ -9,7 +9,7 @@ Leave the connection open through the full response. Closing its write side
 or cancelling the same session and turn stops further dispatch.
 
 Use this only for two to four known, reversible decisions. The caller attests
-the exact button names in `reversible_presses` and supplies unique step IDs.
+reversibility for the exact button names in `reversible_presses` and supplies unique step IDs.
 Do not include approvals, submission, deletion, purchases, navigation to unseen
 controls or actions that need further interpretation. Accessibility cannot
 establish the business consequences of a press. If reversibility or the next

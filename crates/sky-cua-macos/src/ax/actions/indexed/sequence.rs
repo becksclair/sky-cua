@@ -68,10 +68,12 @@ impl AxRuntime {
         };
         let indices: Vec<_> = plan.steps.iter().map(|s| s.element_index).collect();
         let prior = position.checked_sub(1).and_then(|i| plan.steps[i].title());
-        let title = prior
-            .or_else(|| snapshot.focused_app.as_ref()?.window_title.as_deref())
-            .ok_or_else(|| stale("missing window title"))?
-            .to_owned();
+        let initial = snapshot
+            .focused_app
+            .as_ref()
+            .and_then(|app| app.window_title.clone())
+            .ok_or_else(|| stale("missing window title"))?;
+        let title = prior.unwrap_or(&initial).to_owned();
         self.inner
             .lanes
             .run_validation(pid, deadline, DEADLINE_GRACE, move |context, guard| {
@@ -119,33 +121,23 @@ impl AxRuntime {
                     };
                     let before = &original[i];
                     let after = &live.tree.elements[j];
+                    let root = handle == &observed.scope.root;
+                    let stamp_matches = if root {
+                        stamp.matches_document(&live.stamps[j], &initial, &title)
+                    } else {
+                        stamp == &live.stamps[j]
+                    };
                     if std::mem::replace(&mut seen[j], true)
                         || matches.next().is_some()
                         || generation != Some(*owner)
                         || !stamp.reusable()
+                        || !stamp_matches
                         || before.supports_editable_text
                         || before.parent_index.map(|p| &retained[p].0)
                             != after.parent_index.map(|p| &live.handles[p])
-                        || before.role != after.role
-                        || before.state_flags != after.state_flags
-                        || before.semantic_actions != after.semantic_actions
+                        || !unchanged(before, after, root.then_some(title.as_str()))
                     {
                         return Err(stale("document identity, state or lineage changed"));
-                    }
-                    // The window and its title-bar label can reflect the one
-                    // explicitly verified transition. No other changes are planned.
-                    let title_label = before.role == "text"
-                        && before.name.as_ref() == observed.window.title.as_ref()
-                        && after.name.as_ref() == Some(&title);
-                    if i != 0
-                        && !title_label
-                        && (stamp != &live.stamps[j]
-                            || before.bounds != after.bounds
-                            || before.value != after.value
-                            || before.name != after.name
-                            || before.text != after.text)
-                    {
-                        return Err(stale("unexpected control change"));
                     }
                     if indices.contains(&i) {
                         guard.ensure_wanted()?;
@@ -173,4 +165,35 @@ impl AxRuntime {
         )
         .await
     }
+}
+
+// Object and parent identity were checked independently of enumeration order.
+// Never make an exception for document content that happens to echo the title.
+fn unchanged(before: &ElementNode, after: &ElementNode, root_title: Option<&str>) -> bool {
+    let mut expected = before.clone();
+    expected.element_index = after.element_index;
+    expected.parent_index = after.parent_index;
+    expected.backend_ref.clone_from(&after.backend_ref);
+    if let Some(title) = root_title {
+        expected.name = Some(title.to_owned());
+    }
+    expected == *after
+}
+
+#[test]
+fn sequence_only_allows_the_window_title_to_change() {
+    let mut before: ElementNode = serde_json::from_value(serde_json::json!({
+        "element_index":0, "name":"A", "role":"window","state_flags":[], "semantic_actions":[],
+        "bounds":{"x":1,"y":2,"width":5,"height":3,"space":"stream_pixels"}
+    }))
+    .unwrap();
+    let mut after = before.clone();
+    after.name = Some("B".into());
+    assert!(unchanged(&before, &after, Some("B")));
+    after.bounds = None;
+    assert!(!unchanged(&before, &after, Some("B")));
+    after.bounds = before.bounds.clone();
+    before.role = "text".into();
+    after.role = "text".into();
+    assert!(!unchanged(&before, &after, None));
 }

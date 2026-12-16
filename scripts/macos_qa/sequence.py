@@ -124,18 +124,41 @@ class Trial:
         size = result["image"]["dimensions"]
         return coordinates(shot["bounds"], node["bounds"], size["width"], size["height"])[1]
 
-    def single(self, args: Payload, op: Payload, **extra: object) -> Payload:
-        reply = rpc(
-            self.endpoint,
-            "mac_action",
-            context={**args["context"], "turn_id": f"single-{next(COUNTER)}"},
-            window=self.window,
-            snapshot_id=args["plan"]["snapshot_id"],
-            operation=op,
-            post_action_sleep_ms=0,
-            **extra,
+    def record_panel(self, row: Payload, key: str) -> None:
+        state = rpc(self.endpoint, "agent_cursor_status")
+        view = sample()
+        row[key] = view
+        row["cursor_" + key] = state
+        assert (
+            state["state"]["visible"]
+            and state["state"]["window_handle"] == self.window["window_id"]
         )
+        assert any(
+            w["owner"] == HOST
+            and w["alpha"] > 0
+            and w["bounds"]["Width"] > 0
+            and w["bounds"]["Height"] > 0
+            for w in view["windows"]
+        ), view
+        assert view["front"] == self.window["pid"]
+
+    def single(self, args: Payload, call: Payload, op: Payload, **extra: object) -> Payload:
+        request = {
+            "context": {**args["context"], "turn_id": f"single-{next(COUNTER)}"},
+            "window": self.window,
+            "snapshot_id": args["plan"]["snapshot_id"],
+            "operation": op,
+            "post_action_sleep_ms": 0,
+            **extra,
+        }
+        call["request"] = request
+        call["start"] = now()
+        reply = rpc(self.endpoint, "mac_action", **request)
+        call["returned"] = now()
+        call["reply"] = reply
         assert reply["type"] == "mac_action" and reply["outcome"]["success"], reply
+        assert reply["snapshot_id"] == request["snapshot_id"]
+        assert all(reply[k] == request["context"][k] for k in ("session_id", "turn_id"))
         return reply
 
     def cursor(self) -> None:
@@ -165,14 +188,24 @@ class Trial:
         save(self.app + "-cursor", {"before": before, "after": after, "status": state})
         assert state["state"]["visible"] and not ledger()["hits"]
         assert before["pointer"] == after["pointer"]
-        assert after["front"] == self.window["pid"] and after["buttons"] == after["modifiers"] == 0
+        assert after["buttons"] == after["modifiers"] == 0
+        # First use can surface a system reminder. Do not interact with it.
+        # Establish fresh focus and a fresh observation before any action.
+        bring_forward(self.app.replace(" ", ""), int(self.window["pid"]))
+        armed = sample()
+        assert armed["front"] == self.window["pid"]
+        assert any(w["owner"] == HOST and w["alpha"] > 0 for w in armed["windows"])
+        save(self.app + "-armed", armed)
 
     def run(self, row: Payload) -> None:
         route = row["route"]
         start = row["start"] = now()
         initial = self.observe()
+        row["initial"] = initial["appshot"]["title"]
+        assert row["initial"] == self.app
         observed = row["observed"] = now()
         args = self.plan(initial)
+        row["request"] = args
         row["indices"] = [s["element_index"] for s in args["plan"]["steps"]]
         points = [self.point(initial, n) for n in CASES[self.app]] if route == "point" else []
         row["planned"] = now()
@@ -182,23 +215,29 @@ class Trial:
             row["returned"] = now()
             row["reply"] = reply
             check_receipt(reply, "complete", 4, 4)
+            assert reply["snapshot_id"] == args["plan"]["snapshot_id"]
+            assert all(reply[k] == args["context"][k] for k in ("session_id", "turn_id"))
         else:
             for i in range(4):
                 if i and route == "single":
                     args = self.plan(self.observe())
                 step = args["plan"]["steps"][i]
-                call = {"start": now(), "index": step["element_index"]}
+                call = {
+                    "index": step["element_index"],
+                    "name": CASES[self.app][i],
+                    "live_indices": [s["element_index"] for s in args["plan"]["steps"]],
+                }
                 row["calls"].append(call)
                 if route == "single":
                     reply = self.single(
                         args,
+                        call,
                         {"kind": "press", "element_index": step["element_index"]},
                         effect=step["effect"],
                     )
                     assert reply["effect"]["outcome"] == "verified", reply
                 else:
-                    self.single(args, dict(kind="click", **points[i]))
-                call["returned"] = now()
+                    self.single(args, call, dict(kind="click", **points[i]))
                 while len(ledger()["hits"]) <= i and now() - call["returned"] < 500 * MS:
                     time.sleep(0.001)
                 check_hits(self.app, self.client.owner, ledger()["hits"], i + 1)
@@ -209,10 +248,15 @@ class Trial:
         hits = ledger()["hits"]
         check_hits(self.app, self.client.owner, hits, 4)
         row["verified"] = now()
+        if self.app == "Reading List":
+            assert [h["selected"] for h in hits] == [[n] for n in CASES[self.app]]
+        else:
+            assert len({tuple(h["order"]) for h in hits}) == 4
         assert observed <= hits[0]["callback"]
         end = self.observe()
         row["final_observation"] = now()
-        assert end["appshot"]["title"] == expected(self.app)[-1]
+        row["final"] = end["appshot"]["title"]
+        assert row["final"] == expected(self.app)[-1]
         assert ledger()["hits"] == hits
         row["miss"] = row["verified"] - start >= 1000 * MS
         if not row["pair"]:
@@ -251,7 +295,6 @@ class Trial:
             args["plan"]["deadline_unix_ms"] = time.time_ns() // MS + 900
         if case == "covered":
             args["plan"]["background_only"] = True
-            self.client.desktop.call("session_presence", operation="release")
             presence.record("before", self.client.peer, [])
             row["cursor_before"] = rpc(self.endpoint, "agent_cursor_status")
             row["before"] = sample()
@@ -267,6 +310,7 @@ class Trial:
             reply = self.interrupted(case, args)
         else:
             reply = rpc(self.endpoint, "mac_sequence", **args)
+        row["request"] = args
         row["reply"] = reply
         row["at_return"] = ledger()
         if case == "covered":
@@ -294,13 +338,26 @@ class Trial:
             elif reply:
                 check_receipt(reply, "cancelled" if case == "cancel" else "refused", 2, 2)
             row["replay"] = rpc(self.endpoint, "mac_sequence", **args)
-            check_receipt(row["replay"], "deadline" if case == "late" else "refused", 0, 0)
+            if case == "disconnect" and row["replay"]["type"] == "error":
+                assert row["replay"]["code"] == "SKY_CUA_DUPLICATE_ACTIVE_TURN"
+            else:
+                check_receipt(row["replay"], "deadline" if case == "late" else "refused", 0, 0)
+            if case == "move":
+                row["moved"] = (CONTROL / "gate").exists()
+                assert row["moved"]
             if case == "late":
-                args["plan"]["deadline_unix_ms"] = time.time_ns() // MS + 3000
-                check_receipt(rpc(self.endpoint, "mac_sequence", **args), "refused", 0, 0)
+                args = {
+                    **args,
+                    "plan": {**args["plan"], "deadline_unix_ms": time.time_ns() // MS + 3000},
+                }
+                row["renewed"] = rpc(self.endpoint, "mac_sequence", **args)
+                check_receipt(row["renewed"], "refused", 0, 0)
                 wait_for(lambda: len(ledger()["hits"]) == 1, "late effect", 3)
             count = {"late": 1, "lost-reply": 4}.get(case, 2)
         time.sleep(0.3)
+        if case in {"disconnect", "lost-reply"}:
+            row["drained_replay"] = rpc(self.endpoint, "mac_sequence", **args)
+            check_receipt(row["drained_replay"], "refused", 0, 0)
         check_hits(self.app, self.client.owner, ledger()["hits"], count)
         assert (
             self.observe()["appshot"]["action_snapshot"]["snapshot_id"]
@@ -308,7 +365,7 @@ class Trial:
         )
 
 
-def run_sequence(repetitions: int) -> None:
+def run_sequence(repetitions: int, *, stages: bool) -> None:
     install()
     restart_service()
     manifest = json.loads((INSTALL / "RELEASE.json").read_bytes())
@@ -321,24 +378,24 @@ def run_sequence(repetitions: int) -> None:
         role = app.replace(" ", "")
         with fixture(role, binary=role) as pid:
             bring_forward(role, pid)
-            with driver("visible", pid, False, title=app) as client:
+            with driver("visible", pid, stages, title=app) as client:
                 test = Trial(app, pid, client)
                 test.cursor()
                 cases = [
                     "foreign",
-                    "covered",
                     "removed",
                     "duplicate",
                     "branch",
+                    "echo",
                     "replace",
+                    "move",
                     "cancel",
                     "disconnect",
                     "lost-reply",
                     "late",
-                    "sheet",
                 ]
-                tasks = [(0, r) for r in ["sequence", "single", "point"]]
-                tasks.extend((-1, c) for c in cases if c != "sheet")
+                tasks = [(-1, "covered")] + [(0, r) for r in ["sequence", "single", "point"]]
+                tasks.extend((-1, c) for c in cases)
                 for pair in range(1, repetitions + 1):
                     tasks.extend((pair, r) for r in rng.sample(["sequence", "single", "point"], 3))
                 tasks.append((-1, "sheet"))
@@ -351,15 +408,21 @@ def run_sequence(repetitions: int) -> None:
                         "route": route,
                         "pair": pair,
                         "owner": client.owner,
-                        "before": sample(),
+                        "pid": pid,
+                        "names": CASES[app],
+                        "stages": stages,
                         "ok": False,
                     }
                     try:
                         if pair < 0:
+                            row["before"] = sample()
                             test.fault(route, row)
                         else:
+                            test.record_panel(row, "before")
                             test.run(row)
-                        row["after"] = sample()
+                            test.record_panel(row, "after")
+                        if pair < 0:
+                            row["after"] = sample()
                         assert row["after"]["buttons"] == row["after"]["modifiers"] == 0
                         if route != "point":
                             assert row["before"]["pointer"] == row["after"]["pointer"]
@@ -369,3 +432,5 @@ def run_sequence(repetitions: int) -> None:
                         row["ended"] = now()
                         evidence("trials", row)
                         print(app, pair, route, row["ok"], flush=True)
+            if stages:
+                (CONTROL / "visible.jsonl").replace(EVIDENCE / f"{role}-native.jsonl")

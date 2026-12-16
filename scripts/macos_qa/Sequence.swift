@@ -8,12 +8,15 @@ let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 #if KEYPAD
 let initial = "Keypad"
+let nextTarget = "4"
 let items = ["1", "2", "3", "4"]
 #else
 let initial = "Reading List"
+let nextTarget = "Persuasion"
 let items = ["Dune", "Middlemarch", "Persuasion", "Beloved"]
 #endif
 var hits = [[String: Any]]()
+let caption = NSTextField(labelWithString: initial)
 var fault = ""
 var buttons = [Choice]()
 var documents = [Document]()
@@ -32,7 +35,21 @@ let ledger = directory.appendingPathComponent("ledger")
 
 final class Document: NSWindow {
     var choices = [Choice]()
-    override func accessibilityChildren() -> [Any]? { choices }
+    override func accessibilityTitle() -> String? {
+        if fault == "move" && hits.count == 2 && self === documents.last {
+            fault = ""
+            let button = buttons[items.firstIndex(of: nextTarget)!]
+            let previous = button.frame.origin
+            button.setFrameOrigin(NSPoint(x: previous.x + 64, y: previous.y))
+            try! Data().write(to: gate)
+        }
+        return super.accessibilityTitle()
+    }
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = choices
+        if caption.window === self { children.append(caption) }
+        return children
+    }
 }
 
 final class Choice: NSButton {
@@ -70,12 +87,18 @@ final class Choice: NSButton {
             row.layer?.backgroundColor = (row === self ? NSColor.selectedControlColor : .clear).cgColor
         }
         #endif
-        hits.append(["callback": start, "ns": clock_gettime_nsec_np(CLOCK_MONOTONIC),
-                     "window": document.windowNumber, "key": title, "title": document.title])
+        let changed = clock_gettime_nsec_np(CLOCK_MONOTONIC)
+        let selected = document.choices.filter {
+            $0.layer?.backgroundColor == NSColor.selectedControlColor.cgColor
+        }.map { $0.title }
+        hits.append(["callback": start, "ns": changed,
+                     "window": document.windowNumber, "key": title, "title": document.title,
+                     "selected": selected, "order": document.choices.map { $0.title }])
         if hits.count == 2 {
             switch fault {
             case "removed": document.choices.removeLast().removeFromSuperview()
             case "duplicate": buttons[3].title = items[1]
+            case "echo": caption.stringValue = document.title
             case "branch": buttons[3].title = "Continue?"
             case "sheet":
                 sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 100),
@@ -113,6 +136,7 @@ for name in ["Sibling", initial] {
     document.makeKeyAndOrderFront(nil)
 }
 buttons = documents.last!.choices
+let origins = buttons.map { $0.frame.origin }
 
 final class Commands: NSObject {
     @MainActor @objc func tick() {
@@ -125,9 +149,16 @@ final class Commands: NSObject {
         fault = command
         hits.removeAll()
         target.title = initial
+        caption.removeFromSuperview()
+        if command == "echo" {
+            caption.stringValue = initial
+            caption.frame = NSRect(x: 8, y: 275, width: 250, height: 20)
+            target.contentView!.addSubview(caption)
+        }
         target.choices = buttons
         for (i, button) in buttons.enumerated() {
             if button.superview == nil { target.contentView!.addSubview(button) }
+            button.setFrameOrigin(origins[i])
             button.title = items[i]
             button.layer?.backgroundColor = NSColor.clear.cgColor
         }
