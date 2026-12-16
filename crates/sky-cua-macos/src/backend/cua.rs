@@ -14,6 +14,7 @@ use sky_cua_platform::model::{
     CuaMouseButton, MacOperation,
 };
 
+use super::effects::Writer;
 use super::*;
 
 tokio::task_local! {
@@ -24,6 +25,7 @@ tokio::task_local! {
 pub(crate) struct Turn {
     pub(crate) cancellation: CuaCancellation,
     started: Arc<AtomicBool>,
+    writer: Writer,
     // JS turns pin both endpoints to a snapshot and supply their own
     // deadline. Desktop MCP keeps the ordinary drag and typing policies.
     pub(crate) js: bool,
@@ -31,20 +33,27 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
-    pub(super) fn desktop(cancellation: CuaCancellation, background_only: bool) -> Self {
+    pub(super) fn desktop(
+        cancellation: CuaCancellation,
+        background_only: bool,
+        writer: Writer,
+    ) -> Self {
         Self {
             cancellation,
             background_only,
+            writer,
             ..Default::default()
         }
     }
 
     pub(crate) async fn run<T>(
         cancellation: CuaCancellation,
+        writer: Writer,
         work: impl Future<Output = Result<T, BackendError>>,
     ) -> Result<T, BackendError> {
         Self {
             cancellation,
+            writer,
             js: true,
             ..Default::default()
         }
@@ -59,6 +68,9 @@ impl Turn {
         self.check()?;
         let result = TURN.scope(self.clone(), work).await;
         self.check()?;
+        if result.is_ok() {
+            self.writer.finish();
+        }
         result
     }
 
@@ -90,10 +102,28 @@ impl Turn {
         Ok(())
     }
 
+    /// Call just before a write to an application.
     pub(crate) fn begin_write(&self) -> Result<(), BackendError> {
         self.check()?;
+        self.writer.sending();
         self.started.store(true, Ordering::SeqCst);
         self.check()
+    }
+
+    /// Call after reading back what the last write changed.
+    pub(crate) fn confirm_effect(&self) {
+        self.writer.confirm();
+    }
+
+    /// Runs work that may still refuse before it posts its first event.
+    pub(super) fn post<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        self.check()?;
+        self.started.store(true, Ordering::SeqCst);
+        self.check()?;
+        self.writer.posting(work)
     }
 }
 
@@ -166,8 +196,14 @@ pub(super) async fn execute(
         to,
     } = request
     {
+        let apps = [
+            source.focused_app.as_ref(),
+            destination.focused_app.as_ref(),
+        ];
+        let writer = backend.observations.effects.writer(apps);
         let outcome = Turn::run(
             cancellation,
+            writer,
             super::cross_drag::dispatch(backend, *source, from, *destination, to),
         )
         .await?;
@@ -184,6 +220,10 @@ pub(super) async fn execute(
     else {
         return Err(invalid("macOS requires an exact window AppShot"));
     };
+    let writer = backend
+        .observations
+        .effects
+        .writer([snapshot.focused_app.as_ref()]);
     if let Some((effect, deadline)) = effect {
         if background_only {
             return Err(ax::background_unavailable(
@@ -207,6 +247,7 @@ pub(super) async fn execute(
             .ok_or_else(|| invalid("Missing effect window"))?;
         let receipt = Turn::run(
             cancellation,
+            writer,
             backend.ax.indexed_action_with_effect(
                 &snapshot, window, index, action, &effect, None, deadline,
             ),
@@ -227,6 +268,7 @@ pub(super) async fn execute(
     }
     let outcome = Turn::run(
         cancellation,
+        writer,
         dispatch(backend, operation, *snapshot, background_only),
     )
     .await?;
@@ -532,10 +574,58 @@ mod tests {
     use super::super::delivery::DeliveryRoute;
     use super::*;
 
+    #[tokio::test]
+    async fn only_a_successful_turn_with_a_readback_settles_its_write() {
+        use super::super::effects::Effects;
+        use crate::capture::preview;
+        use sky_cua_platform::process::darwin::process_generation;
+
+        let owner = process_generation(std::process::id()).unwrap();
+        let app = serde_json::from_value(serde_json::json!({
+            "app_id": "test", "name": "test", "pid": owner.pid, "window_handle": "1",
+        }))
+        .unwrap();
+        // Write, read back, cancel and fail, then what stays pending without
+        // and with a later preview frame.
+        for (write, confirm, cancel, fail, pending) in [
+            (false, false, false, true, [false, false]),
+            (true, true, false, false, [false, false]),
+            (true, false, false, false, [false, true]),
+            (true, true, false, true, [true, true]),
+            (true, true, true, false, [true, true]),
+        ] {
+            let effects = Effects::default();
+            let cancellation = CuaCancellation::new();
+            let turn = Turn::desktop(cancellation.clone(), false, effects.writer([Some(&app)]));
+            let result = turn
+                .scope(async {
+                    let turn = Turn::current().unwrap();
+                    if write {
+                        turn.begin_write()?;
+                    }
+                    if confirm {
+                        turn.confirm_effect();
+                    }
+                    if cancel {
+                        cancellation.cancel();
+                    }
+                    if fail { Err(invalid("failed")) } else { Ok(()) }
+                })
+                .await;
+            assert_eq!(result.is_err(), cancel || fail);
+            let later = preview::clock() + std::time::Duration::from_secs(60);
+            assert_eq!(
+                [None, Some(later)].map(|frame| effects.pending(owner, frame)),
+                pending,
+                "{write} {confirm} {cancel} {fail}"
+            );
+        }
+    }
+
     #[test]
     fn desktop_cancellation_before_the_first_write_matches_the_queue() {
         let cancel = CuaCancellation::new();
-        let turn = Turn::desktop(cancel.clone(), false);
+        let turn = Turn::desktop(cancel.clone(), false, Writer::default());
         cancel.cancel();
         assert_eq!(turn.begin_write().unwrap_err().code, "Cancelled");
     }
@@ -575,7 +665,7 @@ mod tests {
             window_title: None,
             display: None,
         });
-        let desktop = Turn::desktop(CuaCancellation::new(), false);
+        let desktop = Turn::desktop(CuaCancellation::new(), false, Writer::default());
         runtime
             .block_on(desktop.clone().scope(async {
                 assert_eq!(

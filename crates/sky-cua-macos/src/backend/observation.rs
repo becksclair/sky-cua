@@ -3,7 +3,7 @@
 //! The cheap sample reads only the window server, the process table and the
 //! current grants. Repaint and Accessibility checks run only while another
 //! caller's preview of the same window is live. An AppShot never opens one.
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use sky_cua_platform::model::{
 };
 use sky_cua_platform::process::darwin::{ProcessGeneration, process_generation};
 
+use super::effects::Effects;
 use super::*;
 use crate::ax::Reread;
 use crate::capture::preview;
@@ -23,7 +24,7 @@ const READS: usize = 16;
 #[derive(Debug, Default)]
 pub(super) struct Observations {
     reads: Mutex<VecDeque<Read>>,
-    effects: Mutex<HashMap<u32, Effect>>,
+    pub(super) effects: Effects,
 }
 
 /// What one read retained, so it can be checked or released by snapshot.
@@ -32,15 +33,8 @@ struct Read {
     snapshot: String,
     reference: Option<String>,
     matched: Option<preview::Match>,
-}
-
-/// The last input sent to one process.
-#[derive(Debug)]
-struct Effect {
-    owner: ProcessGeneration,
-    /// When a readback proved the effect. A finished call alone proves only
-    /// that the input was sent.
-    verified: Option<Duration>,
+    /// Raises that only this read reports.
+    raised: Vec<DiagnosticEntry>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -59,6 +53,7 @@ impl Observations {
             snapshot: snapshot.to_owned(),
             reference,
             matched,
+            raised: Vec::new(),
         });
         if reads.len() > READS {
             reads.pop_front();
@@ -78,51 +73,9 @@ impl Observations {
         reads.remove(index)
     }
 
-    /// Call before the first write. An input that never answers stays
-    /// unverified.
-    pub(super) fn input(&self, pid: Option<u32>) {
-        let pid = pid.or_else(|| windows::front_process_pid().and_then(|pid| pid.try_into().ok()));
-        if let Some(owner) = pid.and_then(process_generation) {
-            self.sent(owner);
-        }
-    }
-
-    fn sent(&self, owner: ProcessGeneration) {
-        let mut effects = lock(&self.effects);
-        effects.retain(|pid, effect| process_generation(*pid) == Some(effect.owner));
-        effects.insert(
-            owner.pid,
-            Effect {
-                owner,
-                verified: None,
-            },
-        );
-    }
-
-    pub(super) fn finished(&self, pid: Option<u32>, outcome: &ActionOutcome) {
-        if let Some(pid) = pid
-            && outcome.success
-            && outcome
-                .diagnostics
-                .iter()
-                .any(|entry| entry.code == "ShortcutEffectVerified")
-            && let Some(effect) = lock(&self.effects).get_mut(&pid)
-        {
-            effect.verified = Some(preview::clock());
-        }
-    }
-
-    /// Whether the read may predate the effect of an earlier input.
-    fn pending(&self, owner: ProcessGeneration, presented: Option<Duration>) -> bool {
-        lock(&self.effects)
-            .get(&owner.pid)
-            .filter(|effect| effect.owner == owner)
-            .is_some_and(|effect| {
-                !effect
-                    .verified
-                    .zip(presented)
-                    .is_some_and(|(verified, presented)| presented > verified)
-            })
+    /// See [`Effects::pending`].
+    fn pending(&self, owner: ProcessGeneration, frame: Option<Duration>) -> bool {
+        self.effects.pending(owner, frame)
     }
 }
 
@@ -203,8 +156,22 @@ impl MacosDesktopBackend {
 
     pub(super) fn discard(&self, snapshot: &str) {
         let read = self.observations.remove(snapshot);
-        self.ax
-            .forget(snapshot, read.and_then(|read| read.reference).as_deref());
+        let (reference, raised) = read
+            .map(|read| (read.reference, read.raised))
+            .unwrap_or_default();
+        self.order.restore(raised);
+        self.ax.forget(snapshot, reference.as_deref());
+    }
+
+    /// Raises for a recorded read to report. If the read is discarded, the
+    /// next action or read reports them instead.
+    pub(super) fn raises(&self, snapshot: &str) -> Vec<DiagnosticEntry> {
+        let mut reads = lock(&self.observations.reads);
+        let Some(read) = reads.iter_mut().find(|read| read.snapshot == snapshot) else {
+            return Vec::new();
+        };
+        read.raised = self.order.take();
+        read.raised.clone()
     }
 
     /// A live preview of `window`, for checking its screenshot.
@@ -296,9 +263,7 @@ impl MacosDesktopBackend {
             attachments: Evidence::Missing,
             pixels: Evidence::Missing,
             semantics: Evidence::Missing,
-            effect_pending: self
-                .observations
-                .pending(owner, matched.map(|matched| matched.presented)),
+            effect_pending: false,
         };
         if !holds(&close.now) {
             return close;
@@ -313,6 +278,11 @@ impl MacosDesktopBackend {
         if let Some(now) = &close.now {
             close.attachments = self.attachments(&snapshot.snapshot_id, opened, now).await;
         }
+        // Last, because a worker whose request ended can still write.
+        let frame = opened
+            .repaint
+            .map(|_| matched.map_or(Duration::ZERO, |matched| matched.presented));
+        close.effect_pending = self.observations.pending(owner, frame);
         close
     }
 
@@ -440,47 +410,37 @@ mod tests {
         Duration::from_millis(ms)
     }
 
-    fn verified() -> ActionOutcome {
-        let mut outcome = super::super::actions::success("ok");
-        outcome.diagnostics.push(DiagnosticEntry {
-            code: "ShortcutEffectVerified".into(),
-            message: String::new(),
-            details: None,
-        });
-        outcome
-    }
+    #[tokio::test]
+    async fn a_refusal_before_any_possible_write_does_not_create_a_pending_effect() {
+        use sky_cua_platform::backend::DesktopBackend;
+        use sky_cua_platform::model::{ActionName, ActionRequest};
 
-    #[test]
-    fn a_finished_call_is_not_an_effect_and_an_effect_needs_a_later_repaint() {
-        let observations = Observations::default();
+        let backend = MacosDesktopBackend::new();
         let owner = process_generation(std::process::id()).unwrap();
-        let other = ProcessGeneration {
-            pid: owner.pid + 1,
-            started_at_micros: 1,
+        let request = ActionRequest {
+            action: ActionName::Click,
+            appshot_id: None,
+            snapshot_id: None,
+            element_index: None,
+            arguments: serde_json::json!({"background_only": true}),
+            resolved_element: None,
+            resolved_target_element: None,
+            resolved_capture: None,
+            resolved_focused_app: Some(
+                serde_json::from_value(serde_json::json!({
+                    "app_id": "test", "name": "test", "pid": owner.pid
+                }))
+                .unwrap(),
+            ),
+            environment: None,
         };
-        let later = preview::clock() + at(60_000);
-        assert!(!observations.pending(owner, None));
-
-        observations.input(Some(owner.pid));
-        observations.finished(Some(owner.pid), &super::super::actions::success("sent"));
-        for presented in [None, Some(Duration::ZERO), Some(later)] {
-            assert!(observations.pending(owner, presented), "{presented:?}");
-        }
-        assert!(!observations.pending(other, None));
-
-        observations.finished(Some(owner.pid), &verified());
-        assert!(observations.pending(owner, None));
-        assert!(observations.pending(owner, Some(Duration::ZERO)));
-        assert!(!observations.pending(owner, Some(later)));
-
-        // The next input starts over.
-        observations.input(Some(owner.pid));
-        assert!(observations.pending(owner, Some(later)));
-        let reused = ProcessGeneration {
-            started_at_micros: owner.started_at_micros + 1,
-            ..owner
-        };
-        assert!(!observations.pending(reused, None));
+        // A missing window fails before the background route can send anything.
+        let error = backend
+            .execute_mcp_action(request, Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
+        assert!(!backend.observations.pending(owner, Some(preview::clock())));
     }
 
     #[test]
@@ -544,18 +504,36 @@ mod tests {
         assert_eq!(lock(&observations.reads).len(), READS - 1);
     }
 
+    fn raise(window: &str) -> DiagnosticEntry {
+        DiagnosticEntry {
+            code: "WindowOrderChanged".into(),
+            message: window.into(),
+            details: None,
+        }
+    }
+
     #[test]
     fn a_dropped_read_is_released_and_a_published_one_is_kept() {
         let backend = MacosDesktopBackend::new();
         for kept in [false, true] {
+            backend.order.restore(vec![raise("first")]);
             backend.observations.record("read", None, None);
             let read = backend.provisional("read");
+            assert_eq!(backend.raises("read"), [raise("first")]);
+            assert!(backend.order.take().is_empty());
+            backend.order.restore(vec![raise("second")]);
             if kept {
                 read.keep();
             } else {
                 drop(read);
             }
             assert_eq!(backend.observations.remove("read").is_some(), kept);
+            let pending = backend.order.take();
+            if kept {
+                assert_eq!(pending, [raise("second")]);
+            } else {
+                assert_eq!(pending, [raise("first"), raise("second")]);
+            }
         }
     }
 }

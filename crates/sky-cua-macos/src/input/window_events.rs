@@ -33,7 +33,7 @@ use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags};
 use objc2_foundation::NSPoint;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 
-use super::{CLICK_HOLD, MULTI_CLICK_GAP};
+use super::{CLICK_HOLD, MULTI_CLICK_GAP, Route};
 use crate::permissions::{self, Permission};
 use crate::windows;
 
@@ -238,7 +238,7 @@ fn sender(sent: &Cell<bool>) -> impl Fn(Retained<CGEvent>, i32) + Copy {
         CGEvent::set_timestamp(Some(&event), now);
         #[cfg(test)]
         super::sweep::posted(&event);
-        CGEvent::post_to_pid(pid, Some(&event));
+        Route::Process(pid).send(&event);
         sent.set(true);
     }
 }

@@ -187,6 +187,11 @@ impl WindowOrder {
     pub fn take(&self) -> Vec<DiagnosticEntry> {
         std::mem::take(&mut self.state().raised)
     }
+
+    /// Returns raises whose report was discarded, ahead of any newer ones.
+    pub fn restore(&self, raised: Vec<DiagnosticEntry>) {
+        self.state().raised.splice(0..0, raised);
+    }
 }
 
 /// The recipient can order its window forward even when its app stays

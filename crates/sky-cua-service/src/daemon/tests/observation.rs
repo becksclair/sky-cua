@@ -47,6 +47,11 @@ struct World {
     faults: VecDeque<Fault>,
     reads: usize,
     retained: VecDeque<String>,
+    /// Raises that no read has reported, and those each read reported.
+    raised: Vec<DiagnosticEntry>,
+    reported: std::collections::HashMap<String, Vec<DiagnosticEntry>>,
+    /// Happens before the next separate sample, such as the last check.
+    on_sample: Option<Change>,
     writes: usize,
     shots: std::collections::HashMap<String, (u64, u64, u64)>,
 }
@@ -120,6 +125,9 @@ impl Faulty {
                 faults: VecDeque::new(),
                 reads: 0,
                 retained: VecDeque::new(),
+                raised: vec![],
+                reported: Default::default(),
+                on_sample: None,
                 writes: 0,
                 shots: Default::default(),
             })),
@@ -267,6 +275,9 @@ impl DesktopBackend for Faulty {
             ..fake_focused_app()
         });
         let mut world = self.world();
+        let raised = std::mem::take(&mut world.raised);
+        state.diagnostics.extend(raised.clone());
+        world.reported.insert(id.clone(), raised);
         let signals = world.signals;
         world.shots.insert(id.clone(), (visual, semantic, signals));
         world.retained.push_back(id);
@@ -318,11 +329,18 @@ impl DesktopBackend for Faulty {
     }
 
     async fn sample_observation(&self, mark: &ObservationMark) -> Option<ObservationMark> {
+        let change = self.world().on_sample.take();
+        if let Some(change) = change {
+            change(&mut self.world());
+        }
         self.current(mark.window_id)
     }
 
     fn discard_observation(&self, snapshot_id: &str) {
-        self.world().retained.retain(|id| id != snapshot_id);
+        let mut world = self.world();
+        world.retained.retain(|id| id != snapshot_id);
+        let raised = world.reported.remove(snapshot_id).unwrap_or_default();
+        world.raised.splice(0..0, raised);
     }
 
     async fn execute_action(&self, _: ActionRequest) -> Result<ActionOutcome, BackendError> {
@@ -803,13 +821,7 @@ async fn a_cancelled_read_leaves_the_last_valid_snapshot_current() {
         async move { daemon.handle(capture(EXACT)).await }
     });
     tokio::time::sleep(Duration::from_millis(60)).await;
-    daemon
-        .handle(ServiceRequest::CancelTurn {
-            session_id: "ours".into(),
-            turn_id: "read".into(),
-            reason: "stop".into(),
-        })
-        .await;
+    cancel(&daemon).await;
     assert_eq!(refusal(&reading.await.unwrap()), "SKY_CUA_TURN_CANCELLED");
     assert_eq!(
         backend.world().retained,
@@ -821,4 +833,98 @@ async fn a_cancelled_read_leaves_the_last_valid_snapshot_current() {
         ServiceResponse::MacAction { .. }
     ));
     std::fs::remove_dir_all(backend.dir).unwrap();
+}
+
+async fn cancel(daemon: &ServiceDaemon) {
+    let request = ServiceRequest::CancelTurn {
+        session_id: "ours".into(),
+        turn_id: "read".into(),
+        reason: "stop".into(),
+    };
+    daemon.handle(request).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_request_starts_no_further_read() {
+    let restart: Change = |w| w.marks[0].started_at += 1;
+    for fault in [Fault::Between(restart), Fault::Between(World::paint)] {
+        let backend = Faulty::new();
+        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        for _ in 0..3 {
+            backend.fault(fault.clone());
+        }
+        let (reply, ()) = tokio::join!(daemon.handle(capture(EXACT)), async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            cancel(&daemon).await;
+        });
+        assert_eq!(refusal(&reply), "SKY_CUA_TURN_CANCELLED", "{fault:?}");
+        assert_eq!(backend.world().reads, 1, "{fault:?}");
+        assert!(backend.world().retained.is_empty(), "{fault:?}");
+        assert_eq!(backend.artifacts(), 0, "{fault:?}");
+        std::fs::remove_dir_all(backend.dir).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_raise_is_reported_once_by_the_next_published_read() {
+    let restart: Change = |w| w.marks[0].started_at += 1;
+    let reported = |shot: &AppShotEnvelope| {
+        let raises = shot.diagnostics.iter();
+        raises.filter(|d| d.code == "WindowOrderChanged").count()
+    };
+    let failed: Change = |_| {};
+    let cases = [
+        // One discarded read inside a request that succeeds.
+        (vec![Fault::Between(restart)], None, false, None, 2),
+        (
+            vec![Fault::Between(restart); 3],
+            None,
+            false,
+            Some("SnapshotStale"),
+            3,
+        ),
+        (
+            vec![Fault::Between(restart), Fault::Capture(failed)],
+            None,
+            false,
+            Some("CaptureSourceGeometryMissing"),
+            2,
+        ),
+        // The last check before publication.
+        (vec![], Some(restart), false, Some("SnapshotStale"), 1),
+        (vec![], None, true, Some("SKY_CUA_TURN_CANCELLED"), 1),
+    ];
+    for (faults, on_sample, cancelled, expected, reads) in cases {
+        let case = format!("{faults:?} {cancelled} {expected:?}");
+        let backend = Faulty::new();
+        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        {
+            let mut world = backend.world();
+            world.faults = faults.into();
+            world.on_sample = on_sample;
+            world.raised.push(DiagnosticEntry {
+                code: "WindowOrderChanged".into(),
+                message: "raised".into(),
+                details: None,
+            });
+        }
+        let (reply, ()) = tokio::join!(daemon.handle(capture(EXACT)), async {
+            if cancelled {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                cancel(&daemon).await;
+            }
+        });
+        assert_eq!(backend.world().reads, reads, "{case}");
+        let mut reports = vec![];
+        if let Some(code) = expected {
+            assert_eq!(refusal(&reply), code, "{case}");
+        } else if let ServiceResponse::AppShotCapture { result } = reply {
+            reports.push(reported(&result.appshot.unwrap()));
+        }
+        for _ in reports.len()..2 {
+            reports.push(reported(&observe(&daemon, EXACT).await));
+        }
+        assert_eq!(reports, [1, 0], "{case}");
+        std::fs::remove_dir_all(backend.dir).unwrap();
+    }
 }

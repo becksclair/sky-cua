@@ -49,21 +49,21 @@ pub(super) struct WindowRead<'a> {
 
 enum Attempt<'a> {
     Read(Box<WindowRead<'a>>),
-    /// Diagnostics of effects that the discarded read had already consumed.
-    Rejected(ObservationCause, Vec<DiagnosticEntry>),
+    Rejected(ObservationCause),
 }
 
 impl ServiceDaemon {
     /// Runs inside the request deadline. `deadline` only stops a repeat that
-    /// could not finish in time.
+    /// could not finish in time. A cancelled request finishes its current read
+    /// and starts no other.
     pub(super) async fn observe_window(
         &self,
         target: Option<WindowTarget>,
         include_ax: bool,
         deadline: tokio::time::Instant,
+        cancellation: &CuaCancellation,
     ) -> Result<WindowRead<'_>, BackendError> {
         let mut rejected = Vec::new();
-        let mut carried = Vec::new();
         let mut slowest = Duration::ZERO;
         loop {
             let start = tokio::time::Instant::now();
@@ -73,19 +73,19 @@ impl ServiceDaemon {
             ))
             .await?;
             slowest = slowest.max(start.elapsed());
-            let can_repeat =
-                rejected.len() + 1 < MAX_READS && tokio::time::Instant::now() + slowest <= deadline;
+            let can_repeat = rejected.len() + 1 < MAX_READS
+                && tokio::time::Instant::now() + slowest <= deadline
+                && !cancellation.is_cancelled();
 
-            let (cause, diagnostics) = match attempt {
-                Attempt::Rejected(cause, diagnostics) => (cause, diagnostics),
+            let cause = match attempt {
+                Attempt::Rejected(cause) => cause,
                 Attempt::Read(mut read) => {
                     let torn = read.observed.as_ref().and_then(|(_, s)| torn(&s.causes));
                     // An animated window may never hold still. Repeat once.
                     let first = !rejected.iter().any(is_torn);
                     if let Some(cause) = torn.filter(|_| first && can_repeat) {
-                        (cause, effects(&read.snapshot))
+                        cause
                     } else {
-                        read.snapshot.diagnostics.extend(carried);
                         if let Some((_, status)) = &mut read.observed {
                             status.rejected = rejected;
                             debug!(
@@ -104,7 +104,6 @@ impl ServiceDaemon {
                 return Err(stale(cause));
             }
             rejected.push(cause);
-            carried.extend(diagnostics);
         }
     }
 
@@ -124,7 +123,7 @@ impl ServiceDaemon {
             .as_ref()
             .is_some_and(|bounds| *bounds != mark.frame)
         {
-            return Ok(Attempt::Rejected(ObservationCause::WindowChanged, vec![]));
+            return Ok(Attempt::Rejected(ObservationCause::WindowChanged));
         }
 
         let mut read = match self.read_appshot_window(window, include_ax).await {
@@ -137,7 +136,7 @@ impl ServiceDaemon {
                     .is_some_and(|now| now.surfaces != mark.surfaces)
                     .then_some(ObservationCause::AttachmentsChanged);
                 return match moved(&mark, now.as_ref()).or(replaced) {
-                    Some(cause) => Ok(Attempt::Rejected(cause, vec![])),
+                    Some(cause) => Ok(Attempt::Rejected(cause)),
                     None => Err(error),
                 };
             }
@@ -154,7 +153,7 @@ impl ServiceDaemon {
             None
         };
         match judge(&mark, &close, frontmost, semantics) {
-            Err(cause) => Ok(Attempt::Rejected(cause, effects(&read.snapshot))),
+            Err(cause) => Ok(Attempt::Rejected(cause)),
             Ok(causes) => {
                 let status = ObservationStatus {
                     confidence: if causes.is_empty() {
@@ -238,17 +237,6 @@ fn is_torn(cause: &ObservationCause) -> bool {
 
 pub(super) fn torn(causes: &[ObservationCause]) -> Option<ObservationCause> {
     causes.iter().copied().find(is_torn)
-}
-
-/// A read reports a raised window once. Keep that report if the read is
-/// discarded.
-fn effects(snapshot: &AppStateSnapshot) -> Vec<DiagnosticEntry> {
-    snapshot
-        .diagnostics
-        .iter()
-        .filter(|entry| entry.code == "WindowOrderChanged")
-        .cloned()
-        .collect()
 }
 
 /// `Err` means the read no longer describes one window. `Ok` lists what is

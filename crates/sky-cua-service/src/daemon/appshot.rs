@@ -63,8 +63,16 @@ impl ServiceDaemon {
         flags: AppShotCaptureFlags,
     ) -> Result<PreparedAppShot<'_>, BackendError> {
         let deadline = tokio::time::Instant::now() + desktop_request_deadline();
-        self.prepare_appshot_until(request_id, target, frontmost, flags, deadline)
-            .await
+        let cancellation = CuaCancellation::new();
+        self.prepare_appshot_until(
+            request_id,
+            target,
+            frontmost,
+            flags,
+            deadline,
+            &cancellation,
+        )
+        .await
     }
 
     pub(super) async fn prepare_appshot_until(
@@ -74,6 +82,7 @@ impl ServiceDaemon {
         frontmost: bool,
         flags: AppShotCaptureFlags,
         deadline: tokio::time::Instant,
+        cancellation: &CuaCancellation,
     ) -> Result<PreparedAppShot<'_>, BackendError> {
         if let Err(message) = validate_request_id(&request_id) {
             return Err(BackendError::new(BackendErrorCode::InvalidRequest, message));
@@ -99,7 +108,12 @@ impl ServiceDaemon {
             .with_desktop_deadline_until(
                 deadline,
                 // Reads hold whole snapshots. Keep them off the caller's stack.
-                Box::pin(self.observe_window(target, flags.include_ax_text, deadline)),
+                Box::pin(self.observe_window(
+                    target,
+                    flags.include_ax_text,
+                    deadline,
+                    cancellation,
+                )),
             )
             .await;
 

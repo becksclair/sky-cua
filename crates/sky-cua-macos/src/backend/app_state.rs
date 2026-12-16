@@ -206,6 +206,7 @@ impl MacosDesktopBackend {
             }
         };
 
+        let raises = self.raises(&snapshot_id);
         provisional.keep();
         Ok(AppStateSnapshot {
             snapshot_id,
@@ -215,7 +216,7 @@ impl MacosDesktopBackend {
             focused_app,
             capture,
             elements,
-            diagnostics: [diagnostics.finish(), self.order.take()].concat(),
+            diagnostics: [diagnostics.finish(), raises].concat(),
             app_guidance: None,
             doctor_report: None,
             agent_cursor: None,

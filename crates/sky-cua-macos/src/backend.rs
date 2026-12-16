@@ -12,6 +12,7 @@ mod app_state;
 mod cross_drag;
 pub(crate) mod cua;
 mod delivery;
+pub(crate) mod effects;
 pub(crate) mod focus;
 mod observation;
 mod scroll;
@@ -513,6 +514,7 @@ impl DesktopBackend for MacosDesktopBackend {
         self.observations
             .record(&snapshot_id, None, capture.matched);
         let capture = capture.finish();
+        let raises = self.raises(&snapshot_id);
         provisional.keep();
 
         Ok(AppStateSnapshot {
@@ -523,7 +525,7 @@ impl DesktopBackend for MacosDesktopBackend {
             focused_app,
             capture: Some(capture),
             elements: Vec::new(),
-            diagnostics: [diagnostics.finish(), self.order.take()].concat(),
+            diagnostics: [diagnostics.finish(), raises].concat(),
             app_guidance: None,
             doctor_report: None,
             agent_cursor: None,
@@ -558,12 +560,16 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
-        self.observations.input(
-            request
-                .resolved_focused_app
-                .as_ref()
-                .and_then(|app| app.pid),
-        );
+        if cua::Turn::current().is_none() {
+            // Every write belongs to a turn, so that it is recorded.
+            let writer = self
+                .observations
+                .effects
+                .writer([request.resolved_focused_app.as_ref()]);
+            return cua::Turn::desktop(Default::default(), false, writer)
+                .scope(self.execute_action(request))
+                .await;
+        }
         if request.arguments["background_only"] == true {
             return self.background_action(&request).await;
         }
@@ -674,7 +680,7 @@ impl DesktopBackend for MacosDesktopBackend {
         // Dropping the request cannot abort a running blocking task. Signal
         // the owner of a held gesture so it stops moving and releases once.
         let (cancel, _request) = tokio::sync::oneshot::channel::<()>();
-        let turn = cua::Turn::current();
+        let turn = cua::Turn::current().expect("every action runs inside a turn");
         let ax = self.ax.clone();
         // Pointer routes that leave the window where it was in the stack.
         let background = match route {
@@ -688,35 +694,35 @@ impl DesktopBackend for MacosDesktopBackend {
         };
         let (posted, background) =
             tokio::task::spawn_blocking(move || -> Result<_, BackendError> {
-                if let Some(turn) = &turn {
-                    turn.begin_write()?;
-                }
                 let sent = std::cell::Cell::new(false);
                 let began = std::time::Instant::now();
                 let recipient = std::cell::OnceCell::new();
-                let result = actions::perform(
-                    input,
-                    route,
-                    || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                    || {
-                        let current = cua::recheck_text(
-                            turn.as_ref(),
-                            &ax,
-                            &request,
-                            route,
-                            began.elapsed(),
-                        )?;
-                        if recipient.get().is_some_and(|first| first != &current) {
-                            return Err(BackendError::new(
-                                BackendErrorCode::SnapshotStale,
-                                "Keyboard recipient changed. Observe again.",
-                            ));
-                        }
-                        let _ = recipient.set(current);
-                        Ok(())
-                    },
-                    &sent,
-                );
+                let perform = || {
+                    actions::perform(
+                        input,
+                        route,
+                        || cancel.is_closed() || turn.cancelled(),
+                        || {
+                            let current = cua::recheck_text(
+                                Some(&turn),
+                                &ax,
+                                &request,
+                                route,
+                                began.elapsed(),
+                            )?;
+                            if recipient.get().is_some_and(|first| first != &current) {
+                                return Err(BackendError::new(
+                                    BackendErrorCode::SnapshotStale,
+                                    "Keyboard recipient changed. Observe again.",
+                                ));
+                            }
+                            let _ = recipient.set(current);
+                            Ok(())
+                        },
+                        &sent,
+                    )
+                };
+                let result = turn.post(perform);
                 Ok((result, background.filter(|_| sent.get())))
             })
             .await
@@ -752,16 +758,14 @@ impl DesktopBackend for MacosDesktopBackend {
         request: ActionRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<ActionOutcome, BackendError> {
-        let pid = request
-            .resolved_focused_app
-            .as_ref()
-            .and_then(|app| app.pid);
-        let outcome =
-            cua::Turn::desktop(cancellation, request.arguments["background_only"] == true)
-                .scope(self.execute_action(request))
-                .await?;
-        self.observations.finished(pid, &outcome);
-        Ok(outcome)
+        let background_only = request.arguments["background_only"] == true;
+        let writer = self
+            .observations
+            .effects
+            .writer([request.resolved_focused_app.as_ref()]);
+        cua::Turn::desktop(cancellation, background_only, writer)
+            .scope(self.execute_action(request))
+            .await
     }
 
     fn supports_mac_cua(&self) -> bool {
@@ -773,7 +777,11 @@ impl DesktopBackend for MacosDesktopBackend {
         dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::MacEffectReceipt, BackendError> {
-        cua::Turn::run(cancellation, self.ax.sequence_press(dispatch)).await
+        let writer = self
+            .observations
+            .effects
+            .writer([dispatch.snapshot.focused_app.as_ref()]);
+        cua::Turn::run(cancellation, writer, self.ax.sequence_press(dispatch)).await
     }
 
     async fn execute_cua_action(
@@ -781,26 +789,7 @@ impl DesktopBackend for MacosDesktopBackend {
         request: sky_cua_platform::model::CuaBackendRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::CuaBackendResponse, BackendError> {
-        use sky_cua_platform::model::{CuaBackendRequest, CuaBackendResponse};
-        let pid = |snapshot: &AppStateSnapshot| snapshot.focused_app.as_ref()?.pid;
-        let target = match &request {
-            CuaBackendRequest::Window { snapshot, .. } => pid(snapshot),
-            CuaBackendRequest::DragBetween {
-                source,
-                destination,
-                ..
-            } => {
-                self.observations.input(pid(source));
-                pid(destination)
-            }
-            CuaBackendRequest::Desktop(_) => None,
-        };
-        self.observations.input(target);
-        let response = cua::execute(self, request, cancellation).await?;
-        if let CuaBackendResponse::Window(outcome) = &response {
-            self.observations.finished(target, outcome);
-        }
-        Ok(response)
+        cua::execute(self, request, cancellation).await
     }
 
     async fn reset_desktop_session_state(&self) {

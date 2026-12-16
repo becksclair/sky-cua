@@ -88,6 +88,14 @@ impl JobGuard<'_> {
         Ok(())
     }
 
+    /// Call after reading back what the last write changed. An
+    /// acknowledgement is not a readback.
+    pub(super) fn confirm_effect(&self) {
+        if let Some(turn) = &self.turn {
+            turn.confirm_effect();
+        }
+    }
+
     /// Fails when the caller has stopped waiting. Call before each AX write.
     pub(crate) fn ensure_wanted(&self) -> Result<(), BackendError> {
         if self.is_abandoned() {
@@ -621,6 +629,7 @@ mod tests {
             async move {
                 crate::backend::cua::Turn::run(
                     cancel,
+                    Default::default(),
                     lanes.run_effect(
                         -169,
                         Instant::now() + Duration::from_secs(3),
@@ -818,7 +827,9 @@ mod tests {
                 send.send(2).unwrap();
                 Ok(())
             });
-            let result = Turn::run(cancellation, work).await.unwrap_err();
+            let result = Turn::run(cancellation, Default::default(), work)
+                .await
+                .unwrap_err();
             assert_eq!(
                 received.try_iter().collect::<Vec<_>>(),
                 if started { vec![1] } else { vec![] }

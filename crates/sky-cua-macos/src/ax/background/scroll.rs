@@ -277,6 +277,7 @@ impl AxRuntime {
                 {
                     return Err(unavailable());
                 }
+                guard.confirm_effect();
                 Ok(actions::success(
                     "Verified scroll bar and document movement through macOS Accessibility.".into(),
                 ))

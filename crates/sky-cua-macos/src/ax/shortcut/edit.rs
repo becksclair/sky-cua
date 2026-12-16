@@ -192,6 +192,7 @@ impl AxRuntime {
                     }
                     check_selection(&expected)?;
                 }
+                guard.confirm_effect();
                 Ok(crate::ax::actions::success(
                     "Verified insertion in the observed inactive editor.".into(),
                 ))

@@ -523,6 +523,7 @@ fn set_value(
                 .downcast_ref::<CFString>()
                 .ok_or_else(unconfirmed_value)?;
             if current == &*expected {
+                guard.confirm_effect();
                 break;
             }
             if Some(current) != previous {

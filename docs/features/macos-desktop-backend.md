@@ -248,9 +248,30 @@ only after the second screenshot can still look steady. No status authorizes
 input. Before every action the service checks that the process, grants and
 displays still match the AppShot, and the backend checks the exact target again.
 
-After an input, AppShots of that application report `effect_unconfirmed`
-until its effect has been read back and a later frame shows it. A completed
-call is not an effect.
+**Earlier input.** `effect_unconfirmed` means that the AppShot may predate the
+effect of an input already sent to that process. An input counts from its first
+possible write, so a refusal that sent nothing changes nothing.
+
+- An input that may have been written but never returned success stays
+  unconfirmed until the process exits. This covers errors, timeouts and
+  cancellation. A later input never clears it.
+- While a preview is live, every earlier input needs proof: the action read its
+  effect back, and the matching preview frame was shown after that. A completed
+  call or an acknowledgement is not proof.
+- Without a preview nothing can show an effect. `frame_fence_unavailable`
+  already says so, and an input that returned success adds no cause.
+
+The service tracks each window separately. Only a later input to the same
+window, with its own proof, replaces one that returned success without proof.
+Text and slider values, verified scrolling, selections and verified editor
+shortcuts are read back. Clicks, presses, menu actions, drags, physical input
+and ordinary scrolling are not. After one of those, a previewed window can stay
+unconfirmed although it already shows the effect. This also happens if the
+window painted the effect before the readback and has not painted since. For
+each process the service keeps the 16 windows last written to. It merges older
+ones, which can keep the cause until the process exits but never clears it. An
+input without a known recipient counts against every previewed window until the
+service restarts.
 
 The service removes temporary capture files and keeps the published image
 in a private runtime directory (0700, files 0600). Its reference expires

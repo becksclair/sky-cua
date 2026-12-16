@@ -125,7 +125,14 @@ impl ServiceDaemon {
             .deadline
             .min(tokio::time::Instant::now() + desktop_request_deadline());
         let capture = self
-            .prepare_appshot_until(request_id, target, frontmost, flags, deadline)
+            .prepare_appshot_until(
+                request_id,
+                target,
+                frontmost,
+                flags,
+                deadline,
+                &turn.cancellation,
+            )
             .await;
         if turn.cancellation.is_cancelled() {
             return cua_error_response(

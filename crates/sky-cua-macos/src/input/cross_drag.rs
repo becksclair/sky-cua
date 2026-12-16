@@ -44,8 +44,9 @@ pub(crate) fn post(
         |dragged| {
             let source = route.source.process;
             if dragged && process_generation(source.pid) == Some(source) {
-                CGEvent::post_to_pid(source.pid as i32, Some(&cancel_down));
-                CGEvent::post_to_pid(source.pid as i32, Some(&cancel_up));
+                let source = Route::Process(source.pid as i32);
+                source.send(&cancel_down);
+                source.send(&cancel_up);
                 sleep(KEY_EVENT_GAP);
             }
             let (x, y) = route.abort_point();

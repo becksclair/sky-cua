@@ -633,7 +633,7 @@ fn desktop_typing_limit_applies_before_planning_input_with_or_without_a_window()
 
 #[tokio::test]
 async fn js_typing_limit_keeps_the_separate_turn_deadline() {
-    cua::Turn::run(Default::default(), async {
+    cua::Turn::run(Default::default(), Default::default(), async {
         let request = |events| {
             action_request(
                 ActionName::TypeText,

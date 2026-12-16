@@ -600,6 +600,7 @@ impl AxRuntime {
                 }
                 let after = selection::read(focus, true)?;
                 before.verify(&after, destination)?;
+                guard.confirm_effect();
                 Ok(Some(verified(message)))
             })
             .await;

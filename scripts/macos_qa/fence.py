@@ -261,7 +261,9 @@ def caller(client: Mcp | JavaScript, window: int) -> Payload:
     assert refusal is None, refusal
     wait_for(lambda: len(presses()) == before + 1, "one press")
     shot = client.observe()
-    assert "effect_unconfirmed" in causes(shot)
+    # The press returned, and without a preview nothing could show its effect.
+    assert "frame_fence_unavailable" in causes(shot), shot
+    assert "effect_unconfirmed" not in causes(shot), shot
     record["after_input"] = shot["observation"]
 
     send("arm move")
@@ -290,7 +292,8 @@ def caller(client: Mcp | JavaScript, window: int) -> Payload:
     twin = client.observe()
     record["twin"] = twin.get("observation", twin)
     if "code" not in twin:
-        causes(twin)
+        # The press refused under the sheet sent nothing, so it left no doubt.
+        assert "effect_unconfirmed" not in causes(twin), twin
         if any(e.get("name") == "Count" for e in twin["elements"]):
             record["twin_press"] = client.press(twin)
     send("untwin")

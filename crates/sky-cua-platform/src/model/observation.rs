@@ -50,8 +50,9 @@ pub enum ObservationCause {
     FrameChanged,
     /// The preview could not confirm that the window stayed unchanged.
     FrameUnconfirmed,
-    /// An earlier input to this application finished without an observed
-    /// effect, so the image may still show the state before it.
+    /// The image may still show the state before an earlier input to this
+    /// application. Either that input never returned success, or a preview was
+    /// live and no later frame followed a readback of its effect.
     EffectUnconfirmed,
     SemanticsUnavailable,
     SemanticsPartial,

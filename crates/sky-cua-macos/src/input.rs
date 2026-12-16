@@ -48,6 +48,7 @@ use objc2_core_graphics::{
 };
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 
+use crate::backend::effects::posting_event;
 use crate::keymap;
 use crate::permissions::{self, Permission};
 use crate::types::MouseButton;
@@ -275,6 +276,18 @@ pub enum Route {
     HidTap,
     /// The event queue of the process with this pid. Keyboard events only.
     Process(i32),
+}
+
+impl Route {
+    /// The only way to post an event for an action, so that none is sent
+    /// without being recorded first.
+    fn send(self, event: &CGEvent) {
+        posting_event();
+        match self {
+            Self::HidTap => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
+            Self::Process(pid) => CGEvent::post_to_pid(pid, Some(event)),
+        }
+    }
 }
 
 /// Whether a chord posted on [`Route::Process`] takes effect in an
@@ -550,10 +563,7 @@ impl Poster {
     fn post(&self, event: &CGEvent) {
         #[cfg(test)]
         sweep::posted(event);
-        match self.route {
-            Route::HidTap => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
-            Route::Process(pid) => CGEvent::post_to_pid(pid, Some(event)),
-        }
+        self.route.send(event);
     }
 
     fn mouse(
