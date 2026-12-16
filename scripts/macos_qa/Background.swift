@@ -186,9 +186,10 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
                (attribute(key as! AXUIElement, "AXTitle") as? String)?.hasPrefix("Peer ") == true {
                 try! Data().write(to: directory.appendingPathComponent("peer-key"), options: .atomic)
             }
-        } else if cover && (action == "strip" || action == "full") {
+        } else if cover && ["strip", "page-strip", "full"].contains(action) {
             var bounds = NSScreen.screens[0].visibleFrame.insetBy(dx: 20, dy: 30)
             if action == "strip" { bounds.size.width = 450 }
+            if action == "page-strip" { bounds.size.width = 160 }
             main.setFrame(main.frameRect(forContentRect: bounds), display: true)
         } else if action == "offsets" {
             try! JSONEncoder().encode(regions.map { $0.contentView.bounds.minY }).write(

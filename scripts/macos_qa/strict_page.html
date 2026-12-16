@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 30px; font: 16px system-ui; }
+input { margin-left:165px; width:32px; height:32px; }
+button { display:block; margin-top:40px; }
+iframe { position:absolute; left:295px; top:22px; width:140px; height:54px; }
+#track { position:absolute; left:236px; top:96px; width:240px; height:80px; background:#ddd; }
+#token { position:absolute; top:10px; left:0; width:60px; height:60px; background:navy; }
+#menu { position:absolute; top:82px; background:white; }
+</style>
+<input type="checkbox" aria-label="Page check">
+<button type="button">Increment fixture</button>
+<iframe id="embedded" title="Embedded document"></iframe>
+<div id="track" role="group" aria-label="Gesture track">
+  <span id="token"></span><span id="menu" hidden>Inspect token</span>
+</div>
+<script>
+  const query = new URLSearchParams(location.search);
+  const label = query.get("label");
+  if (window.opener) {
+    window.resizeTo(580, 350);
+    window.moveTo(220, 180);
+  }
+  if (query.has("popup")) {
+    window.open("?label=SkySibling", "sibling", "popup,width=630,height=360,left=190,top=140");
+  }
+  const box = document.querySelector("input");
+  const track = document.querySelector("#track");
+  const token = document.querySelector("#token");
+  const menu = document.querySelector("#menu");
+  let clicks = 0, changes = 0, focus = 0, downs = 0, ups = 0;
+  let drops = 0, menus = 0, held = 0, nested = 0, moved = false, failed = false;
+  let transitions = 0, ready = false;
+  function report() {
+    if (!ready) return;
+    // Brave elides longer titles. Keep cumulative evidence for each document.
+    const counts = [clicks, changes, +box.checked, focus, +(document.activeElement === box),
+                    downs, ups, drops, menus, held, nested, transitions];
+    document.title = label + " " + (failed ? "unexpected" : counts.join(","));
+  }
+  // Publish readiness through the same cross-frame path as the event probe.
+  function linked() { ready = true; report(); }
+  for (const kind of ["focus", "blur"]) {
+    window.addEventListener(kind, () => { ++transitions; report(); });
+  }
+  function nestedEvent() { ++nested; report(); }
+  const x = e => Math.round(e.clientX - track.getBoundingClientRect().left);
+  for (const kind of ["mousedown","mouseup","contextmenu","drop","click","change","focusin"]) {
+    document.addEventListener(kind, e => {
+      const area = track.contains(e.target);
+      if (!e.isTrusted) failed = true;
+      switch (kind) {
+        case "mousedown":
+          ++downs;
+          if (held || e.buttons !== (e.button === 0 ? 1 : 2)) failed = true;
+          held = 1;
+          moved = false;
+          menu.hidden = true;
+          if (area && e.button === 0 && x(e) !== 30) failed = true;
+          break;
+        case "mouseup":
+          ++ups;
+          if (!held || e.buttons) failed = true;
+          held = 0;
+          if (area && e.button === 0 && moved && x(e) === 210 && token.offsetLeft === 180) ++drops;
+          break;
+        case "contextmenu":
+          e.preventDefault();
+          if (!area || e.button !== 2 || x(e) !== 60) failed = true;
+          menu.hidden = false;
+          if (menu.offsetHeight) ++menus;
+          break;
+        case "drop": failed = true; break;
+        case "click":
+          if (e.target === box) ++clicks;
+          else if (!area) failed = true;
+          break;
+        case "change":
+          if (e.target !== box) failed = true;
+          ++changes;
+          break;
+        case "focusin": ++focus; break;
+      }
+      report();
+    }, true);
+  }
+  track.addEventListener("mousemove", e => {
+    if (held && e.isTrusted) {
+      token.style.left = (x(e) - 30) + "px";
+      moved = true;
+    }
+  });
+  document.querySelector("#embedded").srcdoc = `<input type="checkbox" aria-label="Inner check" style="width:28px;height:28px"><script>
+for(const kind of ["mousedown","mouseup","click","change","contextmenu","drop","focusin"])
+  document.addEventListener(kind, () => parent.nestedEvent(), true);
+parent.linked();
+<\/script>`;
+</script>

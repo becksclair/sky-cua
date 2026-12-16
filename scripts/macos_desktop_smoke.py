@@ -57,6 +57,7 @@ def main() -> None:
             "background_editor",
             "background_typing",
             "background_web",
+            "background_pointer",
             "chromium",
             "electron",
             "effects",
@@ -146,6 +147,7 @@ def main() -> None:
         "background_editor",
         "background_typing",
         "background_web",
+        "background_pointer",
     ):
         from macos_qa.background_only import run_background_only
         from macos_qa.packaging import record_archive

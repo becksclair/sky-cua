@@ -22,7 +22,11 @@ pub(crate) fn background_unavailable(reason: &str) -> BackendError {
     BackendError::new(BackendErrorCode::BackgroundOnlyUnavailable, reason)
 }
 
-fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError> {
+fn eligible(
+    accessibility: bool,
+    action: &ActionName,
+    button: Option<&str>,
+) -> Result<(), BackendError> {
     if !accessibility {
         return Err(permissions::missing_permission_error(
             Permission::Accessibility,
@@ -32,9 +36,16 @@ fn eligible(accessibility: bool, action: &ActionName) -> Result<(), BackendError
         action,
         ActionName::SetValue | ActionName::Scroll | ActionName::PressKey | ActionName::TypeText
     ) {
-        return Err(background_unavailable(
-            "This action has no verified inactive-window route",
-        ));
+        return Err(background_unavailable(match action {
+            ActionName::Click if button != Some("right") => {
+                "Sky cannot verify a covered click through Accessibility"
+            }
+            ActionName::Click | ActionName::PerformSecondaryAction => {
+                "Sky cannot verify a covered menu without activation notices"
+            }
+            ActionName::Drag => "Sky cannot verify a covered drop without activation notices",
+            _ => "This action has no verified inactive-window route",
+        }));
     }
     Ok(())
 }
@@ -69,7 +80,14 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
     ) -> Result<ActionOutcome, BackendError> {
-        eligible(permissions::status().accessibility, &request.action)?;
+        eligible(
+            permissions::status().accessibility,
+            &request.action,
+            request
+                .arguments
+                .get("mouse_button")
+                .and_then(|b| b.as_str()),
+        )?;
         let observed = self
             .observation(request)?
             .ok_or_else(|| stale("no window observation"))?;
@@ -223,6 +241,19 @@ mod tests {
     }
 
     #[test]
+    fn pointer_refusals_explain_the_missing_route() {
+        for (action, button, reason) in [
+            (ActionName::Click, None, "covered click"),
+            (ActionName::Click, Some("right"), "covered menu"),
+            (ActionName::PerformSecondaryAction, None, "covered menu"),
+            (ActionName::Drag, None, "covered drop"),
+        ] {
+            let error = eligible(true, &action, button).unwrap_err();
+            assert!(error.message.contains(reason));
+        }
+    }
+
+    #[test]
     fn permission_precedes_strict_route_selection() {
         use ActionName::*;
         for action in [
@@ -243,19 +274,19 @@ mod tests {
             SetValue,
         ] {
             assert_eq!(
-                eligible(false, &action).unwrap_err().code,
+                eligible(false, &action, None).unwrap_err().code,
                 "PermissionRequired"
             );
             if !matches!(action, SetValue | Scroll | PressKey | TypeText) {
                 assert_eq!(
-                    eligible(true, &action).unwrap_err().code,
+                    eligible(true, &action, None).unwrap_err().code,
                     "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
                 );
             }
         }
-        assert!(eligible(true, &SetValue).is_ok());
-        assert!(eligible(true, &Scroll).is_ok());
-        assert!(eligible(true, &PressKey).is_ok());
-        assert!(eligible(true, &TypeText).is_ok());
+        assert!(eligible(true, &SetValue, None).is_ok());
+        assert!(eligible(true, &Scroll, None).is_ok());
+        assert!(eligible(true, &PressKey, None).is_ok());
+        assert!(eligible(true, &TypeText, None).is_ok());
     }
 }

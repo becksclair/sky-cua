@@ -289,6 +289,19 @@ Command+Down with a nonempty selection. The background effect covers
 the caret position only. It promises no scrolling or other responder
 side effects.
 
+**Covered page input.** Desktop MCP and Darwin JavaScript refuse primary
+clicks, secondary clicks and drags before input in background-only mode.
+A trial Accessibility press changed a checkbox in Brave and Electron while
+the observed accessibility state still showed the previous value more than
+two seconds later. Ordinary window-targeted pointer delivery can send
+activation notices, which strict mode forbids.
+
+The installed `background_pointer` suite checks zero effects for those
+refusals, browser controls, embedded documents and cross-document drags.
+It also checks an unchanged exposure without input, separate ordinary
+covered gestures and foreground and inactive Accessibility presses. These
+controls establish that the fixtures respond. They do not authorize a retry.
+
 With `background_only: true`, neither caller can take the foreground path.
 The installed `background_editor` suite checks each of the four chords
 against the foreground selection and an ordinary covered control in the
