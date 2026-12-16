@@ -81,6 +81,7 @@ final class TestWindow: NSWindow {
     var label = ""
     var count = 0
     var editor: NSTextField?
+    var text: NSTextView?
 
     override func sendEvent(_ event: NSEvent) {
         if label == "Takeover" {
@@ -118,11 +119,22 @@ final class TestWindow: NSWindow {
         if role == "Repl" && event.type == .leftMouseUp {
             emit(["release_x": event.locationInWindow.x, "window": windowNumber])
         }
-        if role == "Repl", label == "Repl", event.type == .keyDown, event.keyCode == 36,
-           FileManager.default.fileExists(atPath: control.appendingPathComponent("redirect").path) {
-            windows[0].makeKeyAndOrderFront(nil)
-            emit(["redirect": windows[0].windowNumber, "keyWindow": app.keyWindow?.windowNumber ?? -1])
-            return
+        if role == "Repl", event.type == .keyDown,
+           let delay = try? String(contentsOf: control.appendingPathComponent("redirect"), encoding: .utf8) {
+            // Log every key on either window, then let it through. Only the
+            // Return that moves focus stops here.
+            emit(["typed": event.characters ?? "", "window": windowNumber,
+                  "uptime": ProcessInfo.processInfo.systemUptime])
+            if label == "Repl", event.keyCode == 36 {
+                // A delay leaves the run loop free, so accessibility still
+                // answers with this window until the focus really moves.
+                if let seconds = Double(delay), seconds > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { redirectFocus() }
+                } else {
+                    redirectFocus()
+                }
+                return
+            }
         }
         if event.type == .keyDown && event.charactersIgnoringModifiers == "k" {
             count += 1
@@ -135,6 +147,14 @@ final class TestWindow: NSWindow {
         }
         super.sendEvent(event)
     }
+}
+
+func redirectFocus() {
+    let before = app.keyWindow?.windowNumber ?? -1
+    windows[0].makeKeyAndOrderFront(nil)
+    emit(["redirect": windows[0].windowNumber, "keyBefore": before,
+          "keyWindow": app.keyWindow?.windowNumber ?? -1,
+          "uptime": ProcessInfo.processInfo.systemUptime])
 }
 
 final class Counter: NSButton {
@@ -226,6 +246,22 @@ if role == "Takeover" {
     let display = main.screen!
     emit(["width": display.frame.width, "height": display.frame.height, "scale": display.backingScaleFactor])
 }
+// Opt-in: a real text view, where Return is an edit, with the caret inside its text.
+if role == "Repl", args.dropFirst(3).first == "multiline" {
+    let scroll = NSTextView.scrollableTextView()
+    scroll.frame = NSRect(x: 55, y: 210, width: 280, height: 90)
+    let text = scroll.documentView as! NSTextView
+    text.isRichText = false
+    text.enabledTextCheckingTypes = 0
+    text.isAutomaticTextCompletionEnabled = false
+    text.inlinePredictionType = .no
+    text.setAccessibilityLabel("Multiline Repl")
+    text.string = "start end"
+    text.setSelectedRange(NSRange(location: 5, length: 0))
+    main.contentView!.addSubview(scroll)
+    main.text = text
+    main.makeFirstResponder(text)
+}
 // The cover's run loop keeps sampling while the MCP call blocks the driver.
 // Limit the trace to the two fixture processes and normal-layer windows.
 if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
@@ -283,7 +319,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     }
     if role == "Repl" {
         if command == "read" {
-            let state = windows.map { [$0.label, String($0.count), $0.editor!.stringValue] }
+            let state = windows.map { window in
+                [window.label, String(window.count), window.editor!.stringValue]
+                    + (window.text.map { [$0.string, NSStringFromRange($0.selectedRange())] } ?? [])
+            }
             try! JSONSerialization.data(withJSONObject: state).write(
                 to: control.appendingPathComponent("readback"), options: .atomic)
             return

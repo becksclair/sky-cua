@@ -23,7 +23,15 @@ from macos_qa.app_launch import (
     restart_service,
     service_pid,
 )
-from macos_qa.delivery import Desktop, control, coordinates, save, verify_trace, window_state
+from macos_qa.delivery import (
+    Desktop,
+    ToolFailure,
+    control,
+    coordinates,
+    save,
+    verify_trace,
+    window_state,
+)
 from macos_qa.packaging import Cell, cleanup_service, installed_repl, lifecycle, quit_service
 from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
 
@@ -475,8 +483,44 @@ def redirected_typing(cell: Cell, pid: int, owner: int, sibling: int) -> None:
     print("Return changed key window and no suffix was posted", flush=True)
 
 
-def desktop_typing(desktop: Desktop) -> None:
-    """Hold ordinary desktop MCP typing to the same recipient as a JS turn."""
+def settled_typing(desktop: Desktop, label: str, window: int, text: str) -> Payload:
+    """Type once and save what settled, so the caller judges only kept evidence."""
+    log = EVIDENCE / "Repl.log"
+    before, prior = fixture_rows(), len(log.read_text().splitlines())
+    shot = desktop.observe(window)
+    error = None
+    try:
+        result = desktop.call(
+            "desktop_keyboard", operation="type_text", text=text, **appshot_action_fences(shot)
+        )
+    except ToolFailure as failure:
+        result = failure.result
+        error = result.get("code", "missing code")
+    # The fixture's "uptime" uses this same clock.
+    returned = time.monotonic()
+    # Outlasts a deferred redirect, a late suffix and a replay.
+    time.sleep(2)
+    record = {
+        "label": label,
+        "error": error,
+        "result": result,
+        "returned": returned,
+        "before": before,
+        "after": fixture_rows(),
+        "events": [
+            json.loads(row) for row in log.read_text().splitlines()[prior:] if row.startswith("{")
+        ],
+        "front": sample()["front"],
+    }
+    save(label, record)
+    return record
+
+
+def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
+    """Hold ordinary desktop MCP typing to the same recipient as a JS turn.
+
+    Each delay is how long the fixture waits after Return to move its focus.
+    """
     marker = CONTROL / "redirect"
     with fixture("Repl") as pid, fixture("Cover", "full") as cover:
         owner, sibling = desktop.window(pid, "Repl 0"), desktop.window(pid, "Sibling 0")
@@ -511,26 +555,31 @@ def desktop_typing(desktop: Desktop) -> None:
         time.sleep(0.5)
         readback(0, value)
 
-        # Cover both key routes: the HID tap, then the inactive process.
-        for front in (pid, cover):
-            bring_forward("Repl", pid)
-            if front == cover:
-                bring_forward("Cover", cover)
-            prior = len(redirects())
-            shot = desktop.observe(owner)
-            marker.touch()
-            type_text(shot, "\nk", "CuaActionOutcomeUnknown")
-            time.sleep(0.5)
-            readback(0, value)
-            seen = redirects()[prior:]
-            assert len(seen) == 1 and seen[0]["redirect"] == sibling, seen
-            assert sample()["front"] == front
-
-            # Nothing may replay once the partial write has settled.
-            time.sleep(1.5)
-            readback(0, value)
-            assert len(redirects()) == prior + 1
-            marker.unlink()
+        # Settle and judge each case before starting any further input.
+        for delay in delays:
+            for route, front in (("hid", pid), ("process", cover)):
+                bring_forward("Repl", pid)
+                if front == cover:
+                    bring_forward("Cover", cover)
+                marker.write_text(str(delay))
+                label = f"typing-redirect-{route}-{delay}"
+                try:
+                    record = settled_typing(desktop, label, owner, "\nk")
+                finally:
+                    marker.unlink()
+                keys = [e for e in record["events"] if "typed" in e]
+                moves = [e for e in record["events"] if "redirect" in e]
+                # One Return on the original window: no suffix on either, no replay.
+                assert [(e["typed"], e["window"]) for e in keys] == [("\r", owner)], record
+                assert len(moves) == 1 and moves[0]["redirect"] == sibling, record
+                assert moves[0]["uptime"] - keys[0]["uptime"] >= delay, record
+                # An inactive application has no key window of its own to report.
+                if front != cover:
+                    assert moves[0]["keyBefore"] == owner, record
+                    assert moves[0]["keyWindow"] == sibling, record
+                assert record["before"] == record["after"] == expected_rows(0, value), record
+                assert record["error"] == "CuaActionOutcomeUnknown", record
+                assert record["front"] == front, record
 
         # A sheet opened after the observation would take the keys.
         bring_forward("Repl", pid)
@@ -543,7 +592,21 @@ def desktop_typing(desktop: Desktop) -> None:
         assert '"key":' not in (EVIDENCE / "Repl.log").read_text()
         state = sample()
         assert state["buttons"] == state["modifiers"] == 0
-    print("Desktop typing completed, stopped at both redirects and refused stale input", flush=True)
+    print("Desktop typing completed, stopped at each redirect and refused stale input", flush=True)
+
+
+def multiline_typing(desktop: Desktop) -> None:
+    """Return is an ordinary edit in a text view, so the suffix must follow it."""
+    with fixture("Repl", "multiline") as pid:
+        owner = desktop.window(pid, "Repl 0")
+        bring_forward("Repl", pid)
+        record = settled_typing(desktop, "typing-multiline", owner, " one\ntwo")
+        sibling, main = expected_rows(0)
+        # The caret starts inside the text and ends right after the suffix.
+        assert record["before"] == [sibling, [*main, "start end", "{5, 0}"]], record
+        assert record["after"] == [sibling, [*main, "start one\ntwo end", "{13, 0}"]], record
+        assert record["error"] is None and record["front"] == pid, record
+    print("Return and its suffix edited the original text view", flush=True)
 
 
 def focus_owner(front: int, target: int, peer: int, cover: int | None) -> str:
@@ -645,7 +708,8 @@ def run_cua(suite: str, *, steal_focus: bool = False) -> None:
             with closing(installed_client(env)) as client:
                 desktop = Desktop(client, env)
                 assert service_pid() == peer
-                desktop_typing(desktop)
+                desktop_typing(desktop, delays=(0, 0.12))
+                multiline_typing(desktop)
                 assert service_pid() == peer
         launcher = LAUNCHER.parent / "node_repl"
         assert launcher.resolve() == INSTALL / "bin/node_repl"
