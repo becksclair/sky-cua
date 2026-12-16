@@ -14,11 +14,25 @@ Load `references/platform-linux.md` only for Linux, KDE/KWin, XWayland, or nativ
 
 On Apple Silicon Macs, run `doctor` to check Sky CUA Service permissions.
 Screen Recording controls images. Accessibility controls the tree and input.
-Choose a specific window by PID and window ID, then observe it again after each
-action. A successful input request alone cannot prove which window changed.
-If using the installed Node REPL, start the service through the desktop client
-first and use `const {sky} = await import('@heliasar/sky-cua')` with a fresh
-`sky.get_app_state` observation. Report missing access before continuing.
+Choose a specific window by exact PID and window ID with
+`observe(surface="desktop")`. For named controls, prefer `desktop_action` with
+`operation="press"` by `element_index` and an expected `effect`
+(`window_title`, `value`, or `selected`); when the expected effect is not known
+or not one of those kinds, use `operation="activate"` or
+`operation="perform_action"`. Reserve `desktop_pointer` image pixels for
+canvases, unlabeled controls, partial trees, secondary clicks, and drags.
+State-changing macOS MCP actions return fresh `appshot_id`, `snapshot_id`, and
+what changed in the controls by default (with an image only when controls cannot
+explain the result; pass `include_observation=false` to opt out), so a separate
+`observe` after each action is not needed unless the update is unavailable, the
+window closed, another window opened, or the app updates asynchronously after
+the immediate capture. An accepted input alone never proves the intended result:
+post-action updates report `changed` or `unchanged`, and only a checked `press`
+receipt reports `verified`. If using the installed Node REPL, start the service
+through the desktop client first and use
+`const {sky} = await import('@heliasar/sky-cua')` with a fresh
+`sky.get_app_state` observation (JavaScript actions return outcomes only).
+Report missing access before continuing.
 
 ## Mandatory plan fields
 
