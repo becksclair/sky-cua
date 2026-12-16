@@ -262,9 +262,12 @@ the archive identity only. Check the guest suite's result separately.
 
 ### Reuse proven candidate results
 
-For each standalone release, run the full suite on its final combined
-candidate. Keep the exact archive, source revision, build and verification
-reports, individual suite results and raw evidence outside the checkout.
+For each standalone release, build the final combined candidate from the
+merged `main` commit that will be the parent of the release commit. A PR
+head can have the same tree and a different producer revision after squash.
+Run the full suite on this candidate. Keep the exact archive, source
+revision, build and verification reports, individual suite results and
+raw evidence outside the checkout.
 After publication, compare that candidate with the actual package from the
 published tag. Reuse passing behavioral results only where you can establish
 equivalence. Results from another release or an earlier feature branch do
@@ -411,7 +414,8 @@ uv run ruff format --check scripts
 uv run ruff check scripts
 uv run basedpyright
 uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py \
-  scripts/test_verify_darwin_release.py scripts/test_release_pipeline.py
+  scripts/test_verify_darwin_release.py scripts/test_darwin_release_comparison.py \
+  scripts/test_release_pipeline.py
 python3 install.py build
 tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
 ```
