@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import subprocess
@@ -10,12 +9,12 @@ import time
 from typing import Any
 
 from .probes import (
-    BUILD,
     CONTROL,
     EVIDENCE,
     bring_forward,
     fixture,
     probe,
+    probe_digests,
     sample,
     stable_target,
     wait_for,
@@ -90,7 +89,7 @@ def run_takeover() -> None:
         result: dict[str, Any] = {
             "monitoring": "armed",
             "build": subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip(),
-            "archive": hashlib.sha256((BUILD / "probes.tar.zst").read_bytes()).hexdigest(),
+            "tests": probe_digests(),
             "bounds": bounds,
             "events": len(rows),
             "trials": trials,

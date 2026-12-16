@@ -33,6 +33,7 @@ from macos_qa.probes import (
     bring_forward,
     fixture,
     probe,
+    probe_digests,
     sample,
     wait_for,
 )
@@ -769,8 +770,11 @@ def run_timing() -> None:
     save(
         "native-build",
         {
-            name: hashlib.sha256((BUILD / name).read_bytes()).hexdigest()
-            for name in ("probes.tar.zst", "sky-cua-service", "Timing")
+            "tests": probe_digests(),
+            **{
+                name: hashlib.sha256((BUILD / name).read_bytes()).hexdigest()
+                for name in ("sky-cua-service", "Timing")
+            },
         },
     )
     helper("select", "US")

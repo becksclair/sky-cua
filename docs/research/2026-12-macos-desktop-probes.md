@@ -24,8 +24,11 @@ just verify-macos-smokes all
 ~/.agents/skills/sky-box/scripts/sky-box release --lease "$LEASE_ID"
 ```
 
-The [adapter](../../.sky-box.toml) stages a nextest archive, debug binaries,
-a Swift fixture and the [runner](../../scripts/macos_desktop_smoke.py).
+The [adapter](../../.sky-box.toml) stages the [runner](../../scripts/macos_desktop_smoke.py)
+and only the test executables, debug binaries and fixtures that the suite uses.
+One guest session can run several suites, such as
+`just verify-macos-smokes "compact-context ax-revisions"`. Each then gets its own
+evidence folder, and `suites.json` holds the results.
 `probes` and `native` work without either app distribution. Use `chromium`,
 `electron` or `engines` to run a subset with the corresponding binaries.
 Each app gets a new profile and a local page. The client and daemon use a
