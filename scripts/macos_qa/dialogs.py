@@ -72,12 +72,12 @@ def show(kind: str) -> None:
 
 def click(
     desktop: Desktop, shot: Payload, name: str, error: str | None = None, *, physical: bool = False
-) -> None:
+) -> Payload:
     button = control(shot, "button", name)
     args = (
         desktop.point(shot, button)[1] if physical else {"element_index": button["element_index"]}
     )
-    desktop.call(
+    return desktop.call(
         "desktop_pointer",
         operation="click",
         expected_error=error,
@@ -280,8 +280,16 @@ def edge_case(kind: str) -> None:
         pending = desktop.observe(owner)
         show(kind)
         if kind == "deep":
-            click(desktop, desktop.observe(owner), "Deep", "AccessibilityCoverageLimited")
-            assert not events.read_text().strip()
+            # A 34-group path is inside the 64-edge AXParent budget. Prove the
+            # same target is refused if its ancestry grows past it after capture.
+            click(desktop, desktop.observe(owner), "Deep")
+            wait_for(lambda: events.read_text().splitlines() == ["Deep"], "deep button press")
+            observed = desktop.observe(owner)
+            show("extend-depth")
+            refused = click(desktop, observed, "Deep", "AccessibilityCoverageLimited")
+            assert "AXParent ancestry" in refused["message"], refused
+            show("dismiss")
+            assert events.read_text().splitlines() == ["Deep"]
             return
         if kind == "partial":
             show("sheet")

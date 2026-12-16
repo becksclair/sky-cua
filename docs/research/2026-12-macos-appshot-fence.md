@@ -27,42 +27,45 @@ AX, and logs every pair that existed.
 
 ## Results
 
-The final rule, from 423 AppShots in one run:
+From 463 AppShots in one run, and 20 of a window with title bar buttons:
 
 | Case | AppShots | `verified` | Reads discarded |
 | --- | --- | --- | --- |
 | Still window, no preview | 40 | 0 | 0 |
-| Still window | 40 | 40 | 1 |
-| One change to pixels, AX or both | 30 | 30 | 30 |
+| Still window | 40 | 34 | 8 |
+| One change to pixels, AX or both | 30 | 29 | 30 |
 | Change and back without a notification | 10 | 0 | 10 |
-| Random changes | 240 | 202 | 67 |
-| Pixels change late in the read | 40 | 40 | 4 |
+| Random changes | 240 | 216 | 47 |
+| Pixels change late in the read | 40 | 39 | 28 |
 | Window moved, or sheet opened or replaced | 15 | 0 | 15 |
-| Title bar buttons (separate run step) | 20 | 0 | 1 |
+| Before any input | 10 | 10 | 0 |
+| After a click refused as stale | 10 | 4 | 6 |
+| After a click without a readback | 10 | 0 | 0 |
+| After a checked press and a repaint | 10 | 10 | 0 |
+| Title bar buttons (separate run step) | 20 | 0 | 2 |
 
-The late case proved less than its count suggests. 36 of its 40 changes landed
-after the read had finished. The 4 that landed inside a read were all discarded.
-The fixture now changes the window earlier, and the suite fails unless at least
-15 of these reads are discarded. That version has not been run yet.
+The suite requires at least 15 discarded reads during 40 late changes.
+This run discarded 28. All 10 AppShots after the click without a readback
+reported `effect_unconfirmed`. None of the 10 after the refused click did.
 
 Not shown are 8 further AppShots: three around button presses and five of the
 window with a sibling.
 
-No AppShot claimed `verified` for a pair that never existed. 13 AppShots did
-combine two states, and all were `unverified`: 5 with a sheet, 5 of a window
-with an identical sibling, whose AX state was unavailable, and 3 during random
-changes. The fixture counted two button presses, one for each accepted input.
+No AppShot claimed `verified` for a pair that never existed. 10 AppShots did
+combine two states, and all were `unverified`: 5 with a sheet and 5 of a window
+with an identical sibling, whose AX state was unavailable. The fixture counted
+three presses of the button and one rename, one for each accepted input.
 
-| Read | p50 | p95 |
+| Read of a still window | p50 | p95 |
 | --- | --- | --- |
-| Without a preview | 62.8 ms | 72.3 ms |
-| With a preview, `verified` | 135.5 ms | 146.6 ms |
+| Without a preview | 52.5 ms | 71.9 ms |
+| With a preview | 113.4 ms | 121.5 ms |
 
 The second row includes the 50 ms wait and the second screenshot. MCP and
 JavaScript requests open no preview, so they do not pay for it.
 
 Compared with 0.12.14 through the service socket, 120 alternating pairs had a
-paired difference of -13.8 ms at p50 and -3.0 ms at p95. The host was busy, so
+paired difference of -17.2 ms at p50 and -8.2 ms at p95. The host was busy, so
 treat this as provisional.
 
 ## Earlier attempts

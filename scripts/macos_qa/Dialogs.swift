@@ -122,6 +122,7 @@ final class Handler: NSObject {
     var panel: NSPanel?
     var popovers = [NSPopover]()
     var extras = [NSWindow]()
+    var deepRoot: NSView?
     var fields = [String: NSTextField]()
     var presses = [String]()
     var input = [String]()
@@ -210,16 +211,22 @@ final class Handler: NSObject {
             }
             return
         }
-        if value == "deep" {
-            var view = owner.contentView!
+        if value == "deep" || value == "extend-depth" {
+            // Wrap the same button subtree again after observation. Keep its window and frame.
+            let content = owner.contentView!
+            precondition((deepRoot == nil) == (value == "deep"))
+            let subtree = deepRoot ?? surface("Deep", content.bounds.size, .green)
+            var view = content
             for _ in 0..<34 {
                 let group = NSView(frame: view.bounds)
                 group.setAccessibilityElement(true)
                 group.setAccessibilityRole(.group)
                 view.addSubview(group)
+                if view === content { deepRoot = group }
                 view = group
             }
-            view.addSubview(surface("Deep", view.frame.size, .green))
+            if value == "extend-depth" { subtree.removeFromSuperview() }
+            view.addSubview(subtree)
             return
         }
         if value == "partial" {
