@@ -175,8 +175,11 @@ pub(super) fn recheck_text(
     request: &ActionRequest,
     route: super::delivery::DeliveryRoute,
     elapsed: Duration,
-    probe: crate::ax::KeyboardProbe,
+    mut probe: crate::ax::KeyboardProbe,
 ) -> Result<crate::ax::KeyboardRecipient, BackendError> {
+    if let Some(previous) = probe.untracked_end() {
+        return Ok(previous);
+    }
     let runtime = tokio::runtime::Handle::current();
     let chord = if request.action == ActionName::PressKey {
         Some(super::actions::parse_keys(request)?)
@@ -756,6 +759,19 @@ mod tests {
             .unwrap_err()
             .code,
             BackendErrorCode::DesktopRequestDeadlineExceeded.as_str()
+        );
+
+        // With no initial measurements there is no post-write probe.
+        // An expired budget would reject an actual check, as above.
+        let end = crate::ax::KeyboardProbe {
+            previous: Some(crate::ax::KeyboardRecipient::untracked()),
+            check: crate::input::TextCheck::PlainEnd(3),
+        };
+        assert_eq!(
+            recheck_text(None, &ax, &request, DeliveryRoute::Hid, TYPING_BUDGET, end)
+                .unwrap()
+                .pid,
+            7
         );
 
         request.resolved_focused_app = Some(sky_cua_platform::model::FocusedApp {

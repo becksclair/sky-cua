@@ -752,8 +752,9 @@ desktop MCP calls, JavaScript actions and the `set_value` fallback.
 
 For plain `type_text` in an observed, writable native `AXTextField` with
 a readable caret and no selected text, the service checks the character
-count and caret after the last event. It waits up to 160 ms for a delayed
-edit, including when only a prefix has appeared. An absent, partial or
+count and caret after the last event. It excludes any selected autocomplete
+suggestion at the caret and waits up to 160 ms for a delayed edit, including
+when only a prefix has appeared. An absent, partial or
 unexpected edit returns `CuaActionOutcomeUnknown`. Input is never repeated.
 An app that rewrites the text can also trigger this stop. Matching counts do
 not prove the characters themselves, so the call grants no verified effect.

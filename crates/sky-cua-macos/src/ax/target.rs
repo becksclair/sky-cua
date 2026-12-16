@@ -90,6 +90,17 @@ pub(crate) struct KeyboardProbe {
     pub(crate) check: crate::input::TextCheck,
 }
 
+impl KeyboardProbe {
+    // When the initial recipient supplied no baseline, the last post
+    // finished the action. Do not start a new budget or focus check.
+    pub(crate) fn untracked_end(&mut self) -> Option<KeyboardRecipient> {
+        if matches!(self.check, crate::input::TextCheck::PlainEnd(_)) {
+            return self.previous.take_if(|p| p.edit.is_none());
+        }
+        None
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct KeyboardRecipient {
     pub(crate) pid: i32,
@@ -98,6 +109,15 @@ pub(crate) struct KeyboardRecipient {
 }
 
 impl KeyboardRecipient {
+    #[cfg(test)]
+    pub(crate) fn untracked() -> Self {
+        Self {
+            pid: 7,
+            focus: AxElement::system_wide(),
+            edit: None,
+        }
+    }
+
     fn read(
         context: &LaneContext,
         guard: &JobGuard<'_>,
@@ -380,15 +400,6 @@ impl AxRuntime {
         fallback_keys: Option<&[String]>,
         probe: KeyboardProbe,
     ) -> Result<KeyboardRecipient, BackendError> {
-        // Unreadable fields and non-editor recipients have no initial
-        // range. Do not turn their ordinary post into an editor assertion.
-        if let KeyboardProbe {
-            check: crate::input::TextCheck::PlainEnd(_),
-            previous: Some(recipient @ KeyboardRecipient { edit: None, .. }),
-        } = probe
-        {
-            return Ok(recipient);
-        }
         let (_, focused) = self
             .validate_surface(
                 request,

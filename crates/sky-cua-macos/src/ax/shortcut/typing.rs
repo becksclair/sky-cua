@@ -87,16 +87,17 @@ impl Selection {
             if self.confirmed_single != actual.confirmed_single {
                 return Err(unknown());
             }
-            if actual.range == expected.range && actual.length == expected.length {
+            // A native field may select an inline completion after what
+            // was typed. Exclude only the selected suffix from its length.
+            let (caret, selected) = actual.range;
+            let length = actual.length - selected;
+            if caret == expected.range.0 && length == expected.length {
                 return Ok(());
             }
             // The final edit can still be queued behind a visible prefix.
             // Never count a selection change or just a caret move as entry.
-            let added = actual.length - self.length;
-            if added < 0
-                || actual.length >= expected.length
-                || actual.range != (self.range.0 + added, 0)
-            {
+            let added = length - self.length;
+            if added < 0 || length >= expected.length || caret != self.range.0 + added {
                 return Err(unknown());
             }
             wait()?;
@@ -206,6 +207,25 @@ mod tests {
             confirmed_single: false,
         };
         let before = after(0);
+        // Typing "git" may display git[hub.com]. The additional selection
+        // is the suggested suffix and must not hide a missing character.
+        let completion = |n: isize| Selection {
+            range: (10 + n, 7),
+            length: 13 + n + 7,
+            ..after(n)
+        };
+        before
+            .check_plain(3, || Ok(completion(3)), || Err(unknown()))
+            .unwrap();
+        assert!(
+            before
+                .check_plain(3, || Ok(completion(2)), || Err(unknown()))
+                .is_err()
+        );
+        let mut suggestions = [completion(1), completion(2), completion(3)].into_iter();
+        before
+            .check_plain(3, || Ok(suggestions.next().unwrap()), || Ok(()))
+            .unwrap();
         let mut delayed = [after(0), after(20), after(40), after(47)].into_iter();
         before
             .check_plain(47, || Ok(delayed.next().unwrap()), || Ok(()))
