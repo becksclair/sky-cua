@@ -161,7 +161,7 @@ impl Scene {
         flags.include_ax_text = true;
 
         let start = Instant::now();
-        let reply = self.daemon.handle(request).await;
+        let reply = Box::pin(self.daemon.handle(request)).await;
         let mut row = json!({"phase": phase, "ms": start.elapsed().as_secs_f64() * 1000.0});
         let shot = match reply {
             ServiceResponse::AppShotCapture { result } => {
@@ -230,7 +230,7 @@ impl Scene {
             frame["effect"] = effect;
         }
         let mut row = json!({"phase": phase});
-        match self.daemon.handle(request(&frame)).await {
+        match Box::pin(self.daemon.handle(request(&frame))).await {
             ServiceResponse::MacAction {
                 outcome, effect, ..
             } => {
@@ -281,8 +281,24 @@ async fn live_observation_fence() {
         .await;
 }
 
+/// An unoptimized build reserves the stack for every step on entry. A request
+/// needs most of a 2 MiB thread, so the probe itself has to stay small.
+/// Without the guest's variables it stops before it creates anything.
+#[test]
+fn observation_fence_leaves_its_requests_enough_stack() {
+    let enter = || {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(Box::pin(observe_changes()));
+    };
+    let thread = std::thread::Builder::new().stack_size(256 * 1024);
+    let stopped = thread.spawn(enter).unwrap().join().unwrap_err();
+    let reason = stopped.downcast_ref::<String>().unwrap();
+    assert!(reason.contains("FENCE_PID"), "{reason}");
+}
+
 async fn observe_changes() {
-    let var = |name: &str| std::env::var(name).unwrap();
+    let var = |name: &str| std::env::var(name).expect(name);
+    let pid = var("FENCE_PID").parse().unwrap();
     let dir = unique_temp_dir("mac-fence");
     // SAFETY: nextest runs each test in its own process. Isolate artifacts.
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
@@ -290,7 +306,7 @@ async fn observe_changes() {
     let mut scene = Scene {
         daemon: daemon_with_backend(Box::new(Shared(backend.clone()))),
         backend,
-        pid: var("FENCE_PID").parse().unwrap(),
+        pid,
         window_id: var("FENCE_WINDOW").parse().unwrap(),
         command: PathBuf::from(var("FENCE_COMMAND")),
         rows: std::fs::File::create(var("FENCE_ROWS")).unwrap(),
