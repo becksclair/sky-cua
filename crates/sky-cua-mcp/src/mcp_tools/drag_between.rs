@@ -1,3 +1,7 @@
+use super::post_action::{
+    PostActionTarget, attach_post_action_observation, default_include_observation,
+    is_uncertain_outcome_code,
+};
 use super::*;
 use sky_cua_platform::model::{
     CuaRequestContext, MacDragDestination, MacOperation, MacWindowTarget,
@@ -17,9 +21,15 @@ struct Drag {
     to_y: f64,
     #[serde(default)]
     background_only: bool,
+    #[serde(default = "default_include_observation")]
+    include_observation: bool,
 }
 
-pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Value> {
+pub(super) fn handle(
+    service: &impl McpService,
+    model: &ModelSessionInfo,
+    arguments: Value,
+) -> Result<Value> {
     let drag: Drag = serde_json::from_value(arguments)?;
     if drag.background_only {
         return tool_error(
@@ -32,6 +42,22 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
             "ActionUnsupportedForEnvironment",
             "drag_between requires macOS",
         );
+    };
+    let cross_window_note =
+        (drag.pid != drag.destination.pid || drag.window_id != drag.destination.window_id).then(
+            || {
+                format!(
+                    "Cross-window drag observed destination window {} (pid {}); observe source window {} separately if needed.",
+                    drag.destination.window_id, drag.destination.pid, drag.window_id
+                )
+            },
+        );
+    let target = PostActionTarget {
+        appshot_id: drag.destination.appshot_id.clone(),
+        snapshot_id: Some(drag.destination.snapshot_id.clone()),
+        explicit_pid: Some(drag.destination.pid),
+        explicit_window_id: Some(drag.destination.window_id.clone()),
+        cross_window_note,
     };
     let context = CuaRequestContext {
         session_id,
@@ -67,18 +93,46 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
             && turn_id == context.turn_id
             && snapshot_id == drag.snapshot_id =>
         {
-            Ok(json!({
+            let should_observe = outcome.success || is_uncertain_outcome_code(&outcome.code);
+            let result = json!({
                 "content":[{"type":"text","text":action_summary(&outcome)}],
                 "structuredContent":outcome,"isError":!outcome.success
-            }))
+            });
+            if should_observe {
+                Ok(attach_post_action_observation(
+                    service,
+                    model,
+                    drag.include_observation,
+                    target,
+                    result,
+                ))
+            } else {
+                Ok(result)
+            }
         }
-        ServiceResponse::Error { code, message, .. } if code == "CuaActionOutcomeUnknown" => {
-            tool_error("SKY_CUA_ACTION_OUTCOME_UNKNOWN", message)
+        ServiceResponse::Error { code, message, .. } if is_uncertain_outcome_code(&code) => {
+            let result = tool_error("SKY_CUA_ACTION_OUTCOME_UNKNOWN", message)?;
+            Ok(attach_post_action_observation(
+                service,
+                model,
+                drag.include_observation,
+                target,
+                result,
+            ))
         }
         ServiceResponse::Error { code, message, .. } => tool_error(code, message),
-        _ => tool_error(
-            "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
-            "Unexpected drag reply. Observe both windows before further input.",
-        ),
+        _ => {
+            let result = tool_error(
+                "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+                "Unexpected drag reply. Observe both windows before further input.",
+            )?;
+            Ok(attach_post_action_observation(
+                service,
+                model,
+                drag.include_observation,
+                target,
+                result,
+            ))
+        }
     }
 }

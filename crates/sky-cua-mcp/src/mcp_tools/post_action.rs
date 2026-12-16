@@ -1,0 +1,1338 @@
+//! Client-side post-action desktop observation for macOS MCP tools.
+//!
+//! After a state-changing macOS desktop MCP action returns (completed or with
+//! an uncertain outcome), this module requests a fresh exact-window AppShot
+//! through the existing service wire contract, compares it with the cached
+//! baseline observation for that window, and appends bounded text (plus an
+//! image only when controls cannot explain the result) to the action reply.
+//!
+//! Security and authority invariants:
+//! - The action outcome is always authoritative: a failed post-action capture
+//!   never turns a completed action into an error, never retries the action,
+//!   and never clears `isError` on an uncertain outcome.
+//! - Password and suppressed text are stripped on ingest so hidden values are
+//!   never stored, compared, or emitted.
+//! - Changed controls report `changed` or `unchanged`, never `verified` (which
+//!   belongs exclusively to a checked press receipt).
+//! - Cancellation and disconnect skip starting a new capture.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+use sky_cua_platform::model::{
+    AppShotAccessibilityStatus, AppShotCapture, AppShotCaptureFlags, AppShotCaptureResult,
+    AppShotConsistency, AppShotEnvelope, CuaRequestContext, MacWindowTarget, ObservationCause,
+    ServiceRequest, ServiceResponse, WindowTarget,
+};
+
+use super::McpService;
+use crate::mcp_server::ModelSessionInfo;
+
+const MAX_CACHED_OBSERVATIONS: usize = 16;
+const MAX_DIFF_CHANGES: usize = 12;
+const LARGE_CHANGE_MIN_COUNT: usize = 4;
+const MAX_COMPACT_LIST_CONTROLS: usize = 40;
+const MAX_LABEL_BYTES: usize = 128;
+const MAX_VALUE_BYTES: usize = 256;
+const MAX_STATE_FLAGS: usize = 8;
+const MAX_OBSERVATION_TEXT_BYTES: usize = 12 * 1024;
+
+#[derive(Debug, Default)]
+pub struct DesktopObservationCache {
+    entries: Mutex<VecDeque<RecordedDesktopObservation>>,
+}
+
+impl DesktopObservationCache {
+    pub(crate) fn record_capture_result(&self, result: &AppShotCaptureResult) {
+        let Some(appshot) = result.appshot.as_deref() else {
+            return;
+        };
+        let Some(entry) = RecordedDesktopObservation::from_appshot(appshot, result.application.pid)
+        else {
+            return;
+        };
+        self.insert(entry);
+    }
+
+    pub(crate) fn record_appshot(&self, appshot: &AppShotEnvelope, pid_hint: Option<u32>) {
+        let Some(entry) = RecordedDesktopObservation::from_appshot(appshot, pid_hint) else {
+            return;
+        };
+        self.insert(entry);
+    }
+
+    fn lookup(
+        &self,
+        appshot_id: &str,
+        snapshot_id: Option<&str>,
+    ) -> Option<RecordedDesktopObservation> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry.appshot_id == appshot_id)
+            .or_else(|| {
+                snapshot_id.and_then(|snapshot_id| {
+                    entries
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.snapshot_id == snapshot_id)
+                })
+            })
+            .cloned()
+    }
+
+    fn insert(&self, entry: RecordedDesktopObservation) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|existing| existing.appshot_id != entry.appshot_id);
+        if entries.len() >= MAX_CACHED_OBSERVATIONS {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RecordedDesktopObservation {
+    appshot_id: String,
+    snapshot_id: String,
+    session_id: Option<String>,
+    pid: Option<u32>,
+    window_id: String,
+    app_id: String,
+    title: Option<String>,
+    image_sha256: Option<String>,
+    controls: Vec<ControlEntry>,
+    total_semantic_nodes: Option<u64>,
+}
+
+impl RecordedDesktopObservation {
+    fn from_appshot(appshot: &AppShotEnvelope, pid_hint: Option<u32>) -> Option<Self> {
+        let AppShotCapture::Desktop {
+            app_id,
+            window_id,
+            title,
+            semantic_projection,
+            ..
+        } = &appshot.capture
+        else {
+            return None;
+        };
+        let pid = pid_hint.or_else(|| {
+            semantic_projection
+                .pointer("/focused_app/pid")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+        });
+        let image_sha256 = (!appshot.image.sha256.trim().is_empty())
+            .then(|| appshot.image.sha256.trim().to_string());
+        let controls = extract_controls(semantic_projection);
+        Some(Self {
+            appshot_id: appshot.appshot_id.clone(),
+            snapshot_id: appshot.action_snapshot.snapshot_id.clone(),
+            session_id: appshot.action_snapshot.session_id.clone(),
+            pid,
+            window_id: window_id.clone(),
+            app_id: app_id.clone(),
+            title: title
+                .as_deref()
+                .map(|raw| truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES).0),
+            image_sha256,
+            controls,
+            total_semantic_nodes: appshot.coverage.total_semantic_nodes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ControlEntry {
+    element_index: usize,
+    role: String,
+    name: Option<String>,
+    value: Option<String>,
+    state_flags: Vec<String>,
+    content_suppressed: bool,
+    description_key: Option<String>,
+    truncated: bool,
+}
+
+impl ControlEntry {
+    fn same_content(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.name == other.name
+            && self.value == other.value
+            && self.state_flags == other.state_flags
+            && self.content_suppressed == other.content_suppressed
+    }
+
+    fn same_identity(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.name == other.name
+            && (self.name.is_some() || self.description_key == other.description_key)
+    }
+
+    fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("element_index".into(), json!(self.element_index));
+        obj.insert("role".into(), json!(self.role));
+        if let Some(name) = &self.name {
+            obj.insert("name".into(), json!(name));
+        }
+        if !self.content_suppressed
+            && let Some(value) = &self.value
+        {
+            obj.insert("value".into(), json!(value));
+        }
+        obj.insert("state".into(), json!(self.state_flags));
+        if self.content_suppressed {
+            obj.insert("content_suppressed".into(), json!(true));
+        }
+        Value::Object(obj)
+    }
+
+    fn to_removed_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("previous_element_index".into(), json!(self.element_index));
+        obj.insert("role".into(), json!(self.role));
+        if let Some(name) = &self.name {
+            obj.insert("name".into(), json!(name));
+        }
+        if !self.content_suppressed
+            && let Some(value) = &self.value
+        {
+            obj.insert("value".into(), json!(value));
+        }
+        obj.insert("state".into(), json!(self.state_flags));
+        if self.content_suppressed {
+            obj.insert("content_suppressed".into(), json!(true));
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PostActionTarget {
+    pub(crate) appshot_id: String,
+    pub(crate) snapshot_id: Option<String>,
+    pub(crate) explicit_pid: Option<u32>,
+    pub(crate) explicit_window_id: Option<String>,
+    pub(crate) cross_window_note: Option<String>,
+}
+
+pub(crate) fn is_uncertain_outcome_code(code: &str) -> bool {
+    matches!(
+        code,
+        "CuaActionOutcomeUnknown" | "SKY_CUA_ACTION_OUTCOME_UNKNOWN"
+    )
+}
+
+pub(crate) fn default_include_observation() -> bool {
+    true
+}
+
+/// Captures a fresh exact-window AppShot on macOS after an action returns,
+/// compares it against the cached baseline observation, and enriches `result`
+/// in place without ever turning a completed action into an error or clearing
+/// `isError` on an uncertain outcome.
+pub(crate) fn attach_post_action_observation(
+    service: &impl McpService,
+    model: &ModelSessionInfo,
+    include_observation: bool,
+    target: PostActionTarget,
+    mut result: Value,
+) -> Value {
+    let Some(session_id) = service.mac_session() else {
+        return result;
+    };
+    if !include_observation || service.is_cancelled() {
+        return result;
+    }
+
+    let before = service
+        .desktop_observations()
+        .and_then(|cache| cache.lookup(&target.appshot_id, target.snapshot_id.as_deref()));
+
+    let expected_pid = target
+        .explicit_pid
+        .or_else(|| before.as_ref().and_then(|obs| obs.pid));
+    let expected_window_id = target
+        .explicit_window_id
+        .clone()
+        .or_else(|| before.as_ref().map(|obs| obs.window_id.clone()));
+    let require_session_scoped = before.as_ref().is_some_and(|obs| obs.session_id.is_some())
+        || (target.explicit_pid.is_some() && target.explicit_window_id.is_some());
+
+    let Some(window_id) = expected_window_id else {
+        apply_unavailable_note(
+            &mut result,
+            "no_target_window",
+            None,
+            "Post-action observation unavailable: the target window was not recorded in this session; call observe(surface=\"desktop\") before the next action.",
+        );
+        return result;
+    };
+
+    let request = match build_capture_request(
+        &session_id,
+        expected_pid,
+        &window_id,
+        require_session_scoped,
+    ) {
+        Ok(request) => request,
+        Err(message) => {
+            apply_unavailable_note(&mut result, "target_incomplete", None, &message);
+            return result;
+        }
+    };
+
+    if service.is_cancelled() {
+        return result;
+    }
+
+    let response = match service.call_cancellable_read(&request) {
+        Ok(response) => response,
+        Err(error) => {
+            if service.is_cancelled() {
+                return result;
+            }
+            let detail = error.to_string();
+            let reason = classify_failure_reason(None, &detail);
+            let note = unavailable_text(reason, None, &detail);
+            apply_unavailable_note(&mut result, reason, None, &note);
+            return result;
+        }
+    };
+
+    match response {
+        ServiceResponse::AppShotCapture {
+            result: capture_result,
+        } => {
+            let Some(appshot) = capture_result.appshot.as_deref() else {
+                apply_unavailable_note(
+                    &mut result,
+                    "capture_failed",
+                    None,
+                    "Post-action observation response omitted its AppShot envelope; call observe(surface=\"desktop\") before the next action.",
+                );
+                return result;
+            };
+            let Some(after) =
+                RecordedDesktopObservation::from_appshot(appshot, capture_result.application.pid)
+            else {
+                apply_unavailable_note(
+                    &mut result,
+                    "capture_failed",
+                    None,
+                    "Post-action observation returned a non-desktop capture; call observe(surface=\"desktop\") before the next action.",
+                );
+                return result;
+            };
+
+            if let Some(cache) = service.desktop_observations() {
+                cache.record_capture_result(&capture_result);
+            }
+
+            let window_mismatch = after.window_id != window_id
+                || (expected_pid.is_some() && after.pid.is_some() && expected_pid != after.pid);
+            if window_mismatch {
+                let message = format!(
+                    "Post-action observation returned a different window (window_id={}) than the targeted window (window_id={window_id}); another window may have opened or replaced it. Call observe(surface=\"desktop\") to choose the target before continuing.",
+                    after.window_id
+                );
+                apply_unavailable_note(&mut result, "different_window", None, &message);
+                return result;
+            }
+
+            apply_successful_update(
+                &mut result,
+                model,
+                before.as_ref(),
+                &after,
+                &capture_result,
+                target.cross_window_note.as_deref(),
+            );
+            result
+        }
+        ServiceResponse::Error { code, message, .. } => {
+            if code == "Cancelled" || code == "SKY_CUA_TURN_CANCELLED" || service.is_cancelled() {
+                return result;
+            }
+            let reason = classify_failure_reason(Some(&code), &message);
+            let note = unavailable_text(reason, Some(&code), &message);
+            apply_unavailable_note(&mut result, reason, Some(&code), &note);
+            result
+        }
+        other => {
+            let detail = format!("unexpected response for post-action observation: {other:?}");
+            apply_unavailable_note(
+                &mut result,
+                "capture_failed",
+                None,
+                &format!(
+                    "Post-action observation failed ({detail}); call observe(surface=\"desktop\") before the next action."
+                ),
+            );
+            result
+        }
+    }
+}
+
+fn build_capture_request(
+    session_id: &str,
+    pid: Option<u32>,
+    window_id: &str,
+    require_session_scoped: bool,
+) -> Result<ServiceRequest, String> {
+    let request_id = format!("post-action-{}", uuid::Uuid::new_v4());
+    let flags = AppShotCaptureFlags {
+        include_ax_text: true,
+    };
+    let valid_mac_window_id = window_id
+        .parse::<u32>()
+        .is_ok_and(|id| id > 0 && id.to_string() == window_id);
+    let valid_mac_pid = pid.filter(|value| (1..=i32::MAX as u32).contains(value));
+
+    if let Some(pid) = valid_mac_pid
+        && valid_mac_window_id
+    {
+        return Ok(ServiceRequest::MacAppShot {
+            context: CuaRequestContext {
+                session_id: session_id.to_string(),
+                turn_id: request_id.clone(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            request_id,
+            target: Some(MacWindowTarget {
+                pid,
+                window_id: window_id.to_string(),
+            }),
+            frontmost: false,
+            flags,
+        });
+    }
+
+    if require_session_scoped {
+        return Err(
+            "Post-action observation unavailable: exact PID and numeric window ID are required to keep session scoping; call observe(surface=\"desktop\") before the next action."
+                .to_string(),
+        );
+    }
+
+    Ok(ServiceRequest::AppShotCapture {
+        request_id,
+        target: Some(WindowTarget {
+            pid,
+            window_id: Some(window_id.to_string()),
+            ..Default::default()
+        }),
+        frontmost: false,
+        flags,
+    })
+}
+
+fn classify_failure_reason(code: Option<&str>, message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if matches!(
+        code,
+        Some("WindowNotFound" | "TargetNotFound" | "SKY_CUA_TARGET_UNAVAILABLE")
+    ) || lower.contains("closed")
+        || lower.contains("no desktop window matched")
+        || lower.contains("no matching window")
+        || lower.contains("does not belong to the requested pid")
+        || lower.contains("window not found")
+        || lower.contains("no longer exists")
+        || lower.contains("owner disappeared")
+    {
+        return "window_closed";
+    }
+    if code.is_some_and(|c| {
+        c == "SKY_CUA_DEADLINE_EXCEEDED"
+            || c.contains("Timeout")
+            || c.contains("TimedOut")
+            || c.contains("Deadline")
+    }) || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("deadline")
+    {
+        return "timed_out";
+    }
+    "capture_failed"
+}
+
+fn unavailable_text(reason: &str, code: Option<&str>, message: &str) -> String {
+    let code_suffix = code.map(|value| format!(" ({value})")).unwrap_or_default();
+    let detail = truncate_utf8_with_ellipsis(message.trim(), MAX_VALUE_BYTES).0;
+    match reason {
+        "window_closed" => format!(
+            "Post-action observation unavailable{code_suffix}: target window closed or is no longer available ({detail}). Do not assume another window is the target; call list_resources(surface=\"desktop\", resource=\"windows\") or observe(surface=\"desktop\") before continuing."
+        ),
+        "timed_out" => format!(
+            "Post-action observation timed out{code_suffix} ({detail}); call observe(surface=\"desktop\") before the next action."
+        ),
+        _ => format!(
+            "Post-action observation failed{code_suffix} ({detail}); call observe(surface=\"desktop\") before the next action."
+        ),
+    }
+}
+
+fn apply_unavailable_note(result: &mut Value, reason: &str, code: Option<&str>, note: &str) {
+    append_result_text(result, note);
+    let mut update = serde_json::Map::new();
+    update.insert("available".into(), json!(false));
+    update.insert("reason".into(), json!(reason));
+    if let Some(code) = code {
+        update.insert("code".into(), json!(code));
+    }
+    update.insert("message".into(), json!(note));
+    insert_observation_update(result, Value::Object(update));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateMode {
+    Diff,
+    CurrentList,
+}
+
+#[derive(Debug, Clone)]
+struct ChangedControl {
+    current: ControlEntry,
+    previous_name: Option<Option<String>>,
+    previous_value: Option<Option<String>>,
+    previous_state: Option<Vec<String>>,
+}
+
+impl ChangedControl {
+    fn to_json(&self) -> Value {
+        let mut value = self.current.to_json();
+        if let Some(obj) = value.as_object_mut() {
+            if let Some(prev_name) = &self.previous_name {
+                obj.insert("previous_name".into(), json!(prev_name));
+            }
+            if !self.current.content_suppressed
+                && let Some(prev_value) = &self.previous_value
+            {
+                obj.insert("previous_value".into(), json!(prev_value));
+            }
+            if let Some(prev_state) = &self.previous_state {
+                obj.insert("previous_state".into(), json!(prev_state));
+            }
+        }
+        value
+    }
+}
+
+struct Comparison {
+    mode: UpdateMode,
+    list_reason: Option<&'static str>,
+    status: &'static str,
+    title_changed: bool,
+    previous_title: Option<String>,
+    controls_changed: bool,
+    pixels_changed: Option<bool>,
+    added: Vec<ControlEntry>,
+    removed: Vec<ControlEntry>,
+    changed: Vec<ChangedControl>,
+}
+
+fn compare_observations(
+    before: Option<&RecordedDesktopObservation>,
+    after: &RecordedDesktopObservation,
+) -> Comparison {
+    let Some(before) = before else {
+        return Comparison {
+            mode: UpdateMode::CurrentList,
+            list_reason: Some("no_baseline"),
+            status: "observed",
+            title_changed: false,
+            previous_title: None,
+            controls_changed: false,
+            pixels_changed: None,
+            added: Vec::new(),
+            removed: Vec::new(),
+            changed: Vec::new(),
+        };
+    };
+
+    let title_changed = before.title != after.title;
+    let pixels_changed = match (&before.image_sha256, &after.image_sha256) {
+        (Some(prev), Some(next)) => Some(prev != next),
+        _ => None,
+    };
+
+    let before_map: BTreeMap<usize, &ControlEntry> = before
+        .controls
+        .iter()
+        .map(|control| (control.element_index, control))
+        .collect();
+    let after_map: BTreeMap<usize, &ControlEntry> = after
+        .controls
+        .iter()
+        .map(|control| (control.element_index, control))
+        .collect();
+
+    let mut changed = Vec::new();
+    let mut unmatched_before: BTreeMap<usize, &ControlEntry> = BTreeMap::new();
+    let mut unmatched_after: BTreeMap<usize, &ControlEntry> = BTreeMap::new();
+
+    for (&index, &prev) in &before_map {
+        match after_map.get(&index) {
+            Some(&curr) if prev.same_content(curr) => {}
+            Some(&curr) if prev.same_identity(curr) => {
+                changed.push(build_changed_control(prev, curr));
+            }
+            _ => {
+                unmatched_before.insert(index, prev);
+            }
+        }
+    }
+    for (&index, &curr) in &after_map {
+        match before_map.get(&index) {
+            Some(&prev) if prev.same_content(curr) || prev.same_identity(curr) => {}
+            _ => {
+                unmatched_after.insert(index, curr);
+            }
+        }
+    }
+
+    let indices_shifted = unmatched_before.values().any(|prev| {
+        unmatched_after.values().any(|curr| {
+            curr.element_index != prev.element_index
+                && (prev.same_content(curr) || prev.same_identity(curr))
+        })
+    });
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+
+    if !indices_shifted {
+        for (&index, &prev) in &unmatched_before {
+            match unmatched_after.get(&index) {
+                Some(&curr) if prev.role == curr.role => {
+                    changed.push(build_changed_control(prev, curr));
+                }
+                _ => removed.push(prev.clone()),
+            }
+        }
+        for (&index, &curr) in &unmatched_after {
+            let paired_rename = unmatched_before
+                .get(&index)
+                .is_some_and(|prev| prev.role == curr.role);
+            if !paired_rename {
+                added.push(curr.clone());
+            }
+        }
+        changed.sort_by_key(|entry| entry.current.element_index);
+    }
+
+    let total_changes = added.len() + removed.len() + changed.len();
+    let controls_changed = indices_shifted || total_changes > 0;
+    let large_change = total_changes > MAX_DIFF_CHANGES
+        || (total_changes >= LARGE_CHANGE_MIN_COUNT
+            && total_changes * 2 >= after.controls.len().max(1));
+
+    let (mode, list_reason) = if indices_shifted {
+        (UpdateMode::CurrentList, Some("indices_shifted"))
+    } else if large_change {
+        (UpdateMode::CurrentList, Some("large_change"))
+    } else {
+        (UpdateMode::Diff, None)
+    };
+
+    let status = if controls_changed || title_changed || pixels_changed == Some(true) {
+        "changed"
+    } else {
+        "unchanged"
+    };
+
+    Comparison {
+        mode,
+        list_reason,
+        status,
+        title_changed,
+        previous_title: if title_changed {
+            before.title.clone()
+        } else {
+            None
+        },
+        controls_changed,
+        pixels_changed,
+        added,
+        removed,
+        changed,
+    }
+}
+
+fn build_changed_control(prev: &ControlEntry, curr: &ControlEntry) -> ChangedControl {
+    let previous_name = (prev.name != curr.name).then(|| prev.name.clone());
+    let previous_value =
+        (!prev.content_suppressed && !curr.content_suppressed && prev.value != curr.value)
+            .then(|| prev.value.clone());
+    let previous_state = (prev.state_flags != curr.state_flags).then(|| prev.state_flags.clone());
+    ChangedControl {
+        current: curr.clone(),
+        previous_name,
+        previous_value,
+        previous_state,
+    }
+}
+
+fn collect_image_fallback_reasons(
+    comparison: &Comparison,
+    has_baseline: bool,
+    capture_result: &AppShotCaptureResult,
+    appshot: &AppShotEnvelope,
+    after: &RecordedDesktopObservation,
+) -> (Vec<&'static str>, bool) {
+    let mut reasons: Vec<&'static str> = Vec::new();
+    let mut push_unique = |reason: &'static str| {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    };
+
+    if capture_result.ax_status == AppShotAccessibilityStatus::Unavailable {
+        push_unique("accessibility_unavailable");
+    }
+    if appshot
+        .diagnostics
+        .iter()
+        .any(|entry| entry.code == "AccessibilityTreeTimedOut")
+    {
+        push_unique("accessibility_timed_out");
+    }
+    let ax_partial_diag = appshot.diagnostics.iter().any(|entry| {
+        matches!(
+            entry.code.as_str(),
+            "AccessibilityTreeTruncated"
+                | "AccessibilityTreePartial"
+                | "AccessibilityTreeUnavailable"
+                | "AccessibilityUnavailable"
+                | "BrowserWebGapContent"
+                | "BrowserWebGapActions"
+        )
+    });
+    if !appshot.coverage.semantics_complete || ax_partial_diag {
+        push_unique("accessibility_partial");
+    }
+    if appshot.coverage.projection_truncated {
+        push_unique("projection_truncated");
+    }
+
+    if appshot.consistency == AppShotConsistency::ChangedDuringCapture {
+        push_unique("changed_during_capture");
+    }
+    if appshot.diagnostics.iter().any(|entry| {
+        if entry.code == "DesktopCaptureFenceUnavailable" {
+            return false;
+        }
+        let lower = entry.code.to_ascii_lowercase();
+        matches!(
+            entry.code.as_str(),
+            "DesktopTargetChangedDuringCapture" | "CaptureChangedDuringCapture"
+        ) || lower.contains("disagree")
+            || lower.contains("mismatch")
+            || lower.contains("torn")
+    }) {
+        push_unique("pixels_accessibility_may_disagree");
+    }
+
+    let mut focus_or_order_changed = appshot
+        .diagnostics
+        .iter()
+        .any(|entry| entry.code == "WindowOrderChanged");
+
+    if let Some(observation) = &appshot.observation {
+        for cause in &observation.causes {
+            match cause {
+                ObservationCause::FrameFenceUnavailable
+                | ObservationCause::SemanticsUnconfirmed => {}
+                ObservationCause::SemanticsUnavailable => push_unique("accessibility_unavailable"),
+                ObservationCause::SemanticsPartial => push_unique("accessibility_partial"),
+                ObservationCause::EffectUnconfirmed => push_unique("effect_unconfirmed"),
+                ObservationCause::FrameChanged
+                | ObservationCause::FrameUnconfirmed
+                | ObservationCause::SemanticsChanged => {
+                    push_unique("pixels_accessibility_may_disagree");
+                }
+                ObservationCause::AttachmentsChanged | ObservationCause::AttachmentsUnconfirmed => {
+                    push_unique("attachments_changed");
+                }
+                ObservationCause::FocusChanged => {
+                    focus_or_order_changed = true;
+                    push_unique("window_state_changed");
+                }
+                ObservationCause::WindowChanged
+                | ObservationCause::DisplaysChanged
+                | ObservationCause::OwnerChanged
+                | ObservationCause::AuthorityChanged
+                | ObservationCause::ServiceChanged => {
+                    push_unique("window_state_changed");
+                }
+            }
+        }
+    }
+
+    if has_baseline && !comparison.controls_changed && !comparison.title_changed {
+        match comparison.pixels_changed {
+            Some(true) => push_unique("pixels_changed_without_control_change"),
+            None => push_unique("image_digest_unavailable"),
+            Some(false) => {}
+        }
+    } else if !has_baseline && after.controls.is_empty() {
+        push_unique("no_controls_available");
+    }
+
+    (reasons, focus_or_order_changed)
+}
+
+fn apply_successful_update(
+    result: &mut Value,
+    model: &ModelSessionInfo,
+    before: Option<&RecordedDesktopObservation>,
+    after: &RecordedDesktopObservation,
+    capture_result: &AppShotCaptureResult,
+    cross_window_note: Option<&str>,
+) {
+    let Some(appshot) = capture_result.appshot.as_deref() else {
+        return;
+    };
+    let comparison = compare_observations(before, after);
+    let (image_reasons, focus_or_order_changed) = collect_image_fallback_reasons(
+        &comparison,
+        before.is_some(),
+        capture_result,
+        appshot,
+        after,
+    );
+    let image_needed = !image_reasons.is_empty();
+
+    let mut image_attached = false;
+    let mut image_error: Option<String> = None;
+    if image_needed && model.can_receive_images() {
+        match std::fs::read(&capture_result.image.path) {
+            Ok(bytes) => {
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+                    content.push(json!({
+                        "type": "image",
+                        "data": encoded,
+                        "mimeType": capture_result.image.mime_type,
+                    }));
+                    image_attached = true;
+                }
+            }
+            Err(error) => {
+                image_error = Some(error.to_string());
+            }
+        }
+    }
+
+    let mut text = String::new();
+    let header_status = match comparison.list_reason {
+        Some("indices_shifted") => "changed; indices shifted, showing current controls",
+        Some("large_change") => "changed; large change, showing current controls",
+        Some("no_baseline") => "no baseline cached, showing current controls",
+        _ => comparison.status,
+    };
+    let _ = write!(
+        text,
+        "Observation update ({header_status}): appshot_id={} snapshot_id={}",
+        after.appshot_id, after.snapshot_id
+    );
+    if let Some(pid) = after.pid {
+        let _ = write!(text, " pid={pid}");
+    }
+    let _ = write!(text, " window_id={}", after.window_id);
+    if let Some(title) = &after.title {
+        let _ = write!(text, " title={title:?}");
+        if comparison.title_changed
+            && let Some(prev_title) = &comparison.previous_title
+        {
+            let _ = write!(text, " (was {prev_title:?})");
+        }
+    } else if comparison.title_changed
+        && let Some(prev_title) = &comparison.previous_title
+    {
+        let _ = write!(text, " title=none (was {prev_title:?})");
+    }
+
+    if let Some(note) = cross_window_note {
+        let _ = write!(text, "\n{note}");
+    }
+    if focus_or_order_changed {
+        text.push_str(
+            "\nWindow note: focus or window order changed; another window may have opened or come forward. Call observe(surface=\"desktop\") if you need to target it.",
+        );
+    }
+
+    let daemon_omitted = after
+        .total_semantic_nodes
+        .and_then(|total| usize::try_from(total).ok())
+        .map_or(0, |total| total.saturating_sub(after.controls.len()));
+    let mut omitted_controls = daemon_omitted;
+    let mut any_truncated = after.controls.iter().any(|c| c.truncated)
+        || appshot.coverage.projection_truncated
+        || daemon_omitted > 0;
+
+    let mut shown_controls_json: Vec<Value> = Vec::new();
+    let mut added_json: Vec<Value> = Vec::new();
+    let mut removed_json: Vec<Value> = Vec::new();
+    let mut changed_json: Vec<Value> = Vec::new();
+
+    match comparison.mode {
+        UpdateMode::CurrentList => {
+            let cap = after.controls.len().min(MAX_COMPACT_LIST_CONTROLS);
+            omitted_controls += after.controls.len().saturating_sub(cap);
+            let mut body = String::new();
+            let mut shown = 0usize;
+            for control in after.controls.iter().take(cap) {
+                let line = format_control_line(control, false);
+                if text.len() + body.len() + line.len() + 256 > MAX_OBSERVATION_TEXT_BYTES {
+                    omitted_controls += cap - shown;
+                    any_truncated = true;
+                    break;
+                }
+                body.push_str(&line);
+                shown_controls_json.push(control.to_json());
+                shown += 1;
+            }
+            let total = after
+                .total_semantic_nodes
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(after.controls.len())
+                .max(after.controls.len());
+            if shown > 0 {
+                let _ = write!(text, "\nCurrent controls ({shown} of {total}):");
+                text.push_str(&body);
+            } else {
+                text.push_str("\nCurrent controls: none.");
+            }
+        }
+        UpdateMode::Diff => {
+            if comparison.controls_changed {
+                if !comparison.changed.is_empty() {
+                    text.push_str("\nChanged controls:");
+                    for (idx, item) in comparison.changed.iter().enumerate() {
+                        let line = format_changed_line(item);
+                        if text.len() + line.len() + 256 > MAX_OBSERVATION_TEXT_BYTES {
+                            omitted_controls += comparison.changed.len() - idx;
+                            any_truncated = true;
+                            break;
+                        }
+                        text.push_str(&line);
+                        changed_json.push(item.to_json());
+                    }
+                }
+                if !comparison.added.is_empty() {
+                    text.push_str("\nAdded controls:");
+                    for (idx, item) in comparison.added.iter().enumerate() {
+                        let line = format_control_line(item, false);
+                        if text.len() + line.len() + 256 > MAX_OBSERVATION_TEXT_BYTES {
+                            omitted_controls += comparison.added.len() - idx;
+                            any_truncated = true;
+                            break;
+                        }
+                        text.push_str(&line);
+                        added_json.push(item.to_json());
+                    }
+                }
+                if !comparison.removed.is_empty() {
+                    text.push_str("\nRemoved controls (indices no longer valid):");
+                    for (idx, item) in comparison.removed.iter().enumerate() {
+                        let line = format_control_line(item, true);
+                        if text.len() + line.len() + 256 > MAX_OBSERVATION_TEXT_BYTES {
+                            omitted_controls += comparison.removed.len() - idx;
+                            any_truncated = true;
+                            break;
+                        }
+                        text.push_str(&line);
+                        removed_json.push(item.to_removed_json());
+                    }
+                }
+            } else if comparison.title_changed {
+                text.push_str("\nWindow title changed (no control changes detected).");
+            } else if comparison.pixels_changed == Some(true) {
+                if image_attached {
+                    text.push_str(
+                        "\nNo control changes detected, but pixels changed (image attached).",
+                    );
+                } else if !model.can_receive_images() {
+                    text.push_str(
+                        "\nNo control changes detected, but pixels changed (image omitted because the active model does not support images).",
+                    );
+                } else if let Some(err) = &image_error {
+                    let _ = write!(
+                        text,
+                        "\nNo control changes detected, but pixels changed (image attachment failed: {err})."
+                    );
+                } else {
+                    text.push_str("\nNo control changes detected, but pixels changed.");
+                }
+            } else if comparison.pixels_changed == Some(false) && !image_needed {
+                text.push_str(
+                    "\nNothing visible changed (controls and image digest unchanged; no image attached).",
+                );
+            } else {
+                text.push_str("\nNo control changes detected.");
+            }
+        }
+    }
+
+    let only_pixels_changed_reason = image_reasons.len() == 1
+        && image_reasons[0] == "pixels_changed_without_control_change"
+        && comparison.mode == UpdateMode::Diff
+        && !comparison.controls_changed
+        && !comparison.title_changed;
+    if image_needed && !only_pixels_changed_reason {
+        let reasons_list = image_reasons.join(", ");
+        if image_attached {
+            let _ = write!(
+                text,
+                "\nImage attached because controls alone may not explain the result ({reasons_list})."
+            );
+        } else if !model.can_receive_images() {
+            let _ = write!(
+                text,
+                "\nImage omitted because the active model does not support images ({reasons_list})."
+            );
+        } else if let Some(err) = &image_error {
+            let _ = write!(
+                text,
+                "\nImage needed ({reasons_list}) but attachment failed: {err}."
+            );
+        }
+    }
+
+    if omitted_controls > 0 || any_truncated {
+        any_truncated = true;
+        if omitted_controls > 0 {
+            let _ = write!(
+                text,
+                "\nOmitted {omitted_controls} control(s) to keep the reply bounded; call observe(surface=\"desktop\", element_query=...) to inspect the rest."
+            );
+        } else {
+            text.push_str(
+                "\nSome long text was truncated to keep the reply bounded; call observe(surface=\"desktop\") to inspect full values.",
+            );
+        }
+    }
+
+    append_result_text(result, &text);
+
+    let mut update = serde_json::Map::new();
+    update.insert("available".into(), json!(true));
+    update.insert("status".into(), json!(comparison.status));
+    update.insert(
+        "mode".into(),
+        json!(match comparison.mode {
+            UpdateMode::Diff => "diff",
+            UpdateMode::CurrentList => "current_list",
+        }),
+    );
+    if let Some(reason) = comparison.list_reason {
+        update.insert("list_reason".into(), json!(reason));
+    }
+    update.insert("appshot_id".into(), json!(after.appshot_id));
+    update.insert("snapshot_id".into(), json!(after.snapshot_id));
+    if let Some(pid) = after.pid {
+        update.insert("pid".into(), json!(pid));
+    }
+    update.insert("window_id".into(), json!(after.window_id));
+    update.insert("app_id".into(), json!(after.app_id));
+    if let Some(title) = &after.title {
+        update.insert("title".into(), json!(title));
+    }
+    if comparison.title_changed {
+        update.insert("title_changed".into(), json!(true));
+        if let Some(prev) = &comparison.previous_title {
+            update.insert("previous_title".into(), json!(prev));
+        }
+    }
+    if let Some(pixels_changed) = comparison.pixels_changed {
+        update.insert("pixels_changed".into(), json!(pixels_changed));
+    }
+    update.insert(
+        "controls_changed".into(),
+        json!(comparison.controls_changed),
+    );
+    update.insert("image_attached".into(), json!(image_attached));
+    if !image_reasons.is_empty() {
+        update.insert("image_reasons".into(), json!(image_reasons));
+    }
+    if let Some(err) = image_error {
+        update.insert("image_error".into(), json!(err));
+    }
+    match comparison.mode {
+        UpdateMode::Diff => {
+            update.insert("added".into(), Value::Array(added_json));
+            update.insert("removed".into(), Value::Array(removed_json));
+            update.insert("changed".into(), Value::Array(changed_json));
+        }
+        UpdateMode::CurrentList => {
+            update.insert("controls".into(), Value::Array(shown_controls_json));
+        }
+    }
+    update.insert("omitted_controls".into(), json!(omitted_controls));
+    update.insert("truncated".into(), json!(any_truncated));
+    if focus_or_order_changed {
+        update.insert("window_order_or_focus_changed".into(), json!(true));
+    }
+
+    insert_observation_update(result, Value::Object(update));
+}
+
+fn format_control_line(control: &ControlEntry, removed: bool) -> String {
+    let mut line = String::new();
+    if removed {
+        let _ = write!(
+            line,
+            "\n- [old {}] role={}",
+            control.element_index, control.role
+        );
+    } else {
+        let _ = write!(
+            line,
+            "\n- [{}] role={}",
+            control.element_index, control.role
+        );
+    }
+    if let Some(name) = &control.name {
+        let _ = write!(line, " name={name:?}");
+    }
+    if control.content_suppressed {
+        line.push_str(" content_suppressed=true");
+    } else if let Some(value) = &control.value {
+        let _ = write!(line, " value={value:?}");
+    }
+    if !control.state_flags.is_empty() {
+        let _ = write!(line, " state={}", control.state_flags.join(","));
+    }
+    line
+}
+
+fn format_changed_line(item: &ChangedControl) -> String {
+    let mut line = format_control_line(&item.current, false);
+    let mut prev_parts = Vec::new();
+    if let Some(prev_name) = &item.previous_name {
+        match prev_name {
+            Some(name) => prev_parts.push(format!("name={name:?}")),
+            None => prev_parts.push("name=none".to_string()),
+        }
+    }
+    if !item.current.content_suppressed
+        && let Some(prev_value) = &item.previous_value
+    {
+        match prev_value {
+            Some(val) => prev_parts.push(format!("value={val:?}")),
+            None => prev_parts.push("value=none".to_string()),
+        }
+    }
+    if let Some(prev_state) = &item.previous_state {
+        if prev_state.is_empty() {
+            prev_parts.push("state=none".to_string());
+        } else {
+            prev_parts.push(format!("state={}", prev_state.join(",")));
+        }
+    }
+    if !prev_parts.is_empty() {
+        let _ = write!(line, " (was {})", prev_parts.join(" "));
+    }
+    line
+}
+
+fn append_result_text(result: &mut Value, addition: &str) {
+    if addition.is_empty() {
+        return;
+    }
+    if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+        if let Some(first_text) = content
+            .first_mut()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .and_then(|block| block.get_mut("text"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+        {
+            let combined = if first_text.is_empty() {
+                addition.to_string()
+            } else {
+                format!("{first_text}\n{addition}")
+            };
+            content[0]["text"] = Value::String(combined);
+            return;
+        }
+        content.insert(0, json!({"type": "text", "text": addition}));
+    }
+}
+
+fn insert_observation_update(result: &mut Value, update: Value) {
+    if let Some(structured) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        structured.insert("observation_update".to_string(), update);
+    }
+}
+
+fn extract_controls(semantic_projection: &Value) -> Vec<ControlEntry> {
+    let Some(elements) = semantic_projection
+        .get("elements")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    elements.iter().filter_map(extract_control).collect()
+}
+
+fn extract_control(element: &Value) -> Option<ControlEntry> {
+    let element_index = element
+        .get("element_index")
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())?;
+    let role = element
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+
+    let raw_states: Vec<String> = element
+        .get("state_flags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+
+    let has_password_flag = raw_states
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("password"));
+    let role_lower = role.to_ascii_lowercase();
+    let is_password_role = role_lower.contains("password") || role_lower.contains("secure");
+    let description_is_secure = element
+        .get("description")
+        .and_then(Value::as_str)
+        .is_some_and(|desc| desc.contains("AXSecureTextField"));
+    let text_suppressed = element
+        .get("text")
+        .and_then(|text| text.get("content_suppressed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let content_suppressed =
+        has_password_flag || is_password_role || description_is_secure || text_suppressed;
+
+    let mut state_flags = Vec::new();
+    for flag in raw_states {
+        if !state_flags.contains(&flag) {
+            state_flags.push(flag);
+        }
+        if state_flags.len() >= MAX_STATE_FLAGS {
+            break;
+        }
+    }
+
+    let mut truncated = false;
+    let name = element
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| {
+            let (short, cut) = truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES);
+            truncated |= cut;
+            short
+        });
+
+    let value = if content_suppressed {
+        None
+    } else {
+        extract_visible_value(element).map(|raw| {
+            let (short, cut) = truncate_utf8_with_ellipsis(&raw, MAX_VALUE_BYTES);
+            truncated |= cut;
+            short
+        })
+    };
+
+    let description_key = if content_suppressed {
+        None
+    } else {
+        element
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|raw| truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES).0)
+    };
+
+    Some(ControlEntry {
+        element_index,
+        role,
+        name,
+        value,
+        state_flags,
+        content_suppressed,
+        description_key,
+        truncated,
+    })
+}
+
+fn extract_visible_value(element: &Value) -> Option<String> {
+    let direct = element.get("value").and_then(Value::as_str);
+    if let Some(text) = direct
+        && !text.is_empty()
+    {
+        return Some(text.to_string());
+    }
+    let text_content = element
+        .get("text")
+        .and_then(|text| text.get("content"))
+        .and_then(Value::as_str);
+    if let Some(content) = text_content
+        && !content.is_empty()
+    {
+        return Some(content.to_string());
+    }
+    if let Some(numeric) = element.get("numeric_value") {
+        if let Some(text) = numeric
+            .get("text")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            return Some(text.to_string());
+        }
+        if let Some(current) = numeric.get("current").and_then(Value::as_f64) {
+            return Some(format!("{current}"));
+        }
+    }
+    if direct == Some("") || text_content == Some("") {
+        return Some(String::new());
+    }
+    None
+}
+
+fn truncate_utf8_with_ellipsis(input: &str, max_bytes: usize) -> (String, bool) {
+    if input.len() <= max_bytes {
+        return (input.to_string(), false);
+    }
+    const ELLIPSIS: char = '…';
+    let ellipsis_len = ELLIPSIS.len_utf8();
+    if max_bytes <= ellipsis_len {
+        return (ELLIPSIS.to_string(), true);
+    }
+    let cut = input.floor_char_boundary(max_bytes - ellipsis_len);
+    let mut out = String::with_capacity(cut + ellipsis_len);
+    out.push_str(&input[..cut]);
+    out.push(ELLIPSIS);
+    (out, true)
+}
