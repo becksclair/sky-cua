@@ -61,6 +61,16 @@ pub enum Refusal {
     InvalidEvent,
 }
 
+impl Refusal {
+    /// What an owner hears when arming fails.
+    fn interruption(self) -> Interruption {
+        match self {
+            Self::InputBusy => Interruption::Activity,
+            _ => Interruption::Lost,
+        }
+    }
+}
+
 /// The transport owns this object. Dropping it revokes even outstanding
 /// clones of the executor's epoch and the independent local stop handle.
 pub struct Session {
@@ -163,7 +173,7 @@ impl Session {
         interrupted: OnInterrupt,
         watch: impl FnOnce(&Control, mpsc::SyncSender<()>) -> Reason + Send + 'static,
     ) -> Result<Self, Interruption> {
-        let session = Self::start().map_err(|_| Interruption::Lost)?;
+        let session = Self::start().map_err(Refusal::interruption)?;
         let control = session.control();
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -173,21 +183,23 @@ impl Session {
                 control.interrupt(reason);
             })
             .map_err(|_| Interruption::Lost)?;
-        // A monitor that never became ready is an error here and no news for
-        // the owner, who can try again.
         let ready = result.recv_timeout(MONITOR_START).is_ok();
-        if ready {
-            let _ = session.control.0.interrupted.set(interrupted);
-        }
-        // Read the phase only now. An interruption from before the owner could
-        // hear it has already set it. A later one tells the owner itself.
-        match session.control.phase() {
-            Phase::Armed if ready && session.epoch().is_ok() => Ok(session),
-            Phase::Armed => Err(Interruption::Lost),
-            Phase::Paused(reason) | Phase::Stopped(reason) => {
-                Err(reason.interruption().unwrap_or(Interruption::Lost))
+        // One lock decides who reports an interruption: an earlier one is the
+        // error here, and the owner hears a later one. Never both.
+        let armed = {
+            let state = session.control.lock();
+            match state.phase {
+                Phase::Armed if ready && !state.expired(Instant::now()) => {
+                    let _ = session.control.0.interrupted.set(interrupted);
+                    Ok(())
+                }
+                Phase::Armed => Err(Interruption::Lost),
+                Phase::Paused(reason) | Phase::Stopped(reason) => {
+                    Err(reason.interruption().unwrap_or(Interruption::Lost))
+                }
             }
-        }
+        };
+        armed.map(|()| session)
     }
 
     pub fn control(&self) -> Control {

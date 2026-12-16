@@ -807,11 +807,8 @@ impl DesktopBackend for MacosDesktopBackend {
         interrupted: OnInterrupt,
     ) -> Result<Box<dyn LocalControl>, Interruption> {
         let arm = move || takeover::Session::arm_interactive(interrupted);
-        match tokio::task::spawn_blocking(arm).await {
-            Ok(Ok(session)) => Ok(Box::new(session)),
-            Ok(Err(why)) => Err(why),
-            Err(_) => Err(Interruption::Lost),
-        }
+        let armed = tokio::task::spawn_blocking(arm).await;
+        Ok(Box::new(armed.unwrap_or(Err(Interruption::Lost))?))
     }
 
     async fn reset_desktop_session_state(&self) {

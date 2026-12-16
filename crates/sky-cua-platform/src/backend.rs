@@ -38,8 +38,9 @@ pub trait DesktopBackend: Send + Sync {
         ActionTargeting::FocusedWindow
     }
 
-    /// Whether a drag is certain to end inside the window it starts in, at the
-    /// point that this backend would use. Any doubt is `false`.
+    /// Whether a drag would end inside the window it starts in, at the point
+    /// that this backend would use. Any doubt is `false`. Another window can
+    /// still come to the front during the drag.
     fn drag_stays_in_window(&self, _request: &ActionRequest) -> bool {
         false
     }

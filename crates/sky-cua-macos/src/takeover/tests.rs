@@ -234,13 +234,17 @@ fn the_owner_hears_each_interruption_and_resumes_around_its_own_observation() {
 #[test]
 fn the_owner_hears_nothing_from_a_monitor_that_never_became_ready() {
     type Watch = fn(&Control, mpsc::SyncSender<()>) -> Reason;
-    let attempts: [(&str, Interruption, Watch); 5] = [
+    let attempts: [(&str, Interruption, Watch); 6] = [
         ("no tap", Interruption::Lost, |_, _| Reason::MonitorLost),
         ("no console", Interruption::Lost, |control, _ready| {
             control.interrupt(Reason::SessionInactive);
             Reason::SessionInactive
         }),
-        // These arrive after ready and before the owner can be told.
+        ("never ready", Interruption::Lost, |control, ready| {
+            drop(ready);
+            until_stopped(control)
+        }),
+        // These come before the monitor says that it is ready.
         ("escape", Interruption::Escape, |control, ready| {
             control.interrupt(Reason::Escape);
             ready.send(()).unwrap();
@@ -266,16 +270,48 @@ fn the_owner_hears_nothing_from_a_monitor_that_never_became_ready() {
         let told = next.recv_timeout(LIMIT);
         assert_eq!(told, Err(mpsc::RecvTimeoutError::Disconnected), "{name}");
     }
+}
 
+#[test]
+fn an_interruption_during_arming_is_reported_exactly_once() {
     let (heard, next) = mpsc::channel();
     let tell: OnInterrupt = Arc::new(move |why| heard.send(why).unwrap());
-    let watch = |control: &Control, ready: mpsc::SyncSender<()>| {
+    let (seen, owner) = mpsc::channel();
+    let session = Session::watched_by(tell, move |control, ready| {
+        let state = control.lock();
         ready.send(()).unwrap();
+        // Arming cannot check the phase yet, so it may not add the owner yet.
+        std::thread::sleep(Duration::from_millis(50));
+        seen.send(control.0.interrupted.get().is_some()).unwrap();
+        drop(state);
         until_stopped(control)
-    };
-    let session = Session::watched_by(tell, watch).unwrap();
-    session.control().interrupt(Reason::Escape);
+    });
+    assert_eq!(owner.recv_timeout(LIMIT), Ok(false));
+    session.unwrap().control().interrupt(Reason::Escape);
     assert_eq!(next.recv_timeout(LIMIT), Ok(Interruption::Escape));
+
+    for _ in 0..500 {
+        let (heard, next) = mpsc::channel();
+        let tell: OnInterrupt = Arc::new(move |why| heard.send(why).unwrap());
+        let armed = Session::watched_by(tell, |_, ready| {
+            ready.send(()).unwrap();
+            Reason::Escape
+        });
+        match armed {
+            Ok(_session) => assert_eq!(next.recv_timeout(LIMIT), Ok(Interruption::Escape)),
+            Err(why) => assert_eq!(why, Interruption::Escape),
+        }
+        let again = next.recv_timeout(LIMIT);
+        assert_eq!(again, Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+}
+
+#[test]
+fn held_input_is_activity_and_an_unavailable_monitor_is_a_loss() {
+    let why = Refusal::InputBusy.interruption();
+    assert_eq!(why, Interruption::Activity);
+    let why = Refusal::MonitoringUnavailable.interruption();
+    assert_eq!(why, Interruption::Lost);
 }
 
 fn until_stopped(control: &Control) -> Reason {

@@ -101,8 +101,9 @@ impl Session {
     /// input is held down, and `Escape` if that was pressed before this
     /// returned. Anything else is `Lost`.
     pub fn arm_interactive(interrupted: OnInterrupt) -> Result<Self, Interruption> {
-        available().map_err(|_| Interruption::Lost)?;
-        idle_input().map_err(|_| Interruption::Activity)?;
+        available()
+            .and_then(|()| idle_input())
+            .map_err(Refusal::interruption)?;
         Self::watched_by(interrupted, |control, ready| {
             autoreleasepool(|_| monitor(control, ready))
         })
