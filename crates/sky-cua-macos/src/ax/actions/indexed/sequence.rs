@@ -1,6 +1,7 @@
 //! Recheck the small document against the original retained objects. The
 //! private walk publishes no references and never replaces an AppShot.
 use super::*;
+use crate::ax::element::{AxErr, as_element};
 use crate::ax::{TreeBudget, lane::DEADLINE_GRACE};
 use sky_cua_platform::model::MacSequenceDispatch;
 
@@ -14,6 +15,29 @@ fn denied(gate: &'static str) {
 fn refusal(gate: &'static str) -> BackendError {
     denied(gate);
     stale("sequence preflight failed")
+}
+
+// Some windows advertise AXTitleUIElement but return kAXErrorFailure
+// when the title is absent from AXChildren. Without an object, every
+// non-window node must match exactly. A later read cannot change the pin.
+fn title_label_index(
+    read: Result<Option<usize>, AxErr>,
+    position: usize,
+    pinned: Option<usize>,
+) -> Result<Option<usize>, BackendError> {
+    let label = match read {
+        Ok(Some(index)) => Some(index),
+        Ok(None) => return Err(refusal("title_link_unbound")),
+        Err(error) if error == AxErr::FAILURE || error.is_unsupported() => None,
+        Err(error) => {
+            denied("title_link_read");
+            return Err(tree::ax_error(error, "AXTitleUIElement"));
+        }
+    };
+    if position != 0 && label != pinned {
+        return Err(refusal("title_link_changed"));
+    }
+    Ok(label)
 }
 
 impl AxRuntime {
@@ -98,14 +122,19 @@ impl AxRuntime {
                 }
                 // Ask the original window directly. Never infer a title label
                 // from its name, location or position in the live walk.
-                let link = optional_element(&observed.scope.root, "AXTitleUIElement")
-                    .inspect_err(|_| denied("title_link_read"))?;
-                let label = link
-                    .as_ref()
-                    .and_then(|target| retained.iter().position(|(handle, ..)| handle == target));
-                if position != 0 && label != pinned {
-                    return Err(refusal("title_link_changed"));
-                }
+                let link = observed
+                    .scope
+                    .root
+                    .copy_attribute(&cf_string("AXTitleUIElement"));
+                guard.ensure_wanted()?;
+                let label = title_label_index(
+                    link.map(|value| {
+                        let target = as_element(value)?;
+                        retained.iter().position(|(handle, ..)| handle == &target)
+                    }),
+                    position,
+                    pinned,
+                )?;
                 let budget = TreeBudget {
                     deadline: deadline.saturating_duration_since(Instant::now()),
                     max_elements: MAX_NODES,
@@ -284,6 +313,31 @@ fn unchanged(before: &ElementNode, after: &ElementNode, change: TitleChange<'_>)
         }
     }
     expected == *after
+}
+
+#[test]
+fn sequence_no_title_link_never_grants_or_replaces_a_pin() {
+    for absent in [
+        AxErr::FAILURE,
+        AxErr::NO_VALUE,
+        AxErr::ATTRIBUTE_UNSUPPORTED,
+    ] {
+        assert_eq!(title_label_index(Err(absent), 0, None).unwrap(), None);
+        assert_eq!(title_label_index(Err(absent), 1, None).unwrap(), None);
+        assert!(title_label_index(Err(absent), 1, Some(3)).is_err());
+    }
+    assert_eq!(title_label_index(Ok(Some(3)), 0, None).unwrap(), Some(3));
+    assert_eq!(title_label_index(Ok(Some(3)), 1, Some(3)).unwrap(), Some(3));
+    assert!(title_label_index(Ok(Some(3)), 1, None).is_err());
+    assert!(title_label_index(Ok(Some(4)), 1, Some(3)).is_err());
+    assert!(title_label_index(Ok(None), 0, None).is_err());
+    for error in [
+        AxErr::CANNOT_COMPLETE,
+        AxErr::INVALID_ELEMENT,
+        AxErr(-25201),
+    ] {
+        assert!(title_label_index(Err(error), 0, None).is_err());
+    }
 }
 
 #[test]

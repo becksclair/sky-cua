@@ -23,7 +23,8 @@ window AppShot. The live order may change. The service checks that the original
 objects still have the same identities, parents, capabilities, state and
 geometry. The window's own linked static title label can resize in width to
 fit the verified title. The original object must remain linked through
-`AXTitleUIElement`. Other text that echoes the title gets no exception.
+`AXTitleUIElement`. Without a link, every non-window node must stay
+unchanged. Other text that echoes the title gets no exception.
 Each exact expected window title must differ from its predecessor.
 The first baseline comes from the observation. Subsequent baselines come from
 verified effects. Titles provide evidence only. A matching title does not
