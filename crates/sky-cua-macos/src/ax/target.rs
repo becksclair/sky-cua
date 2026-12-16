@@ -109,6 +109,12 @@ pub(crate) struct KeyboardRecipient {
 }
 
 impl KeyboardRecipient {
+    /// An editor baseline is available. Only the initial plain-text
+    /// check may use this to address input to the measured process.
+    pub(crate) fn measured_pid(&self) -> Option<i32> {
+        self.edit.as_ref().map(|_| self.pid)
+    }
+
     #[cfg(test)]
     pub(crate) fn untracked() -> Self {
         Self {

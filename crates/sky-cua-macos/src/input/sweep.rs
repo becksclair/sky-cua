@@ -91,7 +91,7 @@ fn live_native_timing() {
                 cancelled() || (op == "abort_drag" && POSTS.with_borrow(|p| p.len() >= 2))
             }),
             "text" => type_text(keys, "01234567890123456789界", &cancelled, |_| {
-                check_input(&cancelled)
+                check_input(&cancelled).map(|()| None)
             }),
             "chord" | "abort_chord" => {
                 // Isolate gap cost after translation. Live layout and AX checks

@@ -223,7 +223,7 @@ pub(super) fn perform(
     input: PhysicalInput,
     route: DeliveryRoute,
     cancelled: impl Fn() -> bool,
-    recheck_text: impl Fn(input::TextCheck) -> Result<(), BackendError>,
+    recheck_text: impl Fn(input::TextCheck) -> Result<Option<i32>, BackendError>,
     sent: &std::cell::Cell<bool>,
 ) -> Result<ActionOutcome, BackendError> {
     if cancelled() {
@@ -232,7 +232,8 @@ pub(super) fn perform(
             "input cancelled before dispatch",
         ));
     }
-    let check_focus = || recheck_text(input::TextCheck::Recipient);
+    let validate = |check| recheck_text(check).map(drop);
+    let check_focus = || validate(input::TextCheck::Recipient);
     let check_target = |points: &[_], travel| {
         if let DeliveryRoute::HidGesture(target) = route
             && !target.current(points, travel)
@@ -326,7 +327,7 @@ pub(super) fn perform(
             let proof = input::requires_edit_proof(&value);
             let before_select = || {
                 if proof {
-                    recheck_text(input::TextCheck::Start)
+                    validate(input::TextCheck::Start)
                 } else {
                     check_focus()
                 }
@@ -360,8 +361,8 @@ pub(super) fn perform(
                     // Select All may still be queued. Its pending selection
                     // cannot be used as the baseline of a plain insertion.
                     match check {
-                        input::TextCheck::PlainStart => check_focus(),
-                        input::TextCheck::PlainEnd(_) => Ok(()),
+                        input::TextCheck::PlainStart => check_focus().map(|()| None),
+                        input::TextCheck::PlainEnd(_) => Ok(None),
                         input::TextCheck::Start => recheck_text(input::TextCheck::Replace),
                         other => recheck_text(other),
                     }

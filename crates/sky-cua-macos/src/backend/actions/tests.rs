@@ -104,7 +104,7 @@ fn refused_window_click_never_marks_an_event_as_posted() {
         button: MouseButton::Left,
         count: 1,
     };
-    let err = perform(input, route, || true, |_| Ok(()), &sent).unwrap_err();
+    let err = perform(input, route, || true, |_| Ok(None), &sent).unwrap_err();
     assert_eq!(err.code, BackendErrorCode::InvalidRequest.as_str());
     assert!(!sent.get());
 }

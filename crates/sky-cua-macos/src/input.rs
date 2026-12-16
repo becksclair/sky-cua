@@ -342,13 +342,16 @@ fn guard_keyboard(secure: bool, active: u64, own: u64) -> Result<(), BackendErro
     Ok(())
 }
 
+fn plain_unicode(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{f700}'..='\u{f747}'))
+}
+
 /// Plan the same Unicode pairs as ordinary typing. A control character can
 /// change the responder instead of inserting text, so reject the entire batch.
 pub(crate) fn plain_segments(text: &str) -> Option<Vec<String>> {
-    if text
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{f700}'..='\u{f747}'))
-    {
+    if !plain_unicode(text) {
         return None;
     }
     plan::text_segments(text)
@@ -373,26 +376,34 @@ pub(crate) enum TextCheck {
     Inserted(Vec<u16>),
 }
 
+// Use the measured field's process queue from the first pair, never as
+// a fallback. The foreground and recipient checks still run for each pair.
+fn plain_route(route: Route, text: &str, target: Option<i32>) -> Route {
+    match (route, target) {
+        (Route::HidTap, Some(pid)) if pid > 0 && !text.is_empty() && plain_unicode(text) => {
+            Route::Process(pid)
+        }
+        _ => route,
+    }
+}
+
 /// Types text as Unicode key events, independent of the keyboard layout.
 pub(crate) fn type_text(
     route: Route,
     text: &str,
     cancelled: &impl Fn() -> bool,
-    recheck: impl Fn(TextCheck) -> Result<(), BackendError>,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
 ) -> Result<(), BackendError> {
     if text.is_empty() {
-        return recheck(TextCheck::Recipient);
+        return recheck(TextCheck::Recipient).map(drop);
     }
     let segments = plan::text_segments(text);
     text_fits(segments.len(), MAX_TEXT_KEY_EVENTS)?;
-    // Recheck the first recipient before creating the HID event source.
-    // Keep that source for the whole request, including all key-up events.
-    let mut source = None;
-    post_text_segments(segments, recheck, |segment| {
-        let poster = match &source {
-            Some(poster) => poster,
-            None => source.insert(Poster::new(route)?),
-        };
+    let mut poster = Poster::new(route)?;
+    post_text_segments(segments, recheck, |segment, target| {
+        // Only the initial check can select a target. Every pair after it
+        // uses the same event source and the same destination.
+        poster.route = plain_route(poster.route, text, target);
         let (key_code, units, implied) = match &segment {
             TextSegment::Unicode(units) => (0, Some(units.as_slice()), 0),
             TextSegment::Key(code) => (*code, None, plan::implied_key_flags(*code)),
@@ -420,8 +431,8 @@ pub(crate) fn requires_edit_proof(value: &str) -> bool {
 
 fn post_text_segments(
     segments: Vec<TextSegment>,
-    recheck: impl Fn(TextCheck) -> Result<(), BackendError>,
-    mut post: impl FnMut(TextSegment) -> Result<(), BackendError>,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
+    mut post: impl FnMut(TextSegment, Option<i32>) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
     // A queued Return or Tab can move focus after a successful focus check.
     // Prove the edits through the last such key with a suffix. Proving the
@@ -452,7 +463,10 @@ fn post_text_segments(
         } else {
             TextCheck::Recipient
         };
-        if let Err(error) = recheck(check).and_then(|()| post(segment)) {
+        let choose_target = matches!(check, TextCheck::PlainStart);
+        if let Err(error) =
+            recheck(check).and_then(|pid| post(segment, if choose_target { pid } else { None }))
+        {
             return Err(if index == 0 {
                 error
             } else {
@@ -864,14 +878,14 @@ mod tests {
             plan::text_segments("\nprivate suffix"),
             |check| {
                 if matches!(check, TextCheck::Start) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 Err(BackendError::new(
                     BackendErrorCode::SnapshotStale,
                     "sibling took focus",
                 ))
             },
-            |segment| {
+            |segment, _| {
                 posted.push(segment);
                 Ok(())
             },
@@ -879,6 +893,20 @@ mod tests {
         .expect_err("must not type in the new key window");
         assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
         assert!(matches!(posted.as_slice(), [TextSegment::Key(_)]));
+    }
+
+    #[test]
+    fn only_a_measured_foreground_insertion_uses_its_own_queue() {
+        use Route::*;
+        let text = "a".repeat(47);
+        assert_eq!(plain_route(HidTap, &text, Some(7)), Process(7));
+        assert_eq!(plain_route(HidTap, &text, None), HidTap);
+        assert_eq!(plain_route(HidTap, &text, Some(0)), HidTap);
+        assert_eq!(plain_route(HidTap, "", Some(7)), HidTap);
+        assert_eq!(plain_route(Process(8), &text, Some(7)), Process(8));
+        for control in ["\na", "send\n", "\t", "\u{2028}", "\u{f701}", "\x08"] {
+            assert_eq!(plain_route(HidTap, control, Some(7)), HidTap);
+        }
     }
 
     #[test]
@@ -894,9 +922,10 @@ mod tests {
                     (2, TextCheck::PlainEnd(21)) => assert!(!done.replace(true)),
                     _ => panic!("unexpected editor check"),
                 }
-                Ok(())
+                Ok(Some(7))
             },
-            |_| {
+            |_, target| {
+                assert_eq!(target, (sent.get() == 0).then_some(7));
                 sent.set(sent.get() + 1);
                 Ok(())
             },
@@ -918,9 +947,9 @@ mod tests {
                         "the focused editor did not change",
                     ));
                 }
-                Ok(())
+                Ok(None)
             },
-            |_| {
+            |_, _| {
                 sent.set(sent.get() + 1);
                 Ok(())
             },
@@ -942,7 +971,7 @@ mod tests {
                         "selection unavailable",
                     ))
                 },
-                |_| panic!("sent a prefix"),
+                |_, _| panic!("sent a prefix"),
             )
             .unwrap_err();
             assert_eq!(error.code, "ActionUnsupportedForEnvironment");
@@ -963,9 +992,9 @@ mod tests {
                     TextCheck::Inserted(units) if units == [10] || units == [9] => Err(
                         BackendError::new(BackendErrorCode::SnapshotStale, "no edit"),
                     ),
-                    _ => Ok(()),
+                    _ => Ok(None),
                 },
-                |segment| {
+                |segment, _| {
                     posted.push(segment);
                     Ok(())
                 },
@@ -987,9 +1016,12 @@ mod tests {
                     TextCheck::Inserted(units) => String::from_utf16(&units).unwrap(),
                     _ => panic!("missing edit check"),
                 });
+                Ok(Some(7))
+            },
+            |_, target| {
+                assert_eq!(target, None);
                 Ok(())
             },
-            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(steps.into_inner(), ["", "🦀", "\n", "second", "\t"]);
@@ -1001,9 +1033,9 @@ mod tests {
             plan::text_segments("send\n"),
             |check| {
                 assert!(matches!(check, TextCheck::Recipient));
-                Ok(())
+                Ok(None)
             },
-            |_| {
+            |_, _| {
                 posted.set(posted.get() + 1);
                 Ok(())
             },
@@ -1020,9 +1052,9 @@ mod tests {
             segments.clone(),
             |_| {
                 steps.borrow_mut().push(None);
-                Ok(())
+                Ok(None)
             },
-            |segment| {
+            |segment, _| {
                 steps.borrow_mut().push(Some(segment));
                 Ok(())
             },
