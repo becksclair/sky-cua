@@ -197,7 +197,13 @@ class Scene:
                 "activate": ("activate_window", {"window_id": str(self.target)}),
                 "click": (
                     "desktop_pointer",
-                    {**fences, "operation": "click", "element_index": index},
+                    {
+                        **fences,
+                        "operation": "click",
+                        "element_index": index,
+                        # The ordinary click must return before the app's delayed raise.
+                        "include_observation": strict,
+                    },
                 ),
                 "focus": (
                     "desktop_semantic",

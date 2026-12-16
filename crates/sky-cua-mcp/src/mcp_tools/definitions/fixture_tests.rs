@@ -1568,3 +1568,177 @@ fn browse_hides_unsupported_operations_even_with_legacy_features_enabled() {
     }
     assert!(registry.contains("browser_input"));
 }
+
+#[test]
+fn macos_surface_prefers_checked_press_and_advertises_observation_opt_out() {
+    let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+    let mut mac_config = process_config(false);
+    mac_config.desktop_launch = super::DesktopLaunchSurface::MacosBundle { enabled: false };
+    let mac = build_tool_registry(&mac_config, &ModelSessionInfo::default());
+
+    let find_tool = |registry: &McpToolRegistry, name: &str| -> Value {
+        registry
+            .tools
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+            .clone()
+    };
+
+    let mac_action_desc = find_tool(&mac, "desktop_action")["description"]
+        .as_str()
+        .expect("mac desktop_action description")
+        .to_string();
+    assert!(mac_action_desc.contains("operation=\"press\""));
+    assert!(mac_action_desc.contains("element_index"));
+    assert!(mac_action_desc.contains("window_title, value, or selected"));
+    assert!(mac_action_desc.contains("operation=\"activate\""));
+    assert!(mac_action_desc.contains("operation=\"perform_action\""));
+    assert!(mac_action_desc.contains("include_observation=false"));
+    assert!(mac_action_desc.contains("Do not call with only operation"));
+
+    let mac_pointer_desc = find_tool(&mac, "desktop_pointer")["description"]
+        .as_str()
+        .expect("mac desktop_pointer description")
+        .to_string();
+    assert!(!mac_pointer_desc.contains("Preferred: pass the appshot_id"));
+    assert!(mac_pointer_desc.contains("prefer desktop_action"));
+    assert!(mac_pointer_desc.contains("canvases, unlabeled controls, partial trees"));
+    assert!(mac_pointer_desc.contains("include_observation=false"));
+    assert!(mac_pointer_desc.contains("Do not call with only operation"));
+
+    // Linux/Windows descriptions stay unchanged.
+    assert!(
+        find_tool(&ordinary, "desktop_pointer")["description"]
+            .as_str()
+            .unwrap()
+            .contains("Preferred: pass the appshot_id")
+    );
+    assert!(
+        !find_tool(&ordinary, "desktop_action")["description"]
+            .as_str()
+            .unwrap()
+            .contains("operation=\"press\"")
+    );
+
+    // Every state-changing desktop tool advertises include_observation only on macOS.
+    for (name, mut sample) in [
+        (
+            "desktop_action",
+            json!({"operation": "activate", "appshot_id": "shot-1", "snapshot_id": "snap-1", "element_index": 0}),
+        ),
+        (
+            "desktop_action",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "element_index": 0,
+                "effect": {"kind": "window_title", "expected": "Next"}
+            }),
+        ),
+        (
+            "desktop_pointer",
+            json!({"operation": "click", "appshot_id": "shot-1", "snapshot_id": "snap-1", "x": 10, "y": 20}),
+        ),
+        (
+            "desktop_pointer",
+            json!({
+                "operation": "drag_between",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "from_x": 1,
+                "from_y": 2,
+                "to_x": 3,
+                "to_y": 4,
+                "destination": {"pid": 43, "window_id": "200", "appshot_id": "shot-2", "snapshot_id": "snap-2"}
+            }),
+        ),
+        (
+            "desktop_keyboard",
+            json!({"operation": "press_key", "appshot_id": "shot-1", "key": "Return"}),
+        ),
+        (
+            "desktop_semantic",
+            json!({"operation": "focus", "appshot_id": "shot-1", "snapshot_id": "snap-1", "element_index": 0}),
+        ),
+        (
+            "desktop_toggle",
+            json!({"appshot_id": "shot-1", "snapshot_id": "snap-1", "element_index": 0}),
+        ),
+        (
+            "desktop_scroll",
+            json!({"direction": "down", "appshot_id": "shot-1", "snapshot_id": "snap-1", "element_index": 0}),
+        ),
+        (
+            "desktop_set_value",
+            json!({"value": "50", "appshot_id": "shot-1", "snapshot_id": "snap-1", "element_index": 0}),
+        ),
+    ] {
+        let mac_tool = find_tool(&mac, name);
+        assert_eq!(
+            mac_tool["inputSchema"]["properties"]["include_observation"]["type"], "boolean",
+            "{name} must advertise include_observation on macOS"
+        );
+        let ord_tool = find_tool(&ordinary, name);
+        assert!(
+            ord_tool["inputSchema"]["properties"]
+                .get("include_observation")
+                .is_none(),
+            "{name} must not advertise include_observation off macOS"
+        );
+        for flag in [true, false] {
+            sample["include_observation"] = json!(flag);
+            assert!(
+                mac.validate_arguments(name, &sample).is_ok(),
+                "{name} {flag}"
+            );
+            assert!(
+                ordinary.validate_arguments(name, &sample).is_err(),
+                "{name} {flag} must fail off macOS"
+            );
+        }
+        sample["include_observation"] = json!("false");
+        assert!(
+            mac.validate_arguments(name, &sample).is_err(),
+            "{name} must reject non-boolean include_observation"
+        );
+    }
+
+    assert!(
+        find_tool(&mac, "activate_window")["inputSchema"]["properties"]
+            .get("include_observation")
+            .is_none(),
+        "activate_window already returns destination_appshot and must not advertise include_observation"
+    );
+
+    // Advertised macOS schemas must stay flattened and match validation schemas minus root composition.
+    for tool in mac.tools.as_array().expect("mac tools") {
+        let name = tool["name"].as_str().expect("tool name");
+        let advertised = tool["inputSchema"].as_object().expect("advertised object");
+        let mut expected = mac
+            .validation_schemas
+            .get(name)
+            .expect("validation schema")
+            .as_object()
+            .expect("validation object")
+            .clone();
+        for key in ["allOf", "oneOf", "anyOf", "not"] {
+            assert!(
+                !advertised.contains_key(key),
+                "mac {name} leaked root {key}"
+            );
+            expected.remove(key);
+        }
+        assert_eq!(
+            advertised, &expected,
+            "mac {name} advertised schema drifted from validation schema"
+        );
+    }
+}

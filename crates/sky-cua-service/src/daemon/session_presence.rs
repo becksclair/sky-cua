@@ -301,6 +301,9 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         | ServiceRequest::McpAction {
             background_only, ..
         }
+        | ServiceRequest::MacAppShot {
+            background_only, ..
+        }
         | ServiceRequest::MacAction {
             background_only, ..
         } => !background_only,

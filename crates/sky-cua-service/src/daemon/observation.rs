@@ -168,6 +168,7 @@ impl ServiceDaemon {
                     },
                     causes,
                     rejected: vec![],
+                    undrawn_frame_sha256: None,
                 };
                 read.observed = Some((mark, status));
                 Ok(Attempt::Read(Box::new(read)))

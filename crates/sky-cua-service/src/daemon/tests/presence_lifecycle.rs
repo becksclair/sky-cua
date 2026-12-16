@@ -165,6 +165,12 @@ async fn background_only_actions_do_not_acquire_or_extend_a_presence_hold() {
             "background_only": true
         }))
         .unwrap(),
+        serde_json::from_value(json!({
+            "type": "mac_appshot", "target": {"window_id": "34", "pid": 42},
+            "context": {"session_id": "ours", "turn_id": "look"},
+            "request_id": "look", "background_only": true
+        }))
+        .unwrap(),
     ] {
         assert!(matches!(
             daemon.handle(frame.clone()).await,

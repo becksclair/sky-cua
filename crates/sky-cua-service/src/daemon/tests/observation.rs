@@ -54,6 +54,8 @@ struct World {
     /// Happens before the next separate sample, such as the last check.
     on_sample: Option<Change>,
     writes: usize,
+    /// A decodable screenshot, so that the service can draw its cursor on it.
+    picture: Option<Vec<u8>>,
     shots: std::collections::HashMap<String, (u64, u64, u64)>,
 }
 
@@ -131,6 +133,7 @@ impl Faulty {
                 reported: Default::default(),
                 on_sample: None,
                 writes: 0,
+                picture: None,
                 shots: Default::default(),
             })),
             dir,
@@ -254,7 +257,12 @@ impl DesktopBackend for Faulty {
 
         let id = sky_cua_platform::snapshot::new_snapshot_id();
         let path = capture_artifacts_dir_with_env(&self.env).join(format!("{id}.jpg"));
-        std::fs::write(&path, visual.to_string()).unwrap();
+        let picture = self.world().picture.clone();
+        std::fs::write(
+            &path,
+            picture.unwrap_or_else(|| visual.to_string().into_bytes()),
+        )
+        .unwrap();
         let mut capture = capture_with_path(&path);
         capture.capture_scope = CaptureScope::Window;
         let element = ElementNode {
@@ -381,6 +389,7 @@ fn capture(target: Option<(u32, &str)>) -> ServiceRequest {
         flags: AppShotCaptureFlags {
             include_ax_text: true,
         },
+        background_only: false,
     }
 }
 
@@ -454,6 +463,47 @@ fn identity_changes() -> Vec<(Cause, Change)> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_drawn_cursor_keeps_the_digest_of_the_window_beneath_it() {
+    let backend = Faulty::new();
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(64, 64, image::Rgb([240, 240, 240]))
+        .write_to(&mut picture, image::ImageFormat::Jpeg)
+        .unwrap();
+    backend.world().picture = Some(picture.into_inner());
+    let daemon = backend.daemon();
+    let plain = observe(&daemon, EXACT).await;
+    assert_eq!(status(&plain).undrawn_frame_sha256, None);
+
+    let mut drawn = vec![];
+    for x in [8.0, 40.0] {
+        daemon.overlay.lock().await.set_state(AgentCursorState {
+            window_handle: None,
+            visible: true,
+            sequence: 0,
+            model_point: Some(AgentCursorPoint {
+                x,
+                y: 8.0,
+                coordinate_space: CoordinateSpace::StreamPixels,
+                mapping_id: None,
+            }),
+            native_point: None,
+            snapshot_id: None,
+            source_action: Some(ActionName::Click),
+            updated_at_ms: 0,
+        });
+        let shot = observe(&daemon, EXACT).await;
+        assert_eq!(status(&shot).causes, [Cause::FrameUnconfirmed]);
+        assert_eq!(
+            status(&shot).undrawn_frame_sha256.as_ref(),
+            Some(&plain.image.sha256)
+        );
+        drawn.push(shot.image.sha256);
+    }
+    assert_ne!(drawn[0], drawn[1]);
+    assert_ne!(drawn[0], plain.image.sha256);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_steady_window_is_verified_and_says_so_once() {
     let backend = Faulty::new();
     let daemon = backend.daemon();
@@ -465,6 +515,7 @@ async fn a_steady_window_is_verified_and_says_so_once() {
             reuse: Reuse::Revalidate,
             causes: vec![],
             rejected: vec![],
+            undrawn_frame_sha256: None,
         }
     );
     assert_eq!(shot.consistency, AppShotConsistency::Stable);

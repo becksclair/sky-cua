@@ -124,6 +124,11 @@ impl DaemonClient for ServiceClient {
     ) -> Result<ServiceResponse> {
         ServiceClient::call_mcp_action(self, request, cancel, required_capabilities)
     }
+
+    #[cfg(target_os = "macos")]
+    fn reader_gone(&self) -> bool {
+        output_closed(libc::STDOUT_FILENO)
+    }
 }
 
 impl ServiceClient {
