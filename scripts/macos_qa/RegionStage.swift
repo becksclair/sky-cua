@@ -86,9 +86,11 @@ if args[1] == "cover" {
     let cover = NSWindow(contentRect: NSRect(x: 1000, y: 300, width: 200, height: 300), styleMask: [.borderless],
                          backing: .buffered, defer: false)
     cover.backgroundColor = NSColor(srgbRed: 0.1, green: 0.2, blue: 0.9, alpha: 1)
+    // The stage can finish launching after this process and regain the front.
+    cover.level = .floating
     cover.orderFrontRegardless()
     emit(["window": cover.windowNumber])
-    app.run()
+    withExtendedLifetime(cover) { app.run() }
 }
 
 let full = NSRect(x: 0, y: 0, width: 1440, height: 900)

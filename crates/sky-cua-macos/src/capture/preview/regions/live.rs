@@ -391,6 +391,22 @@ async fn dirty_rects(backend: &MacosDesktopBackend, scope: &Scope) {
     released().await;
 }
 
+fn desktop_cover(name: &str) -> image::Rgb<u8> {
+    let strip = std::path::PathBuf::from(std::env::var("PREVIEW_EVIDENCE").unwrap()).join(name);
+    assert!(
+        std::process::Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-R1000,300,200,300"])
+            .arg(&strip)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let desktop = image::open(&strip).unwrap().to_rgb8();
+    let covered = *desktop.get_pixel(desktop.width() / 2, desktop.height() / 2);
+    assert!(covered[2] > 180 && covered[0] < 110, "cover {covered:?}");
+    covered
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Sky Box region fixture only"]
 async fn live_preview_regions() {
@@ -454,20 +470,9 @@ async fn live_preview_regions() {
     };
 
     // The desktop shows the cover. The encoded window shows what is under it.
+    let before_cover = desktop_cover("before-cover.png");
     let first = reader.verify("first").await;
-    let strip =
-        std::path::PathBuf::from(std::env::var("PREVIEW_EVIDENCE").unwrap()).join("cover.png");
-    assert!(
-        std::process::Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-R1000,300,200,300"])
-            .arg(&strip)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let desktop = image::open(&strip).unwrap().to_rgb8();
-    let covered = desktop.get_pixel(desktop.width() / 2, desktop.height() / 2);
-    assert!(covered[2] > 180 && covered[0] < 110, "cover {covered:?}");
+    let covered = desktop_cover("cover.png");
     let blue = reader
         .canvas
         .pixels()
@@ -478,7 +483,7 @@ async fn live_preview_regions() {
     assert_eq!(blue, 0, "pixels from outside the shared window");
     println!(
         "regions {}",
-        json!({"scope": {"desktop_cover": covered.0, "cover_pixels_in_update": blue, "against_one_shot": first}})
+        json!({"scope": {"before_cover": before_cover.0, "desktop_cover": covered.0, "cover_pixels_in_update": blue, "against_one_shot": first}})
     );
 
     for mode in [
