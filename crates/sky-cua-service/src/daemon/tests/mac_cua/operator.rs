@@ -23,8 +23,12 @@ use std::sync::atomic::AtomicU64;
 use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
-const LIMIT: Duration = Duration::from_secs(5);
+#[cfg(target_os = "macos")]
+mod live;
+
+const LIMIT: Duration = Duration::from_secs(10);
 const TTL: Duration = Duration::from_secs(60);
+const KEYS: [&str; 4] = ["North", "South", "East", "West"];
 
 /// `through` is the newest command sent when the interruption took effect.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,15 +47,15 @@ enum Entry {
     },
 }
 
-/// Holds one native step at a chosen point.
+/// Holds native work at a chosen point.
 #[derive(Clone, Default)]
-struct Gate {
+pub(super) struct Gate {
     reached: Arc<Notify>,
     release: Arc<Notify>,
 }
 
 impl Gate {
-    async fn pass(&self) {
+    pub(super) async fn pass(&self) {
         self.reached.notify_one();
         self.release.notified().await;
     }
@@ -494,9 +498,9 @@ impl DesktopBackend for Desktop {
 }
 
 /// A local stand-in for the host and its model provider.
-struct Host {
+struct Host<D = Desktop> {
     daemon: Arc<ServiceDaemon>,
-    desktop: Desktop,
+    desktop: D,
     control: Control,
     consent: Consent,
     planner: Planner,
@@ -516,11 +520,29 @@ impl Host {
     }
 
     async fn attach(desktop: Desktop, daemon: Arc<ServiceDaemon>) -> Result<Self, Refusal> {
+        let host = Self::connect(desktop, daemon, window()).await?;
+        *host.desktop.person.session.lock().unwrap() = Some(host.control.clone());
+        Ok(host)
+    }
+
+    async fn authorized(desktop: Desktop) -> (Self, (Basis, String)) {
+        let mut host = Self::begin(desktop).await;
+        host.consent.authorize(Scope::Mutation, TTL);
+        let ready = host.ready().await;
+        (host, ready)
+    }
+}
+
+impl<D> Host<D> {
+    async fn connect(
+        desktop: D,
+        daemon: Arc<ServiceDaemon>,
+        window: MacWindowTarget,
+    ) -> Result<Self, Refusal> {
         let (operator, consent) =
-            DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(window()))?;
+            DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(window))?;
         let control = operator.control();
         let planner = operator.planner();
-        *desktop.person.session.lock().unwrap() = Some(control.clone());
         let mut events = control.subscribe();
         let (_, first) = events.next().await;
         let (client, server) = tokio::io::duplex(64);
@@ -613,13 +635,6 @@ impl Host {
         .await
     }
 
-    async fn authorized(desktop: Desktop) -> (Self, (Basis, String)) {
-        let mut host = Self::begin(desktop).await;
-        host.consent.authorize(Scope::Mutation, TTL);
-        let ready = host.ready().await;
-        (host, ready)
-    }
-
     fn line(&self, body: Body) -> Vec<u8> {
         let message = Message {
             v: 1,
@@ -650,20 +665,32 @@ impl Host {
 
 /// The first word of every title names the command, so each press can be
 /// traced to it. The text crosses UTF-8 boundaries.
-fn propose(id: u64, (basis, snapshot): &(Basis, String)) -> Body {
-    let steps: Vec<_> = (0..4)
-        .map(|i| {
-            json!({"id": 11 + i, "element_index": i,
-                "effect": {"kind": "window_title", "expected": format!("{id} Süd 東 {i}")}})
+fn propose(id: u64, seen: &(Basis, String)) -> Body {
+    let steps = (0..4).map(|i| (i, format!("{id} Süd 東 {i}")));
+    propose_presses(id, seen, &window(), steps)
+}
+
+/// One sequence of these buttons, each with the window title it must lead to.
+fn propose_presses(
+    id: u64,
+    (basis, snapshot): &(Basis, String),
+    window: &MacWindowTarget,
+    presses: impl Iterator<Item = (usize, String)>,
+) -> Body {
+    let steps: Vec<_> = (11..)
+        .zip(presses)
+        .map(|(id, (element, title))| {
+            json!({"id": id, "element_index": element,
+                "effect": {"kind": "window_title", "expected": title}})
         })
         .collect();
     let plan = serde_json::from_value(json!({
         "kind": "sequence",
-        "window": window(),
+        "window": window,
         "snapshot_id": snapshot,
         "deadline_unix_ms": chrono::Utc::now().timestamp_millis() + 4_000,
         "background_only": false,
-        "reversible_presses": ["North", "South", "East", "West"],
+        "reversible_presses": KEYS,
         "steps": steps,
     }))
     .unwrap();

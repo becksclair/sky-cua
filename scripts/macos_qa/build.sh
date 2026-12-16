@@ -30,6 +30,12 @@ elif [[ $suite == appshot-fence ]]; then
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
     xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 scripts/macos_qa/Fence.swift -o "$stage/Fence"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
+elif [[ $suite == operator ]]; then
+    cargo nextest archive --locked -p sky-cua-macos -p sky-cua-service --lib --bin sky-cua-service --archive-file "$stage/probes.tar.zst"
+    cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
+    for fixture in Fixture Operator; do
+        xcrun swiftc -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"
+    done
 elif [[ $suite == cross-drag ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/CrossDrag.swift -o "$stage/CrossDrag"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"

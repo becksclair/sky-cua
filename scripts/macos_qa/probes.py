@@ -132,6 +132,7 @@ def probe(name: str, **env: str) -> str:
                 "preview_authority": 175,
                 "preview_regions": 300,
                 "observation_fence": 420,
+                "operator_session": 180,
             }.get(name, 60),
             check=True,
         )

@@ -76,6 +76,7 @@ def main() -> None:
             "indexed",
             "cua-cancellation",
             "takeover",
+            "operator",
             "cua-denied",
             "cua-screen-only",
             "exclusion",
@@ -321,7 +322,11 @@ def main() -> None:
 
             run_takeover()
             return
-        if suite == "preview":
+        if suite == "operator":
+            from macos_qa.operator_session import run_operator
+
+            report.check("operator", run_operator, ", ".join(sorted(missing)))
+        elif suite == "preview":
             from macos_qa.preview import preview
 
             report.check("preview", preview, ", ".join(sorted(missing - {"post_event"})))
