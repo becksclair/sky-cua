@@ -106,13 +106,12 @@ pub(crate) struct KeyboardRecipient {
     pub(crate) pid: i32,
     focus: AxElement,
     edit: Option<super::shortcut::Selection>,
+    pub(crate) plain_target: Option<i32>,
 }
 
 impl KeyboardRecipient {
-    /// An editor baseline is available. Only the initial plain-text
-    /// check may use this to address input to the measured process.
-    pub(crate) fn measured_pid(&self) -> Option<i32> {
-        self.edit.as_ref().map(|_| self.pid)
+    fn insertion_target(&self, measured: bool) -> Option<i32> {
+        (measured && self.focus.process_id() == Some(self.pid)).then_some(self.pid)
     }
 
     #[cfg(test)]
@@ -121,6 +120,7 @@ impl KeyboardRecipient {
             pid: 7,
             focus: AxElement::system_wide(),
             edit: None,
+            plain_target: None,
         }
     }
 
@@ -162,6 +162,7 @@ impl KeyboardRecipient {
                     return Ok(current);
                 };
                 let before = super::shortcut::plain_field(&current.focus, scope.active(), guard)?;
+                current.plain_target = current.insertion_target(before.is_some());
                 confirm()?;
                 current.edit = before;
                 return Ok(current);
@@ -224,6 +225,7 @@ impl KeyboardRecipient {
             pid: context.pid,
             focus,
             edit: None,
+            plain_target: None,
         })
     }
 }
@@ -707,6 +709,22 @@ fn blocked() -> BackendError {
 mod tests {
     use super::*;
     use crate::coords::desktop_rect;
+
+    #[test]
+    fn only_a_measured_field_in_the_window_process_selects_its_queue() {
+        let pid = i32::try_from(std::process::id()).unwrap();
+        let mut recipient = KeyboardRecipient::untracked();
+        recipient.pid = pid;
+        recipient.focus = AxElement::application(pid);
+        assert_eq!(recipient.insertion_target(true), Some(pid));
+        assert_eq!(recipient.insertion_target(false), None);
+
+        // A window can host a remote field. Never address it to the host.
+        recipient.pid += 1;
+        assert_eq!(recipient.insertion_target(true), None);
+        recipient.focus = AxElement::system_wide();
+        assert_eq!(recipient.insertion_target(true), None);
+    }
 
     #[test]
     fn only_the_frontmost_sibling_over_the_target_point_can_explain_a_missed_hit() {

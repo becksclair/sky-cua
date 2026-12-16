@@ -714,7 +714,7 @@ impl DesktopBackend for MacosDesktopBackend {
                                     check,
                                 },
                             )?;
-                            let target = current.measured_pid();
+                            let target = current.plain_target;
                             recipient.set(Some(current));
                             Ok(target)
                         },

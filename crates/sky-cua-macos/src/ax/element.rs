@@ -128,6 +128,14 @@ impl AxElement {
         Self(unsafe { AXUIElement::new_application(pid) })
     }
 
+    /// The process that owns this element, which may differ from its window's.
+    pub(super) fn process_id(&self) -> Option<i32> {
+        let mut pid = 0;
+        // SAFETY: the retained element and writable pid live through the call.
+        let result = unsafe { self.0.pid(NonNull::from(&mut pid)) };
+        (result == AXError::Success && pid > 0).then_some(pid)
+    }
+
     pub(super) fn native(&self) -> &AXUIElement {
         &self.0
     }

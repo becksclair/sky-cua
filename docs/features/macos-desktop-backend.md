@@ -752,10 +752,12 @@ desktop MCP calls, JavaScript actions and the `set_value` fallback.
 
 For plain `type_text` in an observed, writable native `AXTextField` with
 a readable caret and no selected text, the service checks the character
-count and caret after the last event. For ordinary Unicode text it targets
-that process from the first key pair. A foreground action still requires
-the same process in front before every pair. Keys that can move focus,
-control characters, and physical replacements keep their original routes.
+count and caret after the last event. For ordinary Unicode text, Sky can
+address the foreground app directly from the first key pair if Accessibility
+confirms the field and the window belong to the same process. It still
+requires that process in front before every pair. A field hosted by another
+process, a missing process ID, control characters, and physical replacements
+keep their original routes.
 
 The readback excludes any selected autocomplete
 suggestion at the caret and waits up to 160 ms for a delayed edit, including
