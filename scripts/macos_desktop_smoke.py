@@ -61,6 +61,7 @@ def main() -> None:
             "chromium",
             "electron",
             "effects",
+            "checked-effects",
             "overlay",
             "menu",
             "cold",
@@ -117,6 +118,17 @@ def main() -> None:
         CONTROL.mkdir(mode=0o700)
         try:
             run_timing()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
+    if suite == "checked-effects":
+        from macos_qa.checked_effects import run_checked
+        from macos_qa.packaging import record_archive
+
+        record_archive()
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_checked(args.repetitions)
         finally:
             shutil.rmtree(CONTROL)
         return

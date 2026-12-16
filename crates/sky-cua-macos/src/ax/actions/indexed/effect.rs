@@ -175,8 +175,10 @@ impl Target {
         let observed = boundary.observed;
         if let Some(stamp) = &self.stamp {
             stamp.verify_until(&self.element, deadline)?;
-            if !descends_from(&self.element, &observed.scope.root, guard)? {
-                return Err(stale("effect evidence left its window"));
+            if !descends_from(&self.element, &observed.scope.root, guard)?
+                || !crate::ax::unprotected_element(&self.element)?
+            {
+                return Err(stale("effect evidence left its window or became protected"));
             }
         }
         boundary.stamp.verify_until(boundary.control, deadline)?;
@@ -216,18 +218,22 @@ pub(super) struct Watch<'a> {
 }
 
 impl Watch<'_> {
-    pub(super) fn baseline(
-        &self,
-        context: &LaneContext,
-        guard: &JobGuard<'_>,
-        boundary: &Boundary<'_>,
-    ) -> Result<(), BackendError> {
+    pub(super) fn baseline(&self, guard: &JobGuard<'_>) -> Result<(), BackendError> {
         guard.ensure_wanted()?;
         if self.target.before == self.target.expected
             || self.target.read(self.deadline)? != self.target.before
         {
             return Err(stale("effect already present or baseline changed"));
         }
+        guard.ensure_wanted()
+    }
+
+    pub(super) fn validate(
+        &self,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        boundary: &Boundary<'_>,
+    ) -> Result<(), BackendError> {
         self.target
             .validate(context, guard, boundary, self.deadline)
     }
@@ -292,11 +298,7 @@ impl Watch<'_> {
                 0,
                 sky_cua_platform::effect_trace::Event::AxEffectRead,
             );
-            if self
-                .target
-                .validate(context, guard, boundary, self.deadline)
-                .is_ok()
-            {
+            if self.validate(context, guard, boundary).is_ok() {
                 receipt.outcome = MacEffectOutcome::Verified;
             }
             break;

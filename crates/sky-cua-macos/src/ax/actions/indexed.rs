@@ -340,7 +340,11 @@ impl AxRuntime {
                 stamp: &stamp,
             };
             if let Some(watch) = &watch {
-                watch.baseline(context, guard, &boundary)?;
+                watch.baseline(guard)?;
+                // A separate evidence getter can move the same retained
+                // control or withdraw its action without changing its stamp.
+                validate_control(&node, &read(&element, deadline)?, &capture, action)?;
+                watch.validate(context, guard, &boundary)?;
             }
             begin_write(&writing, guard)?;
             if let Some((value, span)) = selection {
