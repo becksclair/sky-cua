@@ -996,6 +996,17 @@ fn handle_action_call(
         .get("window_id")
         .and_then(Value::as_str)
         .and_then(optional_non_empty_string);
+    // Keyboard actions send these on as their own window target.
+    if !matches!(action, ActionName::TypeText | ActionName::PressKey)
+        && let Some(message) = post_action::take_window_check(
+            service,
+            &mut arguments,
+            &appshot_id,
+            snapshot_id.as_deref(),
+        )
+    {
+        return tool_error("ObservationWindowMismatch", message);
+    }
     normalize_action_coordinate_targets(&action, snapshot_id.is_some(), &mut arguments);
     normalize_action_selector_targets(&action, snapshot_id.is_some(), &mut arguments);
     let element_index = element_index_from_arguments(&arguments)
@@ -2156,6 +2167,43 @@ mod tests {
             }
             args["background_only"] = json!("true");
             assert!(mac.validate_arguments(name, &args).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn mac_actions_accept_the_window_their_observation_came_from() {
+        let mac = macos_launch_registry(false);
+        let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+        for (name, mut args) in [
+            ("desktop_pointer", json!({"operation":"click","x":2,"y":3})),
+            (
+                "desktop_scroll",
+                json!({"direction":"down","element_index":1}),
+            ),
+            (
+                "desktop_action",
+                json!({"operation":"activate","element_index":1}),
+            ),
+            (
+                "desktop_action",
+                json!({"operation":"perform_action","element_index":1,"action_name":"pick"}),
+            ),
+            (
+                "desktop_semantic",
+                json!({"operation":"focus","element_index":1}),
+            ),
+            ("desktop_toggle", json!({"element_index":1})),
+            ("desktop_set_value", json!({"element_index":1,"value":"30"})),
+        ] {
+            args["appshot_id"] = json!("shot");
+            args["snapshot_id"] = json!("snapshot");
+            args["pid"] = json!(77);
+            args["window_id"] = json!("34");
+            assert!(mac.validate_arguments(name, &args).is_ok(), "{name}");
+            assert!(ordinary.validate_arguments(name, &args).is_err(), "{name}");
+            let advertised = &advertised_tool(&mac, name).unwrap()["inputSchema"]["properties"];
+            assert_eq!(advertised["pid"]["type"], "integer", "{name}");
+            assert_eq!(advertised["window_id"]["type"], "string", "{name}");
         }
     }
 

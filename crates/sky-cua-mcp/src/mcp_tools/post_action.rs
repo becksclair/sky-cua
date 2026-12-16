@@ -248,6 +248,44 @@ pub(crate) fn default_include_observation() -> bool {
     true
 }
 
+/// Remove the caller's `pid` and `window_id` and return why the action must be
+/// refused when they do not describe the referenced observation.
+pub(crate) fn take_window_check(
+    service: &impl McpService,
+    arguments: &mut Value,
+    appshot_id: &str,
+    snapshot_id: Option<&str>,
+) -> Option<String> {
+    let arguments = arguments.as_object_mut()?;
+    let pid = arguments.remove("pid");
+    let window_id = arguments.remove("window_id");
+    if pid.is_none() && window_id.is_none() {
+        return None;
+    }
+
+    let Some(observed) = service
+        .desktop_observations()
+        .and_then(|cache| cache.lookup(appshot_id, snapshot_id))
+    else {
+        return Some(
+            "Nothing was sent: this connection has no record of the observation named by appshot_id, so pid and window_id cannot be checked. Call observe(surface=\"desktop\") and use its ids.".to_string(),
+        );
+    };
+    let pid_matches = pid.is_none_or(|pid| pid.as_u64() == observed.pid.map(u64::from));
+    let window_matches = window_id.is_none_or(|id| id.as_str() == Some(&observed.window_id));
+    if pid_matches && window_matches {
+        return None;
+    }
+
+    let owner = observed
+        .pid
+        .map_or_else(|| "unknown".to_string(), |pid| pid.to_string());
+    Some(format!(
+        "Nothing was sent: the observation named by appshot_id belongs to window_id {} (pid {owner}), not the pid and window_id given. Observe the intended window and use its ids.",
+        observed.window_id
+    ))
+}
+
 /// Captures a fresh exact-window AppShot on macOS after an action returns,
 /// compares it against the cached baseline observation, and enriches `result`
 /// in place without ever turning a completed action into an error or clearing

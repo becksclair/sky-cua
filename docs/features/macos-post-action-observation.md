@@ -29,6 +29,11 @@ When the MCP client advertises the macOS desktop surface:
   and `desktop_set_value`) accept an optional boolean `include_observation`
   (default `true`). Pass `include_observation: false` to return only the
   action outcome.
+- The element, scroll and pointer tools also accept the `pid` and `window_id`
+  that the observation came from. They are a check, not a way to pick another
+  window: if either one does not match the observation named by `appshot_id`,
+  or this connection never saw that observation, the call is refused with
+  `ObservationWindowMismatch` before any input.
 
 ## Post-Action Observation Behavior
 

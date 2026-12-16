@@ -467,19 +467,51 @@ pub(crate) fn build_tool_registry(
 /// Exact branches have their own closed property sets. Extend those as
 /// well as the flattened tools/list schema, only for the Mac surface.
 fn add_macos_boolean_option(schema: &mut Value, name: &str, description: &str) {
-    if schema["additionalProperties"] == false {
-        schema["properties"][name] = json!({
+    add_macos_option(
+        schema,
+        name,
+        &json!({
             "type": "boolean",
             "description": description
-        });
+        }),
+    );
+}
+
+/// A branch that already defines the property keeps its own contract.
+fn add_macos_option(schema: &mut Value, name: &str, property: &Value) {
+    if schema["additionalProperties"] == false && schema["properties"].get(name).is_none() {
+        schema["properties"][name] = property.clone();
     }
     for key in ["allOf", "oneOf"] {
         if let Some(branches) = schema.get_mut(key).and_then(Value::as_array_mut) {
             for branch in branches {
-                add_macos_boolean_option(branch, name, description);
+                add_macos_option(branch, name, property);
             }
         }
     }
+}
+
+/// Agents that pick a window by PID and window ID repeat both on the action.
+/// Accept them as a check against the referenced observation.
+fn add_window_check(schema: &mut Value) {
+    add_macos_option(
+        schema,
+        "pid",
+        &json!({
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional check: refuse before input unless the observation named by appshot_id belongs to this process."
+        }),
+    );
+    add_macos_option(
+        schema,
+        "window_id",
+        &json!({
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional check: refuse before input unless the observation named by appshot_id belongs to this window."
+        }),
+    );
 }
 
 fn add_background_policy(schema: &mut Value) {
@@ -547,6 +579,8 @@ fn apply_desktop_surface(
             if returns_observation {
                 add_include_observation(validation);
                 add_include_observation(&mut tool["inputSchema"]);
+                add_window_check(validation);
+                add_window_check(&mut tool["inputSchema"]);
             }
         }
     }

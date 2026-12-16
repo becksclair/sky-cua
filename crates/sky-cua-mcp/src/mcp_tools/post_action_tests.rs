@@ -1779,6 +1779,84 @@ fn activate_first_control(
 }
 
 #[test]
+fn a_repeated_pid_and_window_id_must_match_the_observation_before_any_input() {
+    let img = TempImage::new(b"png");
+    let shot = |appshot_id, snapshot_id| {
+        make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title: "Editor",
+                sha256: "aaaa",
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "Bold"}]),
+        )
+    };
+    let service = FakeMacService::macos([
+        Ok(shot("shot-1", "snap-1")),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(shot("shot-2", "snap-2")),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    service.take_requests();
+
+    let activate = |(appshot_id, snapshot_id): (&str, &str), target: Value| {
+        let mut arguments = json!({
+            "operation": "activate",
+            "appshot_id": appshot_id,
+            "snapshot_id": snapshot_id,
+            "element_index": 0
+        });
+        for (key, value) in target.as_object().expect("target") {
+            arguments[key] = value.clone();
+        }
+        handle_session_tool_call(
+            &service,
+            &heuristics,
+            &model,
+            &registry,
+            "desktop_action",
+            arguments,
+        )
+        .expect("activate")
+    };
+    let observed = ("shot-1", "snap-1");
+    for (ids, target) in [
+        (observed, json!({"pid": 43, "window_id": "100"})),
+        (observed, json!({"pid": 42, "window_id": "101"})),
+        (observed, json!({"pid": 4_294_967_338_u64})),
+        (
+            ("shot-unknown", "snap-unknown"),
+            json!({"pid": 42, "window_id": "100"}),
+        ),
+    ] {
+        let refused = activate(ids, target.clone());
+        assert_eq!(refused["isError"], true, "{target}");
+        assert_eq!(
+            refused["structuredContent"]["result"]["code"], "ObservationWindowMismatch",
+            "{refused}"
+        );
+        assert!(service.take_requests().is_empty(), "{target}");
+    }
+
+    let accepted = activate(observed, json!({"pid": 42, "window_id": "100"}));
+    assert_eq!(accepted["isError"], false, "{accepted}");
+    let requests = service.take_requests();
+    assert!(matches!(
+        &requests[0],
+        ServiceRequest::ExecuteAction { request }
+            if request.arguments.get("pid").is_none()
+                && request.arguments.get("window_id").is_none()
+    ));
+}
+
+#[test]
 fn a_dialog_behind_many_controls_survives_the_list_limit() {
     let row = |index: usize, number: usize| {
         json!({
