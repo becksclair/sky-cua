@@ -531,6 +531,7 @@ setInterval(() => {}, 1000);
     await chmod(fakeNode, 0o755);
     const manager = new RuntimeManager({
       nodePath: fakeNode,
+      sigtermGraceMs: 25,
       cwd: directory,
       allowHostNode: true,
     });
@@ -544,7 +545,7 @@ setInterval(() => {}, 1000);
       const first = manager.execute("await new Promise(() => {})", {
         requestId: "timeout-race",
         requestMeta: null,
-        timeoutMs: 100,
+        timeoutMs: 20,
       });
       const firstRejected = assert.rejects(first, /cancelled/u);
       const state = manager as unknown as { termination: Promise<void> | null };

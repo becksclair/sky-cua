@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ import verify_darwin_release as verify
 from _artifact_helpers import canonical_json_bytes, sha256_file
 from _cua_fixture import write_cua_node
 from _cua_node_tree import _file_manifest, _tree_hash
-from test_darwin_packaging import desktop_core as desktop_core
+from test_darwin_packaging import configure_darwin, make_desktop_core
 
 TAG = f"standalone-v{standalone.PRODUCT_VERSION}"
 JS = "lib/node_modules/@heliasar/sky-cua/dist/index.js"
@@ -45,8 +46,23 @@ def _seal(root: Path) -> None:
     _write(root / "RELEASE.json", standalone._desktop_manifest(root))
 
 
+@pytest.fixture(scope="module")
+def base_payload(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("base-release")
+    with pytest.MonkeyPatch.context() as patch:
+        core = make_desktop_core(root, patch)
+        return _build_payload(root, core)
+
+
 @pytest.fixture
-def payload(tmp_path: Path, desktop_core: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def payload(base_payload: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    configure_darwin(monkeypatch)
+    repo = shutil.copytree(base_payload.parent / "producer", tmp_path / "producer", symlinks=True)
+    monkeypatch.setattr(verify, "REPO_ROOT", repo)
+    return shutil.copytree(base_payload, tmp_path / verify.PACKAGE, symlinks=True)
+
+
+def _build_payload(tmp_path: Path, desktop_core: Path) -> Path:
     component = write_cua_node(tmp_path / "node", verify.DARWIN_ARM64)
     shutil.copyfile(
         desktop_core / "browser/browser-client.mjs",
@@ -113,7 +129,6 @@ def payload(tmp_path: Path, desktop_core: Path, monkeypatch: pytest.MonkeyPatch)
     revision = git("commit-tree", git("write-tree"), "-m", "fixture")
     git("update-ref", "refs/tags/" + TAG, revision)
     source.write_text("uncommitted source")
-    monkeypatch.setattr(verify, "REPO_ROOT", repo)
 
     _write(
         component / verify.ATTESTATION,
@@ -146,7 +161,8 @@ def _check(
     expected: str = TAG,
 ) -> None:
     archive = payload.parent / "test.tar.gz"
-    standalone._archive_payload(payload, archive)
+    with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=1) as tar:
+        tar.add(payload, arcname=payload.name)
     capsys.readouterr()
     code = verify.main(["--archive", str(archive), "--expected", expected])
     output = capsys.readouterr().out

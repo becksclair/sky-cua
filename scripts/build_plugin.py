@@ -680,7 +680,14 @@ def main() -> int:
         default="development",
         help="Use a self-contained development Browser runtime or the standalone release root.",
     )
-    parser.add_argument(
+    phase = parser.add_mutually_exclusive_group()
+    phase.add_argument(
+        "--binaries-only", action="store_true", help="Build release binaries without staging."
+    )
+    phase.add_argument(
+        "--stage-only", action="store_true", help="Stage previously built release binaries."
+    )
+    phase.add_argument(
         "--release-core-commit",
         help=(
             "build an isolated complete-release core from exactly this clean Git commit, "
@@ -716,7 +723,10 @@ def main() -> int:
 
     if args.portable_x86_64_v3:
         configure_portable_x86_64_v3_build()
-    build_release_binaries(validate_portable_x86_64_v3=args.portable_x86_64_v3)
+    if not args.stage_only:
+        build_release_binaries(validate_portable_x86_64_v3=args.portable_x86_64_v3)
+    if args.binaries_only:
+        return 0
     args.dist_root.parent.mkdir(parents=True, exist_ok=True)
     stage_bundle(
         args.dist_root,

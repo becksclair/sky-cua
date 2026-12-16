@@ -61,8 +61,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
+      # The cache key ignores profiles in the root Cargo.toml. Bump this when they
+      # change, or main keeps restoring stale artifacts and never saves new ones.
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: &rust-cache-key v1-rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: taiki-e/install-action@v2
@@ -84,6 +87,7 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: *rust-cache-key
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:

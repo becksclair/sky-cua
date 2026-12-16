@@ -1,0 +1,4 @@
+# A developer's ~/.cargo/config.toml overrides Cargo.toml profiles, and this
+# file overrides both. Keep in sync with [profile.release] in Cargo.toml.
+[profile.release]
+codegen-units = 16

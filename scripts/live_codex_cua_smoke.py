@@ -105,7 +105,12 @@ def serve_html_fixture(html: bytes, evidence: dict[str, str]) -> Iterator[str]:
     """Serve a single static HTML page on a loopback port; yield its URL."""
     handler = _html_fixture_handler(html, evidence)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, name="sky-cua-html-fixture", daemon=True)
+    thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.01},
+        name="sky-cua-html-fixture",
+        daemon=True,
+    )
     thread.start()
     try:
         host, port = cast(tuple[str, int], server.server_address)

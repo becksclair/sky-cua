@@ -153,7 +153,7 @@ def test_request_timeout_reports_stderr_tail() -> None:
     client = make_client(process)
     try:
         with pytest.raises(TimeoutError) as excinfo:
-            client.request("initialize", timeout=0.4)
+            client.request("initialize", timeout=0.05)
     finally:
         client.close()
 
@@ -224,7 +224,7 @@ def test_read_message_times_out_while_process_is_quiet() -> None:
     client = make_client(process)
     try:
         with pytest.raises(TimeoutError, match="timed out waiting for app-server message"):
-            client.read_message(timeout=0.3)
+            client.read_message(timeout=0.05)
     finally:
         client.close()
 

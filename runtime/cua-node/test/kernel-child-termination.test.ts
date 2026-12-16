@@ -7,7 +7,7 @@ import { RuntimeManager } from "../src/host/runtime-manager.ts";
 import { KERNEL_SOURCE } from "../src/kernel/kernel.ts";
 import { TEST_NODE_PATH } from "./test-node-path.ts";
 
-const FINAL_EXIT_ERROR = /node_repl kernel did not exit within 250ms after SIGKILL/u;
+const FINAL_EXIT_ERROR = /node_repl kernel did not exit within 20ms after SIGKILL/u;
 const SETTLEMENT_DEADLINE_MS = 1_000;
 
 class UnstoppableChild extends EventEmitter {
@@ -35,13 +35,14 @@ type RuntimeManagerState = {
   child: KernelChild | null;
 };
 
-function createUnstoppableKernel(): {
+function createUnstoppableKernel(useDefaults = false): {
   child: UnstoppableChild;
   kernel: KernelChild;
 } {
   const child = new UnstoppableChild();
   const kernel = new KernelChild({
     nodePath: TEST_NODE_PATH,
+    ...(useDefaults ? {} : { sigtermGraceMs: 20, sigkillGraceMs: 20 }),
     cwd: process.cwd(),
     env: { ...process.env },
   });
@@ -65,11 +66,11 @@ async function settlesWithin<T>(promise: Promise<T>): Promise<T> {
 }
 
 test("KernelChild termination rejects after the final SIGKILL exit deadline", async () => {
-  const { child, kernel } = createUnstoppableKernel();
+  const { child, kernel } = createUnstoppableKernel(true);
 
   await assert.rejects(
     settlesWithin(kernel.terminate("fixture termination")),
-    FINAL_EXIT_ERROR,
+    /node_repl kernel did not exit within 250ms after SIGKILL/u,
   );
   assert.deepEqual(child.signals, ["SIGTERM", "SIGKILL"]);
   assert.equal(child.listenerCount("exit"), 0);

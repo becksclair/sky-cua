@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack, nullcontext
+from functools import cache
 from unittest.mock import Mock, patch
 
 import pytest
@@ -27,6 +29,7 @@ GREEN = (26, 140, 89)
 PINK = (255, 96, 172)
 
 
+@cache
 def picture(tick: int, *, glyph: bool = False, glow: bool = False) -> bytes:
     width, height = REGION[2:]
     rgb = bytearray(bytes(GREEN) * (width * height))
@@ -67,16 +70,18 @@ def test_preview_needs_both_visible_cover_and_glyph(monkeypatch: pytest.MonkeyPa
         check(both, GREEN)
 
 
+@cache
+def _measured(tick: int, visible: bool) -> dict[str, object]:
+    return measure(picture(tick, glyph=visible, glow=visible))
+
+
 def shot(cursor: str, *, capture: str = "display", visible: bool = False) -> dict[str, object]:
-    row = measure(picture(1000, glyph=visible, glow=visible))
+    row = _measured(1000, visible)
     return {"capture": capture, "cursor": cursor, "started": 49.9, "ended": 50.1, **row}
 
 
 def frames(*visible: bool) -> list[dict[str, object]]:
-    return [
-        measure(picture(tick, glyph=v, glow=v))
-        for tick, v in zip((998, 1000, 1002), visible, strict=True)
-    ]
+    return [_measured(tick, v).copy() for tick, v in zip((998, 1000, 1002), visible, strict=True)]
 
 
 def test_the_detector_needs_both_parts_and_a_partial_leak_is_not_clean() -> None:
@@ -97,26 +102,28 @@ def test_an_image_without_the_stage_has_no_tick() -> None:
 @pytest.mark.parametrize(
     ("capture", "presented", "verdict"),
     [
-        (shot("on"), frames(True, True, True), "pass"),
-        (shot("on", visible=True), frames(True, True, True), "fail"),
+        (lambda: shot("on"), lambda: frames(True, True, True), "pass"),
+        (lambda: shot("on", visible=True), lambda: frames(True, True, True), "fail"),
         # A clean capture proves nothing while the cursor was away.
-        (shot("on"), frames(True, False, True), "inconclusive"),
-        (shot("on"), frames(True, True, True)[:1], "inconclusive"),
-        (shot("on"), frames(True, True, True)[1:2], "inconclusive"),
-        (shot("off"), frames(False, False, False), "pass"),
-        (shot("off"), frames(False, True, False), "inconclusive"),
-        (shot("shareable", visible=True), frames(True, True, True), "pass"),
-        (shot("shareable"), frames(True, True, True), "fail"),
-        (shot("shareable", capture="appshot"), frames(True, True, True), "pass"),
-        (shot("barrier"), frames(True, False, True), "pass"),
-        (shot("barrier"), frames(True, True, True), "fail"),
-        (shot("barrier"), frames(True, False, False), "fail"),
+        (lambda: shot("on"), lambda: frames(True, False, True), "inconclusive"),
+        (lambda: shot("on"), lambda: frames(True, True, True)[:1], "inconclusive"),
+        (lambda: shot("on"), lambda: frames(True, True, True)[1:2], "inconclusive"),
+        (lambda: shot("off"), lambda: frames(False, False, False), "pass"),
+        (lambda: shot("off"), lambda: frames(False, True, False), "inconclusive"),
+        (lambda: shot("shareable", visible=True), lambda: frames(True, True, True), "pass"),
+        (lambda: shot("shareable"), lambda: frames(True, True, True), "fail"),
+        (lambda: shot("shareable", capture="appshot"), lambda: frames(True, True, True), "pass"),
+        (lambda: shot("barrier"), lambda: frames(True, False, True), "pass"),
+        (lambda: shot("barrier"), lambda: frames(True, True, True), "fail"),
+        (lambda: shot("barrier"), lambda: frames(True, False, False), "fail"),
     ],
 )
 def test_a_verdict_depends_on_what_the_display_presented(
-    capture: dict[str, object], presented: list[dict[str, object]], verdict: str
+    capture: Callable[[], dict[str, object]],
+    presented: Callable[[], list[dict[str, object]]],
+    verdict: str,
 ) -> None:
-    assert judge(capture, presented).startswith(verdict)
+    assert judge(capture(), presented()).startswith(verdict)
 
 
 def test_a_run_that_stopped_before_its_controls_does_not_pass() -> None:

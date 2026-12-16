@@ -20,8 +20,15 @@ macos_rust_packages := "--workspace --exclude sky-cua-linux --exclude sky-cua-co
 windows_rust_packages := macos_rust_packages + " --exclude sky-cua-input-helper"
 
 verify-rust-linux:
+    #!/usr/bin/env bash
+    set -euo pipefail
     cargo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo tree --workspace --locked --offline --edges features --invert atspi-connection --depth 5 | awk '
+        /atspi-connection feature "(default|p2p)"/ { print; forbidden=1 }
+        /atspi-connection feature "wrappers"/ { found=1 }
+        END { exit forbidden || !found }
+    '
     cargo nextest run --workspace
 
 # rustfmt needs no system libraries, so formatting still covers every crate.
@@ -39,29 +46,58 @@ verify-python:
     uv run ruff format --check scripts
     uv run ruff check scripts
     uv run basedpyright
-    uv run pytest --ignore=scripts/test_browser_control_acceptance.py
+    uv run pytest -n auto --dist worksteal --ignore=scripts/test_browser_control_acceptance.py
 
 verify-python-full:
     uv run ruff format --check scripts
     uv run ruff check scripts
     uv run basedpyright
-    uv run pytest
+    uv run pytest -n auto --dist worksteal
 
-# Typechecks and tests the three bun projects. All three are installed first
-# because packages/browser-use's tests import runtime/cua-node source; then
-# browser-use is built before its tests (runtime/cua-node's tests read its
-# build output) and cua-node is built before its lock-truth tests. Uses
-# `bun run test` (the package scripts), never bare `bun test`, because
-# sky-cua-js's script builds dist/ before testing.
+# Browser tests import the runtime, and runtime tests read the built browser client.
 verify-js:
     #!/usr/bin/env bash
     set -euo pipefail
+    wait_all() {
+        local pid result=0
+        for pid in "$@"; do
+            wait "$pid" || result=$?
+        done
+        return "$result"
+    }
+
+    installs=()
     for dir in packages/browser-use packages/sky-cua-js runtime/cua-node; do
-        (cd "$dir" && bun install --frozen-lockfile)
+        (cd "$dir" && bun install --frozen-lockfile) &
+        installs+=("$!")
     done
-    (cd packages/browser-use && bun run build && bun run typecheck && bun run test)
-    (cd packages/sky-cua-js && bun run typecheck && bun run test)
-    (cd runtime/cua-node && bun run build && bun run typecheck && bun run test)
+    wait_all "${installs[@]}"
+    (cd packages/browser-use && bun run build)
+
+    (
+        cd packages/browser-use
+        bun run typecheck & types=$!
+        bun run test & tests=$!
+        wait_all "$types" "$tests"
+    ) & browser=$!
+    (
+        cd packages/sky-cua-js
+        bun run build
+        bun run typecheck & types=$!
+        bun test test & tests=$!
+        wait_all "$types" "$tests"
+    ) & sdk=$!
+    (
+        cd runtime/cua-node
+        bun run build
+        bun run typecheck & jobs=("$!")
+        for suite in contracts test production compliance; do
+            bun test "./$suite" &
+            jobs+=("$!")
+        done
+        wait_all "${jobs[@]}"
+    ) & runtime=$!
+    wait_all "$browser" "$sdk" "$runtime"
 
 # Skips (exit 0 with a message) when no JDK is available. Prefers mise-pinned JDK (mise.toml) when available.
 verify-kotlin:

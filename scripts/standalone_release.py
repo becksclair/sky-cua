@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import _claude_config
@@ -148,8 +150,8 @@ def _validate_cua_node(root: Path, target: str) -> None:
                 "lib/node_modules/@heliasar/sky-cua/dist/index.js",
             )
         )
-    checksums = {}
-    for entry in metadata["checksums"]["files"]:
+
+    def verify_file(entry: dict[str, str]) -> tuple[str, str]:
         relative = entry["path"]
         file = root / relative
         if not file.resolve().is_relative_to(root) or file.is_symlink() or not file.is_file():
@@ -157,8 +159,11 @@ def _validate_cua_node(root: Path, target: str) -> None:
         with file.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != entry["sha256"]:
                 raise ValueError(f"cua-node checksum mismatch for {target}: {relative}")
-        checksums[relative] = entry["sha256"]
-        required.discard(relative)
+        return relative, entry["sha256"]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        checksums = dict(pool.map(verify_file, metadata["checksums"]["files"]))
+    required.difference_update(checksums)
     if required:
         raise ValueError(f"incomplete cua-node manifest for {target}: {sorted(required)}")
     for name in ("node", "node_repl"):
@@ -475,9 +480,37 @@ def _archive_payload(payload_root: Path, archive_path: Path) -> None:
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = archive_path.with_name(f".{archive_path.name}.tmp-{os.getpid()}")
     _remove_path(temporary)
-    with tarfile.open(temporary, "w:gz", format=tarfile.PAX_FORMAT) as archive:
-        archive.add(payload_root, arcname=payload_root.name, recursive=True)
-    os.replace(temporary, archive_path)
+    try:
+        pigz = shutil.which("pigz")
+        if pigz is None:
+            # Like pigz -n, leave the file name and build time out of the header.
+            with (
+                temporary.open("wb") as output,
+                gzip.GzipFile(
+                    filename="", mode="wb", compresslevel=6, fileobj=output, mtime=0
+                ) as compressor,
+                tarfile.open(fileobj=compressor, mode="w|", format=tarfile.PAX_FORMAT) as archive,
+            ):
+                archive.add(payload_root, arcname=payload_root.name)
+        else:
+            command = [pigz, "-n", "-6"]
+            with (
+                temporary.open("wb") as output,
+                subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output) as process,
+            ):
+                assert process.stdin is not None
+                with (
+                    process.stdin,
+                    tarfile.open(
+                        fileobj=process.stdin, mode="w|", format=tarfile.PAX_FORMAT
+                    ) as archive,
+                ):
+                    archive.add(payload_root, arcname=payload_root.name)
+                if process.wait():
+                    raise subprocess.CalledProcessError(process.returncode, command)
+        os.replace(temporary, archive_path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _stage_companion() -> None:
@@ -501,8 +534,16 @@ def build_payload(
     target = standalone_target()
     core = output_root / "plugin/sky-cua"
     cua_node = REPO_ROOT / f"out/components/cua-node-{target}"
-    for workspace in ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js"):
-        runner(("bun", "install", "--frozen-lockfile", f"--cwd={REPO_ROOT / workspace}"))
+    workspaces = ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        installs = [
+            pool.submit(
+                runner, ("bun", "install", "--frozen-lockfile", f"--cwd={REPO_ROOT / workspace}")
+            )
+            for workspace in workspaces
+        ]
+        for install in installs:
+            install.result()
     if target == LINUX_TARGET:
         runner(
             (
@@ -512,33 +553,40 @@ def build_payload(
                 str(REPO_ROOT / "out/components/model-documentation"),
             )
         )
-    runner(
-        (
-            sys.executable,
-            str(REPO_ROOT / "scripts/assemble_cua_node.py"),
-            "--target",
-            target,
-            "--output-root",
-            str(cua_node),
-            "--allow-development-dirty",
-            "--json",
+    plugin = (sys.executable, str(REPO_ROOT / "scripts/build_plugin.py"))
+    flags = ("--portable-x86-64-v3",) if portable_x86_64_v3 and target == LINUX_TARGET else ()
+    # Both staging and Node assembly build the canonical browser client.
+    # Only the Rust build can run concurrently with assembly.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        binaries = pool.submit(runner, (*plugin, "--binaries-only", *flags))
+        runner(
+            (
+                sys.executable,
+                str(REPO_ROOT / "scripts/assemble_cua_node.py"),
+                "--target",
+                target,
+                "--output-root",
+                str(cua_node),
+                "--allow-development-dirty",
+                "--json",
+            )
         )
-    )
+        binaries.result()
     if target == LINUX_TARGET:
         # build_plugin.py bundles whatever companion APK is staged; rebuild it first
         # when its sources are newer so a release never ships a stale APK.
         stage_companion()
-    build_plugin_command = [
-        sys.executable,
-        str(REPO_ROOT / "scripts/build_plugin.py"),
-        "--browser-runtime-mode",
-        "standalone",
-        "--dist-root",
-        str(core),
-    ]
-    if portable_x86_64_v3 and target == LINUX_TARGET:
-        build_plugin_command.append("--portable-x86-64-v3")
-    runner(tuple(build_plugin_command))
+    runner(
+        (
+            *plugin,
+            "--browser-runtime-mode",
+            "standalone",
+            "--stage-only",
+            "--dist-root",
+            str(core),
+            *flags,
+        )
+    )
     payload = output_root / "standalone" / f"sky-cua-{target}"
     assemble_payload(payload, core_root=core, cua_node_root=cua_node)
     archive = output_root / f"{payload.name}.tar.gz" if create_archive else None

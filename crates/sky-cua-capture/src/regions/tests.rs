@@ -174,7 +174,18 @@ impl Dot {
         Source {
             width: self.size.0,
             height: self.size.1,
-            ..Scene::new((720, 450), 1).draw().source(sequence, 1)
+            revision: Revision {
+                generation: 1,
+                sequence,
+            },
+            presented: Duration::from_millis(sequence * 33),
+            bounds: RectF {
+                x: -1800.0,
+                y: -240.0,
+                width: 720.0,
+                height: 450.0,
+                space: sky_cua_platform::model::CoordinateSpace::DesktopLogical,
+            },
         }
     }
 }
@@ -194,17 +205,18 @@ fn one_pixel_at_any_tile_or_frame_edge_is_found_and_rebuilt() {
         let blank = Dot::new(size, None);
         let whole = fit(size, bounds);
         let base = render::area(&blank, size, whole, Area::of(whole)).unwrap();
+        // Each probe only prepares a draft. The published baseline stays blank.
+        let mut regions = Regions::new(limits);
+        let held = step(
+            &mut regions,
+            blank.source(1),
+            &blank,
+            Request::Composite(None),
+        )
+        .revision();
         for x in edges(size.0) {
             for y in edges(size.1) {
                 let dot = Dot::new(size, Some((x, y)));
-                let mut regions = Regions::new(limits);
-                let held = step(
-                    &mut regions,
-                    blank.source(1),
-                    &blank,
-                    Request::Composite(None),
-                )
-                .revision();
                 let plan = regions
                     .prepare(dot.source(2), &dot, Request::Composite(Some(held)))
                     .unwrap()

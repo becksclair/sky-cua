@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -167,14 +168,24 @@ def _extract_balanced_block(text: str, start_marker: str) -> str:
     raise ValueError(f"unbalanced block starting at {start_marker!r}")
 
 
+@cache
+def _rust_sources() -> tuple[str, ...]:
+    return tuple(
+        path.read_text(encoding="utf-8", errors="ignore")
+        for path in (REPO_ROOT / "crates").glob("**/*.rs")
+    )
+
+
+@cache
 def rust_declared_keys() -> set[str]:
     """Every quoted `SKY_CUA_*` string literal anywhere under `crates/`."""
     keys: set[str] = set()
-    for path in (REPO_ROOT / "crates").glob("**/*.rs"):
-        keys |= _keys_in_text(path.read_text(encoding="utf-8", errors="ignore"))
+    for text in _rust_sources():
+        keys |= _keys_in_text(text)
     return keys
 
 
+@cache
 def rust_environment_keys() -> set[str]:
     """Rust SKY_CUA_* values that are environment reads, not diagnostic strings.
 
@@ -183,10 +194,7 @@ def rust_environment_keys() -> set[str]:
     small typed parsing helpers commonly receive them one call above the actual
     generic environment read.
     """
-    source_texts = [
-        path.read_text(encoding="utf-8", errors="ignore")
-        for path in (REPO_ROOT / "crates").glob("**/*.rs")
-    ]
+    source_texts = _rust_sources()
     constants: dict[str, str] = {}
     for text in source_texts:
         for name, value in RUST_STRING_CONST_PATTERN.findall(text):
