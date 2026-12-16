@@ -63,7 +63,8 @@ pub trait Rows {
 /// What the consumer can do with the answer, and the revision it holds now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
-    /// Paste patches onto a complete image it already decoded.
+    /// Paste patches onto a complete image it already decoded. Name the
+    /// revision of that image, as [`Canvas::held`] does. A crop is not one.
     Composite(Option<Revision>),
     /// Read every image alone, after having seen this revision.
     Standalone(Option<Revision>),
@@ -199,12 +200,22 @@ impl Limits {
     }
 }
 
+/// What the consumer has of a revision, from least to most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Detail {
+    /// A thumbnail. No partial update may build on it.
+    Overview,
+    /// Complete once, then crops read alone. No composite may build on it.
+    Read,
+    /// Every pixel of the model image.
+    Complete,
+}
+
 struct Baseline {
     revision: Revision,
     size: (u32, u32),
     bounds: RectF,
-    /// False after a thumbnail, which no partial update may build on.
-    complete: bool,
+    detail: Detail,
     tiles: Vec<u64>,
 }
 
@@ -262,20 +273,23 @@ impl Regions {
         {
             return Err(Fault::Unsupported);
         }
-        let (named, thumbnail) = match request {
-            Request::Composite(base) | Request::Standalone(base) => (base, false),
-            Request::Thumbnail(base) => (base, true),
+        let (named, needed) = match request {
+            Request::Composite(base) => (base, Detail::Complete),
+            Request::Standalone(base) => (base, Detail::Read),
+            Request::Thumbnail(base) => (base, Detail::Overview),
         };
         self.confirm(named);
-        let base = self.held.as_ref().filter(|base| {
+        let held = self.held.as_ref();
+        // Not even a complete image may take the consumer back in time.
+        if held.is_some_and(|base| base.revision > source.revision) {
+            return Err(Fault::Stale);
+        }
+        let base = held.filter(|base| {
             base.revision.generation == source.revision.generation
                 && base.size == size
                 && base.bounds == source.bounds
-                && (thumbnail || base.complete)
+                && base.detail >= needed
         });
-        if base.is_some_and(|base| base.revision > source.revision) {
-            return Err(Fault::Stale);
-        }
 
         let unchanged = |parent| Draft {
             limits: self.limits,
@@ -349,7 +363,7 @@ impl Regions {
         };
         // Once the rows are gone, an oversized answer needs a ready fallback.
         let area: u64 = plan.images().iter().map(|image| image.area.pixels()).sum();
-        let fallback = if thumbnail || area * 3 < self.limits.max_bytes as u64 {
+        let fallback = if needed == Detail::Overview || area * 3 < self.limits.max_bytes as u64 {
             None
         } else {
             let whole = fit(size, THUMBNAIL_BOUNDS);
@@ -373,7 +387,11 @@ impl Regions {
                 revision: update.source.revision,
                 size: (update.source.width, update.source.height),
                 bounds: update.source.bounds.clone(),
-                complete: !matches!(update.body, Body::Thumbnail(_)),
+                detail: match update.body {
+                    Body::Thumbnail(_) => Detail::Overview,
+                    Body::Crop { .. } => Detail::Read,
+                    _ => Detail::Complete,
+                },
                 tiles,
             });
         }

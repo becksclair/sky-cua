@@ -603,6 +603,118 @@ fn a_thumbnail_is_bounded_and_never_becomes_a_base() {
     assert!(matches!(next.body, Body::Thumbnail(_)));
 }
 
+/// The first two frames, sent as a complete image and then as one crop.
+fn read_alone(frames: &[Frame; 3]) -> (Regions, Canvas, Revision) {
+    let mut regions = Regions::new(limits());
+    let mut canvas = Canvas::default();
+    let first = step(
+        &mut regions,
+        frames[0].source(1, 1),
+        &frames[0],
+        Request::Standalone(None),
+    );
+    canvas.apply(&first).unwrap();
+    let crop = step(
+        &mut regions,
+        frames[1].source(2, 1),
+        &frames[1],
+        Request::Standalone(canvas.held()),
+    );
+    assert!(matches!(crop.body, Body::Crop { .. }), "{crop:?}");
+    assert_eq!(canvas.apply(&crop), Err(Mismatch::Standalone));
+    (regions, canvas, crop.revision())
+}
+
+#[test]
+fn a_crop_extends_standalone_reading_but_never_a_composite() {
+    let scene = Scene::new((1440, 900), 1);
+    let frames = [1, 2, 3].map(|tick| Scene { tick, ..scene }.draw());
+    for (sequence, frame) in [(2, 1), (3, 1), (3, 2)] {
+        let source = frames[frame].source(sequence, 1);
+
+        // The canvas never held the crop's revision, so only a reset helps.
+        let (mut regions, mut canvas, crop) = read_alone(&frames);
+        let request = Request::Composite(Some(crop));
+        let reset = step(&mut regions, source.clone(), &frames[frame], request);
+        assert!(matches!(reset.body, Body::Full(_)), "{reset:?}");
+        canvas.apply(&reset).unwrap();
+        assert_eq!(canvas_mark(&canvas, scene.size), Some(frame as u16 + 1));
+        // From there patches work again.
+        let update = step(
+            &mut regions,
+            frames[0].source(9, 1),
+            &frames[0],
+            Request::Composite(canvas.held()),
+        );
+        assert!(matches!(update.body, Body::Patches { .. }), "{update:?}");
+        canvas.apply(&update).unwrap();
+        assert_eq!(canvas_mark(&canvas, scene.size), Some(1));
+
+        // Naming what the canvas really holds needs no reset.
+        let (mut regions, mut canvas, _) = read_alone(&frames);
+        let request = Request::Composite(canvas.held());
+        let update = step(&mut regions, source.clone(), &frames[frame], request);
+        assert!(matches!(update.body, Body::Patches { .. }), "{update:?}");
+        canvas.apply(&update).unwrap();
+        assert_eq!(canvas_mark(&canvas, scene.size), Some(frame as u16 + 1));
+
+        // The reader that saw the crop continues from it.
+        for request in [
+            Request::Standalone(Some(crop)),
+            Request::Thumbnail(Some(crop)),
+        ] {
+            let (mut regions, ..) = read_alone(&frames);
+            let update = step(&mut regions, source.clone(), &frames[frame], request);
+            match (&update.body, frame, request) {
+                (Body::Unchanged { parent }, 1, _)
+                | (Body::Crop { parent, .. }, 2, Request::Standalone(_)) => {
+                    assert_eq!(*parent, crop);
+                }
+                (Body::Thumbnail(_), 2, Request::Thumbnail(_)) => {}
+                _ => panic!("{update:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn an_older_frame_never_follows_any_kind_of_newer_revision() {
+    let scene = Scene::new((1440, 900), 1);
+    let frames = [1, 2, 3].map(|tick| Scene { tick, ..scene }.draw());
+    let moved = {
+        let mut source = frames[0].source(1, 1);
+        source.bounds.x += 10.0;
+        source
+    };
+    let ended = {
+        let mut source = frames[0].source(99, 1);
+        source.revision.generation = 0;
+        source
+    };
+    for source in [frames[0].source(1, 1), moved, ended] {
+        for sent in [
+            Request::Composite as fn(_) -> _,
+            Request::Standalone,
+            Request::Thumbnail,
+        ] {
+            for next in [
+                Request::Composite as fn(_) -> _,
+                Request::Standalone,
+                Request::Thumbnail,
+            ] {
+                let mut regions = Regions::new(limits());
+                let mut held = None;
+                for (sequence, frame) in [(2, &frames[1]), (3, &frames[2])] {
+                    let source = frame.source(sequence, 1);
+                    held = Some(step(&mut regions, source, frame, sent(held)).revision());
+                }
+                let result = regions.prepare(source.clone(), &frames[0], next(held));
+                assert!(matches!(result, Err(Fault::Stale)), "{:?}", next(held));
+            }
+        }
+    }
+}
+
 #[test]
 fn an_oversized_answer_falls_back_to_a_thumbnail_then_fails() {
     let scene = Scene::new((1440, 900), 1);

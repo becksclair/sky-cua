@@ -570,6 +570,34 @@ async fn live_preview_regions() {
         json!({"crop_bytes": percentiles(&crops), "thumbnail_bytes": percentiles(&thumbnails)})
     );
 
+    // A crop is no base for a composite. Naming one resets to complete.
+    let (mut held, mut seen) = (None, vec![]);
+    for request in [
+        Request::Standalone as fn(_) -> _,
+        Request::Standalone,
+        Request::Composite,
+    ] {
+        held = loop {
+            assert!(start.elapsed() < Duration::from_secs(20), "{seen:?}");
+            match reader.preview.next(request(held)).await {
+                Ok(update) if matches!(update.body, Body::Unchanged { .. }) => {}
+                Ok(update) => {
+                    seen.push(match update.body {
+                        Body::Full(_) => "full",
+                        Body::Crop { .. } => "crop",
+                        _ => "other",
+                    });
+                    break Some(update.revision());
+                }
+                Err(Unavailable::Preview(status)) if !status.terminal() => {}
+                Err(error) => panic!("{error:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+    }
+    assert_eq!(seen, ["full", "crop", "full"]);
+    println!("regions {}", json!({"composite_after_crop": seen}));
+
     // Nothing above wrote an artifact. The one-shot path is the control.
     assert_eq!(artifacts(), files);
     let before = resources().0;
