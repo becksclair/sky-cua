@@ -175,6 +175,7 @@ pub(super) fn recheck_text(
     request: &ActionRequest,
     route: super::delivery::DeliveryRoute,
     elapsed: Duration,
+    probe: crate::ax::KeyboardProbe,
 ) -> Result<crate::ax::KeyboardRecipient, BackendError> {
     let runtime = tokio::runtime::Handle::current();
     let chord = if request.action == ActionName::PressKey {
@@ -182,7 +183,7 @@ pub(super) fn recheck_text(
     } else {
         None
     };
-    let validate = ax.keyboard_recipient(request, chord.as_deref());
+    let validate = ax.keyboard_recipient(request, chord.as_deref(), probe);
     if uses_typing_budget(turn) && elapsed >= TYPING_BUDGET {
         return Err(BackendError::new(
             BackendErrorCode::DesktopRequestDeadlineExceeded,
@@ -744,9 +745,16 @@ mod tests {
             environment: None,
         };
         assert_eq!(
-            recheck_text(None, &ax, &request, DeliveryRoute::Hid, TYPING_BUDGET)
-                .unwrap_err()
-                .code,
+            recheck_text(
+                None,
+                &ax,
+                &request,
+                DeliveryRoute::Hid,
+                TYPING_BUDGET,
+                Default::default()
+            )
+            .unwrap_err()
+            .code,
             BackendErrorCode::DesktopRequestDeadlineExceeded.as_str()
         );
 
@@ -775,7 +783,7 @@ mod tests {
         for turn in [None, Some(&desktop)] {
             for route in [DeliveryRoute::Hid, DeliveryRoute::ProcessKeys(7)] {
                 let refusal = |elapsed| {
-                    recheck_text(turn, &ax, &request, route, elapsed)
+                    recheck_text(turn, &ax, &request, route, elapsed, Default::default())
                         .unwrap_err()
                         .code
                 };

@@ -223,7 +223,7 @@ pub(super) fn perform(
     input: PhysicalInput,
     route: DeliveryRoute,
     cancelled: impl Fn() -> bool,
-    recheck_text: impl Fn() -> Result<(), BackendError>,
+    recheck_text: impl Fn(input::TextCheck) -> Result<(), BackendError>,
     sent: &std::cell::Cell<bool>,
 ) -> Result<ActionOutcome, BackendError> {
     if cancelled() {
@@ -232,6 +232,7 @@ pub(super) fn perform(
             "input cancelled before dispatch",
         ));
     }
+    let check_focus = || recheck_text(input::TextCheck::Recipient);
     let check_target = |points: &[_], travel| {
         if let DeliveryRoute::HidGesture(target) = route
             && !target.current(points, travel)
@@ -305,12 +306,11 @@ pub(super) fn perform(
             ))
         }
         PhysicalInput::TypeText(text) => {
-            recheck_text()?;
             input::type_text(keys, &text, &cancelled, recheck_text)?;
             Ok(success("CGEvent text completed"))
         }
         PhysicalInput::PressKeys(chord) => {
-            input::press_keys_checked(keys, &chord, &cancelled, recheck_text)?;
+            input::press_keys_checked(keys, &chord, &cancelled, check_focus)?;
             Ok(success(
                 "CGEvent key sequence posted. Effect unverified. Observe before further input.",
             ))
@@ -321,33 +321,27 @@ pub(super) fn perform(
                 input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
-            input::press_keys_checked(
-                Route::HidTap,
-                &[SELECT_ALL.into()],
-                &cancelled,
-                &recheck_text,
-            )
-            .map_err(|error| {
-                if at.is_some() {
-                    BackendError::new(
-                        BackendErrorCode::CuaActionOutcomeUnknown,
-                        "Replacement interrupted after the focus click. Observe again.",
-                    )
-                } else {
-                    error
-                }
-            })?;
+            input::press_keys_checked(Route::HidTap, &[SELECT_ALL.into()], &cancelled, check_focus)
+                .map_err(|error| {
+                    if at.is_some() {
+                        BackendError::new(
+                            BackendErrorCode::CuaActionOutcomeUnknown,
+                            "Replacement interrupted after the focus click. Observe again.",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
             let replace = if value.is_empty() {
                 // Typing nothing would leave the old content selected.
                 input::press_keys_checked(
                     Route::HidTap,
                     &["Backspace".to_string()],
                     &cancelled,
-                    recheck_text,
+                    check_focus,
                 )
             } else {
-                recheck_text()
-                    .and_then(|_| input::type_text(Route::HidTap, &value, &cancelled, recheck_text))
+                input::type_text(Route::HidTap, &value, &cancelled, recheck_text)
             };
             replace.map_err(|_| {
                 BackendError::new(

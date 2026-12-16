@@ -90,7 +90,7 @@ fn live_native_timing() {
             "drag" | "abort_drag" => drag(at, (at.0 + 128., at.1), |_, _| Ok(()), &|| {
                 cancelled() || (op == "abort_drag" && POSTS.with_borrow(|p| p.len() >= 2))
             }),
-            "text" => type_text(keys, "01234567890123456789界", &cancelled, || {
+            "text" => type_text(keys, "01234567890123456789界", &cancelled, |_| {
                 check_input(&cancelled)
             }),
             "chord" | "abort_chord" => {

@@ -39,7 +39,7 @@ pub(super) fn stale(reason: &str) -> BackendError {
 
 enum SurfaceCheck {
     Physical,
-    Keyboard,
+    Keyboard(KeyboardProbe),
     ScrollBeforeActivation(Rect),
 }
 
@@ -84,14 +84,60 @@ impl SurfaceCheck {
 }
 
 /// Retained only for the lifetime of a single keyboard operation.
-#[derive(Debug, PartialEq)]
+#[derive(Default)]
+pub(crate) struct KeyboardProbe {
+    pub(crate) previous: Option<KeyboardRecipient>,
+    pub(crate) check: crate::input::TextCheck,
+}
+
+#[derive(Debug)]
 pub(crate) struct KeyboardRecipient {
     pub(crate) pid: i32,
     focus: AxElement,
+    edit: Option<super::shortcut::Selection>,
 }
 
 impl KeyboardRecipient {
     fn read(
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        observed: Option<(&Scope, Option<&AxElement>)>,
+        probe: &KeyboardProbe,
+    ) -> Result<Self, BackendError> {
+        use crate::input::TextCheck;
+        let mut current = Self::focused(context, guard, observed)?;
+        let ensure_same = |other: &Self| {
+            if current.pid != other.pid || current.focus != other.focus {
+                return Err(stale("keyboard recipient changed"));
+            }
+            Ok(())
+        };
+        if let Some(previous) = &probe.previous {
+            ensure_same(previous)?;
+        }
+        let edit = match &probe.check {
+            TextCheck::Recipient => return Ok(current),
+            TextCheck::Start => super::shortcut::typing_selection(&current.focus)?,
+            TextCheck::Inserted(units) => {
+                let before = probe
+                    .previous
+                    .as_ref()
+                    .and_then(|p| p.edit.as_ref())
+                    .ok_or_else(|| stale("no selection to verify typing"))?;
+                let confirm = || {
+                    guard.ensure_wanted()?;
+                    ensure_same(&Self::focused(context, guard, observed)?)
+                };
+                Some(before.wait_for_insertion(&current.focus, units, confirm)?)
+            }
+        };
+        // A selection or range getter may itself change focus or protection.
+        ensure_same(&Self::focused(context, guard, observed)?)?;
+        current.edit = edit;
+        Ok(current)
+    }
+
+    fn focused(
         context: &LaneContext,
         guard: &JobGuard<'_>,
         observed: Option<(&Scope, Option<&AxElement>)>,
@@ -131,6 +177,7 @@ impl KeyboardRecipient {
         Ok(Self {
             pid: context.pid,
             focus,
+            edit: None,
         })
     }
 }
@@ -311,9 +358,16 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
         fallback_keys: Option<&[String]>,
+        probe: KeyboardProbe,
     ) -> Result<KeyboardRecipient, BackendError> {
         let (_, focused) = self
-            .validate_surface(request, None, None, fallback_keys, SurfaceCheck::Keyboard)
+            .validate_surface(
+                request,
+                None,
+                None,
+                fallback_keys,
+                SurfaceCheck::Keyboard(probe),
+            )
             .await?;
         focused.ok_or_else(|| stale("window lost keyboard focus"))
     }
@@ -327,7 +381,6 @@ impl AxRuntime {
         fallback_keys: Option<&[String]>,
         check: SurfaceCheck,
     ) -> Result<(Option<i32>, Option<KeyboardRecipient>), BackendError> {
-        let keyboard = matches!(check, SurfaceCheck::Keyboard);
         let retained = |node: Option<&ElementNode>| {
             node.and_then(|e| e.backend_ref.as_deref())
                 .and_then(super::refs::AxRef::parse)
@@ -347,18 +400,18 @@ impl AxRuntime {
             if target.is_some() || destination.is_some() {
                 return Err(stale("missing window observation"));
             }
-            if !keyboard {
+            let SurfaceCheck::Keyboard(probe) = check else {
                 return Ok((None, None));
-            }
+            };
             let pid =
                 windows::front_process_pid().ok_or_else(|| stale("missing foreground process"))?;
             return self
                 .inner
                 .lanes
-                .run(pid, Duration::from_millis(500), |context, guard| {
+                .run(pid, Duration::from_millis(500), move |context, guard| {
                     Ok((
                         Some(context.pid),
-                        Some(KeyboardRecipient::read(context, guard, None)?),
+                        Some(KeyboardRecipient::read(context, guard, None, &probe)?),
                     ))
                 })
                 .await;
@@ -424,11 +477,14 @@ impl AxRuntime {
                             .shortcut
                             .recheck(context, guard, &observed.scope.root)?;
                     }
-                    let focused = if keyboard && recipient.is_some() {
+                    let focused = if let SurfaceCheck::Keyboard(probe) = &check
+                        && recipient.is_some()
+                    {
                         Some(KeyboardRecipient::read(
                             context,
                             guard,
                             Some((&observed.scope, target.as_ref().map(|t| &t.0))),
+                            probe,
                         )?)
                     } else {
                         None

@@ -49,7 +49,7 @@ pub(crate) use ownership::Inventory;
 use refs::RefStore;
 pub use scroll::BackgroundScroll;
 use sky_cua_platform::process::darwin::process_generation;
-pub(crate) use target::KeyboardRecipient;
+pub(crate) use target::{KeyboardProbe, KeyboardRecipient};
 use tree::{Names, WalkOutput};
 
 /// AppKit's protected-content flag also applies to ordinary text views.

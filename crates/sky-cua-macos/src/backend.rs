@@ -696,27 +696,25 @@ impl DesktopBackend for MacosDesktopBackend {
             tokio::task::spawn_blocking(move || -> Result<_, BackendError> {
                 let sent = std::cell::Cell::new(false);
                 let began = std::time::Instant::now();
-                let recipient = std::cell::OnceCell::new();
+                let recipient = std::cell::Cell::new(None);
                 let perform = || {
                     actions::perform(
                         input,
                         route,
                         || cancel.is_closed() || turn.cancelled(),
-                        || {
+                        |check| {
                             let current = cua::recheck_text(
                                 Some(&turn),
                                 &ax,
                                 &request,
                                 route,
                                 began.elapsed(),
+                                crate::ax::KeyboardProbe {
+                                    previous: recipient.take(),
+                                    check,
+                                },
                             )?;
-                            if recipient.get().is_some_and(|first| first != &current) {
-                                return Err(BackendError::new(
-                                    BackendErrorCode::SnapshotStale,
-                                    "Keyboard recipient changed. Observe again.",
-                                ));
-                            }
-                            let _ = recipient.set(current);
+                            recipient.set(Some(current));
                             Ok(())
                         },
                         &sent,

@@ -360,15 +360,25 @@ pub(crate) fn plain_segments(text: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// What must have happened before this keyboard event may be posted.
+/// Inserted holds at most one event's worth of UTF-16. Never log the payload.
+#[derive(Default)]
+pub(crate) enum TextCheck {
+    #[default]
+    Recipient,
+    Start,
+    Inserted(Vec<u16>),
+}
+
 /// Types text as Unicode key events, independent of the keyboard layout.
-pub fn type_text(
+pub(crate) fn type_text(
     route: Route,
     text: &str,
     cancelled: &impl Fn() -> bool,
-    recheck: impl Fn() -> Result<(), BackendError>,
+    recheck: impl Fn(TextCheck) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
     if text.is_empty() {
-        return Ok(());
+        return recheck(TextCheck::Recipient);
     }
     let segments = plan::text_segments(text);
     text_fits(segments.len(), MAX_TEXT_KEY_EVENTS)?;
@@ -390,23 +400,45 @@ pub fn type_text(
 
 fn post_text_segments(
     segments: Vec<TextSegment>,
-    recheck: impl Fn() -> Result<(), BackendError>,
+    recheck: impl Fn(TextCheck) -> Result<(), BackendError>,
     mut post: impl FnMut(TextSegment) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
+    // A queued Return or Tab can move focus after a successful focus check.
+    // Prove the edits through the last such key with a suffix. Proving the
+    // preceding chunks prevents a late prefix from standing in for the key.
+    let boundary = segments[..segments.len().saturating_sub(1)]
+        .iter()
+        .rposition(|segment| matches!(segment, TextSegment::Key(_)));
+    let mut check = if boundary.is_some() {
+        TextCheck::Start
+    } else {
+        TextCheck::Recipient
+    };
     for (index, segment) in segments.into_iter().enumerate() {
         if index > 0 {
             sleep(gap("text", KEY_EVENT_GAP));
-            // Return can dismiss a dialog, and even plain text can move
-            // key focus. Never reroute or retry the rest after a partial write.
-            if recheck().and_then(|()| post(segment)).is_err() {
-                return Err(BackendError::new(
+        }
+        let next = if boundary.is_some_and(|last| index <= last) {
+            TextCheck::Inserted(match &segment {
+                TextSegment::Unicode(units) => units.clone(),
+                TextSegment::Key(keymap::vk::RETURN) => vec![b'\n' as u16],
+                TextSegment::Key(keymap::vk::TAB) => vec![b'\t' as u16],
+                TextSegment::Key(_) => unreachable!("only Return and Tab split text"),
+            })
+        } else {
+            TextCheck::Recipient
+        };
+        if let Err(error) = recheck(check).and_then(|()| post(segment)) {
+            return Err(if index == 0 {
+                error
+            } else {
+                BackendError::new(
                     BackendErrorCode::CuaActionOutcomeUnknown,
                     "macOS typing was interrupted after a partial write; observe again",
-                ));
-            }
-        } else {
-            post(segment)?;
+                )
+            });
         }
+        check = next;
     }
     Ok(())
 }
@@ -796,7 +828,10 @@ mod tests {
         let mut posted = Vec::new();
         let err = post_text_segments(
             plan::text_segments("\nprivate suffix"),
-            || {
+            |check| {
+                if matches!(check, TextCheck::Start) {
+                    return Ok(());
+                }
                 Err(BackendError::new(
                     BackendErrorCode::SnapshotStale,
                     "sibling took focus",
@@ -813,12 +848,72 @@ mod tests {
     }
 
     #[test]
+    fn typing_waits_for_the_edit_even_if_the_recipient_has_not_changed() {
+        for text in ["\nsuffix", "\r\nsuffix", "\tsuffix", "🦀\nnext"] {
+            let mut posted = Vec::new();
+            let result = post_text_segments(
+                plan::text_segments(text),
+                |check| match check {
+                    // The focused app still answers AX while Return is queued.
+                    TextCheck::Inserted(units) if units == [10] || units == [9] => Err(
+                        BackendError::new(BackendErrorCode::SnapshotStale, "no edit"),
+                    ),
+                    _ => Ok(()),
+                },
+                |segment| {
+                    posted.push(segment);
+                    Ok(())
+                },
+            );
+            assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
+            assert_eq!(posted.len(), 1 + usize::from(text.starts_with('🦀')));
+            assert!(matches!(posted.last(), Some(TextSegment::Key(_))));
+        }
+    }
+
+    #[test]
+    fn a_delayed_prefix_cannot_count_as_the_line_break() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        post_text_segments(
+            plan::text_segments("🦀\r\nsecond\tmore"),
+            |check| {
+                steps.borrow_mut().push(match check {
+                    TextCheck::Start => String::new(),
+                    TextCheck::Inserted(units) => String::from_utf16(&units).unwrap(),
+                    TextCheck::Recipient => panic!("missing edit check"),
+                });
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(steps.into_inner(), ["", "🦀", "\n", "second", "\t"]);
+
+        // No suffix to redirect, so a final Return requires only the
+        // ordinary per-event recipient check.
+        let posted = std::cell::Cell::new(0);
+        post_text_segments(
+            plan::text_segments("send\n"),
+            |check| {
+                assert!(matches!(check, TextCheck::Recipient));
+                Ok(())
+            },
+            |_| {
+                posted.set(posted.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(posted.get(), 2);
+    }
+
+    #[test]
     fn text_rechecks_the_recipient_before_each_later_part() {
         let segments = plan::text_segments("first\tsecond\nthird");
         let steps = std::cell::RefCell::new(Vec::new());
         post_text_segments(
             segments.clone(),
-            || {
+            |_| {
                 steps.borrow_mut().push(None);
                 Ok(())
             },
@@ -828,8 +923,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut expected: Vec<_> = segments.into_iter().flat_map(|s| [None, Some(s)]).collect();
-        expected.remove(0);
+        let expected: Vec<_> = segments.into_iter().flat_map(|s| [None, Some(s)]).collect();
         assert_eq!(steps.into_inner(), expected);
     }
 

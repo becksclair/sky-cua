@@ -44,7 +44,7 @@ async fn live_protected_recipient() {
     let mut request = action_request(ActionName::TypeText, serde_json::json!({}), None, None);
     request.snapshot_id = None;
     let err = crate::ax::AxRuntime::new()
-        .keyboard_recipient(&request, None)
+        .keyboard_recipient(&request, None, Default::default())
         .await
         .unwrap_err();
     assert_eq!(err.code, "ActionUnsupportedForEnvironment");
@@ -104,7 +104,7 @@ fn refused_window_click_never_marks_an_event_as_posted() {
         button: MouseButton::Left,
         count: 1,
     };
-    let err = perform(input, route, || true, || Ok(()), &sent).unwrap_err();
+    let err = perform(input, route, || true, |_| Ok(()), &sent).unwrap_err();
     assert_eq!(err.code, BackendErrorCode::InvalidRequest.as_str());
     assert!(!sent.get());
 }

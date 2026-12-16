@@ -744,11 +744,21 @@ Accessibility element. Each later segment must still reach the initial
 recipient, including when no window was named. A named window and its
 dialog must still own that recipient on the chosen route. A failed
 check after the first write stops typing with
-`CuaActionOutcomeUnknown`. The earlier parts were delivered, so observe again
+`CuaActionOutcomeUnknown`. Some input may already have reached the app. Observe again
 before continuing. The backend does not refocus the window, switch routes or
 retry the text. An ordinary call also stops this way after 45 s, before its
 client stops waiting. The recipient check applies to ordinary
 desktop MCP calls, JavaScript actions and the `set_value` fallback.
+
+A line break posts Return, and a tab posts Tab. Either can change the key
+window or move focus. When more text follows, Sky also checks the edits
+through that key before sending the rest. The same editor must report a
+single selection, the expected text length and caret in UTF-16 units, and
+the exact new characters in the inserted range. Only the inserted range is
+read. If the editor cannot show the edit, rewrites it or handles the key
+as a command, typing can stop after a partial write. A final Return or
+Tab has no suffix to withhold. Success still means the last event was
+posted and does not guarantee delivery.
 
 Both `press_key` and `type_text` require the focused element to report
 protection as false or the protection attribute as unsupported. An empty
@@ -1037,8 +1047,8 @@ service binary into place with a rename, not an in-place overwrite.
   click is reachable only through the service's action request.
 - Window-scoped typing rechecks the key window between parts. A focus
   change after a check and before the application handles the posted key can
-  still redirect that key. Text that names no window follows the current
-  focus and is not rechecked.
+  still redirect that key. Without a named window, Sky rechecks the
+  original focused element and process between parts too.
 - `expand` and `collapse` are advertised from an element's reported state,
   without probing whether its expansion attribute is settable (one more
   round trip per element on every read). An element that reports a state
