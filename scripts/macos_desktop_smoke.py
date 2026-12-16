@@ -168,8 +168,13 @@ def main() -> None:
 
 def run_batch(args: argparse.Namespace) -> list[str]:
     """Run every suite even after a failure, each with its own CONTROL and evidence."""
+    from macos_qa import background_only, presence
+
     results: dict[str, dict[str, Any]] = {}
     for suite in args.suites:
+        # These modules collect rows for a whole process.
+        background_only.report.results.clear()
+        presence.steps.clear()
         print(f"== {suite}", flush=True)
         started = time.monotonic()
         status = "PASS"

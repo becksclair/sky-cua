@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import macos_desktop_smoke as smoke
-from macos_qa import probes
+from macos_qa import background_only, presence, probes
 
 SOURCES = Path(__file__).parent / "macos_qa"
 DAEMON = {"sky-cua-client", "sky-cua-service", "sky-cua-overlay-host"}
@@ -393,6 +393,10 @@ def test_a_batch_runs_every_suite_and_keeps_its_evidence_apart(
         assert not (guest / "results.json").exists(), "evidence of an earlier suite"
         (guest / "results.json").write_text(suite)
         (guest / "captures").mkdir()
+        # Both outlive the suite that filled them.
+        assert not background_only.report.results and not presence.steps
+        background_only.report.results[suite] = "FAIL"
+        presence.steps.append({"step": suite})
         if suite == "dialogs":
             sys.exit(1)
         if suite == "probes":
