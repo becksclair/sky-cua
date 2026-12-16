@@ -29,6 +29,15 @@ impl ServiceDaemon {
     ) -> Result<(ActiveTurn<'_>, tokio::sync::MutexGuard<'_, ()>), Box<ServiceResponse>> {
         let deadline =
             tokio::time::Instant::now() + Duration::from_millis(u64::from(context.deadline_ms()));
+        self.enter_turn_until(context, cancellation, deadline).await
+    }
+
+    pub(super) async fn enter_turn_until(
+        &self,
+        context: &CuaRequestContext,
+        cancellation: CuaCancellation,
+        deadline: tokio::time::Instant,
+    ) -> Result<(ActiveTurn<'_>, tokio::sync::MutexGuard<'_, ()>), Box<ServiceResponse>> {
         let key = context.turn_key();
         let error = |code: &'static str, message: &str| {
             Box::new(cua_error_response(

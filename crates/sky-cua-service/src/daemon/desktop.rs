@@ -89,6 +89,7 @@ impl ServiceDaemon {
         match request {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
             ServiceRequest::MacAppShot { .. }
+            | ServiceRequest::MacSequence { .. }
             | ServiceRequest::MacAction { .. }
             | ServiceRequest::Click { .. }
             | ServiceRequest::Drag { .. }

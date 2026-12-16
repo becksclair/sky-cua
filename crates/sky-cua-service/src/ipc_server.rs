@@ -522,8 +522,10 @@ where
             return Ok(());
         }
         let response = match serde_json::from_str::<ServiceRequest>(line.trim_end()) {
-            Ok(request @ ServiceRequest::McpAction { .. }) => {
-                // MCP actions opt in to cancellation by half-close.
+            Ok(
+                request @ (ServiceRequest::McpAction { .. } | ServiceRequest::MacSequence { .. }),
+            ) => {
+                // MCP and sequence sockets opt in to cancellation by half-close.
                 // Its socket belongs to exactly one call, so client death and
                 // explicit cancellation cannot reach a later request.
                 let peer = CuaCancellation::new();

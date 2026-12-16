@@ -1,5 +1,6 @@
 //! One observed control, one AX operation. There is deliberately no physical plan.
 mod effect;
+mod sequence;
 
 use std::ptr::NonNull;
 use std::sync::Arc;

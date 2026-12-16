@@ -173,6 +173,7 @@ mod capture_reuse;
 mod cua_turn;
 mod desktop;
 mod mac_cua;
+mod sequence;
 use mac_cua::PendingAction;
 mod phone;
 mod session_presence;
@@ -541,6 +542,9 @@ impl ServiceDaemon {
                     desktop_env: desktop_env_values_present(),
                     browser_env,
                 }
+            }
+            ServiceRequest::MacSequence { context, plan } => {
+                Box::pin(self.run_sequence(context, &plan, peer.unwrap_or_default(), None)).await
             }
             ServiceRequest::MacAppShot {
                 context,

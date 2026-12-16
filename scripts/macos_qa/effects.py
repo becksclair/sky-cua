@@ -147,7 +147,7 @@ class Driver:
 
 
 @contextmanager
-def driver(mode: str, pid: int, stages: bool) -> Iterator[Driver]:
+def driver(mode: str, pid: int, stages: bool, *, title: str = "Keypad") -> Iterator[Driver]:
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory(dir="/tmp")))
         endpoint = root / "service.sock"
@@ -174,7 +174,7 @@ def driver(mode: str, pid: int, stages: bool) -> Iterator[Driver]:
             health[key]
             for key in ("can_build_accessibility_tree", "can_capture_screen", "can_send_input")
         ), health
-        owner = desktop.window(pid, "Keypad")
+        owner = desktop.window(pid, title)
         cell = None
         js_bytes: list[int] = []
         if mode == "visible":

@@ -49,6 +49,20 @@ impl Stamp {
             && !matches!(self.role.as_deref(), None | Some("AXRow" | "AXCell"))
     }
 
+    /// Only the observed window's own AXTitle may follow a verified transition.
+    pub(super) fn matches_document(&self, live: &Self, previous: &str, current: &str) -> bool {
+        if self.role.as_deref() != Some("AXWindow") || self.title.as_deref() != Some(previous) {
+            return false;
+        }
+        let mut expected = self.clone();
+        expected.title = Some(current.to_owned());
+        expected == *live
+    }
+
+    pub(super) fn is_static_label(&self) -> bool {
+        self.role.as_deref() == Some("AXStaticText") && self.subrole.is_none()
+    }
+
     pub(super) fn needs_path(&self) -> bool {
         self.virtualized_parent || self.is_row()
     }

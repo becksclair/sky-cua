@@ -293,7 +293,7 @@ fn window_request(
     Ok(request)
 }
 
-fn owned_snapshot<'a>(
+pub(super) fn owned_snapshot<'a>(
     snapshots: &'a SnapshotManager,
     session: &str,
     appshot_id: Option<&str>,
@@ -310,15 +310,23 @@ fn owned_snapshot<'a>(
         .and_then(|id| snapshots.appshot(id))
         .ok_or_else(stale)?;
     let snapshot = snapshots.get(snapshot_id).ok_or_else(stale)?;
-    if !valid_target(window)
-        || shot.action_snapshot.session_id.as_deref() != Some(session)
-        || shot.action_snapshot.snapshot_id != snapshot_id
-        || !matches!(&shot.capture, AppShotCapture::Desktop { window_id, .. } if window_id == &window.window_id)
-        || !snapshot.focused_app.as_ref().is_some_and(|app| {
-            app.pid == Some(window.pid) && app.window_handle.as_deref() == Some(&window.window_id)
-        })
-    {
+    if !matches_owner(shot, session, window, snapshot) {
         return Err(stale());
     }
     Ok(snapshot)
+}
+
+pub(super) fn matches_owner(
+    shot: &sky_cua_platform::model::AppShotEnvelope,
+    session: &str,
+    window: &MacWindowTarget,
+    snapshot: &AppStateSnapshot,
+) -> bool {
+    valid_target(window)
+        && shot.action_snapshot.session_id.as_deref() == Some(session)
+        && shot.action_snapshot.snapshot_id == snapshot.snapshot_id
+        && matches!(&shot.capture, AppShotCapture::Desktop { window_id, .. } if window_id == &window.window_id)
+        && snapshot.focused_app.as_ref().is_some_and(|app| {
+            app.pid == Some(window.pid) && app.window_handle.as_deref() == Some(&window.window_id)
+        })
 }

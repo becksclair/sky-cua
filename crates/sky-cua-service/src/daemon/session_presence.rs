@@ -294,6 +294,7 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
     match request {
         // This runs before dispatch can refuse a strict action. It must not
         // wake a display, acquire an inhibitor or extend an existing hold.
+        ServiceRequest::MacSequence { plan, .. } => !plan.background_only,
         ServiceRequest::ActivateWindow {
             background_only, ..
         }

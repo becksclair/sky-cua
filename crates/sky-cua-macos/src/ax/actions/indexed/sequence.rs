@@ -1,0 +1,414 @@
+//! Recheck the small document against the original retained objects. The
+//! private walk publishes no references and never replaces an AppShot.
+use super::*;
+use crate::ax::element::{AxErr, as_element};
+use crate::ax::{TreeBudget, lane::DEADLINE_GRACE};
+use sky_cua_platform::model::MacSequenceDispatch;
+
+const MAX_NODES: usize = 96;
+
+// Emit fixed gate codes only. Native error messages can include app content.
+fn denied(gate: &'static str) {
+    tracing::info!(gate, "macOS sequence stopped");
+}
+
+fn refusal(gate: &'static str) -> BackendError {
+    denied(gate);
+    stale("sequence preflight failed")
+}
+
+// Some windows advertise AXTitleUIElement but return kAXErrorFailure
+// when the title is absent from AXChildren. Without an object, every
+// non-window node must match exactly. A later read cannot change the pin.
+fn title_label_index(
+    read: Result<Option<usize>, AxErr>,
+    position: usize,
+    pinned: Option<usize>,
+) -> Result<Option<usize>, BackendError> {
+    let label = match read {
+        Ok(Some(index)) => Some(index),
+        Ok(None) => return Err(refusal("title_link_unbound")),
+        Err(error) if error == AxErr::FAILURE || error.is_unsupported() => None,
+        Err(error) => {
+            denied("title_link_read");
+            return Err(tree::ax_error(error, "AXTitleUIElement"));
+        }
+    };
+    if position != 0 && label != pinned {
+        return Err(refusal("title_link_changed"));
+    }
+    Ok(label)
+}
+
+impl AxRuntime {
+    pub(crate) async fn sequence_press(
+        &self,
+        dispatch: MacSequenceDispatch<'_>,
+    ) -> Result<MacEffectReceipt, BackendError> {
+        let MacSequenceDispatch {
+            snapshot,
+            plan,
+            position,
+            title_label,
+            deadline,
+        } = dispatch;
+        if plan.background_only {
+            return Err(crate::ax::background_unavailable(
+                "Verified presses require foreground delivery",
+            ));
+        }
+        let window = plan
+            .window
+            .window_id
+            .parse()
+            .map_err(|_| refusal("window_id"))?;
+        let observed = self
+            .observed_window(Some(&snapshot.snapshot_id), window)
+            .inspect_err(|_| denied("observation"))?;
+        if !observed.window.focused
+            || observed.scope.modal
+            || observed.scope.attached.is_some()
+            || snapshot.elements.len() > MAX_NODES
+        {
+            return Err(refusal("document"));
+        }
+        let rights = permissions::status();
+        if !rights.accessibility || !rights.screen_capture {
+            return Err(refusal("permissions"));
+        }
+        let pid = observed.window.pid;
+        let capture = snapshot
+            .capture
+            .as_ref()
+            .ok_or_else(|| refusal("capture"))?
+            .clone();
+        let original = snapshot.elements.clone();
+        let retained = {
+            let refs = self.inner.refs.lock().map_err(|_| refusal("references"))?;
+            original
+                .iter()
+                .enumerate()
+                .map(|(i, node)| {
+                    let key = node
+                        .backend_ref
+                        .as_deref()
+                        .and_then(AxRef::parse)
+                        .filter(|r| r.index == i && r.pid == pid)
+                        .ok_or_else(|| refusal("reference_key"))?;
+                    refs.bound(&key).ok_or_else(|| refusal("expired_reference"))
+                })
+                .collect::<Result<Vec<_>, BackendError>>()?
+        };
+        let indices: Vec<_> = plan.steps.iter().map(|s| s.element_index).collect();
+        let prior = position.checked_sub(1).and_then(|i| plan.steps[i].title());
+        let initial = snapshot
+            .focused_app
+            .as_ref()
+            .and_then(|app| app.window_title.clone())
+            .ok_or_else(|| refusal("baseline"))?;
+        let title = prior.unwrap_or(&initial).to_owned();
+        let pinned = *title_label;
+        *title_label = self
+            .inner
+            .lanes
+            .run_validation(pid, deadline, DEADLINE_GRACE, move |context, guard| {
+                if observed
+                    .validate(context, guard, None, None)
+                    .inspect_err(|_| denied("authority"))?
+                    != Some(pid)
+                    || crate::windows::front_process_pid() != Some(pid)
+                {
+                    return Err(refusal("focus"));
+                }
+                // Ask the original window directly. Never infer a title label
+                // from its name, location or position in the live walk.
+                let link = observed
+                    .scope
+                    .root
+                    .copy_attribute(&cf_string("AXTitleUIElement"));
+                guard.ensure_wanted()?;
+                let label = title_label_index(
+                    link.map(|value| {
+                        let target = as_element(value)?;
+                        retained.iter().position(|(handle, ..)| handle == &target)
+                    }),
+                    position,
+                    pinned,
+                )?;
+                let budget = TreeBudget {
+                    deadline: deadline.saturating_duration_since(Instant::now()),
+                    max_elements: MAX_NODES,
+                    max_depth: 16,
+                };
+                let mut live = tree::walk(
+                    &tree::Names::new(),
+                    &observed.scope.root,
+                    pid,
+                    tree::Output::Snapshot(0),
+                    deadline,
+                    budget,
+                    Some(&[]),
+                )
+                .inspect_err(|_| denied("walk"))?;
+                guard.ensure_wanted()?;
+                if !live.stats.standard_window
+                    || live.stats.incomplete
+                    || live.stats.identity_gap
+                    || live.stats.web_areas != 0
+                    || live.tree.truncated
+                    || live.tree.timed_out
+                    || live.handles.len() != original.len()
+                {
+                    return Err(refusal("coverage"));
+                }
+                coords::project_element_bounds(&mut live.tree.elements, &capture)
+                    .inspect_err(|_| denied("projection"))?;
+                let generation = crate::ax::process_generation(pid as u32);
+                let mut seen = [false; MAX_NODES];
+                for (i, (handle, stamp, owner)) in retained.iter().enumerate() {
+                    let mut matches = live
+                        .handles
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, h)| *h == handle);
+                    let Some((j, _)) = matches.next() else {
+                        return Err(refusal("object"));
+                    };
+                    let before = &original[i];
+                    let after = &live.tree.elements[j];
+                    let root = handle == &observed.scope.root;
+                    let stamp_matches = if root {
+                        stamp.matches_document(&live.stamps[j], &initial, &title)
+                    } else {
+                        stamp == &live.stamps[j]
+                    };
+                    let title_change = if root {
+                        TitleChange::Window(&title)
+                    } else if label == Some(i) {
+                        let Some(parent) = before.parent_index else {
+                            return Err(refusal("title_parent"));
+                        };
+                        if !stamp.is_static_label() || retained[parent].0 != observed.scope.root {
+                            return Err(refusal("title_role"));
+                        }
+                        TitleChange::Label {
+                            initial: &initial,
+                            current: &title,
+                            window: &original[parent],
+                        }
+                    } else {
+                        TitleChange::None
+                    };
+                    if std::mem::replace(&mut seen[j], true)
+                        || matches.next().is_some()
+                        || generation != Some(*owner)
+                        || !stamp.reusable()
+                    {
+                        return Err(refusal("identity"));
+                    }
+                    if !stamp_matches {
+                        return Err(refusal(if root {
+                            "window_stamp"
+                        } else {
+                            "control_stamp"
+                        }));
+                    }
+                    if before.supports_editable_text
+                        || before.parent_index.map(|p| &retained[p].0)
+                            != after.parent_index.map(|p| &live.handles[p])
+                    {
+                        return Err(refusal("lineage_or_editable"));
+                    }
+                    if !unchanged(before, after, title_change) {
+                        return Err(refusal(if root {
+                            "window_state"
+                        } else if label == Some(i) {
+                            "title_state"
+                        } else {
+                            "control_state"
+                        }));
+                    }
+                    if indices.contains(&i) {
+                        guard.ensure_wanted()?;
+                        let attrs =
+                            read(handle, deadline).inspect_err(|_| denied("control_read"))?;
+                        if attrs.role.as_deref() != Some("AXButton") || attrs.subrole.is_some() {
+                            denied("button_role");
+                            return Err(unsupported("Only ordinary buttons support sequences"));
+                        }
+                        validate_control(before, &attrs, &capture, IndexedAction::Press)
+                            .inspect_err(|_| denied("button_eligibility"))?;
+                    }
+                }
+                Ok(label)
+            })
+            .await?;
+        // This is a key into the pinned, immutable read. The live ordinal
+        // may differ and is never used to select the dispatch recipient.
+        let step = &plan.steps[position];
+        self.indexed_action_with_effect(
+            snapshot,
+            window,
+            step.element_index,
+            IndexedAction::Press,
+            &step.effect,
+            prior,
+            deadline,
+        )
+        .await
+        .inspect_err(|_| denied("checked_press"))
+    }
+}
+
+enum TitleChange<'a> {
+    None,
+    Window(&'a str),
+    Label {
+        initial: &'a str,
+        current: &'a str,
+        window: &'a ElementNode,
+    },
+}
+
+// Object and parent identity were checked independently of enumeration order.
+// Never make an exception for document content that happens to echo the title.
+fn unchanged(before: &ElementNode, after: &ElementNode, change: TitleChange<'_>) -> bool {
+    let mut expected = before.clone();
+    expected.element_index = after.element_index;
+    expected.parent_index = after.parent_index;
+    expected.backend_ref.clone_from(&after.backend_ref);
+    match change {
+        TitleChange::None => {}
+        TitleChange::Window(title) => expected.name = Some(title.to_owned()),
+        TitleChange::Label {
+            initial,
+            current,
+            window,
+        } => {
+            if before.role != "text"
+                || before.name.as_deref() != Some(initial)
+                || before.state_flags != ["ax", "enabled"]
+                || !before.semantic_actions.is_empty()
+                || before.supports_editable_text
+                || before.value.is_some()
+                || before.text.is_some()
+                || before.numeric_value.is_some()
+            {
+                return false;
+            }
+            // AppKit resizes the linked static text to fit the title. No
+            // translation, height change, new action or other drift is valid.
+            let (Some(old), Some(new), Some(frame)) =
+                (&mut expected.bounds, &after.bounds, &window.bounds)
+            else {
+                return false;
+            };
+            if initial != current {
+                if !(new.width > 0.0 && new.right() <= frame.right()) {
+                    return false;
+                }
+                old.width = new.width;
+                expected.name = Some(current.to_owned());
+            }
+        }
+    }
+    expected == *after
+}
+
+#[test]
+fn sequence_no_title_link_never_grants_or_replaces_a_pin() {
+    for absent in [
+        AxErr::FAILURE,
+        AxErr::NO_VALUE,
+        AxErr::ATTRIBUTE_UNSUPPORTED,
+    ] {
+        assert_eq!(title_label_index(Err(absent), 0, None).unwrap(), None);
+        assert_eq!(title_label_index(Err(absent), 1, None).unwrap(), None);
+        assert!(title_label_index(Err(absent), 1, Some(3)).is_err());
+    }
+    assert_eq!(title_label_index(Ok(Some(3)), 0, None).unwrap(), Some(3));
+    assert_eq!(title_label_index(Ok(Some(3)), 1, Some(3)).unwrap(), Some(3));
+    assert!(title_label_index(Ok(Some(3)), 1, None).is_err());
+    assert!(title_label_index(Ok(Some(4)), 1, Some(3)).is_err());
+    assert!(title_label_index(Ok(None), 0, None).is_err());
+    for error in [
+        AxErr::CANNOT_COMPLETE,
+        AxErr::INVALID_ELEMENT,
+        AxErr(-25201),
+    ] {
+        assert!(title_label_index(Err(error), 0, None).is_err());
+    }
+}
+
+#[test]
+fn sequence_only_allows_the_window_title_to_change() {
+    let mut before: ElementNode = serde_json::from_value(serde_json::json!({
+        "element_index":0, "name":"A", "role":"window","state_flags":[], "semantic_actions":[],
+        "bounds":{"x":1,"y":2,"width":5,"height":3,"space":"stream_pixels"}
+    }))
+    .unwrap();
+    let mut after = before.clone();
+    after.name = Some("B".into());
+    assert!(unchanged(&before, &after, TitleChange::Window("B")));
+    after.bounds = None;
+    assert!(!unchanged(&before, &after, TitleChange::Window("B")));
+    after.bounds = before.bounds.clone();
+    before.role = "text".into();
+    after.role = "text".into();
+    assert!(!unchanged(&before, &after, TitleChange::None));
+}
+
+#[test]
+fn sequence_linked_static_title_can_only_resize_with_verified_text() {
+    let window: ElementNode = serde_json::from_value(serde_json::json!({
+        "element_index":0, "name":"A", "role":"window","state_flags":["ax"], "semantic_actions":[],
+        "bounds":{"x":0,"y":0,"width":480,"height":332,"space":"stream_pixels"}
+    }))
+    .unwrap();
+    let mut before = window.clone();
+    before.role = "text".into();
+    before.parent_index = Some(0);
+    before.element_index = 1;
+    before.state_flags.push("enabled".into());
+    let bounds = before.bounds.as_mut().unwrap();
+    bounds.x = 82.0;
+    bounds.y = 8.0;
+    bounds.width = 84.0;
+    bounds.height = 16.0;
+    let mut after = before.clone();
+    after.name = Some("B".into());
+    after.bounds.as_mut().unwrap().width = 148.0;
+    let label = || TitleChange::Label {
+        initial: "A",
+        current: "B",
+        window: &window,
+    };
+    assert!(unchanged(&before, &after, label()));
+    assert!(!unchanged(&before, &after, TitleChange::None));
+    let mut resized = before.clone();
+    resized.bounds = after.bounds.clone();
+    assert!(!unchanged(
+        &before,
+        &resized,
+        TitleChange::Label {
+            initial: "A",
+            current: "A",
+            window: &window
+        }
+    ));
+    let alterations: [fn(&mut ElementNode); 8] = [
+        |n| n.name = Some("C".into()),
+        |n| n.bounds.as_mut().unwrap().x += 1.0,
+        |n| n.bounds.as_mut().unwrap().height += 1.0,
+        |n| n.bounds.as_mut().unwrap().width = 500.0,
+        |n| n.value = Some("C".into()),
+        |n| n.state_flags.push("focused".into()),
+        |n| n.semantic_actions.push("click".into()),
+        |n| n.supports_editable_text = true,
+    ];
+    for alter in alterations {
+        let mut changed = after.clone();
+        alter(&mut changed);
+        assert!(!unchanged(&before, &changed, label()));
+    }
+}
