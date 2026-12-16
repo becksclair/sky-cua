@@ -119,9 +119,23 @@ pub(super) struct RecordedDesktopObservation {
     pub(super) window_id: String,
     app_id: String,
     title: Option<String>,
+    raw_title: Option<String>,
     image_sha256: Option<String>,
     controls: Vec<ControlEntry>,
     total_semantic_nodes: Option<u64>,
+    semantics_complete: bool,
+    projection_truncated: bool,
+    has_partial_ax_diagnostic: bool,
+}
+
+pub(super) struct SequenceEligibilityRequest<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) pid: u32,
+    pub(super) window_id: &'a str,
+    pub(super) appshot_id: &'a str,
+    pub(super) snapshot_id: &'a str,
+    pub(super) step_indices: &'a [usize],
+    pub(super) first_expected_title: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +280,93 @@ impl RecordedDesktopObservation {
         Ok(control.element_index)
     }
 
+    /// Returns the deduplicated button names for `MacSequence.reversible_presses`
+    /// only when this cached observation satisfies every client-visible requirement
+    /// of the daemon's sequence executor. When in doubt, returns `None`.
+    pub(super) fn sequence_reversible_presses(
+        &self,
+        req: &SequenceEligibilityRequest<'_>,
+    ) -> Option<Vec<String>> {
+        const MAX_SEQUENCE_NODES: usize = 96;
+        if self.appshot_id != req.appshot_id
+            || self.snapshot_id != req.snapshot_id
+            || self.session_id.as_deref() != Some(req.session_id)
+            || self.pid != Some(req.pid)
+            || self.window_id != req.window_id
+            || !(1..=128).contains(&req.appshot_id.len())
+            || !(1..=128).contains(&req.snapshot_id.len())
+            || !(1..=128).contains(&req.session_id.len())
+        {
+            return None;
+        }
+        if !self.semantics_complete
+            || self.projection_truncated
+            || self.has_partial_ax_diagnostic
+            || self.controls.is_empty()
+            || self.controls.len() > MAX_SEQUENCE_NODES
+            || !self
+                .total_semantic_nodes
+                .is_none_or(|total| usize::try_from(total).ok() == Some(self.controls.len()))
+        {
+            return None;
+        }
+        let current_title = self.raw_title.as_deref()?;
+        if !(1..=256).contains(&current_title.len()) || current_title == req.first_expected_title {
+            return None;
+        }
+        if self.controls.iter().any(|control| {
+            control.supports_editable_text
+                || control.content_suppressed
+                || matches!(
+                    control.role.as_str(),
+                    "text_field"
+                        | "text_area"
+                        | "search_field"
+                        | "secure_text_field"
+                        | "combo_box"
+                        | "web_area"
+                )
+        }) {
+            return None;
+        }
+        let mut reversible_presses = Vec::with_capacity(req.step_indices.len());
+        for &element_index in req.step_indices {
+            let node = self.controls.get(element_index)?;
+            if node.element_index != element_index || node.role != "button" {
+                return None;
+            }
+            let name = node.raw_name.as_deref()?;
+            if name.trim().is_empty() || name.len() > 256 {
+                return None;
+            }
+            if node.backend_ref.is_none()
+                || !node.has_bounds
+                || !node.has_click_action
+                || !node.enabled
+                || node.disabled
+                || node.offscreen
+                || node.content_suppressed
+            {
+                return None;
+            }
+            let matches = self
+                .controls
+                .iter()
+                .filter(|other| {
+                    other.backend_ref == node.backend_ref
+                        || (other.role == node.role && other.raw_name == node.raw_name)
+                })
+                .count();
+            if matches != 1 {
+                return None;
+            }
+            if !reversible_presses.iter().any(|existing| existing == name) {
+                reversible_presses.push(name.to_string());
+            }
+        }
+        (!reversible_presses.is_empty()).then_some(reversible_presses)
+    }
+
     fn from_appshot(appshot: &AppShotEnvelope, pid_hint: Option<u32>) -> Option<Self> {
         let AppShotCapture::Desktop {
             app_id,
@@ -286,6 +387,18 @@ impl RecordedDesktopObservation {
         let image_sha256 = (!appshot.image.sha256.trim().is_empty())
             .then(|| appshot.image.sha256.trim().to_string());
         let controls = extract_controls(semantic_projection);
+        let has_partial_ax_diagnostic = appshot.diagnostics.iter().any(|entry| {
+            matches!(
+                entry.code.as_str(),
+                "AccessibilityTreeTimedOut"
+                    | "AccessibilityTreeTruncated"
+                    | "AccessibilityTreePartial"
+                    | "AccessibilityTreeUnavailable"
+                    | "AccessibilityUnavailable"
+                    | "BrowserWebGapContent"
+                    | "BrowserWebGapActions"
+            )
+        });
         Some(Self {
             appshot_id: appshot.appshot_id.clone(),
             snapshot_id: appshot.action_snapshot.snapshot_id.clone(),
@@ -296,9 +409,13 @@ impl RecordedDesktopObservation {
             title: title
                 .as_deref()
                 .map(|raw| truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES).0),
+            raw_title: title.clone(),
             image_sha256,
             controls,
             total_semantic_nodes: appshot.coverage.total_semantic_nodes,
+            semantics_complete: appshot.coverage.semantics_complete,
+            projection_truncated: appshot.coverage.projection_truncated,
+            has_partial_ax_diagnostic,
         })
     }
 }
@@ -314,7 +431,12 @@ struct ControlEntry {
     state_flags: Vec<String>,
     enabled: bool,
     disabled: bool,
+    offscreen: bool,
     content_suppressed: bool,
+    supports_editable_text: bool,
+    has_click_action: bool,
+    has_bounds: bool,
+    backend_ref: Option<String>,
     description_key: Option<String>,
     truncated: bool,
     /// Covers the full visible text and state, including what the reply cuts.
@@ -1706,6 +1828,25 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     let disabled = raw_states
         .iter()
         .any(|flag| flag.eq_ignore_ascii_case("disabled"));
+    let offscreen = raw_states
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("offscreen"));
+    let supports_editable_text = element
+        .get("supports_editable_text")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let semantic_actions = element.get("semantic_actions").and_then(Value::as_array);
+    let has_click_action = semantic_actions.is_some_and(|actions| {
+        actions
+            .iter()
+            .any(|action| action.as_str() == Some("click"))
+    });
+    let has_bounds = element.get("bounds").is_some_and(Value::is_object);
+    let backend_ref = element
+        .get("backend_ref")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
     let role_lower = role.to_ascii_lowercase();
     let is_password_role = role_lower.contains("password") || role_lower.contains("secure");
     let description_is_secure = element
@@ -1791,7 +1932,12 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
         state_flags,
         enabled,
         disabled,
+        offscreen,
         content_suppressed,
+        supports_editable_text,
+        has_click_action,
+        has_bounds,
+        backend_ref,
         description_key,
         truncated,
         content_key,
@@ -1799,10 +1945,7 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
             .get("parent_index")
             .and_then(Value::as_u64)
             .and_then(|value| usize::try_from(value).ok()),
-        actionable: element
-            .get("semantic_actions")
-            .and_then(Value::as_array)
-            .is_some_and(|actions| !actions.is_empty()),
+        actionable: semantic_actions.is_some_and(|actions| !actions.is_empty()),
     })
 }
 

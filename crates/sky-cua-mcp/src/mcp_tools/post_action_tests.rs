@@ -9,8 +9,9 @@ use sky_cua_platform::model::{
     AppShotCapture, AppShotCaptureResult, AppShotConsistency, AppShotCoverage, AppShotEnvelope,
     AppShotImage, AppShotRejectionReason, AppShotRequired, AppShotTrigger, CaptureBackendKind,
     CaptureScope, ContentPersistence, ContentRef, ContentSource, CoordinateSpace, DiagnosticEntry,
-    MacEffectOutcome, MacEffectReceipt, ObservationCause, ObservationConfidence, ObservationReuse,
-    ObservationStatus, PixelSize, RectF, ServiceRequest, ServiceResponse,
+    MacEffectOutcome, MacEffectReceipt, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStop,
+    ObservationCause, ObservationConfidence, ObservationReuse, ObservationStatus, PixelSize, RectF,
+    ServiceRequest, ServiceResponse,
 };
 
 use super::{
@@ -123,6 +124,26 @@ impl McpService for FakeMacService {
                 *resp_snapshot = snapshot_id.clone();
             }
         }
+        if let (
+            ServiceRequest::MacSequence { context, plan },
+            ServiceResponse::MacSequence {
+                session_id,
+                turn_id,
+                snapshot_id: resp_snapshot,
+                ..
+            },
+        ) = (request, &mut response)
+        {
+            if session_id.is_empty() {
+                *session_id = context.session_id.clone();
+            }
+            if turn_id.is_empty() {
+                *turn_id = context.turn_id.clone();
+            }
+            if resp_snapshot.is_empty() {
+                *resp_snapshot = plan.snapshot_id.clone();
+            }
+        }
         if self.cancel_after_call.get() == Some(call_index) {
             self.cancelled.set(true);
         }
@@ -143,6 +164,10 @@ impl McpService for FakeMacService {
 
     fn now_ms(&self) -> u64 {
         self.clock_ms.get()
+    }
+
+    fn unix_now_ms(&self) -> u64 {
+        1_800_000_000_000 + self.clock_ms.get()
     }
 
     fn sleep_cancellable_ms(&self, duration_ms: u64) -> bool {
@@ -3572,4 +3597,682 @@ fn single_press_reply_shape_stays_unchanged_alongside_steps_support() {
     assert!(body.get("steps").is_none());
     assert!(body.get("all_verified").is_none());
     assert!(body.get("route").is_none());
+}
+
+fn sequence_eligible_elements() -> Value {
+    json!([
+        {
+            "element_index": 0,
+            "parent_index": null,
+            "role": "window",
+            "name": "Start",
+            "state_flags": ["ax", "enabled"],
+            "semantic_actions": [],
+            "bounds": {"x": 0.0, "y": 0.0, "width": 300.0, "height": 200.0, "space": "stream_pixels"},
+            "backend_ref": "ax-0"
+        },
+        {
+            "element_index": 1,
+            "parent_index": 0,
+            "role": "button",
+            "name": "North",
+            "state_flags": ["ax", "enabled"],
+            "semantic_actions": ["click"],
+            "bounds": {"x": 10.0, "y": 10.0, "width": 80.0, "height": 30.0, "space": "stream_pixels"},
+            "backend_ref": "ax-1"
+        },
+        {
+            "element_index": 2,
+            "parent_index": 0,
+            "role": "button",
+            "name": "South",
+            "state_flags": ["ax", "enabled"],
+            "semantic_actions": ["click"],
+            "bounds": {"x": 100.0, "y": 10.0, "width": 80.0, "height": 30.0, "space": "stream_pixels"},
+            "backend_ref": "ax-2"
+        }
+    ])
+}
+
+fn verified_evidence(id: u16, revision: u64) -> MacSequenceEvidence {
+    MacSequenceEvidence {
+        id,
+        elapsed_us: 15_000,
+        effect: MacEffectReceipt {
+            outcome: MacEffectOutcome::Verified,
+            possible_write: true,
+            revision,
+            reads: 1,
+            fallback_reads: 0,
+        },
+    }
+}
+
+#[test]
+fn sequence_route_chosen_only_when_eligible_and_builds_reversible_presses() {
+    let img = TempImage::new(b"png");
+    let elements = sequence_eligible_elements();
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::MacSequence {
+            session_id: String::new(),
+            turn_id: String::new(),
+            snapshot_id: String::new(),
+            receipt: MacSequenceReceipt {
+                stop: MacSequenceStop::Complete,
+                verified: vec![verified_evidence(1, 2), verified_evidence(2, 3)],
+                last_possible_write: Some(2),
+                skipped: Vec::new(),
+                revision: Some(3),
+            },
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "South",
+                sha256: "s1",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "South"}}
+            ]
+        }),
+    )
+    .expect("eligible sequence");
+
+    assert_eq!(result["isError"], false);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["route"], "sequence");
+    assert_eq!(body["all_verified"], true);
+    assert_eq!(body["verified_count"], 2);
+    assert_eq!(body["stop_reason"], "all_verified");
+    assert_eq!(body["steps"][0]["status"], "verified");
+    assert_eq!(body["steps"][1]["status"], "verified");
+    assert_eq!(body["observation_update"]["appshot_id"], "shot-2");
+    assert_eq!(body["observation_update"]["previous_title"], "Start");
+    assert_eq!(body["observation_update"]["title"], "South");
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 3);
+    assert!(matches!(
+        &requests[1],
+        ServiceRequest::MacSequence { context, plan }
+            if context.session_id == "mcp-conn-1"
+                && context.appshot_id.as_deref() == Some("shot-1")
+                && context.deadline_ms == Some(4_500)
+                && plan.snapshot_id == "snap-1"
+                && !plan.background_only
+                && plan.deadline_unix_ms == 1_800_000_004_500
+                && plan.reversible_presses == ["North", "South"]
+                && plan.steps.len() == 2
+                && plan.steps[0].id == 1
+                && plan.steps[0].element_index == 1
+                && plan.steps[1].id == 2
+                && plan.steps[1].element_index == 2
+    ));
+    assert!(matches!(requests[2], ServiceRequest::MacAppShot { .. }));
+
+    // Repeated consecutive titles are ineligible for MacSequence and choose checked_presses.
+    let ineligible_service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            sequence_eligible_elements(),
+        )),
+        Ok(verified_mac_action("Pressed North", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "North",
+                sha256: "s1",
+            },
+            img.path(),
+            sequence_eligible_elements(),
+        )),
+        Ok(verified_mac_action("Pressed South", 3)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "North",
+                sha256: "s2",
+            },
+            img.path(),
+            sequence_eligible_elements(),
+        )),
+    ]);
+    observe_window(
+        &ineligible_service,
+        &registry,
+        &model,
+        &heuristics,
+        42,
+        "100",
+    );
+    let repeated = handle_session_tool_call(
+        &ineligible_service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "North"}}
+            ]
+        }),
+    )
+    .expect("repeated title uses checked presses");
+    assert_eq!(repeated["isError"], false);
+    assert_eq!(
+        repeated["structuredContent"]["result"]["route"],
+        "checked_presses"
+    );
+    let inelig_reqs = ineligible_service.take_requests();
+    assert_eq!(inelig_reqs.len(), 5);
+    assert!(
+        !inelig_reqs
+            .iter()
+            .any(|req| matches!(req, ServiceRequest::MacSequence { .. }))
+    );
+}
+
+#[test]
+fn editable_text_control_disqualifies_sequence_and_chooses_checked_presses() {
+    let img = TempImage::new(b"png");
+    let mut elements = sequence_eligible_elements();
+    elements.as_array_mut().unwrap().push(json!({
+        "element_index": 3,
+        "parent_index": 0,
+        "role": "text_field",
+        "name": "Notes",
+        "supports_editable_text": true,
+        "state_flags": ["ax", "enabled"],
+        "semantic_actions": [],
+        "bounds": {"x": 10.0, "y": 50.0, "width": 200.0, "height": 30.0, "space": "stream_pixels"},
+        "backend_ref": "ax-3"
+    }));
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(verified_mac_action("Pressed North", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "North",
+                sha256: "s1",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(verified_mac_action("Pressed South", 3)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "South",
+                sha256: "s2",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "South"}}
+            ]
+        }),
+    )
+    .expect("editable text uses checked presses");
+
+    assert_eq!(result["isError"], false);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["route"], "checked_presses");
+    assert_eq!(body["verified_count"], 2);
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 5);
+    assert!(
+        !requests
+            .iter()
+            .any(|req| matches!(req, ServiceRequest::MacSequence { .. })),
+        "editable text must disqualify MacSequence"
+    );
+    assert!(matches!(requests[1], ServiceRequest::MacAction { .. }));
+    assert!(matches!(requests[3], ServiceRequest::MacAction { .. }));
+}
+
+#[test]
+fn refused_sequence_stops_and_never_falls_back_to_separate_presses() {
+    let img = TempImage::new(b"png");
+    let elements = sequence_eligible_elements();
+    let (registry, model, heuristics) = mac_registry(true);
+
+    // Case 1: Refused before step 1 (0 verified) -> still never falls back to MacAction.
+    let service_zero = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::MacSequence {
+            session_id: String::new(),
+            turn_id: String::new(),
+            snapshot_id: String::new(),
+            receipt: MacSequenceReceipt {
+                stop: MacSequenceStop::Refused,
+                verified: Vec::new(),
+                last_possible_write: None,
+                skipped: vec![1, 2],
+                revision: None,
+            },
+        }),
+    ]);
+    observe_window(&service_zero, &registry, &model, &heuristics, 42, "100");
+    let res_zero = handle_session_tool_call(
+        &service_zero,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "South"}}
+            ]
+        }),
+    )
+    .expect("refused sequence at step 1");
+    assert_eq!(res_zero["isError"], true);
+    let body0 = &res_zero["structuredContent"]["result"];
+    assert_eq!(body0["route"], "sequence");
+    assert_eq!(body0["verified_count"], 0);
+    assert_eq!(body0["stop_reason"], "sequence_refused");
+    assert_eq!(body0["steps"][0]["status"], "refused");
+    assert_eq!(body0["steps"][1]["status"], "not_started");
+    let reqs0 = service_zero.take_requests();
+    assert_eq!(reqs0.len(), 2, "observe + MacSequence only; no MacAction");
+    assert!(matches!(reqs0[1], ServiceRequest::MacSequence { .. }));
+
+    // Case 2: Refused before step 2 (1 verified) -> reports step 1 verified, no MacAction.
+    let service_partial = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::MacSequence {
+            session_id: String::new(),
+            turn_id: String::new(),
+            snapshot_id: String::new(),
+            receipt: MacSequenceReceipt {
+                stop: MacSequenceStop::Refused,
+                verified: vec![verified_evidence(1, 2)],
+                last_possible_write: Some(1),
+                skipped: vec![2],
+                revision: Some(2),
+            },
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "North",
+                sha256: "s1",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    observe_window(&service_partial, &registry, &model, &heuristics, 42, "100");
+    let res_partial = handle_session_tool_call(
+        &service_partial,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "South"}}
+            ]
+        }),
+    )
+    .expect("refused sequence at step 2");
+    assert_eq!(res_partial["isError"], true);
+    let body1 = &res_partial["structuredContent"]["result"];
+    assert_eq!(body1["route"], "sequence");
+    assert_eq!(body1["verified_count"], 1);
+    assert_eq!(body1["steps"][0]["status"], "verified");
+    assert_eq!(body1["steps"][1]["status"], "refused");
+    assert_eq!(body1["observation_update"]["appshot_id"], "shot-2");
+    let reqs1 = service_partial.take_requests();
+    assert_eq!(reqs1.len(), 3);
+    assert!(matches!(reqs1[1], ServiceRequest::MacSequence { .. }));
+    assert!(matches!(reqs1[2], ServiceRequest::MacAppShot { .. }));
+}
+
+#[test]
+fn inconsistent_sequence_receipt_is_treated_as_unknown_outcome() {
+    let img = TempImage::new(b"png");
+    let elements = sequence_eligible_elements();
+    let (registry, model, heuristics) = mac_registry(true);
+
+    let bad_replies = [
+        (
+            "wrong_turn",
+            ServiceResponse::MacSequence {
+                session_id: String::new(),
+                turn_id: "wrong-turn".into(),
+                snapshot_id: String::new(),
+                receipt: MacSequenceReceipt {
+                    stop: MacSequenceStop::Complete,
+                    verified: vec![verified_evidence(1, 2), verified_evidence(2, 3)],
+                    last_possible_write: Some(2),
+                    skipped: Vec::new(),
+                    revision: Some(3),
+                },
+            },
+        ),
+        (
+            "wrong_order",
+            ServiceResponse::MacSequence {
+                session_id: String::new(),
+                turn_id: String::new(),
+                snapshot_id: String::new(),
+                receipt: MacSequenceReceipt {
+                    stop: MacSequenceStop::Complete,
+                    verified: vec![verified_evidence(2, 2), verified_evidence(1, 3)],
+                    last_possible_write: Some(2),
+                    skipped: Vec::new(),
+                    revision: Some(3),
+                },
+            },
+        ),
+        (
+            "inconsistent_skipped",
+            ServiceResponse::MacSequence {
+                session_id: String::new(),
+                turn_id: String::new(),
+                snapshot_id: String::new(),
+                receipt: MacSequenceReceipt {
+                    stop: MacSequenceStop::Unknown,
+                    verified: vec![verified_evidence(1, 2)],
+                    last_possible_write: Some(2),
+                    skipped: vec![2],
+                    revision: Some(2),
+                },
+            },
+        ),
+    ];
+
+    for (label, bad_reply) in bad_replies {
+        let service = FakeMacService::macos([
+            Ok(make_appshot(
+                ShotSpec {
+                    appshot_id: "shot-1",
+                    snapshot_id: "snap-1",
+                    pid: 42,
+                    window_id: "100",
+                    title: "Start",
+                    sha256: "s0",
+                },
+                img.path(),
+                elements.clone(),
+            )),
+            Ok(bad_reply),
+            Ok(make_appshot(
+                ShotSpec {
+                    appshot_id: "shot-2",
+                    snapshot_id: "snap-2",
+                    pid: 42,
+                    window_id: "100",
+                    title: "North",
+                    sha256: "s1",
+                },
+                img.path(),
+                elements.clone(),
+            )),
+        ]);
+        observe_window(&service, &registry, &model, &heuristics, 42, "100");
+        let res = handle_session_tool_call(
+            &service,
+            &heuristics,
+            &model,
+            &registry,
+            "desktop_action",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "reversible": true,
+                "steps": [
+                    {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                    {"element_index": 2, "effect": {"kind": "window_title", "expected": "South"}}
+                ]
+            }),
+        )
+        .expect(label);
+
+        assert_eq!(res["isError"], true, "{label}");
+        let body = &res["structuredContent"]["result"];
+        assert_eq!(body["route"], "sequence", "{label}");
+        assert_eq!(body["stop_reason"], "inconsistent_receipt", "{label}");
+        assert_eq!(body["verified_count"], 0, "{label}");
+        assert_eq!(body["steps"][0]["status"], "unknown", "{label}");
+        assert_eq!(body["steps"][1]["status"], "unknown", "{label}");
+        assert_eq!(
+            body["observation_update"]["appshot_id"], "shot-2",
+            "{label}"
+        );
+        let reqs = service.take_requests();
+        assert_eq!(reqs.len(), 3, "{label}: no separate presses");
+        assert!(matches!(reqs[1], ServiceRequest::MacSequence { .. }));
+    }
+}
+
+#[test]
+fn absent_sequence_capability_uses_checked_presses_route() {
+    let img = TempImage::new(b"png");
+    let elements = sequence_eligible_elements();
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::Error {
+            ok: false,
+            code: "SKY_CUA_CAPABILITY_MISSING".into(),
+            message: "Service must support mac.sequence.v1, mac.effect.v1, mac.press, turn.cancel"
+                .into(),
+            session_id: None,
+            turn_id: None,
+            retry: Some("never".into()),
+        }),
+        Ok(verified_mac_action("Pressed North", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "North",
+                sha256: "s1",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(verified_mac_action("Pressed South", 3)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "South",
+                sha256: "s2",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "North"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "South"}}
+            ]
+        }),
+    )
+    .expect("absent sequence capability");
+
+    assert_eq!(result["isError"], false);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["route"], "checked_presses");
+    assert_eq!(body["all_verified"], true);
+    assert_eq!(body["verified_count"], 2);
+    assert_eq!(body["observation_update"]["appshot_id"], "shot-3");
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 6);
+    assert!(matches!(requests[1], ServiceRequest::MacSequence { .. }));
+    assert!(matches!(requests[2], ServiceRequest::MacAction { .. }));
+    assert!(matches!(requests[3], ServiceRequest::MacAppShot { .. }));
+    assert!(matches!(requests[4], ServiceRequest::MacAction { .. }));
+    assert!(matches!(requests[5], ServiceRequest::MacAppShot { .. }));
 }

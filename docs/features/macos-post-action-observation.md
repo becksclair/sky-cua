@@ -139,8 +139,18 @@ with `element_index` and `effect` referencing the single observation named by
   budget exhaustion (never starting a press without enough time left for its
   1.5-second deadline). Verified steps are never repeated or undone.
 - **Reply and observation.** `isError` is `false` only when all steps verify;
-  otherwise `isError` is `true` and the reply lists every step's status
-  (`verified`, `unknown`, `refused`, or `not_started`), `verified_count`, and
-  `stop_reason` so verified steps are not repeated. One final
-  `observation_update` (compared against the original baseline) is attached
-  when `include_observation` is `true`. Single-press replies stay unchanged.
+  otherwise `isError` is `true` and the reply lists `route` (`"sequence"` or
+  `"checked_presses"`), every step's status (`verified`, `unknown`, `refused`,
+  or `not_started`), `verified_count`, and `stop_reason` so verified steps are
+  not repeated. One final `observation_update` (compared against the original
+  baseline) is attached when `include_observation` is `true`. Single-press
+  replies stay unchanged.
+- **Sequence route.** Before any input, when 2 to 4 reversible steps all expect
+  distinct consecutive `window_title` transitions and the cached observation is
+  a complete tree (without editable text controls) whose targets are uniquely
+  named enabled buttons, the client uses `mac_sequence` (negotiating
+  `mac.sequence.v1` and its companion capabilities). If the capability is
+  absent before dispatch, the client runs separate checked presses; if a
+  dispatched sequence is refused, fails, or returns an inconsistent or unknown
+  receipt, it reports the result and stops without falling back to separate
+  presses.

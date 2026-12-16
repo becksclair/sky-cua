@@ -4,16 +4,18 @@ use std::fmt::Write as _;
 
 use super::post_action::{
     CaptureWindowSpec, CapturedWindow, ControlLocator, PostActionTarget, PostActionWaitPolicy,
-    RecordedDesktopObservation, SingleCaptureOutcome, attach_captured_observation,
-    attach_post_action_observation, attach_unavailable_observation, capture_exact_window,
-    default_include_observation, is_uncertain_outcome_code,
+    RecordedDesktopObservation, SequenceEligibilityRequest, SingleCaptureOutcome,
+    attach_captured_observation, attach_post_action_observation, attach_unavailable_observation,
+    capture_exact_window, default_include_observation, is_uncertain_outcome_code,
 };
 use super::*;
 use sky_cua_platform::model::{
-    CuaRequestContext, MacEffect, MacEffectOutcome, MacEffectReceipt, MacOperation, MacWindowTarget,
+    CuaRequestContext, MacEffect, MacEffectOutcome, MacEffectReceipt, MacOperation, MacSequence,
+    MacSequenceReceipt, MacSequenceStep, MacSequenceStop, MacWindowTarget,
 };
 
 const SINGLE_PRESS_DEADLINE_MS: u32 = 1_500;
+const SEQUENCE_DEADLINE_MS: u32 = 4_500;
 const STEPS_TOTAL_BUDGET_MS: u64 = 10_000;
 const MAX_STEP_CAPTURE_DEADLINE_MS: u64 = 5_000;
 const MAX_PRESS_STEPS: usize = 4;
@@ -50,6 +52,19 @@ struct WindowShotRef {
     snapshot_id: String,
 }
 
+impl WindowShotRef {
+    fn to_post_action_target(&self) -> PostActionTarget {
+        PostActionTarget {
+            appshot_id: self.appshot_id.clone(),
+            snapshot_id: Some(self.snapshot_id.clone()),
+            explicit_pid: Some(self.pid),
+            explicit_window_id: Some(self.window_id.clone()),
+            cross_window_note: None,
+            background_only: false,
+        }
+    }
+}
+
 enum PressAttempt {
     Verified {
         outcome: Box<ActionOutcome>,
@@ -65,6 +80,40 @@ enum PressAttempt {
         code: String,
         message: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepsRoute {
+    Sequence,
+    CheckedPresses,
+}
+
+impl StepsRoute {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sequence => "sequence",
+            Self::CheckedPresses => "checked_presses",
+        }
+    }
+}
+
+struct StepsOptions {
+    reversible: bool,
+    include_observation: bool,
+}
+
+struct ExpectedSequenceReply<'a> {
+    session_id: &'a str,
+    turn_id: &'a str,
+    snapshot_id: &'a str,
+    step_ids: &'a [u16],
+}
+
+struct ActualSequenceReply<'a> {
+    session_id: &'a str,
+    turn_id: &'a str,
+    snapshot_id: &'a str,
+    receipt: &'a MacSequenceReceipt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,7 +284,10 @@ pub(super) fn handle(
         &session_id,
         window_ref,
         steps,
-        args.include_observation,
+        StepsOptions {
+            reversible: args.reversible == Some(true),
+            include_observation: args.include_observation,
+        },
     )
 }
 
@@ -316,14 +368,7 @@ fn handle_single_press(
     step: PressStepInput,
     include_observation: bool,
 ) -> Result<Value> {
-    let target = PostActionTarget {
-        appshot_id: window_ref.appshot_id.clone(),
-        snapshot_id: Some(window_ref.snapshot_id.clone()),
-        explicit_pid: Some(window_ref.pid),
-        explicit_window_id: Some(window_ref.window_id.clone()),
-        cross_window_note: None,
-        background_only: false,
-    };
+    let target = window_ref.to_post_action_target();
     match execute_single_checked_press(
         service,
         session_id,
@@ -451,14 +496,274 @@ fn prepare_step_locators(
     Ok(locators)
 }
 
+fn build_eligible_sequence_plan(
+    service: &impl McpService,
+    session_id: &str,
+    window_ref: &WindowShotRef,
+    original: &RecordedDesktopObservation,
+    steps: &[PressStepInput],
+    reversible: bool,
+) -> Option<(CuaRequestContext, MacSequence)> {
+    if !reversible || !(2..=MAX_PRESS_STEPS).contains(&steps.len()) {
+        return None;
+    }
+    let titles: Vec<&str> = steps
+        .iter()
+        .map(|step| match &step.effect {
+            MacEffect::WindowTitle { expected } => Some(expected.as_str()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if titles.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    let step_indices: Vec<usize> = steps.iter().map(|step| step.element_index).collect();
+    let eligibility = SequenceEligibilityRequest {
+        session_id,
+        pid: window_ref.pid,
+        window_id: &window_ref.window_id,
+        appshot_id: &window_ref.appshot_id,
+        snapshot_id: &window_ref.snapshot_id,
+        step_indices: &step_indices,
+        first_expected_title: titles[0],
+    };
+    let reversible_presses = original.sequence_reversible_presses(&eligibility)?;
+
+    let plan_steps: Vec<MacSequenceStep> = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| MacSequenceStep {
+            id: (idx + 1) as u16,
+            element_index: step.element_index,
+            effect: step.effect.clone(),
+        })
+        .collect();
+    let plan = MacSequence {
+        window: MacWindowTarget {
+            pid: window_ref.pid,
+            window_id: window_ref.window_id.clone(),
+        },
+        snapshot_id: window_ref.snapshot_id.clone(),
+        deadline_unix_ms: service
+            .unix_now_ms()
+            .saturating_add(u64::from(SEQUENCE_DEADLINE_MS)),
+        background_only: false,
+        reversible_presses,
+        steps: plan_steps,
+    };
+    plan.validate().ok()?;
+
+    let context = CuaRequestContext {
+        session_id: session_id.to_string(),
+        turn_id: uuid::Uuid::new_v4().to_string(),
+        appshot_id: Some(window_ref.appshot_id.clone()),
+        deadline_ms: Some(SEQUENCE_DEADLINE_MS),
+    };
+    Some((context, plan))
+}
+
+fn sequence_receipt_is_consistent(
+    expected: &ExpectedSequenceReply<'_>,
+    actual: &ActualSequenceReply<'_>,
+) -> bool {
+    if actual.session_id != expected.session_id
+        || actual.turn_id != expected.turn_id
+        || actual.snapshot_id != expected.snapshot_id
+    {
+        return false;
+    }
+    let receipt = actual.receipt;
+    let total = expected.step_ids.len();
+    let verified_len = receipt.verified.len();
+    if verified_len > total {
+        return false;
+    }
+    let mut prev_revision = 0u64;
+    for (idx, evidence) in receipt.verified.iter().enumerate() {
+        if evidence.id != expected.step_ids[idx] {
+            return false;
+        }
+        let effect = &evidence.effect;
+        if effect.outcome != MacEffectOutcome::Verified
+            || !effect.possible_write
+            || effect.reads == 0
+            || effect.fallback_reads > effect.reads
+            || effect.revision <= prev_revision
+        {
+            return false;
+        }
+        prev_revision = effect.revision;
+    }
+    let expected_revision = (verified_len > 0).then_some(prev_revision);
+    if receipt.revision != expected_revision {
+        return false;
+    }
+    match receipt.stop {
+        MacSequenceStop::Complete => {
+            verified_len == total
+                && receipt.skipped.is_empty()
+                && receipt.last_possible_write == expected.step_ids.last().copied()
+        }
+        MacSequenceStop::Unknown => {
+            verified_len < total
+                && receipt.last_possible_write == Some(expected.step_ids[verified_len])
+                && receipt.skipped == expected.step_ids[verified_len + 1..]
+        }
+        MacSequenceStop::Refused | MacSequenceStop::Cancelled | MacSequenceStop::Deadline => {
+            let expected_last_write = verified_len
+                .checked_sub(1)
+                .map(|idx| expected.step_ids[idx]);
+            verified_len < total
+                && receipt.last_possible_write == expected_last_write
+                && receipt.skipped == expected.step_ids[verified_len..]
+        }
+    }
+}
+
+fn mark_all_unknown(reports: &mut [StepReport], code: &str, message: &str) {
+    for report in reports.iter_mut() {
+        report.status = StepStatus::Unknown;
+        report.code = Some(code.to_string());
+        report.message = Some(message.to_string());
+    }
+}
+
+fn finish_sequence_outcome(
+    service: &impl McpService,
+    model: &ModelSessionInfo,
+    target: Option<PostActionTarget>,
+    reports: &mut [StepReport],
+    expected: &ExpectedSequenceReply<'_>,
+    response: Result<ServiceResponse>,
+) -> Value {
+    let mut need_final_capture = false;
+    let stop_reason = match response {
+        Ok(ServiceResponse::MacSequence {
+            session_id,
+            turn_id,
+            snapshot_id,
+            receipt,
+        }) => {
+            let actual = ActualSequenceReply {
+                session_id: &session_id,
+                turn_id: &turn_id,
+                snapshot_id: &snapshot_id,
+                receipt: &receipt,
+            };
+            if !sequence_receipt_is_consistent(expected, &actual) {
+                mark_all_unknown(
+                    reports,
+                    "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+                    "Sequence receipt was inconsistent; observe again before continuing.",
+                );
+                need_final_capture = true;
+                "inconsistent_receipt"
+            } else {
+                let verified_len = receipt.verified.len();
+                for (idx, evidence) in receipt.verified.into_iter().enumerate() {
+                    reports[idx].status = StepStatus::Verified;
+                    reports[idx].effect = Some(evidence.effect);
+                }
+                match receipt.stop {
+                    MacSequenceStop::Complete => {
+                        need_final_capture = true;
+                        "all_verified"
+                    }
+                    MacSequenceStop::Unknown => {
+                        reports[verified_len].status = StepStatus::Unknown;
+                        reports[verified_len].code =
+                            Some("SKY_CUA_ACTION_OUTCOME_UNKNOWN".to_string());
+                        reports[verified_len].message = Some(
+                            "Sequence step outcome is unknown; observe again before continuing."
+                                .to_string(),
+                        );
+                        need_final_capture = true;
+                        "step_unknown"
+                    }
+                    MacSequenceStop::Refused => {
+                        reports[verified_len].status = StepStatus::Refused;
+                        reports[verified_len].message = Some(
+                            "Sequence refused before pressing this control; observe again before continuing."
+                                .to_string(),
+                        );
+                        need_final_capture = receipt.last_possible_write.is_some();
+                        "sequence_refused"
+                    }
+                    MacSequenceStop::Cancelled => {
+                        need_final_capture = receipt.last_possible_write.is_some();
+                        "cancelled"
+                    }
+                    MacSequenceStop::Deadline => {
+                        need_final_capture = receipt.last_possible_write.is_some();
+                        "time_limit"
+                    }
+                }
+            }
+        }
+        Ok(ServiceResponse::Error { code, message, .. }) => {
+            if is_uncertain_outcome_code(&code) {
+                mark_all_unknown(reports, &code, &message);
+                need_final_capture = true;
+                "step_unknown"
+            } else if code == "Cancelled" || code == "SKY_CUA_TURN_CANCELLED" {
+                "cancelled"
+            } else {
+                reports[0].status = StepStatus::Refused;
+                reports[0].code = Some(code);
+                reports[0].message = Some(message);
+                "sequence_refused"
+            }
+        }
+        Ok(_) => {
+            mark_all_unknown(
+                reports,
+                "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+                "Unexpected sequence reply; observe again before continuing.",
+            );
+            need_final_capture = true;
+            "step_unknown"
+        }
+        Err(error) => {
+            mark_all_unknown(
+                reports,
+                "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+                &error.to_string(),
+            );
+            need_final_capture = true;
+            "step_unknown"
+        }
+    };
+
+    let result = build_steps_reply(StepsRoute::Sequence, reports, stop_reason);
+    if need_final_capture
+        && !service.is_cancelled()
+        && let Some(target) = target
+    {
+        attach_post_action_observation(
+            service,
+            model,
+            true,
+            PostActionWaitPolicy::SingleCapture,
+            target,
+            result,
+        )
+    } else {
+        result
+    }
+}
+
 fn handle_steps_press(
     service: &impl McpService,
     model: &ModelSessionInfo,
     session_id: &str,
     window_ref: WindowShotRef,
     steps: Vec<PressStepInput>,
-    include_observation: bool,
+    options: StepsOptions,
 ) -> Result<Value> {
+    let StepsOptions {
+        reversible,
+        include_observation,
+    } = options;
     let call_start_ms = service.now_ms();
     let original_obs = service
         .desktop_observations()
@@ -479,7 +784,57 @@ fn handle_steps_press(
             reports[0].status = StepStatus::Refused;
             reports[0].message =
                 Some("Step 1 references a control with hidden or password-protected text.".into());
-            return Ok(build_steps_reply(&reports, "control_hidden_text"));
+            return Ok(build_steps_reply(
+                StepsRoute::CheckedPresses,
+                &reports,
+                "control_hidden_text",
+            ));
+        }
+    }
+
+    // Choose the sequence route up front when eligible. The only fallback to
+    // separate checked presses is when capability negotiation reports the
+    // sequence capability absent before any input is dispatched.
+    if let Some(orig) = &original_obs
+        && let Some((context, plan)) =
+            build_eligible_sequence_plan(service, session_id, &window_ref, orig, &steps, reversible)
+    {
+        if service.is_cancelled() {
+            return Ok(build_steps_reply(
+                StepsRoute::Sequence,
+                &reports,
+                "cancelled",
+            ));
+        }
+        let step_ids: Vec<u16> = plan.steps.iter().map(|step| step.id).collect();
+        let request = ServiceRequest::MacSequence {
+            context,
+            plan: Box::new(plan),
+        };
+        let response = service.call(&request);
+        let capability_missing = matches!(
+            &response,
+            Ok(ServiceResponse::Error { code, .. }) if code == "SKY_CUA_CAPABILITY_MISSING"
+        );
+        if !capability_missing {
+            let ServiceRequest::MacSequence { context, plan } = &request else {
+                unreachable!();
+            };
+            let expected = ExpectedSequenceReply {
+                session_id: &context.session_id,
+                turn_id: &context.turn_id,
+                snapshot_id: &plan.snapshot_id,
+                step_ids: &step_ids,
+            };
+            let target = include_observation.then(|| window_ref.to_post_action_target());
+            return Ok(finish_sequence_outcome(
+                service,
+                model,
+                target,
+                &mut reports,
+                &expected,
+                response,
+            ));
         }
     }
 
@@ -494,11 +849,21 @@ fn handle_steps_press(
                 "Original observation for this window is not cached; observe(surface=\"desktop\") before running multiple press steps."
                     .into(),
             );
-            return Ok(build_steps_reply(&reports, "no_baseline"));
+            return Ok(build_steps_reply(
+                StepsRoute::CheckedPresses,
+                &reports,
+                "no_baseline",
+            ));
         };
         match prepare_step_locators(orig, &steps, &mut reports) {
             Ok(locators) => locators,
-            Err(stop_reason) => return Ok(build_steps_reply(&reports, stop_reason)),
+            Err(stop_reason) => {
+                return Ok(build_steps_reply(
+                    StepsRoute::CheckedPresses,
+                    &reports,
+                    stop_reason,
+                ));
+            }
         }
     } else {
         Vec::new()
@@ -669,7 +1034,7 @@ fn handle_steps_press(
         }
     }
 
-    let mut result = build_steps_reply(&reports, stop_reason);
+    let mut result = build_steps_reply(StepsRoute::CheckedPresses, &reports, stop_reason);
     if include_observation && !service.is_cancelled() {
         if let Some(failure) = terminal_capture_failure {
             attach_unavailable_observation(
@@ -679,14 +1044,7 @@ fn handle_steps_press(
                 &failure.message,
             );
         } else if need_final_capture {
-            let original_target = PostActionTarget {
-                appshot_id: window_ref.appshot_id,
-                snapshot_id: Some(window_ref.snapshot_id),
-                explicit_pid: Some(window_ref.pid),
-                explicit_window_id: Some(window_ref.window_id),
-                cross_window_note: None,
-                background_only: false,
-            };
+            let original_target = window_ref.to_post_action_target();
             result = attach_post_action_observation(
                 service,
                 model,
@@ -703,7 +1061,7 @@ fn handle_steps_press(
     Ok(result)
 }
 
-fn build_steps_reply(reports: &[StepReport], stop_reason: &str) -> Value {
+fn build_steps_reply(route: StepsRoute, reports: &[StepReport], stop_reason: &str) -> Value {
     let total_steps = reports.len();
     let verified_count = reports
         .iter()
@@ -714,7 +1072,8 @@ fn build_steps_reply(reports: &[StepReport], stop_reason: &str) -> Value {
     let mut text = String::new();
     let _ = write!(
         text,
-        "Verified {verified_count} of {total_steps} press step(s) (stop_reason={stop_reason})."
+        "Verified {verified_count} of {total_steps} press step(s) via {} (stop_reason={stop_reason}).",
+        route.as_str()
     );
     for report in reports {
         let _ = write!(
@@ -741,6 +1100,7 @@ fn build_steps_reply(reports: &[StepReport], stop_reason: &str) -> Value {
     json!({
         "content": [{"type": "text", "text": text}],
         "structuredContent": {
+            "route": route.as_str(),
             "all_verified": all_verified,
             "verified_count": verified_count,
             "total_steps": total_steps,

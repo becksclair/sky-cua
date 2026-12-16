@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
@@ -84,6 +84,14 @@ pub trait McpService {
     /// Monotonic milliseconds for client-side deadlines and waits.
     fn now_ms(&self) -> u64 {
         monotonic_now_ms()
+    }
+
+    /// Unix epoch milliseconds for protocol wall-clock deadlines.
+    fn unix_now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
     }
 
     /// Sleeps up to `duration_ms` in short slices, returning `false` if cancelled.
