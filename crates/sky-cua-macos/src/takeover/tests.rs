@@ -238,7 +238,7 @@ fn held_input_is_released_before_a_resume_can_finish() {
     let epoch = session.epoch().unwrap();
     let (finish, wait) = mpsc::channel::<()>();
     let held = epoch
-        .press(|| (), move || drop(wait.recv_timeout(LIMIT)))
+        .press(|| (), move || wait.recv_timeout(LIMIT).unwrap())
         .unwrap();
     session.control().pause();
     assert!(!session.ready(session.mark()));
