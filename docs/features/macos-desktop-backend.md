@@ -910,6 +910,14 @@ it would mark every replacement daemon stale as well. The daemon exits after
   The panel and native pointer samples bracket actions. They do not
   measure display scanout.
 
+- With the same pinned archive, set `MACOS_QA_SUITE=fast-actions` and run
+  `sky-box test -- fast-actions --repetitions 10`. It drives the installed MCP
+  client through actions that use only the returned observation, a refused
+  window mismatch, the wait for a late change, and clicks with Sky's cursor
+  drawn into the image, as on macOS 27. The synthetic apps' callback
+  logs decide what was pressed. `timing.json` compares tool time for four
+  presses with and without a separate look, without model turns.
+
 - `just verify-rust` on macOS: `cargo fmt --check`, clippy with
   `-D warnings`, and `cargo nextest run` over every workspace member except
   `sky-cua-linux` and `sky-cua-cosmic-helper`.

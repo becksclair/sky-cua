@@ -162,6 +162,10 @@ def driver(mode: str, pid: int, stages: bool, *, title: str = "Keypad") -> Itera
             env["SKY_CUA_EFFECT_TRACE"] = str(CONTROL / f"{mode}.jsonl")
         if mode == "hidden":
             env["SKY_CUA_AGENT_CURSOR"] = "off"
+        if mode == "drawn":
+            # macOS 27 keeps the overlay up during capture and draws the cursor
+            # into the image. This gives macOS 26 the same image.
+            env["SKY_CUA_OVERLAY_HIDE_FOR_CAPTURE"] = "never"
         if mode == "unavailable":
             env["SKY_CUA_OVERLAY_HOST_PATH"] = str(root / "absent")
         peer = stack.enter_context(process(mode, [str(SERVICE), "daemon"], env=env, cwd=root))

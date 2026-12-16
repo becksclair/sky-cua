@@ -38,6 +38,7 @@ stage = [
     "scripts/effect_trace.py",
     "scripts/macos_qa/effects.py",
     "scripts/macos_qa/checked_effects.py",
+    "scripts/macos_qa/fast_actions.py",
     "scripts/macos_qa/sequence.py",
     "scripts/macos_qa/overlay.py",
     "scripts/macos_qa/exclusion.py",
