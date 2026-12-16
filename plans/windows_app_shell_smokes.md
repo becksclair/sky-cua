@@ -124,7 +124,7 @@ plugin host), the harness must clean them up before the next run.
 
 ## Interfaces and Dependencies
 
-- `crates/sky-cua-client/src/mcp_server.rs` — canonical semantic action
+- `crates/sky-cua-mcp/src/mcp_server.rs` — canonical semantic action
   tool set used by the smokes.
 - `scripts/build_plugin.py` and `install.py` / `scripts/deploy_plugin.py` -
   installed-plugin cache used by the smokes.

@@ -114,8 +114,8 @@ monitor layouts remain valid.
 
 - `crates/sky-cua-platform/src/model.rs`
 - `crates/sky-cua-platform/src/model/service.rs`
-- `crates/sky-cua-client/src/mcp_tools.rs`
-- `crates/sky-cua-client/src/mcp_tools/definitions.rs`
+- `crates/sky-cua-mcp/src/mcp_tools.rs`
+- `crates/sky-cua-mcp/src/mcp_tools/definitions.rs`
 - `crates/sky-cua-linux/src/displays.rs`
 - `crates/sky-cua-linux/src/backend.rs`
 - `crates/sky-cua-linux/src/capture_plan.rs`

@@ -1,16 +1,10 @@
-mod app_state;
-mod browser_rank_models;
 mod daemon_log;
 #[cfg(unix)]
 mod daemon_singleton;
-mod heuristics;
 #[cfg(unix)]
 mod isolated_desktop;
 mod launch_environment;
-mod mcp_server;
-mod mcp_tools;
 mod operator_cli;
-mod output_shapes;
 mod service_launcher;
 #[cfg(all(test, unix))]
 mod test_support;
@@ -18,7 +12,8 @@ mod test_support;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use heuristics::HeuristicsRegistry;
+use sky_cua_mcp::heuristics::HeuristicsRegistry;
+use sky_cua_mcp::mcp_server;
 
 fn main() -> ExitCode {
     // The MCP client is spawned by arbitrary hosts (Codex Desktop, app

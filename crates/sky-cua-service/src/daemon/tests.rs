@@ -46,7 +46,7 @@ use super::{
     CuaScreenshotCoordinatePlane, OverlayController, ServiceDaemon, SessionPresenceConfig,
     SessionStore, SnapshotManager,
 };
-use crate::test_paths::unique_temp_dir;
+use sky_cua_platform::test_support::unique_temp_dir;
 
 #[derive(Debug, Clone)]
 struct FakeBackend {
@@ -1915,13 +1915,16 @@ const STALLED_BROWSE: &str = "#!/bin/sh\n: > \"$0.started\"\nexec sleep 15\n";
 fn daemon_with_browse(dir: &Path, program: &str, env: Env) -> ServiceDaemon {
     let binary = dir.join("browse");
     let config = dir.join("sky.toml");
-    crate::test_paths::write_executable(&binary, program);
+    sky_cua_platform::test_support::write_executable(&binary, program);
     std::fs::write(&config, format!(
         "[browser_control]\nbrowse_binary = {binary:?}\nbrowse_id = 'test'\nbrowse_name = 'Fixture'\n"
     )).unwrap();
     let env = env.with("SKY_CUA_CONFIG_PATH", config);
     let mode = crate::browser::BrowserControlMode::Browse;
-    let runtime = crate::browser::BrowserControlRuntime::new_with_mode(mode, env.clone());
+    let runtime = crate::browser::BrowserControlRuntime::without_recovery_journal(
+        crate::browser::BrowserControlRuntime::STATUS_TIMEOUT,
+        env.clone(),
+    );
     let mut daemon = daemon_with(snapshot(None, Vec::new()), success_outcome()).with_env(env);
     daemon.browser_control_mode = Ok(mode);
     daemon.browser_control_runtime = Some(runtime);
@@ -1977,7 +1980,7 @@ async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
     let dir = unique_temp_dir("slow-browse");
     let daemon = daemon_with_browse(
         &dir,
-        include_str!("../browser/control_plane/integration/browse/fixture.py"),
+        include_str!("../../../sky-cua-browser/src/control_plane/integration/browse/fixture.py"),
         Env::process(),
     );
     std::fs::write(
@@ -2026,11 +2029,12 @@ async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
 async fn browse_status_uses_request_deadline() {
     let dir = unique_temp_dir("status-browse");
     let mut daemon = daemon_with_browse(&dir, STALLED_BROWSE, Env::process());
-    daemon.browser_control_runtime =
-        Some(crate::browser::BrowserControlRuntime::with_status_timeout(
+    daemon.browser_control_runtime = Some(
+        crate::browser::BrowserControlRuntime::without_recovery_journal(
             Duration::from_millis(100),
             daemon.env.clone(),
-        ));
+        ),
+    );
     let response = tokio::time::timeout(
         Duration::from_secs(1),
         daemon.handle(browser_status_request()),
@@ -2750,11 +2754,38 @@ fn daemon_with_phone_and_overlay(
     }
 }
 
-/// A `PhoneManager` backed by a deterministic, unscripted `FakeCommandRunner`,
-/// so the daemon's phone routing tests never shell out to a real `adb` that
-/// may or may not exist on the test host.
+/// A `PhoneManager` that runs no commands, so the daemon's phone routing tests
+/// never shell out to a real `adb` that may or may not exist on the test host.
+#[cfg(unix)]
 fn test_phone_manager() -> crate::phone::PhoneManager {
-    crate::phone::PhoneManager::with_fake_runner_for_tests()
+    use crate::phone::{CommandError, CommandOutput, CommandRunner};
+
+    struct NoCommands;
+
+    #[async_trait::async_trait]
+    impl CommandRunner for NoCommands {
+        async fn run(&self, program: &str, _args: &[&str]) -> Result<CommandOutput, CommandError> {
+            Err(CommandError::NotImplemented {
+                program: program.to_string(),
+            })
+        }
+
+        async fn run_with_stdin(
+            &self,
+            program: &str,
+            args: &[&str],
+            _stdin: &[u8],
+        ) -> Result<CommandOutput, CommandError> {
+            self.run(program, args).await
+        }
+    }
+
+    crate::phone::PhoneManager::with_command_runner(Arc::new(NoCommands))
+}
+
+#[cfg(not(unix))]
+fn test_phone_manager() -> crate::phone::PhoneManager {
+    crate::phone::PhoneManager::new()
 }
 
 impl BlockingBackend {
@@ -2931,7 +2962,7 @@ async fn daemon_phone_manager_exposes_installed_direct_runtime_provider() {
         SessionPresenceConfig::disabled(),
         phone,
     );
-    assert!(daemon.phone.lock().await.direct_provider().is_some());
+    assert!(daemon.phone.lock().await.has_direct_runtime());
 }
 
 #[cfg(not(unix))]

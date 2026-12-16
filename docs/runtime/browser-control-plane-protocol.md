@@ -33,4 +33,4 @@ The [control plane](../features/unified-browser-bridge-control-plane.md)
 shares lease and scheduling state across both service entry points.
 
 See [profile setup](../features/opencode-browse.md), the [typed contract](../../crates/sky-cua-platform/src/model/browser_control.rs)
-and [service implementation](../../crates/sky-cua-service/src/browser/control_plane/).
+and [service implementation](../../crates/sky-cua-browser/src/control_plane/).

@@ -13,15 +13,15 @@ alternate public launch mode for the old names.
 
 The machine authorities are:
 
-- `crates/sky-cua-client/tests/fixtures/mcp_tool_surface_matrix.json` for exact
+- `crates/sky-cua-mcp/tests/fixtures/mcp_tool_surface_matrix.json` for exact
   public `tools/list` output across image capability and browser eval
   combinations.
-- `crates/sky-cua-client/tests/fixtures/mcp_surface_policy_matrix.json` for all
+- `crates/sky-cua-mcp/tests/fixtures/mcp_surface_policy_matrix.json` for all
   eight desktop/browser/phone surface combinations and their shared-tool schema
   projection.
-- `crates/sky-cua-client/tests/fixtures/tool_contract.json` for
+- `crates/sky-cua-mcp/tests/fixtures/tool_contract.json` for
   grouped branch mappings, annotations, schemas, and response policy.
-- `crates/sky-cua-client/tests/fixtures/call_cases.json` for minimal
+- `crates/sky-cua-mcp/tests/fixtures/call_cases.json` for minimal
   valid and invalid grouped branch calls.
 
 Grouped response envelopes include `structuredContent.tool`, `branch`, and
@@ -48,9 +48,9 @@ emitted into new host configs.
 
 ## Source Paths
 
-- `crates/sky-cua-client/src/mcp_tools/definitions/`
-- `crates/sky-cua-client/src/mcp_tools.rs`
-- `crates/sky-cua-client/src/mcp_server.rs`
+- `crates/sky-cua-mcp/src/mcp_tools/definitions/`
+- `crates/sky-cua-mcp/src/mcp_tools.rs`
+- `crates/sky-cua-mcp/src/mcp_server.rs`
 - `scripts/install_mcp_server.py`
 - `scripts/deploy_plugin.py`
 - `scripts/probe_mcp_tool_surface.py`

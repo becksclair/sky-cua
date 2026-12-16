@@ -872,7 +872,7 @@ mod tests {
         OVERLAY_IDLE_CLEANUP_MS, OverlayController, gesture_from_action_request, now_ms,
         state_from_action_request,
     };
-    use crate::test_paths::unique_temp_dir;
+    use sky_cua_platform::test_support::unique_temp_dir;
 
     #[test]
     fn set_state_normalizes_sequence_and_timestamps() {

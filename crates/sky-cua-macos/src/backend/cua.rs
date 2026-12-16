@@ -1,156 +1,17 @@
 //! Adapt a daemon-owned AppShot to the same guarded routes as desktop MCP.
-//! The AX lanes and CGEvent worker outlive individual async polls, so both
-//! need the turn's cancellation signal. Once a write might have occurred,
-//! cancellation can no longer mean "nothing happened".
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::time::Duration;
 
 use serde_json::json;
 use sky_cua_platform::model::{
     ActionName, CoordinateSpace, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
-    CuaMouseButton, MacEffectOutcome, MacEffectReceipt, MacOperation,
+    CuaMouseButton, MacOperation,
 };
 
-use super::effects::Writer;
+use sky_cua_macos_core::request::parse_keys;
+use sky_cua_macos_core::turn::Answer;
+pub(crate) use sky_cua_macos_core::turn::Turn;
+
 use super::*;
-
-tokio::task_local! {
-    static TURN: Turn;
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct Turn {
-    pub(crate) cancellation: CuaCancellation,
-    started: Arc<AtomicBool>,
-    writer: Writer,
-    // JS turns pin both endpoints to a snapshot and supply their own
-    // deadline. Desktop MCP keeps the ordinary drag and typing policies.
-    pub(crate) js: bool,
-    pub(crate) background_only: bool,
-}
-
-/// Whether an answer says that the action did what was asked. An unknown
-/// effect is also returned as `Ok`.
-pub(crate) trait Answer {
-    fn succeeded(&self) -> bool;
-}
-
-impl Answer for ActionOutcome {
-    fn succeeded(&self) -> bool {
-        self.success
-    }
-}
-
-impl Answer for MacEffectReceipt {
-    fn succeeded(&self) -> bool {
-        self.outcome == MacEffectOutcome::Verified
-    }
-}
-
-#[cfg(test)]
-impl Answer for () {
-    fn succeeded(&self) -> bool {
-        true
-    }
-}
-
-impl Turn {
-    pub(super) fn desktop(
-        cancellation: CuaCancellation,
-        background_only: bool,
-        writer: Writer,
-    ) -> Self {
-        Self {
-            cancellation,
-            background_only,
-            writer,
-            ..Default::default()
-        }
-    }
-
-    pub(crate) async fn run<T: Answer>(
-        cancellation: CuaCancellation,
-        writer: Writer,
-        work: impl Future<Output = Result<T, BackendError>>,
-    ) -> Result<T, BackendError> {
-        Self {
-            cancellation,
-            writer,
-            js: true,
-            ..Default::default()
-        }
-        .scope(work)
-        .await
-    }
-
-    pub(super) async fn scope<T: Answer>(
-        self,
-        work: impl Future<Output = Result<T, BackendError>>,
-    ) -> Result<T, BackendError> {
-        self.check()?;
-        let result = TURN.scope(self.clone(), work).await;
-        self.check()?;
-        if result.as_ref().is_ok_and(Answer::succeeded) {
-            self.writer.finish();
-        }
-        result
-    }
-
-    pub(crate) fn current() -> Option<Self> {
-        TURN.try_with(Clone::clone).ok()
-    }
-
-    pub(crate) fn cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
-    }
-
-    fn check(&self) -> Result<(), BackendError> {
-        if self.cancelled() {
-            if self.started.load(Ordering::SeqCst) {
-                return Err(BackendError::new(
-                    BackendErrorCode::CuaActionOutcomeUnknown,
-                    "macOS input was interrupted after dispatch began; observe again",
-                ));
-            }
-            return Err(BackendError {
-                code: if self.js {
-                    BackendErrorCode::InvalidRequest.as_str()
-                } else {
-                    "Cancelled"
-                },
-                message: "CUA turn cancelled before dispatch".into(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Call just before a write to an application.
-    pub(crate) fn begin_write(&self) -> Result<(), BackendError> {
-        self.check()?;
-        self.writer.sending();
-        self.started.store(true, Ordering::SeqCst);
-        self.check()
-    }
-
-    /// Call after reading back what the last write changed.
-    pub(crate) fn confirm_effect(&self) {
-        self.writer.confirm();
-    }
-
-    /// Runs work that may still refuse before it posts its first event.
-    pub(super) fn post<T>(
-        &self,
-        work: impl FnOnce() -> Result<T, BackendError>,
-    ) -> Result<T, BackendError> {
-        self.check()?;
-        self.started.store(true, Ordering::SeqCst);
-        self.check()?;
-        self.writer.posting(work)
-    }
-}
 
 /// Stop ordinary typing in time to return the outcome within the MCP
 /// client's 60 s service read timeout.
@@ -182,7 +43,7 @@ pub(super) fn recheck_text(
     }
     let runtime = tokio::runtime::Handle::current();
     let chord = if request.action == ActionName::PressKey {
-        Some(super::actions::parse_keys(request)?)
+        Some(parse_keys(request)?)
     } else {
         None
     };
@@ -196,7 +57,7 @@ pub(super) fn recheck_text(
     let recipient = match turn {
         Some(turn) => {
             turn.check()?;
-            runtime.block_on(TURN.scope(turn.clone(), validate))
+            runtime.block_on(turn.clone().enter(validate))
         }
         None => runtime.block_on(validate),
     }?;
@@ -617,8 +478,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_successful_turn_with_a_readback_settles_its_write() {
-        use super::super::effects::Effects;
-        use crate::capture::preview;
+        use sky_cua_macos_core::effects::Effects;
 
         let (owner, app) = target();
         // Write, read back, cancel and fail, then what stays pending without
@@ -651,7 +511,7 @@ mod tests {
                 })
                 .await;
             assert_eq!(result.is_err(), cancel || fail);
-            let later = preview::clock() + std::time::Duration::from_secs(60);
+            let later = sky_cua_macos_core::clock::now() + std::time::Duration::from_secs(60);
             let state = || [None, Some(later)].map(|frame| effects.pending(owner, frame));
             assert_eq!(state(), pending, "{write} {confirm} {cancel} {fail}");
 
@@ -663,9 +523,8 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_verified_receipt_settles_its_own_write() {
-        use super::super::effects::Effects;
-        use crate::capture::preview;
-        use MacEffectOutcome::*;
+        use sky_cua_macos_core::effects::Effects;
+        use sky_cua_platform::model::MacEffectOutcome::*;
 
         let (owner, app) = target();
         for outcome in [
@@ -697,7 +556,7 @@ mod tests {
                         }
                         // Even a matching read does not count on its own.
                         turn.confirm_effect();
-                        Ok(MacEffectReceipt {
+                        Ok(sky_cua_platform::model::MacEffectReceipt {
                             outcome,
                             possible_write: write,
                             revision: 1,
@@ -708,7 +567,7 @@ mod tests {
                 )
                 .await;
                 assert_eq!(receipt.unwrap().outcome, outcome);
-                let later = preview::clock() + std::time::Duration::from_secs(60);
+                let later = sky_cua_macos_core::clock::now() + std::time::Duration::from_secs(60);
                 assert_eq!(
                     [None, Some(later)].map(|frame| effects.pending(owner, frame)),
                     match (write, outcome) {
@@ -725,7 +584,11 @@ mod tests {
     #[test]
     fn desktop_cancellation_before_the_first_write_matches_the_queue() {
         let cancel = CuaCancellation::new();
-        let turn = Turn::desktop(cancel.clone(), false, Writer::default());
+        let turn = Turn::desktop(
+            cancel.clone(),
+            false,
+            sky_cua_macos_core::effects::Writer::default(),
+        );
         cancel.cancel();
         assert_eq!(turn.begin_write().unwrap_err().code, "Cancelled");
     }
@@ -785,7 +648,11 @@ mod tests {
             window_title: None,
             display: None,
         });
-        let desktop = Turn::desktop(CuaCancellation::new(), false, Writer::default());
+        let desktop = Turn::desktop(
+            CuaCancellation::new(),
+            false,
+            sky_cua_macos_core::effects::Writer::default(),
+        );
         runtime
             .block_on(desktop.clone().scope(async {
                 assert_eq!(

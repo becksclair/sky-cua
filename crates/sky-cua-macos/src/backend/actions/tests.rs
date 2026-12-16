@@ -965,7 +965,10 @@ fn mac_cua_coordinates_use_the_returned_image_and_element_indices_are_snapshot_l
     };
     let request = drag(90.).unwrap();
     assert_eq!(request.snapshot_id.as_deref(), Some("state"));
-    assert_eq!(crate::backend::focus::request_window_id(&request), Some(34));
+    assert_eq!(
+        sky_cua_macos_core::request::request_window_id(&request),
+        Some(34)
+    );
     assert_eq!(
         plan_action(&request).unwrap(),
         ActionPlan::Physical(PhysicalInput::Drag {
@@ -1113,7 +1116,7 @@ async fn live_cancel_drag() {
 
     let backend = MacosDesktopBackend::new();
     let request = fixture_request(&backend, ActionName::Drag).await;
-    let id = crate::backend::focus::request_window_id(&request).unwrap();
+    let id = sky_cua_macos_core::request::request_window_id(&request).unwrap();
     tokio::select! {
         result = backend.execute_action(request) => panic!("drag ended before cancellation: {result:?}"),
         () = async {

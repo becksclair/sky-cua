@@ -108,7 +108,7 @@ Capture:
   invocation
 - `crates/sky-cua-platform/src/model.rs` — `SemanticBackendKind::Uia`,
   capture / input backend kinds
-- `crates/sky-cua-client/src/mcp_server.rs` — canonical semantic action
+- `crates/sky-cua-mcp/src/mcp_server.rs` — canonical semantic action
   tool definitions (cross-platform)
 - `scripts/build_plugin.py` — Windows release bundle
 - `install.py` / `scripts/deploy_plugin.py` - installs the bundle into the

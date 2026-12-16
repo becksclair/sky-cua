@@ -286,8 +286,8 @@ systemd AT-SPI repair path, whose authority guard remains unchanged.
 - `crates/sky-cua-client/src/launch_environment.rs` —
   `LaunchEnvironment::for_isolated_daemon` and the cleared-list emission.
 - `crates/sky-cua-client/src/main.rs` — the hidden `isolated-desktop` subcommand.
-- `crates/sky-cua-client/src/mcp_tools.rs`,
-  `crates/sky-cua-client/src/mcp_tools/definitions.rs` — the `desktop_launch_app`
+- `crates/sky-cua-mcp/src/mcp_tools.rs`,
+  `crates/sky-cua-mcp/src/mcp_tools/definitions.rs` — the `desktop_launch_app`
   tool, its definition, and the `IsolatedDesktopRequired` gate.
 - `crates/sky-cua-platform/src/model/service.rs` — `ServiceRequest::LaunchApplication`
   and `ServiceResponse::LaunchApplication`.

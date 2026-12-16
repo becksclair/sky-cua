@@ -13,7 +13,6 @@ use sky_cua_platform::model::{ObservationEvidence as Evidence, RectF};
 use sky_cua_platform::process::darwin::ProcessGeneration;
 
 use super::latest::{Frame, Latest};
-use super::native::now;
 use super::{Session, Surface};
 use crate::capture::{pixels, sck};
 
@@ -158,11 +157,6 @@ fn same_row(rgb: &[u8], bgra: &[u8]) -> bool {
             .iter()
             .zip(bgra)
             .all(|(rgb, bgra)| rgb[0] == bgra[2] && rgb[1] == bgra[1] && rgb[2] == bgra[0])
-}
-
-/// The clock that frame times use.
-pub(crate) fn clock() -> Duration {
-    now()
 }
 
 /// The previews other callers opened on this backend.

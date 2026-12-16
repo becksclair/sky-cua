@@ -1,0 +1,30 @@
+[package]
+name = "sky-cua-phone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sky-cua-platform = { path = "../sky-cua-platform" }
+
+[target.'cfg(unix)'.dependencies]
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+if-addrs.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sky-cua-capture = { path = "../sky-cua-capture" }
+sky-cua-overlay-host = { path = "../sky-cua-overlay-host" }
+tokio = { workspace = true, features = ["net", "process"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -882,14 +882,14 @@ it would mark every replacement daemon stale as well. The daemon exits after
 ## Source paths
 
 - `crates/sky-cua-macos/src/backend.rs`, `backend/` — `MacosDesktopBackend`.
-- `crates/sky-cua-macos/src/ax/` — worker lanes, tree reads, vocabulary,
+- `crates/sky-cua-ax/src/` — worker lanes, tree reads, vocabulary,
   semantic actions, retained element handles, Chromium wake-up.
-- `crates/sky-cua-macos/src/windows.rs`, `windows/`, `displays.rs`,
+- `crates/sky-cua-macos-core/src/windows.rs`, `windows/`, `displays.rs`,
   `window_match.rs`.
 - `crates/sky-cua-macos/src/capture.rs`, `capture/`.
-- `crates/sky-cua-macos/src/input.rs`, `input/`, `keymap.rs`, `keymap/`.
-- `crates/sky-cua-macos/src/permissions.rs`, `permissions/`.
-- `crates/sky-cua-macos/src/coords.rs`.
+- `crates/sky-cua-macos-core/src/input.rs`, `input/`, `keymap.rs`, `keymap/`.
+- `crates/sky-cua-macos-core/src/permissions.rs`, `permissions/`.
+- `crates/sky-cua-macos-core/src/coords.rs`.
 - `crates/sky-cua-service/src/backend_factory.rs` — backend selection.
 - `crates/sky-cua-client/src/service_launcher.rs`,
   `crates/sky-cua-platform/src/process/darwin.rs` — peer identity, process

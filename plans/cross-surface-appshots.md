@@ -58,7 +58,7 @@ Pending.
 ## Context
 
 The current exact-window producer lives under `crates/sky-cua-service/src/appshot.rs`.
-MCP observation/action routing lives under `crates/sky-cua-client/src/mcp_tools/`.
+MCP observation/action routing lives under `crates/sky-cua-mcp/src/mcp_tools/`.
 Browser contracts are in `crates/sky-cua-platform/src/model/browser.rs`; phone
 contracts are in `crates/sky-cua-platform/src/model/phone.rs`.
 

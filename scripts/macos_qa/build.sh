@@ -210,7 +210,9 @@ if [[ ! -x $stage/bin/python3.12 || ! -f $stage/lib/python3.12/os.py ||
 fi
 
 if needed tests; then
-    packages=(-p sky-cua-macos --lib)
+    macos=(sky-cua-macos-core sky-cua-ax sky-cua-macos)
+    packages=(--lib)
+    for name in "${macos[@]}"; do packages+=(-p "$name"); done
     ! needed service-tests || packages+=(-p sky-cua-service --bin sky-cua-service)
     ! selected preview-regions || packages+=(--release)
     cargo nextest list --locked --list-type binaries-only --message-format json "${packages[@]}" |
@@ -222,7 +224,9 @@ for binary in json.load(sys.stdin)["rust-binaries"].values():
     while IFS=$'\t' read -r name path; do
         put "$path" "tests/$name"
     done <"$cache/tests.tsv"
-    [[ -x $stage/tests/sky-cua-macos ]] || fail "Cargo reported no sky-cua-macos tests"
+    for name in "${macos[@]}"; do
+        [[ -x $stage/tests/$name ]] || fail "Cargo reported no $name tests"
+    done
     ! needed service-tests || [[ -x $stage/tests/sky-cua-service ]] ||
         fail "Cargo reported no sky-cua-service tests"
 fi

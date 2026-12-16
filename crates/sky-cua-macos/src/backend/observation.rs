@@ -13,10 +13,10 @@ use sky_cua_platform::model::{
 };
 use sky_cua_platform::process::darwin::{ProcessGeneration, process_generation};
 
-use super::effects::Effects;
 use super::*;
 use crate::ax::Reread;
 use crate::capture::preview;
+use sky_cua_macos_core::effects::Effects;
 
 /// As many reads as the AX runtime retains.
 const READS: usize = 16;
@@ -440,7 +440,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
-        assert!(!backend.observations.pending(owner, Some(preview::clock())));
+        assert!(
+            !backend
+                .observations
+                .pending(owner, Some(sky_cua_macos_core::clock::now()))
+        );
     }
 
     #[test]

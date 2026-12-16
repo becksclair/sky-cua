@@ -7,6 +7,7 @@
 //! first and goes through the HID tap. The choice is reported as a
 //! diagnostic on the action outcome.
 
+use sky_cua_macos_core::request::request_window_id;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{ActionRequest, DiagnosticEntry};
 
@@ -78,7 +79,7 @@ pub(super) async fn prepare(
     request: &ActionRequest,
     input: &PhysicalInput,
 ) -> Result<Delivery, BackendError> {
-    let Some(window_id) = focus::request_window_id(request) else {
+    let Some(window_id) = request_window_id(request) else {
         return Ok(Delivery {
             route: DeliveryRoute::Hid,
             diagnostics: Vec::new(),

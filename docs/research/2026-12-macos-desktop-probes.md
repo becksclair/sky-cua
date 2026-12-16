@@ -94,7 +94,7 @@ Electron, each 225 × 63 desktop points. Both advertised `click` on a fresh
 observation 2.4 s later. The runner never retries an input.
 
 In the final run, both engines went from zero to four web descendants
-in the returned tree. A [unit test](../../crates/sky-cua-macos/src/ax/chromium.rs)
+in the returned tree. A [unit test](../../crates/sky-cua-ax/src/chromium.rs)
 exercises a separate case where both walks hit the same cap and the
 second returns more web content. The live pages fit within the budget.
 

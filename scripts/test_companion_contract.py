@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PHONE = ROOT / "crates/sky-cua-service/src/phone"
+PHONE = ROOT / "crates/sky-cua-phone/src"
 ANDROID = ROOT / "android/phone-companion/app/src/main/java/com/skycua/phonecompanion"
 
 

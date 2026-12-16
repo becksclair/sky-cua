@@ -137,5 +137,5 @@ except FileNotFoundError:
         wait_delay_seconds = wait_delay_seconds,
         reply_to_wait = if reply_to_wait { "True" } else { "False" },
     );
-    crate::test_paths::write_executable(path, &script);
+    sky_cua_platform::test_support::write_executable(path, &script);
 }
