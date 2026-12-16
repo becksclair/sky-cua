@@ -102,6 +102,19 @@ final class TestWindow: NSWindow {
             default: break
             }
         }
+        if event.type == .keyDown, (role == "Repl" || role == "Cover"),
+           FileManager.default.fileExists(atPath: control.appendingPathComponent("plain-typing").path) {
+            // Only synthetic fixture windows. Record delivery without storing key contents.
+            let started = ProcessInfo.processInfo.systemUptime
+            let active = app.isActive, key = app.keyWindow?.windowNumber ?? -1
+            let length = editor?.currentEditor()?.string.utf16.count ?? -1
+            super.sendEvent(event)
+            emit(["plain": label, "window": windowNumber, "uptime": started, "keyWindow": key,
+                  "active": active, "units": event.characters?.utf16.count ?? 0,
+                  "before": length, "after": editor?.currentEditor()?.string.utf16.count ?? -1,
+                  "field": editor?.stringValue.utf16.count ?? -1])
+            return
+        }
         if label == "Cover" && [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
             emit(["key": event.keyCode, "flags": event.modifierFlags.rawValue])
         }

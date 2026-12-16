@@ -564,9 +564,41 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
         # A key event carries up to 20 characters, so this text needs several.
         text = " and typed in several parts by the desktop tool"
         value = "Repl original" + text
-        type_text(desktop.observe(owner), text)
-        time.sleep(0.5)
-        readback(0, value)
+        shot = desktop.observe(owner)
+        plain = CONTROL / "plain-typing"
+        plain.touch()
+        try:
+            sent = time.monotonic()
+            type_text(shot, text)
+            returned = time.monotonic()
+            time.sleep(0.5)
+            first = fixture_rows()
+            observed = time.monotonic()
+            time.sleep(max(0, returned + 2 - observed))
+            final = fixture_rows()
+            events = [
+                json.loads(row)
+                for name in ("Repl", "Cover")
+                for row in (EVIDENCE / f"{name}.log").read_text().splitlines()
+                if row.startswith("{") and '"plain":' in row
+            ]
+            save(
+                "typing-plain",
+                {
+                    "started": sent,
+                    "returned": returned,
+                    "observed": observed,
+                    "first": first,
+                    "final": final,
+                    "owner": owner,
+                    "events": events,
+                    "front": sample()["front"],
+                },
+            )
+            assert first == final == expected_rows(0, value), (first, final, events)
+            assert events and all(e["window"] == owner for e in events), events
+        finally:
+            plain.unlink()
 
         # Settle and judge each case before starting any further input.
         for delay in delays:
