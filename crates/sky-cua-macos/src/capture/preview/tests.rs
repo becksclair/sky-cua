@@ -315,7 +315,7 @@ fn inspect(info: &FrameInfo, pixels: Pixels<'_>) -> (u64, u64, u16) {
     (info.generation, info.sequence, tick)
 }
 
-fn usage() -> (u64, u64) {
+pub(super) fn usage() -> (u64, u64) {
     // SAFETY: kernel writes the complete process statistics on success.
     unsafe {
         let mut info = std::mem::zeroed::<libc::proc_taskinfo>();
@@ -342,7 +342,7 @@ fn usage() -> (u64, u64) {
     }
 }
 
-async fn stage(operation: &str) {
+pub(super) async fn stage(operation: &str) {
     let command = std::path::PathBuf::from(std::env::var("PREVIEW_WITHDRAW").unwrap());
     std::fs::write(&command, operation).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -366,7 +366,7 @@ pub(super) async fn handoff() {
     }
 }
 
-async fn released() {
+pub(super) async fn released() {
     tokio::time::timeout(Duration::from_secs(3), async {
         while STREAMS.available_permits() != 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;

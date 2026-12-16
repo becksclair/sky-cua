@@ -3,6 +3,7 @@
 
 mod latest;
 mod native;
+pub mod regions;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

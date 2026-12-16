@@ -20,6 +20,7 @@ stage = [
     "scripts/macos_qa/attachments.py",
     "scripts/macos_qa/probes.py",
     "scripts/macos_qa/preview.py",
+    "scripts/macos_qa/preview_regions.py",
     "scripts/macos_qa/packaging.py",
     "scripts/macos_qa/upgrade.py",
     "scripts/macos_qa/presence.py",

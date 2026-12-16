@@ -44,6 +44,7 @@ def main() -> None:
             "display-recovery",
             "probes",
             "preview",
+            "preview-regions",
             "native",
             "appshot",
             "ax-revisions",
@@ -321,6 +322,10 @@ def main() -> None:
             from macos_qa.preview import preview
 
             report.check("preview", preview, ", ".join(sorted(missing - {"post_event"})))
+        elif suite == "preview-regions":
+            from macos_qa.preview_regions import preview_regions
+
+            report.check("preview-regions", preview_regions, ", ".join(sorted(missing)))
         elif suite == "dialogs-installed":
             from macos_qa.attachments import installed
 
