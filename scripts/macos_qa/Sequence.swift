@@ -25,11 +25,34 @@ let marker = directory.appendingPathComponent(CommandLine.arguments[1])
 let gate = directory.appendingPathComponent("gate")
 let ledger = directory.appendingPathComponent("ledger")
 
+// Inspect only this fixture's own AppKit objects. A same-named label need
+// not be the title. Record object identity without exporting pointers.
+@MainActor func titleInfo(_ window: Document) -> [String: Any] {
+    let title = window.accessibilityTitleUIElement() as? NSObject
+    let children = window.accessibilityChildren() ?? []
+    func describe(_ item: Any) -> [String: Any] {
+        guard let element = item as? NSAccessibilityProtocol else { return [:] }
+        return [
+            "role": element.accessibilityRole()?.rawValue ?? "",
+            "subrole": element.accessibilitySubrole()?.rawValue ?? "",
+            "identifier": element.accessibilityIdentifier() ?? "",
+            "title": element.accessibilityTitle() ?? "",
+            "value": element.accessibilityValue() as? String ?? "",
+            "frame": NSStringFromRect(element.accessibilityFrame()),
+            "isTitleUIElement": (item as AnyObject) === title,
+            "isEcho": (item as AnyObject) === caption
+        ]
+    }
+    return ["AXTitleUIElement": title.map(describe) ?? [:], "hasLink": title != nil,
+            "children": children.map(describe)]
+}
+
 @MainActor func save() {
     let order = (documents.last!.accessibilityChildren() ?? []).compactMap { ($0 as? Choice)?.title }
-    let data: [String: Any] = ["hits": hits, "order": order, "title": documents.last!.title,
+    var data: [String: Any] = ["hits": hits, "order": order, "title": documents.last!.title,
         "clock": clock_gettime_nsec_np(CLOCK_MONOTONIC),
         "thermal": ProcessInfo.processInfo.thermalState.rawValue]
+    if hits.isEmpty { data["initialLabels"] = titleInfo(documents.last!) }
     try! JSONSerialization.data(withJSONObject: data).write(to: ledger, options: .atomic)
 }
 
@@ -45,11 +68,13 @@ final class Document: NSWindow {
         }
         return super.accessibilityTitle()
     }
+    #if KEYPAD
     override func accessibilityChildren() -> [Any]? {
         var children: [Any] = choices
         if caption.window === self { children.append(caption) }
         return children
     }
+    #endif
 }
 
 final class Choice: NSButton {

@@ -106,6 +106,9 @@ pub struct MacSequenceDispatch<'a> {
     pub plan: &'a MacSequence,
     pub snapshot: &'a AppStateSnapshot,
     pub position: usize,
+    /// Original retained object linked from the window before the first press.
+    /// This is private to the executor, never a live index or a wire field.
+    pub title_label: &'a mut Option<usize>,
     pub deadline: std::time::Instant,
 }
 

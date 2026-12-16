@@ -15,6 +15,7 @@ impl AxRuntime {
             snapshot,
             plan,
             position,
+            title_label,
             deadline,
         } = dispatch;
         if plan.background_only {
@@ -74,13 +75,24 @@ impl AxRuntime {
             .and_then(|app| app.window_title.clone())
             .ok_or_else(|| stale("missing window title"))?;
         let title = prior.unwrap_or(&initial).to_owned();
-        self.inner
+        let pinned = *title_label;
+        *title_label = self
+            .inner
             .lanes
             .run_validation(pid, deadline, DEADLINE_GRACE, move |context, guard| {
                 if observed.validate(context, guard, None, None)? != Some(pid)
                     || crate::windows::front_process_pid() != Some(pid)
                 {
                     return Err(stale("window lost focus"));
+                }
+                // Ask the original window directly. Never infer a title label
+                // from its name, location or position in the live walk.
+                let link = optional_element(&observed.scope.root, "AXTitleUIElement")?;
+                let label = link
+                    .as_ref()
+                    .and_then(|target| retained.iter().position(|(handle, ..)| handle == target));
+                if position != 0 && label != pinned {
+                    return Err(stale("window title label was replaced"));
                 }
                 let budget = TreeBudget {
                     deadline: deadline.saturating_duration_since(Instant::now()),
@@ -127,6 +139,23 @@ impl AxRuntime {
                     } else {
                         stamp == &live.stamps[j]
                     };
+                    let title_change = if root {
+                        TitleChange::Window(&title)
+                    } else if label == Some(i) {
+                        let Some(parent) = before.parent_index else {
+                            return Err(stale("window title label lost its parent"));
+                        };
+                        if !stamp.is_static_label() || retained[parent].0 != observed.scope.root {
+                            return Err(stale("unexpected window title label"));
+                        }
+                        TitleChange::Label {
+                            initial: &initial,
+                            current: &title,
+                            window: &original[parent],
+                        }
+                    } else {
+                        TitleChange::None
+                    };
                     if std::mem::replace(&mut seen[j], true)
                         || matches.next().is_some()
                         || generation != Some(*owner)
@@ -135,7 +164,7 @@ impl AxRuntime {
                         || before.supports_editable_text
                         || before.parent_index.map(|p| &retained[p].0)
                             != after.parent_index.map(|p| &live.handles[p])
-                        || !unchanged(before, after, root.then_some(title.as_str()))
+                        || !unchanged(before, after, title_change)
                     {
                         return Err(stale("document identity, state or lineage changed"));
                     }
@@ -148,7 +177,7 @@ impl AxRuntime {
                         validate_control(before, &attrs, &capture, IndexedAction::Press)?;
                     }
                 }
-                Ok(())
+                Ok(label)
             })
             .await?;
         // This is a key into the pinned, immutable read. The live ordinal
@@ -167,15 +196,57 @@ impl AxRuntime {
     }
 }
 
+enum TitleChange<'a> {
+    None,
+    Window(&'a str),
+    Label {
+        initial: &'a str,
+        current: &'a str,
+        window: &'a ElementNode,
+    },
+}
+
 // Object and parent identity were checked independently of enumeration order.
 // Never make an exception for document content that happens to echo the title.
-fn unchanged(before: &ElementNode, after: &ElementNode, root_title: Option<&str>) -> bool {
+fn unchanged(before: &ElementNode, after: &ElementNode, change: TitleChange<'_>) -> bool {
     let mut expected = before.clone();
     expected.element_index = after.element_index;
     expected.parent_index = after.parent_index;
     expected.backend_ref.clone_from(&after.backend_ref);
-    if let Some(title) = root_title {
-        expected.name = Some(title.to_owned());
+    match change {
+        TitleChange::None => {}
+        TitleChange::Window(title) => expected.name = Some(title.to_owned()),
+        TitleChange::Label {
+            initial,
+            current,
+            window,
+        } => {
+            if before.role != "text"
+                || before.name.as_deref() != Some(initial)
+                || before.state_flags != ["ax", "enabled"]
+                || !before.semantic_actions.is_empty()
+                || before.supports_editable_text
+                || before.value.is_some()
+                || before.text.is_some()
+                || before.numeric_value.is_some()
+            {
+                return false;
+            }
+            // AppKit resizes the linked static text to fit the title. No
+            // translation, height change, new action or other drift is valid.
+            let (Some(old), Some(new), Some(frame)) =
+                (&mut expected.bounds, &after.bounds, &window.bounds)
+            else {
+                return false;
+            };
+            if initial != current {
+                if !(new.width > 0.0 && new.right() <= frame.right()) {
+                    return false;
+                }
+                old.width = new.width;
+                expected.name = Some(current.to_owned());
+            }
+        }
     }
     expected == *after
 }
@@ -189,11 +260,66 @@ fn sequence_only_allows_the_window_title_to_change() {
     .unwrap();
     let mut after = before.clone();
     after.name = Some("B".into());
-    assert!(unchanged(&before, &after, Some("B")));
+    assert!(unchanged(&before, &after, TitleChange::Window("B")));
     after.bounds = None;
-    assert!(!unchanged(&before, &after, Some("B")));
+    assert!(!unchanged(&before, &after, TitleChange::Window("B")));
     after.bounds = before.bounds.clone();
     before.role = "text".into();
     after.role = "text".into();
-    assert!(!unchanged(&before, &after, None));
+    assert!(!unchanged(&before, &after, TitleChange::None));
+}
+
+#[test]
+fn sequence_linked_static_title_can_only_resize_with_verified_text() {
+    let window: ElementNode = serde_json::from_value(serde_json::json!({
+        "element_index":0, "name":"A", "role":"window","state_flags":["ax"], "semantic_actions":[],
+        "bounds":{"x":0,"y":0,"width":480,"height":332,"space":"stream_pixels"}
+    }))
+    .unwrap();
+    let mut before = window.clone();
+    before.role = "text".into();
+    before.parent_index = Some(0);
+    before.element_index = 1;
+    before.state_flags.push("enabled".into());
+    let bounds = before.bounds.as_mut().unwrap();
+    bounds.x = 82.0;
+    bounds.y = 8.0;
+    bounds.width = 84.0;
+    bounds.height = 16.0;
+    let mut after = before.clone();
+    after.name = Some("B".into());
+    after.bounds.as_mut().unwrap().width = 148.0;
+    let label = || TitleChange::Label {
+        initial: "A",
+        current: "B",
+        window: &window,
+    };
+    assert!(unchanged(&before, &after, label()));
+    assert!(!unchanged(&before, &after, TitleChange::None));
+    let mut resized = before.clone();
+    resized.bounds = after.bounds.clone();
+    assert!(!unchanged(
+        &before,
+        &resized,
+        TitleChange::Label {
+            initial: "A",
+            current: "A",
+            window: &window
+        }
+    ));
+    let alterations: [fn(&mut ElementNode); 8] = [
+        |n| n.name = Some("C".into()),
+        |n| n.bounds.as_mut().unwrap().x += 1.0,
+        |n| n.bounds.as_mut().unwrap().height += 1.0,
+        |n| n.bounds.as_mut().unwrap().width = 500.0,
+        |n| n.value = Some("C".into()),
+        |n| n.state_flags.push("focused".into()),
+        |n| n.semantic_actions.push("click".into()),
+        |n| n.supports_editable_text = true,
+    ];
+    for alter in alterations {
+        let mut changed = after.clone();
+        alter(&mut changed);
+        assert!(!unchanged(&before, &changed, label()));
+    }
 }

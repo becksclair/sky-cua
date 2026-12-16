@@ -202,6 +202,10 @@ class Trial:
         start = row["start"] = now()
         initial = self.observe()
         row["initial"] = initial["appshot"]["title"]
+        if not row["pair"]:
+            if self.app == "Reading List":
+                assert row["initial_labels"]["hasLink"], "stock window lost AXTitleUIElement"
+            row["initial_elements"] = initial["appshot"]["semantic_projection"]["elements"]
         assert row["initial"] == self.app
         observed = row["observed"] = now()
         args = self.plan(initial)
@@ -315,9 +319,8 @@ class Trial:
         row["at_return"] = ledger()
         if case == "covered":
             presence.record("after", self.client.peer, [])
-            assert rpc(self.endpoint, "agent_cursor_status").get("state") == row[
-                "cursor_before"
-            ].get("state")
+            row["cursor_after"] = rpc(self.endpoint, "agent_cursor_status")
+            assert row["cursor_after"].get("state") == row["cursor_before"].get("state")
             after = sample()
             assert (
                 after["pointer"] == row["before"]["pointer"]
@@ -413,6 +416,7 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                         "pid": pid,
                         "names": CASES[app],
                         "stages": stages,
+                        "initial_labels": ledger()["initialLabels"],
                         "ok": False,
                     }
                     try:
@@ -433,6 +437,9 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                         row["ledger"] = ledger()
                         row["ended"] = now()
                         evidence("trials", row)
+                        if not row["ok"] and route == "sequence":
+                            # An independent fresh read after the failed trial.
+                            save(app + "-stopped", test.observe())
                         print(app, pair, route, row["ok"], flush=True)
             if stages:
                 (CONTROL / "visible.jsonl").replace(EVIDENCE / f"{role}-native.jsonl")

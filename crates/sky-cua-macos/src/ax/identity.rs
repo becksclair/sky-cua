@@ -59,6 +59,10 @@ impl Stamp {
         expected == *live
     }
 
+    pub(super) fn is_static_label(&self) -> bool {
+        self.role.as_deref() == Some("AXStaticText") && self.subrole.is_none()
+    }
+
     pub(super) fn needs_path(&self) -> bool {
         self.virtualized_parent || self.is_row()
     }

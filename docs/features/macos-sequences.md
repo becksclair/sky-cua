@@ -15,12 +15,16 @@ controls or actions that need further interpretation. Accessibility cannot
 establish the business consequences of a press. If reversibility or the next
 result is unclear, stop and observe. Only a focused, ordinary document and
 ordinary enabled AX buttons in a small, complete, stable tree are supported.
+Any editable text control in that tree disqualifies the whole window.
 Strict background requests refuse without input or cursor feedback.
 
 Each index refers to a retained object in the same original, session-owned
 window AppShot. The live order may change. The service checks that the original
 objects still have the same identities, parents, capabilities, state and
-geometry. Each exact expected window title must differ from its predecessor.
+geometry. The window's own linked static title label can resize in width to
+fit the verified title. The original object must remain linked through
+`AXTitleUIElement`. Other text that echoes the title gets no exception.
+Each exact expected window title must differ from its predecessor.
 The first baseline comes from the observation. Subsequent baselines come from
 verified effects. Titles provide evidence only. A matching title does not
 identify a target or authorize a write.
@@ -37,6 +41,9 @@ The in-process executor accepts an optional bounded progress sender. Reserve
 four slots and consume the verified evidence in order. Closing the reader or
 exhausting capacity stops continuation without blocking the writer. Cancel
 through the turn token and await the executor to completion.
+
+Cursor feedback can publish the intended target during preflight. It proves
+neither dispatch nor an effect. Use the verified prefix for completion.
 
 ## Guest acceptance
 

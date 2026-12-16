@@ -120,6 +120,7 @@ impl ServiceDaemon {
                     .expect("checked while locked"),
             )
         };
+        let mut title_label = None;
         for (position, step) in plan.steps.iter().enumerate() {
             if !self.sequence_current(&context, plan, &authority).await {
                 break;
@@ -156,6 +157,7 @@ impl ServiceDaemon {
                     snapshot: &snapshot,
                     plan,
                     position,
+                    title_label: &mut title_label,
                     deadline: deadline.into_std(),
                 },
                 cancel.clone(),
