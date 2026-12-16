@@ -92,9 +92,15 @@ def measure(
     """One dispatch. The independent cover samples both AX hits during a drag."""
     save(label + "-before", before)
     watch = CONTROL / "gesture-points"
+    cover = EVIDENCE / "Cover.log"
+    armed = time.time()
     watch.write_text(json.dumps(points))
-    start = time.time()
     try:
+        wait_for(
+            lambda: any("hits" in t and t["time"] >= armed for t in lines(cover)),
+            "gesture sampling",
+        )
+        start = time.time()
         result = action()
     finally:
         returned = time.time()
@@ -102,11 +108,15 @@ def measure(
         after = sample(*points[0])
         watch.unlink()
         save(label + "-after", after)
-        trace = lines(EVIDENCE / "Cover.log")
+        trace = lines(cover)
         assert not any("down" in tick for tick in trace), "input reached the cover"
-        during = [t for t in trace if "hits" in t and t["time"] >= start]
-        save(label + "-during", during)
-    verify_sampling(during, start, returned)
+        ticks = [t for t in trace if "hits" in t and t["time"] >= armed]
+        save(label + "-during", ticks)
+    # A refusal can return between two ticks. Bracket it with the last sample
+    # from before the dispatch.
+    baseline = next(t for t in reversed(ticks) if t["time"] <= start)
+    during = [baseline, *(t for t in ticks if t["time"] > start)]
+    verify_sampling(during, baseline["time"], returned)
     assert before["buttons"] == after["buttons"] == 0
     if before["front"] == after["front"]:
         # A resign and reactivation can both fall between timer ticks.
