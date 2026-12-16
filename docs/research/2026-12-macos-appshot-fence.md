@@ -27,7 +27,8 @@ AX, and logs every pair that existed.
 
 ## Results
 
-From 463 AppShots in one run, and 20 of a window with title bar buttons:
+The live test used build `8360545b`. It recorded 463 AppShots in the main
+fixture and 20 on a separate window with title bar buttons.
 
 | Case | AppShots | `verified` | Reads discarded |
 | --- | --- | --- | --- |
@@ -48,12 +49,12 @@ The suite requires at least 15 discarded reads during 40 late changes.
 This run discarded 28. All 10 AppShots after the click without a readback
 reported `effect_unconfirmed`. None of the 10 after the refused click did.
 
-Not shown are 8 further AppShots: three around button presses and five of the
-window with a sibling.
+The table omits eight additional AppShots. Three covered button presses
+and five covered the window with an identical sibling.
 
-No AppShot claimed `verified` for a pair that never existed. 10 AppShots did
-combine two states, and all were `unverified`: 5 with a sheet and 5 of a window
-with an identical sibling, whose AX state was unavailable. The fixture counted
+No AppShot claimed `verified` for a pair that never existed. Ten AppShots
+combined two states and all were `unverified`. Five involved a sheet and five
+involved a window with an identical sibling whose AX state was unavailable. The fixture counted
 three presses of the button and one rename, one for each accepted input.
 
 | Read of a still window | p50 | p95 |
