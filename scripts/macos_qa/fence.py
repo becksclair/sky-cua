@@ -130,12 +130,14 @@ def native() -> None:
             FENCE_ROWS=str(rows_path),
         )
         rows, ledger = lines(rows_path), lines(LOG)
-        effects = presses()
     result = judge(rows, ledger)
     save("fence-native", result)
     for phase, summary in result.items():
         print(phase, json.dumps(summary), flush=True)
+    check_native(result, rows, ledger, window)
 
+
+def check_native(result: Payload, rows: list[Payload], ledger: list[Payload], window: int) -> None:
     # Both halves of the check have to be exercised.
     assert result["steady"]["verified"] >= 30, result["steady"]
     assert sum(phase["mixed_but_unverified"] for phase in result.values()) > 0
@@ -149,16 +151,23 @@ def native() -> None:
         assert result[phase]["verified"] == 0, phase
     assert "effect_unconfirmed" in result["after-input"]["causes"]
     check_inputs(result, rows)
-    moves = [row["x"] for row in ledger if row["event"] == "move"]
-    for row, x in zip((r for r in rows if r["phase"] == "move"), moves, strict=True):
-        assert row.get("code") == "SnapshotStale" or row["x"] == x, (row, x)
+    check_moves(rows, ledger)
 
     outcomes = {row["phase"]: row["press"] for row in rows if "press" in row}
     assert outcomes["superseded"] == "SnapshotStale", outcomes
     assert {outcomes["held"], outcomes["current"]}.isdisjoint(REFUSED), outcomes
+    effects = [(r["tag"], r["window"]) for r in ledger if r["event"] == "pressed"]
     assert effects == [(1, window)] * 3, (outcomes, effects)
     assert [r["window"] for r in ledger if r["event"] == "renamed"] == [window]
     assert rows[-1] == {"phase": "end", "captures": 0}
+
+
+def check_moves(rows: list[Payload], ledger: list[Payload]) -> None:
+    """Each AppShot of a moving window has to show where the window went."""
+    # The last move came between reads, to make the refused click stale.
+    *moves, _ = [row["x"] for row in ledger if row["event"] == "move"]
+    for row, x in zip((r for r in rows if r["phase"] == "move"), moves, strict=True):
+        assert row.get("code") == "SnapshotStale" or row["x"] == x, (row, x)
 
 
 def check_inputs(result: Payload, rows: list[Payload]) -> None:

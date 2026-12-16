@@ -276,29 +276,43 @@ fn marker(path: &str) -> Option<u32> {
 #[ignore = "Sky Box fence fixture only"]
 async fn live_observation_fence() {
     assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let var = |name: &str| std::env::var(name).unwrap();
+    let guest = Guest {
+        pid: var("FENCE_PID").parse().unwrap(),
+        window_id: var("FENCE_WINDOW").parse().unwrap(),
+        command: PathBuf::from(var("FENCE_COMMAND")),
+        rows: PathBuf::from(var("FENCE_ROWS")),
+        chrome: std::env::var_os("FENCE_CHROME").is_some(),
+    };
     crate::snapshot_manager::DRAG_CALLER
-        .scope(Some((16, 1)), Box::pin(observe_changes()))
+        .scope(Some((16, 1)), Box::pin(observe_changes(Some(guest))))
         .await;
+}
+
+/// The fixture to observe. Only the guest test above creates one.
+struct Guest {
+    pid: u32,
+    window_id: u32,
+    command: PathBuf,
+    rows: PathBuf,
+    chrome: bool,
 }
 
 /// An unoptimized build reserves the stack for every step on entry. A request
 /// needs most of a 2 MiB thread, so the probe itself has to stay small.
-/// Without the guest's variables it stops before it creates anything.
+/// Without a guest it reserves the same stack and returns at once.
 #[test]
 fn observation_fence_leaves_its_requests_enough_stack() {
     let enter = || {
         let runtime = tokio::runtime::Builder::new_current_thread().build();
-        runtime.unwrap().block_on(Box::pin(observe_changes()));
+        runtime.unwrap().block_on(Box::pin(observe_changes(None)));
     };
     let thread = std::thread::Builder::new().stack_size(256 * 1024);
-    let stopped = thread.spawn(enter).unwrap().join().unwrap_err();
-    let reason = stopped.downcast_ref::<String>().unwrap();
-    assert!(reason.contains("FENCE_PID"), "{reason}");
+    thread.spawn(enter).unwrap().join().unwrap();
 }
 
-async fn observe_changes() {
-    let var = |name: &str| std::env::var(name).expect(name);
-    let pid = var("FENCE_PID").parse().unwrap();
+async fn observe_changes(guest: Option<Guest>) {
+    let Some(guest) = guest else { return };
     let dir = unique_temp_dir("mac-fence");
     // SAFETY: nextest runs each test in its own process. Isolate artifacts.
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
@@ -306,15 +320,15 @@ async fn observe_changes() {
     let mut scene = Scene {
         daemon: daemon_with_backend(Box::new(Shared(backend.clone()))),
         backend,
-        pid,
-        window_id: var("FENCE_WINDOW").parse().unwrap(),
-        command: PathBuf::from(var("FENCE_COMMAND")),
-        rows: std::fs::File::create(var("FENCE_ROWS")).unwrap(),
+        pid: guest.pid,
+        window_id: guest.window_id,
+        command: guest.command,
+        rows: std::fs::File::create(guest.rows).unwrap(),
         preview: None,
     };
 
     // Ordinary title bar buttons. Only the claims are recorded.
-    if std::env::var_os("FENCE_CHROME").is_some() {
+    if guest.chrome {
         for _ in 0..20 {
             scene.share().await;
             scene.shot("chrome").await;
