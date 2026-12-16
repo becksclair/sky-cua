@@ -21,6 +21,7 @@ SUCCESS = {
     "delayed",
     "duplicate",
     "reordered",
+    "navigate",
     "unrelated",
 }
 REFUSE = {"getter-move", "before", "menu", "getter-before"}
@@ -66,9 +67,15 @@ def attempt(live: Driver, pid: int, row: Row) -> None:
     baseline = (
         "value" if mode == "getter-move" else "immediate" if mode.startswith("getter-") else mode
     )
-    command("check-" + baseline)
+    if mode == "navigate":
+        # Reveal becomes Cedar in the same callback that changes the title.
+        command("navigate")
+        command("arm-immediate")
+    else:
+        command("check-" + baseline)
     shot = observe(live, pid, via)
-    index = control(shot, "button", WORDS[0])["element_index"]
+    label = "Reveal" if mode == "navigate" else WORDS[0]
+    index = control(shot, "button", label)["element_index"]
     args: Row = {"element_index": index}
     if via != "poll":
         args["effect"] = {
@@ -141,6 +148,8 @@ def attempt(live: Driver, pid: int, row: Row) -> None:
     time.sleep(0.06)
     state = ledger()
     hits = state["hits"]
+    if mode == "navigate":
+        assert len(hits) == 1 and hits[0]["cue"] >= hits[0]["ns"]
     row.update(
         callbacks=len(state["callbacks"]),
         hits=len(hits),
@@ -192,6 +201,7 @@ def run_checked(repetitions: int) -> None:
                         for mode in (
                             "duplicate",
                             "reordered",
+                            "navigate",
                             "unrelated",
                             "ambiguous",
                             "getter-move",
@@ -208,7 +218,7 @@ def run_checked(repetitions: int) -> None:
                         )
                     ]
                 )
-                trials.extend([("mcp", "late", -1), ("js", "cancel", -1)])
+                trials.extend([("mcp", "navigate", -1), ("mcp", "late", -1), ("js", "cancel", -1)])
                 for via, mode, n in trials:
                     show(sock, live.owner)
                     before = sample()

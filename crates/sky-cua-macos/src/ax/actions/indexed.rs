@@ -334,17 +334,12 @@ impl AxRuntime {
                 // AX getters can change protection or focus during validation.
                 check_editor()?;
             }
-            let boundary = effect::Boundary {
-                observed: &observed,
-                control: &element,
-                stamp: &stamp,
-            };
             if let Some(watch) = &watch {
                 watch.baseline(guard)?;
                 // A separate evidence getter can move the same retained
                 // control or withdraw its action without changing its stamp.
                 validate_control(&node, &read(&element, deadline)?, &capture, action)?;
-                watch.validate(context, guard, &boundary)?;
+                watch.before_press(context, guard, &observed, &element, &stamp)?;
             }
             begin_write(&writing, guard)?;
             if let Some((value, span)) = selection {
@@ -396,7 +391,7 @@ impl AxRuntime {
                 sky_cua_platform::effect_trace::Event::AxActionReturn,
             );
             if let Some(watch) = watch {
-                return Ok(ResultKind::Effect(watch.verify(context, guard, &boundary)));
+                return Ok(ResultKind::Effect(watch.verify(context, guard, &observed)));
             }
             Ok(ResultKind::Acknowledged(format!(
                 "Accessibility acknowledged {}.",

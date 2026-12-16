@@ -476,6 +476,9 @@ delivery and editor selection, which retain their separate policies.
 An effect specifies the complete `window_title`, or an observed control's
 `value` or `selected` state with its own `element_index`. Use a boolean for
 selection and exact strings of 1–256 UTF-8 bytes for titles or values.
+For a title check, the observed window server title and the live Accessibility
+title must agree before the press. Apps that expose different titles through
+these APIs require a different predicate.
 The verifier subscribes before dispatch, checks the observed baseline
 and refuses an already matching or changed state. After one possible
 write, the first targeted read runs immediately. A matching notification
@@ -484,7 +487,10 @@ wakes a pending check. Silent applications get a targeted fallback every
 including queue time. The MCP checked press budgets 1.5 seconds.
 
 Only an identity-checked transition to the expected state returns
-`verified`. A receipt records read counts and a local serial, without
+`verified`. A button can rename or disable itself during the press if the
+requested evidence remains independently verifiable. The window and its
+frame stay pinned. A move, resize, or change of focus after dispatch can
+leave the outcome unknown. A receipt records read counts and a local serial, without
 returning observed values or creating a new action snapshot. If the
 effect is unknown, stop and observe again without replaying the input.
 If no safe predicate exists, end the plan for a fresh observation.

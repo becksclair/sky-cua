@@ -166,13 +166,13 @@ impl Target {
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        boundary: &Boundary<'_>,
+        observed: &Observation,
+        press: Option<(&AxElement, &Stamp)>,
         deadline: Instant,
     ) -> Result<(), BackendError> {
-        // A getter can change focus, detach the press target, or install a sheet.
-        // Recheck identity and scope after acquiring the evidence at both boundaries.
+        // A getter can change focus, detach a control or install a sheet.
+        // Recheck the evidence and its window after reading at both boundaries.
         guard.ensure_wanted()?;
-        let observed = boundary.observed;
         if let Some(stamp) = &self.stamp {
             stamp.verify_until(&self.element, deadline)?;
             if !descends_from(&self.element, &observed.scope.root, guard)?
@@ -181,8 +181,13 @@ impl Target {
                 return Err(stale("effect evidence left its window or became protected"));
             }
         }
-        boundary.stamp.verify_until(boundary.control, deadline)?;
-        if observed.validate(context, guard, Some(boundary.control), None)? != Some(context.pid)
+        // A successful press may rename, disable or remove its own button.
+        // Only the pre-write check requires it to remain available.
+        if let Some((control, stamp)) = press {
+            stamp.verify_until(control, deadline)?;
+        }
+        let control = press.map(|(control, _)| control);
+        if observed.validate(context, guard, control, None)? != Some(context.pid)
             || optional_element(&context.app, "AXFocusedWindow")?.as_ref()
                 != Some(&observed.scope.root)
             || crate::windows::front_process_pid() != Some(context.pid)
@@ -205,12 +210,6 @@ impl Target {
     }
 }
 
-pub(super) struct Boundary<'a> {
-    pub observed: &'a Observation,
-    pub control: &'a AxElement,
-    pub stamp: &'a Stamp,
-}
-
 pub(super) struct Watch<'a> {
     target: &'a Target,
     observer: Option<Observer>,
@@ -228,14 +227,21 @@ impl Watch<'_> {
         guard.ensure_wanted()
     }
 
-    pub(super) fn validate(
+    pub(super) fn before_press(
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        boundary: &Boundary<'_>,
+        observed: &Observation,
+        control: &AxElement,
+        stamp: &Stamp,
     ) -> Result<(), BackendError> {
-        self.target
-            .validate(context, guard, boundary, self.deadline)
+        self.target.validate(
+            context,
+            guard,
+            observed,
+            Some((control, stamp)),
+            self.deadline,
+        )
     }
 
     fn wait(&self, guard: &JobGuard<'_>) -> Option<bool> {
@@ -250,7 +256,13 @@ impl Watch<'_> {
             if let Some(observer) = &self.observer {
                 observer.wait(slice);
                 let dirty = observer.take();
-                if dirty.targets.contains(&self.target.element) {
+                // Lists post selection changes on the container. This observer
+                // subscribes only to selection notifications for that predicate.
+                // A wake always leads to a read of the original element.
+                if dirty.targets.contains(&self.target.element)
+                    || (matches!(self.target.expected, State::Selected(_))
+                        && !dirty.targets.is_empty())
+                {
                     return Some(false);
                 }
             } else {
@@ -264,7 +276,7 @@ impl Watch<'_> {
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        boundary: &Boundary<'_>,
+        observed: &Observation,
     ) -> MacEffectReceipt {
         let mut receipt = MacEffectReceipt {
             outcome: MacEffectOutcome::Unknown,
@@ -298,7 +310,11 @@ impl Watch<'_> {
                 0,
                 sky_cua_platform::effect_trace::Event::AxEffectRead,
             );
-            if self.validate(context, guard, boundary).is_ok() {
+            if self
+                .target
+                .validate(context, guard, observed, None, self.deadline)
+                .is_ok()
+            {
                 receipt.outcome = MacEffectOutcome::Verified;
             }
             break;
