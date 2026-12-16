@@ -40,6 +40,9 @@ pub enum BackendErrorCode {
     /// operation needs (for example macOS Accessibility, Screen Recording, or
     /// event-synthesis access). The message names where the user grants it.
     PermissionRequired,
+    /// An operator session holds the window. Other callers may read it and
+    /// stop the session, but may not write to the window.
+    WindowInOperatorSession,
 }
 
 impl BackendErrorCode {
@@ -71,6 +74,7 @@ impl BackendErrorCode {
             Self::Internal => "Internal",
             Self::DesktopRequestDeadlineExceeded => "DesktopRequestDeadlineExceeded",
             Self::PermissionRequired => "PermissionRequired",
+            Self::WindowInOperatorSession => "WindowInOperatorSession",
         }
     }
 }

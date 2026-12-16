@@ -4,11 +4,14 @@ use super::*;
 use crate::daemon::operator::contract::{
     Basis, Body, CancelReason, Cause, CloseReason, Command, Kind, Message, PauseReason, Refusal,
 };
-use crate::daemon::operator::machine::{JOURNAL, Scope};
+use crate::daemon::operator::machine::{IDLE, JOURNAL, Scope};
 use crate::daemon::operator::tests::{OWNER, Rng, window};
 use crate::daemon::operator::{Consent, Control, Subscriber};
 use crate::snapshot_manager::DRAG_CALLER;
-use sky_cua_platform::model::{MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch};
+use sky_cua_platform::backend::ActionTargeting;
+use sky_cua_platform::model::{
+    AppShotEnvelope, MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch,
+};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use tokio::io::{AsyncWriteExt, DuplexStream};
@@ -54,6 +57,8 @@ struct Desktop {
     log: Arc<Mutex<Vec<Entry>>>,
     revision: Arc<AtomicU64>,
     cleanups: Arc<AtomicUsize>,
+    /// Writes that carry no operator command.
+    outside: Arc<AtomicUsize>,
     /// Holds this step after its press and before its proof.
     settle: Option<(usize, Gate)>,
     /// Holds native cleanup after a cancelled press.
@@ -75,6 +80,7 @@ impl Desktop {
             log: Arc::default(),
             revision: Arc::default(),
             cleanups: Arc::default(),
+            outside: Arc::default(),
             settle: None,
             cleanup: None,
             jitter: None,
@@ -92,6 +98,51 @@ impl Desktop {
 
     fn mark(&self, entry: Entry) {
         self.log.lock().unwrap().push(entry);
+    }
+
+    fn count_outside(&self) -> ActionOutcome {
+        self.outside.fetch_add(1, Ordering::SeqCst);
+        success_outcome()
+    }
+
+    async fn press(
+        &self,
+        title: &str,
+        step: usize,
+        cancel: &CuaCancellation,
+    ) -> Result<MacEffectReceipt, BackendError> {
+        self.wander().await;
+        let command = title.split(' ').next().unwrap().parse().unwrap();
+        {
+            // The check and the press are one native commit.
+            let mut log = self.log.lock().unwrap();
+            if cancel.is_cancelled() {
+                return Err(BackendError::new(
+                    BackendErrorCode::PermissionRequired,
+                    "cancelled before the press",
+                ));
+            }
+            log.push(Entry::Press { command, step });
+        }
+        if let Some((held, gate)) = &self.settle
+            && *held == step
+        {
+            gate.pass().await;
+        }
+        self.wander().await;
+        if cancel.is_cancelled() {
+            if let Some(gate) = &self.cleanup {
+                gate.pass().await;
+            }
+            self.cleanups.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(MacEffectReceipt {
+            outcome: MacEffectOutcome::Verified,
+            possible_write: true,
+            revision: self.revision.fetch_add(1, Ordering::SeqCst) + 1,
+            reads: 1,
+            fallback_reads: 0,
+        })
     }
 
     async fn wander(&self) {
@@ -126,7 +177,14 @@ impl DesktopBackend for Desktop {
         target: &WindowTarget,
     ) -> Result<WindowInfo, BackendError> {
         self.wander().await;
-        self.window.resolve_window_target(target).await
+        // A target without an ID, such as a title, names the shared window.
+        let id = target.window_id.clone().unwrap_or_else(|| "34".into());
+        let exact = WindowTarget {
+            pid: Some(if id == "35" { 43 } else { 42 }),
+            window_id: Some(id),
+            ..Default::default()
+        };
+        self.window.resolve_window_target(&exact).await
     }
 
     async fn get_app_state(
@@ -153,8 +211,16 @@ impl DesktopBackend for Desktop {
         self.window.get_app_state_for_window(window, mode).await
     }
 
+    fn action_targeting(&self) -> ActionTargeting {
+        ActionTargeting::RequestWindow
+    }
+
     async fn execute_action(&self, _: ActionRequest) -> Result<ActionOutcome, BackendError> {
-        unreachable!()
+        Ok(self.count_outside())
+    }
+
+    async fn activate_window(&self, _: WindowTarget) -> Result<ActionOutcome, BackendError> {
+        Ok(self.count_outside())
     }
 
     async fn execute_sequence_step(
@@ -162,40 +228,31 @@ impl DesktopBackend for Desktop {
         dispatch: MacSequenceDispatch<'_>,
         cancel: CuaCancellation,
     ) -> Result<MacEffectReceipt, BackendError> {
-        self.wander().await;
         let step = dispatch.position;
         let title = dispatch.plan.steps[step].title().unwrap();
-        let command = title.split(' ').next().unwrap().parse().unwrap();
-        {
-            // The check and the press are one native commit.
-            let mut log = self.log.lock().unwrap();
-            if cancel.is_cancelled() {
-                return Err(BackendError::new(
-                    BackendErrorCode::PermissionRequired,
-                    "cancelled before the press",
-                ));
-            }
-            log.push(Entry::Press { command, step });
-        }
-        if let Some((held, gate)) = &self.settle
-            && *held == step
-        {
-            gate.pass().await;
-        }
-        self.wander().await;
-        if cancel.is_cancelled() {
-            if let Some(gate) = &self.cleanup {
-                gate.pass().await;
-            }
-            self.cleanups.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(MacEffectReceipt {
-            outcome: MacEffectOutcome::Verified,
-            possible_write: true,
-            revision: self.revision.fetch_add(1, Ordering::SeqCst) + 1,
-            reads: 1,
-            fallback_reads: 0,
-        })
+        self.press(title, step, &cancel).await
+    }
+
+    async fn execute_cua_action(
+        &self,
+        request: CuaBackendRequest,
+        cancel: CuaCancellation,
+    ) -> Result<CuaBackendResponse, BackendError> {
+        let CuaBackendRequest::Window {
+            operation: MacOperation::Press { element_index: 0 },
+            effect: Some((MacEffect::WindowTitle { expected }, _)),
+            background_only: false,
+            ..
+        } = &request
+        else {
+            return Ok(CuaBackendResponse::Window(Box::new(self.count_outside())));
+        };
+        let effect = self.press(expected, 0, &cancel).await?;
+        let outcome = ActionOutcome {
+            code: "Completed".into(),
+            ..success_outcome()
+        };
+        Ok(CuaBackendResponse::Effect(Box::new(outcome), effect))
     }
 }
 
@@ -345,6 +402,7 @@ fn propose(id: u64, (basis, snapshot): &(Basis, String)) -> Body {
         })
         .collect();
     let plan = serde_json::from_value(json!({
+        "kind": "sequence",
         "window": window(),
         "snapshot_id": snapshot,
         "deadline_unix_ms": chrono::Utc::now().timestamp_millis() + 4_000,
@@ -360,6 +418,34 @@ fn propose(id: u64, (basis, snapshot): &(Basis, String)) -> Body {
             plan,
         }),
     }
+}
+
+fn propose_press(id: u64, (basis, snapshot): &(Basis, String)) -> Body {
+    let plan = serde_json::from_value(json!({
+        "kind": "press",
+        "window": window(),
+        "snapshot_id": snapshot,
+        "step": {"id": 11, "element_index": 0,
+            "effect": {"kind": "window_title", "expected": format!("{id} Süd 東")}},
+    }))
+    .unwrap();
+    Body::Propose {
+        command: Box::new(Command {
+            id,
+            basis: *basis,
+            plan,
+        }),
+    }
+}
+
+async fn until_queued(daemon: &ServiceDaemon) {
+    tokio::time::timeout(LIMIT, async {
+        while daemon.cua_cancellations.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 fn all(command: u64) -> Vec<(u64, usize)> {
@@ -496,13 +582,7 @@ async fn operator_stop_never_waits_for_the_desktop_lane() {
     let daemon = host.daemon.clone();
     let lane = daemon.desktop_lane.lock().await;
     host.send(propose(1, &ready)).await;
-    tokio::time::timeout(LIMIT, async {
-        while daemon.cua_cancellations.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    until_queued(&daemon).await;
     host.control.stop();
     // The session closes while another caller still holds the writer.
     assert_eq!(host.closed().await, CloseReason::Requested);
@@ -657,6 +737,263 @@ async fn operator_ignores_a_reader_that_never_reads() {
     assert_eq!(events.len(), JOURNAL);
     assert_eq!(missed, host.seen.len() as u64 - JOURNAL as u64);
     assert!(matches!(events.last().unwrap().event, Kind::Closed { .. }));
+}
+
+#[tokio::test]
+async fn operator_single_press_proves_its_effect_and_never_repeats() {
+    let (mut host, ready) = Host::authorized(Desktop::new()).await;
+    host.send(propose_press(1, &ready)).await;
+    let step = host
+        .until(|kind| match kind {
+            Kind::Verified {
+                step, remaining: 0, ..
+            } => Some(step.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!((step.id, step.effect.revision), (11, 1));
+    let fresh = host.ready().await;
+    host.send(propose_press(1, &fresh)).await;
+    assert_eq!(host.until(refused).await, (1, Refusal::Duplicate));
+    host.send(propose_press(2, &ready)).await;
+    assert_eq!(host.until(refused).await, (2, Refusal::Stale));
+    assert_eq!(host.desktop.presses(), [(1, 0)]);
+    assert_eq!(host.desktop.outside.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn operator_steering_withdraws_a_queued_press_and_keeps_one_in_flight() {
+    let gate = Gate::default();
+    let desktop = Desktop {
+        settle: Some((0, gate.clone())),
+        ..Desktop::new()
+    };
+    let (mut host, ready) = Host::authorized(desktop).await;
+    let revised = |kind: &Kind| matches!(kind, Kind::Revision { .. }).then_some(());
+    let daemon = host.daemon.clone();
+    let lane = daemon.desktop_lane.lock().await;
+    host.send(propose_press(1, &ready)).await;
+    until_queued(&daemon).await;
+    host.send(Body::Revise {}).await;
+    host.until(revised).await;
+    drop(lane);
+    let withdrawn = |kind: &Kind| match kind {
+        Kind::Superseded {
+            command, skipped, ..
+        } => Some((*command, skipped.clone())),
+        _ => None,
+    };
+    assert_eq!(host.until(withdrawn).await, (1, vec![11]));
+    assert!(host.desktop.presses().is_empty());
+
+    let next = host.ready().await;
+    host.send(propose_press(2, &next)).await;
+    gate.reached.notified().await;
+    host.send(Body::Revise {}).await;
+    host.until(revised).await;
+    gate.release.notify_one();
+    let proven = |kind: &Kind| match kind {
+        Kind::Verified {
+            command,
+            after_intent,
+            ..
+        } => Some((*command, *after_intent)),
+        _ => None,
+    };
+    assert_eq!(host.until(proven).await, (2, true));
+
+    let next = host.ready().await;
+    host.send(propose_press(3, &next)).await;
+    gate.reached.notified().await;
+    host.control.stop();
+    gate.release.notify_one();
+    let possible = |kind: &Kind| match kind {
+        Kind::Unknown { possible_write, .. } => Some(*possible_write),
+        _ => None,
+    };
+    assert_eq!(host.until(possible).await, Some(11));
+    assert_eq!(host.closed().await, CloseReason::Requested);
+    assert_eq!(host.desktop.presses(), [(2, 0), (3, 0)]);
+}
+
+/// Every way that another caller can write to the shared window.
+const WRITES: [(&str, fn(&AppShotEnvelope) -> serde_json::Value); 5] = [
+    ("mac_action", |shot| {
+        outside(
+            shot,
+            json!({"type": "mac_action", "window": window(),
+                "operation": {"kind": "click", "x": 5, "y": 1}}),
+        )
+    }),
+    ("checked press", |shot| {
+        outside(
+            shot,
+            json!({"type": "mac_action", "window": window(),
+                "operation": {"kind": "press", "element_index": 0},
+                "effect": {"kind": "window_title", "expected": "0 outside"}}),
+        )
+    }),
+    ("mac_sequence", |shot| {
+        let basis = Basis::default();
+        let snapshot = shot.action_snapshot.snapshot_id.clone();
+        let Body::Propose { command } = propose(0, &(basis, snapshot)) else {
+            unreachable!()
+        };
+        let mut plan = serde_json::to_value(command.plan).unwrap();
+        plan.as_object_mut().unwrap().remove("kind");
+        let mut frame = outside(shot, json!({"type": "mac_sequence", "plan": plan}));
+        frame.as_object_mut().unwrap().remove("snapshot_id");
+        frame
+    }),
+    ("desktop action", |shot| {
+        let mut click = super::super::request(ActionName::Click, json!({"x": 5.0, "y": 1.0}));
+        click.appshot_id = Some(shot.appshot_id.clone());
+        click.snapshot_id = Some(shot.action_snapshot.snapshot_id.clone());
+        serde_json::to_value(ServiceRequest::ExecuteAction {
+            request: Box::new(click),
+        })
+        .unwrap()
+    }),
+    ("activation by title", |_| {
+        serde_json::to_value(ServiceRequest::ActivateWindow {
+            target: WindowTarget {
+                title: Some("Fake window".into()),
+                ..Default::default()
+            },
+            context: None,
+            background_only: false,
+        })
+        .unwrap()
+    }),
+];
+
+fn outside(shot: &AppShotEnvelope, mut frame: serde_json::Value) -> serde_json::Value {
+    frame["context"] = json!({"session_id": "ours", "turn_id": "outside",
+        "appshot_id": shot.appshot_id});
+    frame["snapshot_id"] = json!(shot.action_snapshot.snapshot_id);
+    frame
+}
+
+/// Observing must work for every caller at any time.
+async fn observed(daemon: &ServiceDaemon, window: MacWindowTarget) -> AppShotEnvelope {
+    let mut read = capture();
+    let ServiceRequest::MacAppShot { target, flags, .. } = &mut read else {
+        unreachable!()
+    };
+    // The fake describes the other window through its pixel path only.
+    flags.include_ax_text = window.window_id == "34";
+    *target = Some(window);
+    let ServiceResponse::AppShotCapture { result } = daemon.handle(read).await else {
+        panic!("a read was refused")
+    };
+    *result.appshot.unwrap()
+}
+
+async fn try_writes(desktop: &Desktop, daemon: &ServiceDaemon, allowed: bool, when: &str) {
+    let written = || desktop.outside.load(Ordering::SeqCst) + desktop.presses().len();
+    for (name, frame) in WRITES {
+        let shot = observed(daemon, window()).await;
+        let before = written();
+        let reply = daemon.handle(request(&frame(&shot))).await;
+        if allowed {
+            assert!(written() > before, "{name} {when}: {reply:?}");
+        } else {
+            assert_eq!(written(), before, "{name} {when}");
+            let ServiceResponse::Error { code, .. } = reply else {
+                panic!("{name} {when}: {reply:?}")
+            };
+            assert_eq!(code, "WindowInOperatorSession", "{name} {when}");
+        }
+    }
+}
+
+/// Nothing serves these sessions, so only the check itself can free the window.
+#[tokio::test]
+async fn operator_window_refuses_other_writers_only_while_its_grant_is_live() {
+    let desktop = Desktop::new();
+    let daemon = daemon_with_backend(Box::new(desktop.clone()));
+    for end in ["revoke", "expiry", "stop", "crash", "idle"] {
+        let (operator, consent) = DRAG_CALLER
+            .sync_scope(Some(OWNER), || daemon.begin_operator(window()))
+            .unwrap();
+        let control = operator.control();
+        let mut operator = Some(operator);
+        consent.authorize(Scope::Preview, TTL);
+        try_writes(&desktop, &daemon, true, "before consent").await;
+
+        let grant = if end == "expiry" { TTL / 4 } else { TTL * 4 };
+        consent.authorize(Scope::Mutation, grant);
+        try_writes(&desktop, &daemon, false, "while granted").await;
+        control.pause(PauseReason::Activity);
+        try_writes(&desktop, &daemon, false, "while paused").await;
+
+        // Another window keeps its turn, unless a drag ends in this one.
+        let other = MacWindowTarget {
+            window_id: "35".into(),
+            pid: 43,
+        };
+        let shot = observed(&daemon, other.clone()).await;
+        let mut frame = outside(&shot, json!({"type": "mac_action", "window": other}));
+        frame["operation"] = json!({"kind": "drag_between", "from_x": 1, "from_y": 1,
+            "to_x": 1, "to_y": 1, "destination": {"window_id": "34", "pid": 42,
+                "appshot_id": "any", "snapshot_id": "any"}});
+        let reply = daemon.handle(request(&frame)).await;
+        refusal(reply, "WindowInOperatorSession");
+        frame["operation"] = json!({"kind": "click", "x": 5, "y": 1});
+        let before = desktop.outside.load(Ordering::SeqCst);
+        let reply = daemon.handle(request(&frame)).await;
+        assert!(
+            matches!(reply, ServiceResponse::MacAction { .. }),
+            "{reply:?}"
+        );
+        assert_eq!(desktop.outside.load(Ordering::SeqCst), before + 1);
+
+        let wait = match end {
+            "revoke" => {
+                control.revoke(Scope::Mutation);
+                None
+            }
+            "stop" => {
+                control.stop();
+                None
+            }
+            "crash" => {
+                drop(operator.take());
+                None
+            }
+            "expiry" => Some(grant),
+            _ => Some(IDLE),
+        };
+        if let Some(wait) = wait {
+            tokio::time::pause();
+            tokio::time::advance(wait).await;
+            tokio::time::resume();
+        }
+        try_writes(&desktop, &daemon, true, end).await;
+        control.stop();
+    }
+    std::fs::remove_dir_all(&desktop.window.dir).unwrap();
+}
+
+#[tokio::test]
+async fn operator_window_refuses_a_write_that_queued_before_consent() {
+    let desktop = Desktop::new();
+    let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
+    let (_operator, consent) = DRAG_CALLER
+        .sync_scope(Some(OWNER), || daemon.begin_operator(window()))
+        .unwrap();
+    let shot = observed(&daemon, window()).await;
+    let frame = request(&WRITES[0].1(&shot));
+    let lane = daemon.desktop_lane.lock().await;
+    let queued = tokio::spawn({
+        let daemon = daemon.clone();
+        async move { daemon.handle(frame).await }
+    });
+    until_queued(&daemon).await;
+    consent.authorize(Scope::Mutation, TTL);
+    drop(lane);
+    refusal(queued.await.unwrap(), "WindowInOperatorSession");
+    assert_eq!(desktop.outside.load(Ordering::SeqCst), 0);
 }
 
 fn check_order(seed: u64, log: &[Entry]) {

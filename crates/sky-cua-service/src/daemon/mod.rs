@@ -609,6 +609,7 @@ impl ServiceDaemon {
                         post_action_sleep_ms,
                     },
                     peer.unwrap_or_default(),
+                    None,
                 )
                 .await
             }
@@ -832,15 +833,19 @@ impl ServiceDaemon {
             context,
             PendingAction::Desktop(action),
             CuaCancellation::new(),
+            None,
         )
         .await
     }
 
+    /// Only the operator session passes `superseded`. It marks a write that the
+    /// session admitted, and withdraws one that has not been sent yet.
     async fn run_cua_action(
         &self,
         context: CuaRequestContext,
         action: PendingAction,
         cancellation: CuaCancellation,
+        superseded: Option<&CuaCancellation>,
     ) -> ServiceResponse {
         let (turn, desktop_lane) = match self.enter_turn(&context, cancellation).await {
             Ok(active) => active,
@@ -852,6 +857,7 @@ impl ServiceDaemon {
             &action,
             cancellation.clone(),
             turn.deadline.into_std(),
+            superseded,
         );
         tokio::pin!(backend_future);
         let deadline = tokio::time::sleep_until(turn.deadline);

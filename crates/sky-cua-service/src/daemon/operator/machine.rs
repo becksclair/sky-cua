@@ -4,14 +4,14 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use sky_cua_platform::model::{
-    CuaCancellation, MacSequence, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStop as Stop,
+    CuaCancellation, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStop as Stop,
     MacWindowTarget,
 };
 use tokio::time::Instant;
 
 use super::contract::{
     Basis, Body, CancelReason, Cause, CloseReason, Command, Event, Kind, Message, PauseReason,
-    Refusal, VERSION,
+    Plan, Refusal, VERSION,
 };
 use crate::snapshot_manager::Caller;
 
@@ -79,7 +79,7 @@ pub struct Admitted {
     pub command: u64,
     pub session: String,
     pub appshot_id: String,
-    pub plan: MacSequence,
+    pub plan: Plan,
     pub stop: Stops,
 }
 
@@ -126,6 +126,10 @@ impl Machine {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    pub fn window(&self) -> &MacWindowTarget {
+        &self.window
     }
 
     pub fn seq(&self) -> u64 {
@@ -290,7 +294,7 @@ impl Machine {
         self.phase = Phase::Working;
         self.running = Some(Running {
             command: command.id,
-            steps: command.plan.steps.iter().map(|step| step.id).collect(),
+            steps: command.plan.steps().iter().map(|step| step.id).collect(),
             verified: 0,
             superseded: false,
             stop: stop.clone(),
@@ -322,8 +326,7 @@ impl Machine {
             return Err(Refusal::NoGrant);
         }
         let current = self.observation.as_ref().map(|o| o.snapshot_id.as_str());
-        if command.plan.window != self.window || current != Some(command.plan.snapshot_id.as_str())
-        {
+        if command.plan.window() != &self.window || current != Some(command.plan.snapshot_id()) {
             return Err(Refusal::OutOfScope);
         }
         command.plan.validate().map_err(|_| Refusal::Invalid)

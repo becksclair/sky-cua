@@ -7,7 +7,8 @@ use sky_cua_platform::model::{
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
-/// Lets a caller follow a sequence and end it between steps.
+/// Lets the operator session follow its own sequence and end it between steps.
+/// No other caller passes one.
 #[derive(Clone, Copy)]
 pub(super) struct SequenceWatch<'a> {
     pub(super) progress: &'a tokio::sync::mpsc::Sender<MacSequenceEvidence>,
@@ -108,6 +109,11 @@ impl ServiceDaemon {
                 return response(receipt);
             }
         };
+        if watch.is_none()
+            && let Err(error) = self.check_reserved(Some(&plan.window.window_id))
+        {
+            return cua_error_response(error.code, error.message, Some(&context), Some("never"));
+        }
         let (snapshot, authority) = {
             let mut snapshots = self.snapshots.lock().await;
             let Ok(source) = mac_cua::owned_snapshot(

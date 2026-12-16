@@ -3,7 +3,8 @@ use super::machine::{Admitted, IDLE, JOURNAL};
 use super::*;
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
-    MacEffectOutcome, MacEffectReceipt, MacSequence, MacSequenceEvidence,
+    MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequence, MacSequenceEvidence,
+    MacSequenceStop,
 };
 
 pub(in crate::daemon) const OWNER: Caller = (15, 1);
@@ -37,8 +38,9 @@ fn message(body: Body) -> Message {
     }
 }
 
-fn plan(snapshot_id: &str) -> MacSequence {
+fn plan(snapshot_id: &str) -> Plan {
     serde_json::from_value(json!({
+        "kind": "sequence",
         "window": window(),
         "snapshot_id": snapshot_id,
         "deadline_unix_ms": 1_800_000_000_000_u64,
@@ -50,6 +52,13 @@ fn plan(snapshot_id: &str) -> MacSequence {
         ],
     }))
     .unwrap()
+}
+
+fn sequence(command: &mut Command) -> &mut MacSequence {
+    match &mut command.plan {
+        Plan::Sequence(plan) => plan,
+        Plan::Press(_) => unreachable!(),
+    }
 }
 
 fn evidence(id: u16, revision: u64) -> MacSequenceEvidence {
@@ -199,7 +208,7 @@ fn transcript_covers_every_event_and_matches_the_machine() {
     assert!(!send(&mut bench.m), "stale proposal");
     assert!(send(&mut bench.m));
     assert!(!send(&mut bench.m), "cancel");
-    bench.finish(3, receipt(MacSequenceStop::Cancelled, &[], None, &[11, 12]));
+    bench.finish(3, receipt(MacSequenceStop::Cancelled, &[], None, &[11]));
     bench.observe();
     assert!(send(&mut bench.m));
     bench.m.step(4, evidence(11, 8));
@@ -244,12 +253,12 @@ fn admission_needs_every_match_at_once() {
         (Refusal::Duplicate, |_, c| c.id = 0),
         (Refusal::NoGrant, |b, _| b.now += TTL),
         (Refusal::OutOfScope, |_, c| {
-            c.plan.window.window_id = "35".into()
+            sequence(c).window.window_id = "35".into()
         }),
         (Refusal::OutOfScope, |_, c| {
-            c.plan.snapshot_id = "snapshot-0".into()
+            sequence(c).snapshot_id = "snapshot-0".into()
         }),
-        (Refusal::Invalid, |_, c| c.plan.steps[1].id = 11),
+        (Refusal::Invalid, |_, c| sequence(c).steps[1].id = 11),
         (Refusal::NotReady, |b, _| b.m.pause(PauseReason::Activity)),
     ];
     for (i, (expected, change)) in cases.into_iter().enumerate() {
@@ -263,6 +272,49 @@ fn admission_needs_every_match_at_once() {
     let mut bench = Bench::ready();
     let command = bench.command(1);
     assert!(bench.admit(command).is_ok());
+}
+
+#[test]
+fn a_single_press_needs_the_same_matches_and_a_sequence_keeps_its_limit() {
+    let press = |command: &mut Command, change: fn(&mut Press)| {
+        let plan = sequence(command);
+        let mut press = Press {
+            window: plan.window.clone(),
+            snapshot_id: plan.snapshot_id.clone(),
+            step: plan.steps[0].clone(),
+        };
+        change(&mut press);
+        command.plan = Plan::Press(press);
+    };
+    let cases: [(Refusal, fn(&mut Press)); 3] = [
+        (Refusal::OutOfScope, |p| p.window.pid = 43),
+        (Refusal::OutOfScope, |p| p.snapshot_id = "snapshot-0".into()),
+        (Refusal::Invalid, |p| {
+            p.step.effect = MacEffect::WindowTitle {
+                expected: String::new(),
+            };
+        }),
+    ];
+    for (expected, change) in cases {
+        let mut bench = Bench::ready();
+        let mut command = bench.command(1);
+        press(&mut command, change);
+        assert_eq!(bench.admit(command).err(), Some(expected));
+    }
+
+    let mut bench = Bench::ready();
+    let mut command = bench.command(1);
+    press(&mut command, |_| {});
+    let mut stale = command.clone();
+    stale.id = 2;
+    assert!(bench.admit(command).is_ok());
+    bench.finish(1, receipt(MacSequenceStop::Complete, &[11], Some(11), &[]));
+    bench.observe();
+    assert_eq!(bench.admit(stale).err(), Some(Refusal::Stale));
+
+    let mut short = bench.command(3);
+    sequence(&mut short).steps.truncate(1);
+    assert_eq!(bench.admit(short).err(), Some(Refusal::Invalid));
 }
 
 #[test]

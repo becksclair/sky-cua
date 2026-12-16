@@ -4,7 +4,7 @@
 //!
 //! No message grants or resumes authority. That needs [`super::Consent`].
 use serde::{Deserialize, Serialize};
-use sky_cua_platform::model::{MacSequence, MacSequenceEvidence, MacWindowTarget};
+use sky_cua_platform::model::{MacSequence, MacSequenceEvidence, MacSequenceStep, MacWindowTarget};
 
 pub const VERSION: u16 = 1;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -25,7 +25,54 @@ pub struct Command {
     /// Increases with every command, including refused ones.
     pub id: u64,
     pub basis: Basis,
-    pub plan: MacSequence,
+    pub plan: Plan,
+}
+
+/// Each kind runs through the executor that already checks it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Plan {
+    Sequence(MacSequence),
+    Press(Press),
+}
+
+/// One checked press. Sequences still need two to four steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Press {
+    pub window: MacWindowTarget,
+    pub snapshot_id: String,
+    pub step: MacSequenceStep,
+}
+
+impl Plan {
+    pub fn window(&self) -> &MacWindowTarget {
+        match self {
+            Self::Sequence(plan) => &plan.window,
+            Self::Press(press) => &press.window,
+        }
+    }
+
+    pub fn snapshot_id(&self) -> &str {
+        match self {
+            Self::Sequence(plan) => &plan.snapshot_id,
+            Self::Press(press) => &press.snapshot_id,
+        }
+    }
+
+    pub fn steps(&self) -> &[MacSequenceStep] {
+        match self {
+            Self::Sequence(plan) => &plan.steps,
+            Self::Press(press) => std::slice::from_ref(&press.step),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Sequence(plan) => plan.validate(),
+            Self::Press(press) => press.step.effect.validate(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

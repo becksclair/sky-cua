@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
 use sky_cua_platform::model::{
-    AppShotCaptureFlags, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStop, MacWindowTarget,
-    ObservationReuse,
+    AppShotCaptureFlags, MacEffectOutcome, MacOperation, MacSequenceEvidence, MacSequenceReceipt,
+    MacSequenceStop as Stop, MacWindowTarget, ObservationReuse,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{mpsc, watch};
@@ -17,13 +17,16 @@ use tokio::time::Instant;
 use super::sequence::SequenceWatch;
 use super::*;
 use crate::snapshot_manager::{Caller, caller};
-use contract::{CloseReason, Event, Intake, PauseReason, Refusal};
-use machine::{Admitted, Machine, Observation, Phase, ReadTicket, Scope};
+use contract::{CloseReason, Event, Intake, PauseReason, Plan, Press, Refusal};
+use machine::{Admitted, Machine, Observation, Phase, ReadTicket, Scope, Stops};
 
 pub(super) mod contract;
 pub(super) mod machine;
 #[cfg(test)]
 pub(super) mod tests;
+
+/// Within the sequence executor's own limit.
+const PRESS_DEADLINE_MS: u32 = 5_000;
 
 struct Shared {
     machine: Mutex<Machine>,
@@ -77,6 +80,16 @@ impl Control {
 
     pub(super) fn revoke(&self, scope: Scope) {
         self.with(|m| m.revoke(scope));
+    }
+
+    /// The window that no other caller may write to. Reads the clock itself,
+    /// so a session that nobody serves cannot keep it.
+    fn reserved(&self) -> Option<MacWindowTarget> {
+        let now = Instant::now();
+        self.with(|m| {
+            m.expire(now);
+            m.grant(Scope::Mutation, now).map(|_| m.window().clone())
+        })
     }
 
     pub(super) fn closed(&self) -> bool {
@@ -136,7 +149,7 @@ struct Job {
 
 impl Job {
     fn new(control: &Control, admitted: Admitted) -> Self {
-        let (progress, steps) = mpsc::channel(admitted.plan.steps.len());
+        let (progress, steps) = mpsc::channel(admitted.plan.steps().len());
         Self {
             control: control.clone(),
             admitted,
@@ -193,6 +206,26 @@ impl ServiceDaemon {
         }));
         *slot = Some(control.clone());
         Ok((Operator(control.clone()), Consent(control)))
+    }
+
+    pub(super) fn reserved_window(&self) -> Option<MacWindowTarget> {
+        let slot = self.operator.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref().and_then(Control::reserved)
+    }
+
+    /// Call with the desktop lane held, before any write that the session did
+    /// not admit itself. A write to an unknown window might reach the shared
+    /// one, so it is refused too.
+    pub(super) fn check_reserved(&self, window_id: Option<&str>) -> Result<(), BackendError> {
+        match self.reserved_window() {
+            Some(shared) if window_id.is_none_or(|id| id == shared.window_id) => {
+                Err(BackendError::new(
+                    BackendErrorCode::WindowInOperatorSession,
+                    "this window is in an operator session; wait for it to end or stop it",
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Runs until the session has closed and every read and write has drained.
@@ -282,46 +315,123 @@ impl ServiceDaemon {
     }
 
     async fn run_for_operator(&self, mut job: Job) {
-        let response = {
+        let receipt = {
             let Job {
                 control,
                 admitted,
                 progress,
                 steps,
             } = &mut job;
-            let context = CuaRequestContext {
-                session_id: admitted.session.clone(),
-                turn_id: format!("command-{}", admitted.command),
-                appshot_id: Some(admitted.appshot_id.clone()),
-                deadline_ms: None,
-            };
-            let watch = SequenceWatch {
-                progress,
-                superseded: &admitted.stop.between_steps,
-            };
-            let stop = admitted.stop.now.clone();
-            let work = self.run_sequence(context, &admitted.plan, stop, Some(watch));
+            let work = self.execute_for_operator(admitted, progress);
             tokio::pin!(work);
             loop {
                 tokio::select! {
                     biased;
                     Some(step) = steps.recv() => control.with(|m| m.step(admitted.command, step)),
-                    response = &mut work => break response,
+                    receipt = &mut work => break receipt,
                 }
             }
         };
-        let receipt = match response {
+        job.finish(Some(receipt));
+    }
+
+    async fn execute_for_operator(
+        &self,
+        admitted: &Admitted,
+        progress: &mpsc::Sender<MacSequenceEvidence>,
+    ) -> MacSequenceReceipt {
+        let mut context = CuaRequestContext {
+            session_id: admitted.session.clone(),
+            turn_id: format!("command-{}", admitted.command),
+            appshot_id: Some(admitted.appshot_id.clone()),
+            deadline_ms: None,
+        };
+        let plan = match &admitted.plan {
+            Plan::Sequence(plan) => plan,
+            Plan::Press(press) => {
+                context.deadline_ms = Some(PRESS_DEADLINE_MS);
+                return self
+                    .press_for_operator(context, press, &admitted.stop, progress)
+                    .await;
+            }
+        };
+        let watch = SequenceWatch {
+            progress,
+            superseded: &admitted.stop.between_steps,
+        };
+        let stop = admitted.stop.now.clone();
+        match self.run_sequence(context, plan, stop, Some(watch)).await {
             ServiceResponse::MacSequence { receipt, .. } => receipt,
             // Any other reply comes from before the first dispatch.
             _ => MacSequenceReceipt {
-                stop: MacSequenceStop::Refused,
+                stop: Stop::Refused,
                 verified: vec![],
                 last_possible_write: None,
-                skipped: job.admitted.plan.steps.iter().map(|s| s.id).collect(),
+                skipped: plan.steps.iter().map(|step| step.id).collect(),
                 revision: None,
             },
+        }
+    }
+
+    /// Reports the existing checked press as a one-step sequence.
+    async fn press_for_operator(
+        &self,
+        context: CuaRequestContext,
+        press: &Press,
+        stops: &Stops,
+        progress: &mpsc::Sender<MacSequenceEvidence>,
+    ) -> MacSequenceReceipt {
+        let action = PendingAction::Window {
+            background_only: false,
+            window: press.window.clone(),
+            snapshot_id: press.snapshot_id.clone(),
+            operation: MacOperation::Press {
+                element_index: press.step.element_index,
+            },
+            effect: Some(press.step.effect.clone()),
+            post_action_sleep_ms: 0,
         };
-        job.finish(Some(receipt));
+        let started = Instant::now();
+        let superseded = &stops.between_steps;
+        let reply = self
+            .run_cua_action(context, action, stops.now.clone(), Some(superseded))
+            .await;
+
+        let id = press.step.id;
+        let mut verified = vec![];
+        let stop = match reply {
+            ServiceResponse::MacAction {
+                effect: Some(effect),
+                ..
+            } if effect.outcome == MacEffectOutcome::Verified => {
+                let evidence = MacSequenceEvidence {
+                    id,
+                    elapsed_us: started.elapsed().as_micros() as u64,
+                    effect,
+                };
+                // Holds every step of the plan, so it always has room.
+                let _ = progress.try_send(evidence.clone());
+                verified.push(evidence);
+                Stop::Complete
+            }
+            ServiceResponse::Error { code, .. } => match code.as_str() {
+                "SKY_CUA_ACTION_OUTCOME_UNKNOWN" => Stop::Unknown,
+                "SKY_CUA_DEADLINE_EXCEEDED" => Stop::Deadline,
+                "SKY_CUA_TURN_CANCELLED" => Stop::Cancelled,
+                _ if superseded.is_cancelled() => Stop::Cancelled,
+                _ => Stop::Refused,
+            },
+            // The press went out without a proof.
+            _ => Stop::Unknown,
+        };
+        let wrote = matches!(stop, Stop::Complete | Stop::Unknown);
+        MacSequenceReceipt {
+            stop,
+            last_possible_write: wrote.then_some(id),
+            skipped: (!wrote).then_some(id).into_iter().collect(),
+            revision: verified.first().map(|step| step.effect.revision),
+            verified,
+        }
     }
 }
 
