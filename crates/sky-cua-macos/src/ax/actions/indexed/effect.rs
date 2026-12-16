@@ -5,6 +5,7 @@ use crate::ax::element::{as_bool, as_f64, as_string};
 use crate::ax::identity::Stamp;
 use crate::ax::lane::{JobGuard, LaneContext};
 use crate::ax::observer::Observer;
+use crate::ax::ownership::descends_from;
 use crate::ax::target::Observation;
 use sky_cua_platform::model::MacEffectOutcome;
 use sky_cua_platform::process::darwin::ProcessGeneration;
@@ -141,6 +142,9 @@ impl Target {
             .element
             .copy_attribute(&cf_string(attr))
             .map_err(|_| stale("effect evidence unavailable"))?;
+        if self.stamp.is_some() && !crate::ax::unprotected_element(&self.element)? {
+            return Err(stale("effect evidence became protected while reading"));
+        }
         if let State::Selected(_) = self.expected {
             return as_bool(&value)
                 .map(State::Selected)
@@ -162,14 +166,23 @@ impl Target {
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        observed: &Observation,
+        boundary: &Boundary<'_>,
+        deadline: Instant,
     ) -> Result<(), BackendError> {
-        if observed.validate(
-            context,
-            guard,
-            self.stamp.as_ref().map(|_| &self.element),
-            None,
-        )? != Some(context.pid)
+        // A getter can change focus, detach the press target, or install a sheet.
+        // Recheck identity and scope after acquiring the evidence at both boundaries.
+        guard.ensure_wanted()?;
+        let observed = boundary.observed;
+        if let Some(stamp) = &self.stamp {
+            stamp.verify_until(&self.element, deadline)?;
+            if !descends_from(&self.element, &observed.scope.root, guard)? {
+                return Err(stale("effect evidence left its window"));
+            }
+        }
+        boundary.stamp.verify_until(boundary.control, deadline)?;
+        if observed.validate(context, guard, Some(boundary.control), None)? != Some(context.pid)
+            || optional_element(&context.app, "AXFocusedWindow")?.as_ref()
+                != Some(&observed.scope.root)
             || crate::windows::front_process_pid() != Some(context.pid)
             || crate::ax::process_generation(self.owner.pid) != Some(self.owner)
             || !permissions::status().accessibility
@@ -190,6 +203,12 @@ impl Target {
     }
 }
 
+pub(super) struct Boundary<'a> {
+    pub observed: &'a Observation,
+    pub control: &'a AxElement,
+    pub stamp: &'a Stamp,
+}
+
 pub(super) struct Watch<'a> {
     target: &'a Target,
     observer: Option<Observer>,
@@ -201,15 +220,16 @@ impl Watch<'_> {
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        observed: &Observation,
+        boundary: &Boundary<'_>,
     ) -> Result<(), BackendError> {
-        self.target.validate(context, guard, observed)?;
+        guard.ensure_wanted()?;
         if self.target.before == self.target.expected
             || self.target.read(self.deadline)? != self.target.before
         {
             return Err(stale("effect already present or baseline changed"));
         }
-        guard.ensure_wanted()
+        self.target
+            .validate(context, guard, boundary, self.deadline)
     }
 
     fn wait(&self, guard: &JobGuard<'_>) -> Option<bool> {
@@ -238,7 +258,7 @@ impl Watch<'_> {
         &self,
         context: &LaneContext,
         guard: &JobGuard<'_>,
-        observed: &Observation,
+        boundary: &Boundary<'_>,
     ) -> MacEffectReceipt {
         let mut receipt = MacEffectReceipt {
             outcome: MacEffectOutcome::Unknown,
@@ -266,9 +286,10 @@ impl Watch<'_> {
                 continue;
             }
             if value == self.target.expected
-                && self.target.validate(context, guard, observed).is_ok()
-                && self.target.read(self.deadline).is_ok_and(|v| v == value)
-                && !guard.is_abandoned()
+                && self
+                    .target
+                    .validate(context, guard, boundary, self.deadline)
+                    .is_ok()
             {
                 receipt.outcome = MacEffectOutcome::Verified;
             }

@@ -29,6 +29,7 @@ EVENTS = (
     RENDER
     | STAGES
     | {
+        "ax_trip",
         "attempt",
         "observe",
         "cache_hit",

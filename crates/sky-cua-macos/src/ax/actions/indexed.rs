@@ -211,8 +211,8 @@ impl AxRuntime {
             )
             .await?
         {
-            ResultKind::Effect(receipt) => Ok(receipt),
-            ResultKind::Action(_) => Err(unknown()),
+            ResultKind::Effect(receipt) if Instant::now() < deadline => Ok(receipt),
+            _ => Err(unknown()),
         }
     }
 
@@ -334,8 +334,13 @@ impl AxRuntime {
                 // AX getters can change protection or focus during validation.
                 check_editor()?;
             }
+            let boundary = effect::Boundary {
+                observed: &observed,
+                control: &element,
+                stamp: &stamp,
+            };
             if let Some(watch) = &watch {
-                watch.baseline(context, guard, &observed)?;
+                watch.baseline(context, guard, &boundary)?;
             }
             begin_write(&writing, guard)?;
             if let Some((value, span)) = selection {
@@ -383,7 +388,7 @@ impl AxRuntime {
             }
             element.perform(&name).map_err(|_| unknown())?;
             if let Some(watch) = watch {
-                return Ok(ResultKind::Effect(watch.verify(context, guard, &observed)));
+                return Ok(ResultKind::Effect(watch.verify(context, guard, &boundary)));
             }
             Ok(ResultKind::Action(success(format!(
                 "Accessibility acknowledged {}.",

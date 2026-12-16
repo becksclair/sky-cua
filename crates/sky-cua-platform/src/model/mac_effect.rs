@@ -17,6 +17,13 @@ pub enum MacEffect {
     },
 }
 
+// An explicit null must never silently downgrade to an unchecked write.
+pub(super) fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<MacEffect>, D::Error> {
+    MacEffect::deserialize(d).map(Some)
+}
+
 impl MacEffect {
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {

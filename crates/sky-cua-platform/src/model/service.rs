@@ -584,7 +584,11 @@ pub enum ServiceRequest {
         window: MacWindowTarget,
         snapshot_id: String,
         operation: MacOperation,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "super::mac_effect::present",
+            skip_serializing_if = "Option::is_none"
+        )]
         effect: Option<MacEffect>,
         #[serde(default)]
         post_action_sleep_ms: u32,

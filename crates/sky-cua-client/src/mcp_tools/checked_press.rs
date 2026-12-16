@@ -41,7 +41,7 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
         session_id,
         turn_id: uuid::Uuid::new_v4().to_string(),
         appshot_id: Some(press.appshot_id),
-        deadline_ms: None,
+        deadline_ms: Some(1_500),
     };
     match service.call(&ServiceRequest::MacAction {
         background_only: false,
@@ -66,6 +66,7 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
         } if session_id == context.session_id
             && turn_id == context.turn_id
             && snapshot_id == press.snapshot_id
+            && receipt.fallback_reads <= receipt.reads
             && receipt.possible_write
             && matches!(
                 receipt.outcome,

@@ -22,6 +22,7 @@ pub enum Event {
     EncodeEnd,
     CopyStart,
     CopyEnd,
+    AxTrip,
     AxStart,
     AxEnd,
     Retry,

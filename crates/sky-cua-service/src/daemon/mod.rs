@@ -869,14 +869,8 @@ impl ServiceDaemon {
             && !deadline_elapsed
             && matches!(
                 &result,
-                Ok(CuaBackendResponse::Window(_)
-                    | CuaBackendResponse::Effect(
-                        _,
-                        sky_cua_platform::model::MacEffectReceipt {
-                            outcome: sky_cua_platform::model::MacEffectOutcome::Verified,
-                            ..
-                        }
-                    ))
+                Ok(CuaBackendResponse::Window(outcome) | CuaBackendResponse::Effect(outcome, _))
+                    if outcome.success
             )
         {
             tokio::select! {
