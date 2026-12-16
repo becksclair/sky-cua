@@ -282,7 +282,11 @@ impl Scope {
         self.attached.iter().chain(&self.inactive)
     }
 
-    fn owns_focus(&self, focused: &AxElement, guard: &JobGuard<'_>) -> Result<bool, BackendError> {
+    pub(super) fn owns_focus(
+        &self,
+        focused: &AxElement,
+        guard: &JobGuard<'_>,
+    ) -> Result<bool, BackendError> {
         if focused == &self.root {
             return Ok(true);
         }

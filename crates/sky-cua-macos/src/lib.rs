@@ -35,6 +35,8 @@ mod windows;
 pub use backend::MacosDesktopBackend;
 #[cfg(target_os = "macos")]
 pub use capture::preview;
+#[cfg(target_os = "macos")]
+pub use input::layout::with_keyboard_layout;
 
 /// Bundle identifier and executable of the app macOS would use for a
 /// loopback HTTP page. This only queries Launch Services and opens no URL.

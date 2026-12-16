@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{ActionRequest, ElementNode};
 
-use super::element::AxElement;
+use super::element::{AxElement, as_string, cf_string};
 use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Inventory, Scope, descends_from, inspect, optional_element};
 use super::{AxRuntime, window};
@@ -34,6 +34,58 @@ pub(super) fn stale(reason: &str) -> BackendError {
         BackendErrorCode::SnapshotStale,
         format!("macOS {reason}; observe again"),
     )
+}
+
+/// Retained only for the lifetime of a single keyboard operation.
+#[derive(Debug, PartialEq)]
+pub(crate) struct KeyboardRecipient {
+    pub(crate) pid: i32,
+    focus: AxElement,
+}
+
+impl KeyboardRecipient {
+    fn read(
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        observed: Option<(&Scope, Option<&AxElement>)>,
+    ) -> Result<Self, BackendError> {
+        guard.ensure_wanted()?;
+        let focus = optional_element(&context.app, "AXFocusedUIElement")?
+            .ok_or_else(|| stale("no focused keyboard recipient"))?;
+        if let Some((scope, target)) = observed {
+            scope.check_recipient(&focus, target, guard)?;
+        }
+        let secure = match focus.copy_attribute(&cf_string("AXSubrole")) {
+            Ok(value) => {
+                let role = as_string(&value).ok_or_else(|| stale("invalid focused subrole"))?;
+                super::vocab::is_secure(Some(&role))
+            }
+            Err(error) if error.is_unsupported() => false,
+            Err(error) => return Err(super::tree::ax_error(error, "keyboard recipient")),
+        };
+        if secure || !super::unprotected_element(&focus)? {
+            return Err(BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "Cannot verify that the keyboard recipient is unprotected.",
+            ));
+        }
+        // Reading attributes can run app code and change the first responder.
+        guard.ensure_wanted()?;
+        if let Some((scope, _)) = observed {
+            let window = optional_element(&context.app, "AXFocusedWindow")?
+                .ok_or_else(|| stale("lost focused window"))?;
+            if !scope.owns_focus(&window, guard)? {
+                return Err(stale("keyboard focus left the observed window"));
+            }
+        }
+        if optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(&focus) {
+            return Err(stale("keyboard recipient changed during validation"));
+        }
+        Ok(Self {
+            pid: context.pid,
+            focus,
+        })
+    }
 }
 
 impl AxRuntime {
@@ -169,6 +221,31 @@ impl AxRuntime {
         drag_end: Option<(f64, f64)>,
         fallback_keys: Option<&[String]>,
     ) -> Result<Option<i32>, BackendError> {
+        self.validate_surface(request, point, drag_end, fallback_keys, false)
+            .await
+            .map(|(pid, _)| pid)
+    }
+
+    pub(crate) async fn keyboard_recipient(
+        &self,
+        request: &ActionRequest,
+        fallback_keys: Option<&[String]>,
+    ) -> Result<KeyboardRecipient, BackendError> {
+        let (_, focused) = self
+            .validate_surface(request, None, None, fallback_keys, true)
+            .await?;
+        focused.ok_or_else(|| stale("window lost keyboard focus"))
+    }
+
+    // Keep ownership, menu and responder checks in one lane job with one deadline.
+    async fn validate_surface(
+        &self,
+        request: &ActionRequest,
+        point: Option<(f64, f64)>,
+        drag_end: Option<(f64, f64)>,
+        fallback_keys: Option<&[String]>,
+        keyboard: bool,
+    ) -> Result<(Option<i32>, Option<KeyboardRecipient>), BackendError> {
         let retained = |node: Option<&ElementNode>| {
             node.and_then(|e| e.backend_ref.as_deref())
                 .and_then(super::refs::AxRef::parse)
@@ -188,7 +265,21 @@ impl AxRuntime {
             if target.is_some() || destination.is_some() {
                 return Err(stale("missing window observation"));
             }
-            return Ok(None);
+            if !keyboard {
+                return Ok((None, None));
+            }
+            let pid =
+                windows::front_process_pid().ok_or_else(|| stale("missing foreground process"))?;
+            return self
+                .inner
+                .lanes
+                .run(pid, Duration::from_millis(500), |context, guard| {
+                    Ok((
+                        Some(context.pid),
+                        Some(KeyboardRecipient::read(context, guard, None)?),
+                    ))
+                })
+                .await;
         };
         let recheck_editor = fallback_keys
             .map(super::shortcut::is_candidate)
@@ -212,13 +303,14 @@ impl AxRuntime {
                 move |context, guard| {
                     let recipient =
                         observed.validate(context, guard, target.as_ref().map(|t| &t.0), point)?;
-                    for (bound, at) in [(target, point), (destination, drag_end)] {
+                    for (bound, at) in [(target.as_ref(), point), (destination.as_ref(), drag_end)]
+                    {
                         let Some((element, stamp, owner)) = bound else {
                             continue;
                         };
                         guard.ensure_wanted()?;
-                        stamp.verify_until(&element, deadline)?;
-                        if super::process_generation(owner.pid) != Some(owner) {
+                        stamp.verify_until(element, deadline)?;
+                        if super::process_generation(owner.pid) != Some(*owner) {
                             return Err(stale("process incarnation changed"));
                         }
                         if let Some((x, y)) = at {
@@ -228,7 +320,7 @@ impl AxRuntime {
                             let hit = context.app.element_at_position(x, y).map_err(|_| {
                                 stale("cannot confirm the target at the observed point")
                             })?;
-                            if !descends_from(&hit, &element, guard)? {
+                            if !descends_from(&hit, element, guard)? {
                                 return Err(stale(
                                     "another element now occupies the observed point",
                                 ));
@@ -244,10 +336,50 @@ impl AxRuntime {
                             .shortcut
                             .recheck(context, guard, &observed.scope.root)?;
                     }
-                    Ok(recipient)
+                    let focused = if keyboard && recipient.is_some() {
+                        Some(KeyboardRecipient::read(
+                            context,
+                            guard,
+                            Some((&observed.scope, target.as_ref().map(|t| &t.0))),
+                        )?)
+                    } else {
+                        None
+                    };
+                    Ok((recipient, focused))
                 },
             )
             .await
+    }
+}
+
+impl Scope {
+    fn check_recipient(
+        &self,
+        focus: &AxElement,
+        target: Option<&AxElement>,
+        guard: &JobGuard<'_>,
+    ) -> Result<(), BackendError> {
+        // A web editor can have dozens of AX parents. A window match is
+        // sufficient only for a plain document, never a sheet or a named field.
+        let belongs = if target.is_none()
+            && !self.modal
+            && self.attached.is_none()
+            && let Some(window) = optional_element(focus, "AXWindow")?
+        {
+            window == self.root
+        } else {
+            descends_from(focus, target.unwrap_or_else(|| self.active()), guard)?
+        };
+        if !belongs {
+            return Err(stale("keyboard focus left the observed target"));
+        }
+        Ok(())
+    }
+
+    fn active(&self) -> &AxElement {
+        self.attached
+            .as_ref()
+            .map_or(&self.root, |child| &child.element)
     }
 }
 
@@ -301,10 +433,7 @@ impl Observation {
         if scope.blocked {
             return Err(blocked());
         }
-        let active = scope
-            .attached
-            .as_ref()
-            .map_or(&scope.root, |child| &child.element);
+        let active = scope.active();
         if let Some(target) = target
             && !descends_from(target, active, guard)?
         {

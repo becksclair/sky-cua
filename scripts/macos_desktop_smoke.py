@@ -51,6 +51,7 @@ def main() -> None:
             "signed-observation",
             "engines",
             "gestures",
+            "native-timing",
             "cross-drag",
             "background_only",
             "background_editor",
@@ -106,6 +107,15 @@ def main() -> None:
             parser.error(str(error))
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
+    if suite == "native-timing":
+        from macos_qa.timing import run_timing
+
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_timing()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite == "cross-drag":
         from macos_qa.cross_drag import run_cross_drag
         from macos_qa.packaging import record_archive

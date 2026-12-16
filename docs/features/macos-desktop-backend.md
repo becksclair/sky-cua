@@ -499,21 +499,39 @@ also gives `x` and `y`, which are then the action point. A request that names
 no element is typed at the given point or the current focus. An
 empty value deletes the selected content.
 
+For `press_key`, `a` means the US A key position. On French AZERTY it produces
+**q**. Use `char:a` to press the unmodified key that produces **a** on the
+current layout. This requires a unique, direct mapping. Dead keys and
+multi-character translations are refused. Use `type_text` for literal Unicode,
+including composed and non-Latin text. Command and Control letter shortcuts
+keep their original positions. A conflicting layout or enabled system
+shortcut can prevent dispatch. See the [native input measurements](../research/2026-12-macos-native-timing.md).
+
 Physical typing goes through the system text-input path, so application
 features such as automatic capitalisation and autocorrection apply to it.
-One request types at most 6250 key events (each line break, tab, and run of
-up to 20 characters is one, about 25 s of typing), or 1000 when an ordinary
-call names a window, because each part is then checked. Longer text is an
-`InvalidRequest` before any input is posted.
+Ordinary `type_text` and physical `set_value` requests now allow at most
+1,000 key events even without a named window, down from 6,250 for that
+case. Each line break, tab or run of up to 20 UTF-16 units counts as one
+event. Split longer text into smaller requests. An oversized request returns
+`InvalidRequest` before the fallback can focus, click or type. Direct
+Accessibility value writes do not use this limit. JavaScript turns retain
+their own deadline and the 6,250-event ceiling.
 
-When the request names a window, each part after the first is posted only
-while that window and its dialog are unchanged and still receive keys on the
-route chosen for the request. Otherwise typing stops with
+Keyboard dispatch checks secure input, held modifiers and the focused
+Accessibility element. Each later segment must still reach the initial
+recipient, including when no window was named. A named window and its
+dialog must still own that recipient on the chosen route. A failed
+check after the first write stops typing with
 `CuaActionOutcomeUnknown`. The earlier parts were delivered, so observe again
 before continuing. The backend does not refocus the window, switch routes or
 retry the text. An ordinary call also stops this way after 45 s, before its
 client stops waiting. The recipient check applies to ordinary
 desktop MCP calls, JavaScript actions and the `set_value` fallback.
+
+Both `press_key` and `type_text` require the focused element to report
+protection as false or the protection attribute as unsupported. An empty
+value can therefore prevent input even in an ordinary web field. See the
+[WebKit controls](../research/2026-12-macos-native-timing.md#webkit-editor-coverage).
 
 ### Permissions and signing
 

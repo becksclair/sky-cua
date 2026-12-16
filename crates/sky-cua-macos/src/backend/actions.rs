@@ -33,6 +33,8 @@ const LINES_PER_NOTCH: f64 = 3.0;
 /// the same).
 const FOCUS_CLICK_SETTLE: Duration = Duration::from_millis(40);
 
+pub(super) const SELECT_ALL: &str = "Cmd+A";
+
 /// One physical input operation with every point in desktop points.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum PhysicalInput {
@@ -66,6 +68,13 @@ pub(super) enum PhysicalInput {
 }
 
 impl PhysicalInput {
+    pub(super) fn uses_keyboard(&self) -> bool {
+        matches!(
+            self,
+            Self::TypeText(_) | Self::PressKeys(_) | Self::SetValue { .. }
+        )
+    }
+
     /// Where the input starts. A drag can end outside the source window.
     pub(super) fn snapshot_point(&self) -> Option<(f64, f64)> {
         match self {
@@ -164,7 +173,7 @@ pub(super) fn plan_action(request: &ActionRequest) -> Result<ActionPlan, Backend
         },
         ActionName::TypeText => {
             let text = required_text_arg(request, "text", "type_text requires text")?;
-            input::ensure_text_fits(text, cua::bounds_typing(request))?;
+            cua::check_text_length(text)?;
             PhysicalInput::TypeText(text.to_owned())
         }
         ActionName::PressKey => PhysicalInput::PressKeys(parse_keys(request)?),
@@ -181,7 +190,7 @@ pub(super) fn plan_action(request: &ActionRequest) -> Result<ActionPlan, Backend
                 ));
             }
             let value = required_text_arg(request, "value", "set_value requires value")?;
-            input::ensure_text_fits(value, cua::bounds_typing(request))?;
+            cua::check_text_length(value)?;
             PhysicalInput::SetValue {
                 value: value.to_owned(),
                 at: optional_action_point(request)?,
@@ -296,31 +305,56 @@ pub(super) fn perform(
             ))
         }
         PhysicalInput::TypeText(text) => {
+            recheck_text()?;
             input::type_text(keys, &text, &cancelled, recheck_text)?;
             Ok(success("CGEvent text completed"))
         }
         PhysicalInput::PressKeys(chord) => {
-            input::press_keys(keys, &chord, &cancelled)?;
+            input::press_keys_checked(keys, &chord, &cancelled, recheck_text)?;
             Ok(success(
                 "CGEvent key sequence posted. Effect unverified. Observe before further input.",
             ))
         }
         PhysicalInput::SetValue { at, value } => {
             if let Some((x, y)) = at {
+                input::check_keyboard()?;
                 input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
-            input::press_keys(
+            input::press_keys_checked(
                 Route::HidTap,
-                &["Cmd".to_string(), "A".to_string()],
+                &[SELECT_ALL.into()],
                 &cancelled,
-            )?;
-            if value.is_empty() {
+                &recheck_text,
+            )
+            .map_err(|error| {
+                if at.is_some() {
+                    BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        "Replacement interrupted after the focus click. Observe again.",
+                    )
+                } else {
+                    error
+                }
+            })?;
+            let replace = if value.is_empty() {
                 // Typing nothing would leave the old content selected.
-                input::press_keys(Route::HidTap, &["Backspace".to_string()], &cancelled)?;
+                input::press_keys_checked(
+                    Route::HidTap,
+                    &["Backspace".to_string()],
+                    &cancelled,
+                    recheck_text,
+                )
             } else {
-                input::type_text(Route::HidTap, &value, &cancelled, recheck_text)?;
-            }
+                recheck_text()
+                    .and_then(|_| input::type_text(Route::HidTap, &value, &cancelled, recheck_text))
+            };
+            replace.map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::CuaActionOutcomeUnknown,
+                    "Replacement interrupted after select-all. Observe again.",
+                )
+            })?;
             let mut outcome =
                 success("macOS used CGEvent focus/select-all/type fallback for set_value");
             outcome.diagnostics.push(

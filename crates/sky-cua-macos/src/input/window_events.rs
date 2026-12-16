@@ -141,9 +141,11 @@ pub fn click(
             ))
         };
         super::check_input(cancelled)?;
+        let mut hold = CLICK_HOLD;
         let primed = match activation {
             Activation::Chromium => {
-                prepare_chromium_click(address, windows::front_process_pid, post)?;
+                let inactive = prepare_chromium_click(address, windows::front_process_pid, post)?;
+                hold = chromium_hold(count, inactive);
                 None
             }
             Activation::Primed => {
@@ -157,26 +159,26 @@ pub fn click(
         };
 
         let pid = address.pid;
-        let press = |(down, up)| {
+        let press = |(down, up), hold| {
             post(down, pid);
-            sleep(CLICK_HOLD);
+            sleep(hold);
             post(up, pid);
         };
         let deactivate = primed.map(|(activate, priming, deactivate)| {
             post(activate, pid);
             sleep(ACTIVATION_SETTLE);
             if !cancelled() {
-                press(priming);
+                press(priming, CLICK_HOLD);
                 sleep(PRIMING_SETTLE);
             }
             deactivate
         });
         let clicked = (1..=i64::from(count)).try_for_each(|click_state| {
             if click_state > 1 {
-                sleep(MULTI_CLICK_GAP);
+                sleep(super::gap("between", MULTI_CLICK_GAP));
             }
             super::check_input(cancelled)?;
-            press(click_pair(at, click_state)?);
+            press(click_pair(at, click_state)?, super::gap("hold", hold));
             Ok(())
         });
         if let Some(deactivate) = deactivate {
@@ -199,20 +201,32 @@ fn prepare_chromium_click(
     address: &WindowAddress,
     mut front_pid: impl FnMut() -> Option<i32>,
     mut send: impl FnMut(Retained<CGEvent>, i32),
-) -> Result<(), BackendError> {
+) -> Result<bool, BackendError> {
     let pid = address.pid;
     let activate = application_event(APPLICATION_ACTIVATED, address.window_id)?;
     let deactivate = application_event(APPLICATION_DEACTIVATED, 0)?;
 
     // A sibling of the user's active window can be the target. Leave the
     // real activation alone, including if focus changes during delivery.
-    if front_pid().is_some_and(|front| front != pid) {
+    if let Some(front) = front_pid().filter(|&front| front != pid) {
         send(activate, pid);
-        if front_pid() != Some(pid) {
+        let current = front_pid();
+        if current != Some(pid) {
             send(deactivate, pid);
+            return Ok(current == Some(front));
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+// Only one click after both activation notices, with the same other app
+// in front. Keep multi-click holds and the priming path independent.
+fn chromium_hold(count: u32, inactive: bool) -> Duration {
+    if inactive && count == 1 {
+        Duration::from_millis(12)
+    } else {
+        CLICK_HOLD
+    }
 }
 
 /// Track the first actual post, including an activation notice. A later
@@ -222,6 +236,8 @@ fn sender(sent: &Cell<bool>) -> impl Fn(Retained<CGEvent>, i32) + Copy {
         // SAFETY: plain call with a valid clock id.
         let now = unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
         CGEvent::set_timestamp(Some(&event), now);
+        #[cfg(test)]
+        super::sweep::posted(&event);
         CGEvent::post_to_pid(pid, Some(&event));
         sent.set(true);
     }
@@ -360,10 +376,10 @@ mod tests {
         }
     }
 
-    fn chromium_notices(front: &[Option<i32>]) -> Vec<(i16, isize)> {
+    fn chromium_notices(front: &[Option<i32>], count: u32) -> (Vec<(i16, isize)>, Duration) {
         let mut current = front.iter().copied();
         let mut sent = Vec::new();
-        prepare_chromium_click(
+        let inactive = prepare_chromium_click(
             &ADDRESS,
             || current.next().unwrap(),
             |event, pid| {
@@ -374,24 +390,31 @@ mod tests {
             },
         )
         .unwrap();
-        sent
+        (sent, chromium_hold(count, inactive))
     }
 
     #[test]
     fn chromium_preparation_balances_both_notices_without_a_priming_click() {
+        let front = [Some(8), Some(8)];
+        let (notices, hold) = chromium_notices(&front, 1);
         assert_eq!(
-            chromium_notices(&[Some(8), Some(8)]),
+            notices,
             [(APPLICATION_ACTIVATED, 4242), (APPLICATION_DEACTIVATED, 0)]
         );
+        assert_eq!(hold, Duration::from_millis(12));
+        assert_eq!(chromium_notices(&front, 2).1, CLICK_HOLD);
+        assert_eq!(chromium_notices(&[Some(8), Some(9)], 1).1, CLICK_HOLD);
+        assert_eq!(chromium_notices(&[Some(8), None], 1).1, CLICK_HOLD);
     }
 
     #[test]
     fn chromium_preparation_leaves_real_activation_alone() {
-        assert!(chromium_notices(&[Some(ADDRESS.pid)]).is_empty());
-        assert!(chromium_notices(&[None]).is_empty());
+        for front in [Some(ADDRESS.pid), None] {
+            assert_eq!(chromium_notices(&[front], 1), (vec![], CLICK_HOLD));
+        }
         assert_eq!(
-            chromium_notices(&[Some(8), Some(ADDRESS.pid)]),
-            [(APPLICATION_ACTIVATED, 4242)]
+            chromium_notices(&[Some(8), Some(ADDRESS.pid)], 1),
+            (vec![(APPLICATION_ACTIVATED, 4242)], CLICK_HOLD)
         );
     }
 

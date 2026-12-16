@@ -526,6 +526,7 @@ impl AxRuntime {
             Snapshot::ProtectionUnverified => return Err(unverified_protection()),
             Snapshot::Editor { .. } => (),
         }
+        let chord = keymap::parse_chord(keys)?;
         let dispatched = Arc::new(AtomicBool::new(false));
         let sent = Arc::clone(&dispatched);
         let ax = self.clone();
@@ -571,6 +572,8 @@ impl AxRuntime {
                     return Ok(None);
                 }
                 check_permissions(permissions::status())?;
+                input::check_keyboard()?;
+                input::layout::prepare(&chord)?;
                 if observed.validate(context, guard, Some(focus), None)? != Some(pid)
                     || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
                     || !eligible(focus)?
@@ -588,6 +591,7 @@ impl AxRuntime {
                 }
                 // Publish before the final cancellation check. The lane closes
                 // its receiver before our caller examines this flag on timeout.
+                input::check_keyboard()?;
                 guard.begin_write()?;
                 sent.store(true, Ordering::SeqCst);
                 guard.ensure_wanted()?;
