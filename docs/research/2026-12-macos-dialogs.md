@@ -42,7 +42,7 @@ accepted input with 65 windows.
 The original 32-step parent check refused a button under 34 groups.
 Since #194 the ancestry check uses the tree's 64-edge budget. The depth
 probe now requires one press inside 34 groups. It then observes the button
-again, adds 34 more groups above it and requires `AccessibilityCoverageLimited`
+again, exposes 34 more parent groups to AX and requires `AccessibilityCoverageLimited`
 with no additional press.
 
 The fixture logs button presses, text values and raw mouse, keyboard and

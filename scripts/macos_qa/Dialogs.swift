@@ -122,7 +122,7 @@ final class Handler: NSObject {
     var panel: NSPanel?
     var popovers = [NSPopover]()
     var extras = [NSWindow]()
-    var deepRoot: NSView?
+    var hiddenGroups = [NSView]()
     var fields = [String: NSTextField]()
     var presses = [String]()
     var input = [String]()
@@ -211,22 +211,27 @@ final class Handler: NSObject {
             }
             return
         }
-        if value == "deep" || value == "extend-depth" {
-            // Wrap the same button subtree again after observation. Keep its window and frame.
-            let content = owner.contentView!
-            precondition((deepRoot == nil) == (value == "deep"))
-            let subtree = deepRoot ?? surface("Deep", content.bounds.size, .green)
-            var view = content
-            for _ in 0..<34 {
+        if value == "deep" {
+            // Keep the entire view hierarchy attached. Reparenting a view
+            // invalidates its AX handle before we can test the parent limit.
+            var view = owner.contentView!
+            for i in 0..<68 {
                 let group = NSView(frame: view.bounds)
-                group.setAccessibilityElement(true)
                 group.setAccessibilityRole(.group)
+                group.setAccessibilityElement(i >= 34)
+                if i < 34 { hiddenGroups.append(group) }
                 view.addSubview(group)
-                if view === content { deepRoot = group }
                 view = group
             }
-            if value == "extend-depth" { subtree.removeFromSuperview() }
-            view.addSubview(subtree)
+            view.addSubview(surface("Deep", view.bounds.size, .green))
+            return
+        }
+        if value == "extend-depth" {
+            for group in hiddenGroups { group.setAccessibilityElement(true) }
+            return
+        }
+        if value == "activate" {
+            app.activate(ignoringOtherApps: true)
             return
         }
         if value == "partial" {
