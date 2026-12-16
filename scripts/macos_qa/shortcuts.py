@@ -81,6 +81,8 @@ def exercise(
             expected_error=error,
             **appshot_action_fences(shot),
             **({"background_only": True} if strict else {}),
+            # The late effect must land after the action's own reply, not after the look.
+            **({"include_observation": False} if label.endswith("timeout") else {}),
         )
     finally:
         returned = time.time()

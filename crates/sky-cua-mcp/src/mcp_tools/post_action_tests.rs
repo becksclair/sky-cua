@@ -171,6 +171,7 @@ fn routine_unverified_observation() -> ObservationStatus {
             ObservationCause::SemanticsUnconfirmed,
         ],
         rejected: Vec::new(),
+        undrawn_frame_sha256: None,
     }
 }
 
@@ -612,6 +613,7 @@ fn macos_action_attaches_image_on_partial_tree_or_disagreement_diagnostics() {
                 reuse: ObservationReuse::Revalidate,
                 causes: vec![ObservationCause::EffectUnconfirmed],
                 rejected: Vec::new(),
+                undrawn_frame_sha256: None,
             });
         }),
     ];
@@ -874,6 +876,23 @@ fn macos_action_opt_out_skips_post_action_capture_and_sends_action_once() {
 
 #[test]
 fn failed_post_action_update_never_turns_completed_action_into_error_or_repeats_it() {
+    let timed_out = Ok(ServiceResponse::Error {
+        ok: false,
+        code: "SKY_CUA_DEADLINE_EXCEEDED".into(),
+        message: "capture deadline expired".into(),
+        session_id: Some("mcp-conn-1".into()),
+        turn_id: None,
+        retry: Some("never".into()),
+    });
+    let lost = Err(anyhow::anyhow!(
+        "action may or may not have executed: connection closed before response"
+    ));
+    for (look, reason) in [(timed_out, "timed_out"), (lost, "capture_failed")] {
+        assert_failed_look_keeps_the_action(look, reason);
+    }
+}
+
+fn assert_failed_look_keeps_the_action(look: anyhow::Result<ServiceResponse>, reason: &str) {
     let img = TempImage::new(b"png");
     let service = FakeMacService::macos([
         Ok(make_appshot(
@@ -891,14 +910,7 @@ fn failed_post_action_update_never_turns_completed_action_into_error_or_repeats_
         Ok(ServiceResponse::ExecuteAction {
             outcome: completed_outcome("Activated"),
         }),
-        Ok(ServiceResponse::Error {
-            ok: false,
-            code: "SKY_CUA_DEADLINE_EXCEEDED".into(),
-            message: "capture deadline expired".into(),
-            session_id: Some("mcp-conn-1".into()),
-            turn_id: None,
-            retry: Some("never".into()),
-        }),
+        look,
     ]);
     let (registry, model, heuristics) = mac_registry(true);
 
@@ -916,7 +928,7 @@ fn failed_post_action_update_never_turns_completed_action_into_error_or_repeats_
             "element_index": 0
         }),
     )
-    .expect("completed action despite update timeout");
+    .expect("completed action despite the failed look");
 
     assert_eq!(result["isError"], false);
     assert_eq!(result["structuredContent"]["result"]["success"], true);
@@ -925,7 +937,8 @@ fn failed_post_action_update_never_turns_completed_action_into_error_or_repeats_
     assert!(text.contains("observe(surface=\"desktop\")"));
     let update = &result["structuredContent"]["result"]["observation_update"];
     assert_eq!(update["available"], false);
-    assert_eq!(update["reason"], "timed_out");
+    assert_eq!(update["reason"], reason);
+    assert!(!text.contains("may or may not"), "{text}");
 
     let requests = service.take_requests();
     let action_count = requests
@@ -1776,6 +1789,62 @@ fn activate_first_control(
     )
     .expect("activate");
     (result, service.take_requests())
+}
+
+#[test]
+fn a_moved_sky_cursor_is_not_a_window_change() {
+    let img = TempImage::new(b"png");
+    let shot = |appshot_id, snapshot_id, drawn_sha256| {
+        let mut shot = make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title: "Canvas",
+                sha256: drawn_sha256,
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "Bold"}]),
+        );
+        if let ServiceResponse::AppShotCapture { result } = &mut shot {
+            result.appshot.as_mut().unwrap().observation = Some(ObservationStatus {
+                causes: vec![ObservationCause::FrameUnconfirmed],
+                undrawn_frame_sha256: Some("window".into()),
+                ..routine_unverified_observation()
+            });
+        }
+        shot
+    };
+    let service = FakeMacService::macos([
+        Ok(shot("shot-1", "snap-1", "cursor-left")),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Clicked"),
+        }),
+        Ok(shot("shot-2", "snap-2", "cursor-right")),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_pointer",
+        json!({
+            "operation": "click",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "x": 5,
+            "y": 5
+        }),
+    )
+    .expect("click");
+
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["status"], "unchanged", "{update}");
+    assert_eq!(update["pixels_changed"], false);
+    assert_eq!(update["image_attached"], false);
 }
 
 #[test]

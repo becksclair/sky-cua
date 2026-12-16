@@ -136,8 +136,14 @@ impl RecordedDesktopObservation {
                 .and_then(Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok())
         });
-        let image_sha256 = (!appshot.image.sha256.trim().is_empty())
-            .then(|| appshot.image.sha256.trim().to_string());
+        // A moved Sky cursor is not a change in the window.
+        let image_sha256 = appshot
+            .observation
+            .as_ref()
+            .and_then(|observation| observation.undrawn_frame_sha256.as_deref())
+            .or(Some(appshot.image.sha256.trim()))
+            .filter(|digest| !digest.is_empty())
+            .map(ToOwned::to_owned);
         let controls = extract_controls(semantic_projection);
         Some(Self {
             appshot_id: appshot.appshot_id.clone(),
@@ -352,9 +358,14 @@ pub(crate) fn attach_post_action_observation(
             if service.is_cancelled() {
                 return result;
             }
-            let detail = error.to_string();
-            let reason = classify_failure_reason(None, &detail);
-            let note = unavailable_text(reason, None, &detail);
+            // The transport's text describes this read, not the finished action.
+            let reason = classify_failure_reason(None, &error.to_string());
+            let reason = if reason == "window_closed" {
+                "capture_failed"
+            } else {
+                reason
+            };
+            let note = unavailable_text(reason, None, "the service did not answer the look");
             apply_unavailable_note(&mut result, reason, None, &note);
             return result;
         }
@@ -861,6 +872,8 @@ fn collect_image_fallback_reasons(
             match cause {
                 ObservationCause::FrameFenceUnavailable
                 | ObservationCause::SemanticsUnconfirmed => {}
+                ObservationCause::FrameUnconfirmed
+                    if observation.undrawn_frame_sha256.is_some() => {}
                 ObservationCause::SemanticsUnavailable => push_unique("accessibility_unavailable"),
                 ObservationCause::SemanticsPartial => push_unique("accessibility_partial"),
                 ObservationCause::EffectUnconfirmed => push_unique("effect_unconfirmed"),

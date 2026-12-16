@@ -137,6 +137,7 @@ impl ServiceDaemon {
             .extend(guard.diagnostics.iter().cloned());
         let source = screenshot_path(&snapshot);
         overlay.apply_to_snapshot(&mut snapshot);
+        let mut undrawn_frame = None;
         if source != screenshot_path(&snapshot)
             && let Some((_, status)) = &mut observed
         {
@@ -144,6 +145,7 @@ impl ServiceDaemon {
             status.confidence = ObservationConfidence::Unverified;
             if !status.causes.contains(&ObservationCause::FrameUnconfirmed) {
                 status.causes.push(ObservationCause::FrameUnconfirmed);
+                undrawn_frame = source;
             }
         }
         snapshot
@@ -153,12 +155,15 @@ impl ServiceDaemon {
 
         // A synthesized cursor can replace the source with a sibling image.
         sources.track(&snapshot);
-        let status = observed.as_ref().map(|(_, status)| status.clone());
+        let mut status = observed.as_ref().map(|(_, status)| status.clone());
         let artifacts = appshot_artifacts_dir_with_env(&self.env);
         let (result, snapshot, artifact) = self
             .with_desktop_deadline_until(deadline, async move {
                 tokio::task::spawn_blocking(move || {
                     let _sources = sources;
+                    if let (Some(status), Some(frame)) = (&mut status, undrawn_frame) {
+                        status.undrawn_frame_sha256 = sha256_file(Path::new(&frame)).ok();
+                    }
                     let (result, artifact) = appshot_result(
                         &artifacts,
                         &request_id,

@@ -67,6 +67,9 @@ The update runs in the MCP client over the existing service wire contract:
    - Image SHA-256 digest changed while controls and window title did not.
    - When neither controls nor pixels changed, the reply states that nothing
      visible changed and sends no image.
+   - On macOS 27 and later Sky draws its own cursor into the image. The
+     comparison uses the image from before that, so a moved cursor is neither a
+     change nor a reason for an image.
 
 ## Authority, Safety, and Limits
 

@@ -1059,7 +1059,8 @@ fn handle_action_call(
         }
         ServiceResponse::AppShotRequired { rejection } => {
             if let Some(cache) = service.desktop_observations() {
-                cache.record_appshot(&rejection.fresh_appshot, explicit_pid);
+                // Recovery can return another window than the caller named.
+                cache.record_appshot(&rejection.fresh_appshot, None);
             }
             Ok(json!({
                 "content": [{
