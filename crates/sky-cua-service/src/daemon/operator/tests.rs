@@ -846,7 +846,8 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                         authority = None;
                         true
                     }
-                    Kind::Refused { command, .. } => {
+                    // A repeated ID leaves the plan that already has it alone.
+                    Kind::Refused { command, reason } if reason != Refusal::Duplicate => {
                         held = held.filter(|held| *held != command);
                         false
                     }
