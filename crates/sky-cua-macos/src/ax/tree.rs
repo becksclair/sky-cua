@@ -570,10 +570,11 @@ pub(super) fn read_element(
         vocab::ValueKind::Text => {
             let detail = read_detail(element, &names.text_detail, deadline, stats)?;
             attrs.number_of_characters = detail.character_count();
-            attrs.selected_text_range = detail.selection(attrs.value.as_ref());
+            let selection = detail.selection(attrs.value.as_ref());
+            attrs.selected_text_range = selection.map(|s| s.primary);
             attrs.placeholder = detail.get(1).and_then(as_string);
             attrs.protected = unreadable(Slot::Subrole) || detail.text_protected()?;
-            if attrs.selected_text_range.is_some()
+            if selection.is_some_and(|s| s.confirmed_single)
                 && attrs.enabled == Some(true)
                 && attrs.focused == Some(true)
                 && !attrs.protected
@@ -634,6 +635,12 @@ fn within(deadline: Instant) -> Result<(), AxErr> {
 /// Keep the error slots so a missing protection flag cannot look unsupported.
 struct Details(Vec<Result<CFRetained<CFType>, AxErr>>);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Selection {
+    primary: (isize, isize),
+    confirmed_single: bool,
+}
+
 impl Details {
     fn get(&self, index: usize) -> Option<&CFType> {
         self.0.get(index)?.as_deref().ok()
@@ -643,7 +650,7 @@ impl Details {
         self.get(0)?.downcast_ref::<CFNumber>()?.as_i64()
     }
 
-    fn selection(&self, value: Option<&RawValue>) -> Option<(isize, isize)> {
+    fn selection(&self, value: Option<&RawValue>) -> Option<Selection> {
         let [count, _, _, ranges, range] = self.0.as_slice() else {
             return None;
         };
@@ -661,14 +668,18 @@ impl Details {
         if end > limit {
             return None;
         }
-        // A null batch slot (NO_VALUE) does not prove that the editor
-        // lacks multiple selections. Only explicit lack of support does.
-        match ranges {
-            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => {}
-            Ok(array) if element::as_single_range(array)? == (start, length) => {}
+        // A singular-only editor can hide disjoint ranges. Keep the primary
+        // range for observation, but require a matching list to write or verify.
+        let primary = (start, length);
+        let confirmed_single = match ranges {
+            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => false,
+            Ok(array) if element::as_single_range(array)? == primary => true,
             _ => return None,
-        }
-        Some((start, length))
+        };
+        Some(Selection {
+            primary,
+            confirmed_single,
+        })
     }
 
     fn text_protected(&self) -> Result<bool, AxErr> {
@@ -745,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_requires_agreeing_ranges_or_explicitly_unsupported_plural() {
+    fn only_a_matching_singleton_authorizes_selection() {
         assert_eq!(
             &text_detail()[3..],
             ["AXSelectedTextRanges", "AXSelectedTextRange"]
@@ -758,7 +769,13 @@ mod tests {
             Ok(array(&[span(1, 2)])),
             Ok(span(1, 2)),
         ]);
-        assert_eq!(detail.selection(None), Some((1, 2)));
+        assert_eq!(
+            detail.selection(None),
+            Some(Selection {
+                primary: (1, 2),
+                confirmed_single: true,
+            })
+        );
         for plural in [
             Ok(array(&[span(0, 0)])),
             Ok(array(&[span(1, 1)])),
@@ -776,7 +793,13 @@ mod tests {
             assert_eq!(detail.selection(None), None);
         }
         detail.0[3] = absent.clone();
-        assert_eq!(detail.selection(None), Some((1, 2)));
+        assert_eq!(
+            detail.selection(None),
+            Some(Selection {
+                primary: (1, 2),
+                confirmed_single: false,
+            })
+        );
         detail.0[4] = Ok(cf_string("wrong type").into());
         assert_eq!(detail.selection(None), None);
         detail.0[4] = absent;
@@ -791,7 +814,7 @@ mod tests {
         let absent = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
         let mut detail = Details(vec![absent.clone(); 5]);
         detail.0[4] = Ok(span(3, 0));
-        assert_eq!(detail.selection(Some(&text)), Some((3, 0)));
+        assert_eq!(detail.selection(Some(&text)).unwrap().primary, (3, 0));
         assert_eq!(detail.selection(None), None);
         for count in [
             Err(AxErr::NO_VALUE),

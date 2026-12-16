@@ -497,6 +497,13 @@ inside the desktop queue. The service supplies the original pixel transform
 and Accessibility references. All JS operations, including keys and AX edits,
 require the observed window frame to stay current.
 
+An editor can expose its primary range while hiding additional selections.
+The observation still shows that primary range when the editor lacks
+`AXSelectedTextRanges`. JavaScript `select_text` requires exactly one range
+in that list matching `AXSelectedTextRange` at observation, before the write
+and during verification. Losing that evidence after the write returns
+`SKY_CUA_ACTION_OUTCOME_UNKNOWN`. Observe again before deciding what to do.
+
 An abort before dispatch prevents input. After dispatch, cancellation can
 interrupt a sequence between complete key pairs or release a drag early.
 Cancelling an installed REPL cell terminates its kernel. The daemon watches
