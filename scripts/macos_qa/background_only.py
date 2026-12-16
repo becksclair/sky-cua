@@ -81,12 +81,16 @@ class Scene:
         js = caller == "js"
         scroll = action.startswith("rows-")
         foreground = action == "rows-foreground"
+        # MCP names the pane by index. The JS control uses a point instead.
+        direct = action == "rows-control" and not js
         pane = "Neighbor" if action == "rows-overlay" else "Rows"
         if foreground:
             bring_forward("Background", self.pid)
             time.sleep(0.5)
 
         def selected(tree: Payload) -> Payload:
+            if action == "scroll" and not js:
+                return control(tree, "slider", "Level")
             return control(tree, "pane", pane) if scroll else control(tree, "button", "Raise later")
 
         if js:
@@ -204,7 +208,7 @@ class Scene:
                     {
                         **fences,
                         "direction": direction,
-                        "element_index": index if scroll else slider,
+                        "element_index": index,
                     },
                 ),
                 "chord": (
@@ -282,7 +286,10 @@ class Scene:
             assert (final[moved] > offsets[moved]) == (direction == "down")
             assert state == initial
             assert all(e["window"] == self.target for e in callbacks if "scroll" in e)
-            if not strict:
+            if direct:
+                assert "AccessibilityScroll" in {d["code"] for d in result["diagnostics"]}
+                assert final[moved] - offsets[moved] == 30
+            elif not strict:
                 if foreground:
                     assert any("input" in e and e["window"] == self.target for e in callbacks)
                 report.record(label, "TARGET ONLY")
@@ -300,7 +307,7 @@ class Scene:
             }
         else:
             assert final == offsets
-        if strict or level is not None:
+        if strict or direct or level is not None:
             for t in ticks:
                 assert t["key"] == self.cover and t["active"] and t["front"] == self.shield, t
                 assert (
@@ -339,9 +346,10 @@ class Scene:
             else:
                 disposition = f"{expected}, ZERO CALLBACKS"
         elif action == "scroll":
-            assert after["front"] == self.pid
+            assert after["front"] == after["hit"] == self.pid
+            assert after["pointer"] == list(point)
             assert "BackgroundScrollUnavailable" in {d["code"] for d in result["diagnostics"]}
-            assert any(e.get("wheel") and e["window"] == self.target for e in callbacks)
+            assert [e["window"] for e in callbacks if e.get("wheel")] == [self.target]
             disposition = "FOREGROUND WHEEL FALLBACK"
         elif action == "click":
             assert [e["press"] for e in callbacks if "press" in e] == [self.target]

@@ -463,6 +463,12 @@ leaves the rightmost 350 points of the 720-point window visible. The scroll
 point and all numbered rows stay covered. All strict trials, including the
 no-input controls, keep the whole window covered through readback.
 
+An ordinary scroll can address a retained element behind another window
+of the same app. If that sibling covers the point, Sky must still match
+the element's observed frame and identity and verify the covering window.
+Before a physical wheel event, the target window must come forward and
+the point must hit the intended element or its descendant.
+
 Other secondary clicks and drags use the HID tap, as do pointer moves,
 physical scrolling, the `set_value` fallback and foreground-only chords. Posted moves did
 not trigger hover in the covered fixtures. Keyboard input that names no
