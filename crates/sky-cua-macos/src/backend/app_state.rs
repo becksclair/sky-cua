@@ -166,18 +166,8 @@ impl MacosDesktopBackend {
                 });
             }
             let read = read_tree_with_retry(&self.ax, window, inventory, require_pixels).await;
-            if let Ok(tree) = &read.result
-                && is_useful_tree(&tree.elements)
-                && !tree.timed_out
-                && !tree.truncated
-                && tree.web_gap.is_none()
-            {
-                early_read::publish(EarlyTree {
-                    snapshot_id: &snapshot_id,
-                    window_title: window.title.as_deref(),
-                    window_bounds: Some(&window.bounds),
-                    elements: &tree.elements,
-                });
+            if let Some(tree) = early_tree(&snapshot_id, window, &read) {
+                early_read::publish(tree);
             }
             Some(read)
         };
@@ -461,6 +451,26 @@ fn tree_elements(
     }
 }
 
+/// A tree that planning can start from. One that is partial in any way would
+/// leave out controls, and its finished observation supports no session.
+fn early_tree<'a>(
+    snapshot_id: &'a str,
+    window: &'a MacWindow,
+    read: &'a TreeRead,
+) -> Option<EarlyTree<'a>> {
+    let tree = read.result.as_ref().ok()?;
+    let complete = is_useful_tree(&tree.elements)
+        && !tree.timed_out
+        && !tree.truncated
+        && tree.web_gap.is_none();
+    complete.then_some(EarlyTree {
+        snapshot_id,
+        window_title: window.title.as_deref(),
+        window_bounds: Some(&window.bounds),
+        elements: &tree.elements,
+    })
+}
+
 fn is_useful_tree(elements: &[ElementNode]) -> bool {
     elements.len() > 1
         || elements
@@ -595,6 +605,45 @@ mod tests {
             element(None, Vec::new()),
             element(None, Vec::new())
         ]));
+    }
+
+    #[test]
+    fn planning_starts_only_from_a_whole_tree() {
+        type Change = fn(&mut AxTree);
+        let partial: [(&str, Change); 4] = [
+            ("timed out", |tree| tree.timed_out = true),
+            ("truncated", |tree| tree.truncated = true),
+            ("web gap", |tree| tree.web_gap = Some(WebGap::Actions)),
+            ("window only", |tree| tree.elements.truncate(1)),
+        ];
+        let whole = || AxTree {
+            elements: vec![element(None, Vec::new()), element(None, Vec::new())],
+            truncated: false,
+            timed_out: false,
+            web_gap: None,
+        };
+        let window = window();
+        let read = |result| TreeRead {
+            result,
+            retried_after: None,
+        };
+
+        let complete = read(Ok(whole()));
+        let early = early_tree("snapshot", &window, &complete).unwrap();
+        assert_eq!(early.snapshot_id, "snapshot");
+        assert_eq!(early.window_bounds, Some(&window.bounds));
+        assert_eq!(early.elements.len(), 2);
+        for (name, change) in partial {
+            let mut tree = whole();
+            change(&mut tree);
+            let read = read(Ok(tree));
+            assert!(early_tree("snapshot", &window, &read).is_none(), "{name}");
+        }
+        let failed = read(Err(BackendError::new(
+            BackendErrorCode::PermissionRequired,
+            "grant Accessibility",
+        )));
+        assert!(early_tree("snapshot", &window, &failed).is_none());
     }
 
     #[test]
