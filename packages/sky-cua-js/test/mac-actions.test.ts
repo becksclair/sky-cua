@@ -351,3 +351,60 @@ test("strict actions require support on the dispatch socket and never silently d
   ]);
   expect(daemon.connectionIds.length).toBe(3);
 });
+
+const press = { observation, element_index: 1, effect: SERVICE_PROTOCOL.mac.requests.checked_press.effect };
+
+test("a missing effect capability never downgrades or sends input", async () => {
+  const client = await start(({ request }) => request.type === "health" ? {
+    type: "health", ok: true, service_socket: path, service_version: "0.1.0", protocol_version: 1,
+    capabilities: SERVICE_PROTOCOL.mac.capabilities.filter(c => c !== "mac.effect.v1")
+  } : undefined);
+  for (const effect of [null, { kind: "script", expected: "ok" }, { kind: "window_title", expected: "é".repeat(129) }]) {
+    await rejects(client.press({ ...press, effect } as never), "SKY_CUA_INVALID_ARGUMENT");
+  }
+  expect(daemon.requests).toEqual([]);
+  await rejects(client.press(press), "SKY_CUA_CAPABILITY_MISSING");
+  expect(daemon.requests.map(r => r.type)).toEqual(["health"]);
+});
+
+test("inconsistent evidence after dispatch is unknown and never repeated", async () => {
+  const receipt = SERVICE_PROTOCOL.mac.receipt;
+  const malformed = [
+    { effect: receipt, code: "SKY_CUA_ACTION_OUTCOME_UNKNOWN" },
+    { effect: { ...receipt, expected: "unexpected" } },
+    { effect: { ...receipt, reads: 2 ** 32 } },
+    { effect: { ...receipt, fallback_reads: receipt.reads + 1 } },
+    { effect: { ...receipt, possible_write: false } },
+    { effect: undefined }
+  ];
+  let count = 0;
+  const client = await start(({ request }) => {
+    if (request.type !== "mac_action") return undefined;
+    const { effect, code } = malformed[count++]!;
+    return {
+      type: "mac_action", ...context, snapshot_id: observation.snapshot_id, effect,
+      outcome: { success: true, message: "verified", code: code ?? "Completed", diagnostics: [] }
+    } as ServiceResponse;
+  });
+  for (const _ of malformed) await rejects(client.press(press), "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+  expect(count).toBe(malformed.length);
+});
+
+test("only implicit pacing on a negotiated effect is omitted", async () => {
+  const dwell: number[] = [];
+  await start(({ request }) => {
+    if (request.type !== "mac_action") return undefined;
+    dwell.push(request.post_action_sleep_ms);
+    return {
+      type: "mac_action", ...context, snapshot_id: observation.snapshot_id,
+      ...(request.effect && { effect: SERVICE_PROTOCOL.mac.receipt }),
+      outcome: { success: true, message: "fixture", code: "Completed", diagnostics: [] }
+    };
+  });
+  for (const implicitMacDwell of [true, false]) {
+    const client = createMacClient({ target: "mac", post_action_sleep_ms: 100, mouse_size_px: 12, implicitMacDwell });
+    await client.press(press);
+    await client.press({ observation, element_index: 1 });
+  }
+  expect(dwell).toEqual([0, 100, 100, 100]);
+});

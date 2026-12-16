@@ -58,3 +58,22 @@ pub struct MacEffectReceipt {
     pub reads: u32,
     pub fallback_reads: u32,
 }
+
+impl MacEffectReceipt {
+    pub fn consistent_with(&self, action: &super::ActionOutcome) -> bool {
+        self.possible_write
+            && self.fallback_reads <= self.reads
+            && match self.outcome {
+                MacEffectOutcome::Verified => {
+                    action.success
+                        && action.code == "Completed"
+                        && self.reads > 0
+                        && self.revision > 0
+                }
+                MacEffectOutcome::Unknown => {
+                    !action.success && action.code == "SKY_CUA_ACTION_OUTCOME_UNKNOWN"
+                }
+                _ => false,
+            }
+    }
+}

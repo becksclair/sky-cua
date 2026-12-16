@@ -34,7 +34,7 @@ impl PendingAction {
                     ..
                 },
                 CuaBackendResponse::Effect(outcome, effect),
-            ) => ServiceResponse::MacAction {
+            ) if effect.consistent_with(&outcome) => ServiceResponse::MacAction {
                 session_id: context.session_id.clone(),
                 turn_id: context.turn_id.clone(),
                 snapshot_id: snapshot_id.clone(),

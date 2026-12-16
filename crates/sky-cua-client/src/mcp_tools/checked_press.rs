@@ -1,8 +1,6 @@
 //! Uses the same session-scoped Mac AppShot and cancellable transport as drag_between.
 use super::*;
-use sky_cua_platform::model::{
-    CuaRequestContext, MacEffect, MacEffectOutcome, MacOperation, MacWindowTarget,
-};
+use sky_cua_platform::model::{CuaRequestContext, MacEffect, MacOperation, MacWindowTarget};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,14 +64,7 @@ pub(super) fn handle(service: &impl McpService, arguments: Value) -> Result<Valu
         } if session_id == context.session_id
             && turn_id == context.turn_id
             && snapshot_id == press.snapshot_id
-            && receipt.fallback_reads <= receipt.reads
-            && receipt.possible_write
-            && matches!(
-                receipt.outcome,
-                MacEffectOutcome::Unknown | MacEffectOutcome::Verified
-            )
-            && outcome.success == (receipt.outcome == MacEffectOutcome::Verified)
-            && (!outcome.success || (receipt.revision > 0 && receipt.reads > 0)) =>
+            && receipt.consistent_with(&outcome) =>
         {
             Ok(json!({
                 "content":[{"type":"text","text":action_summary(&outcome)}],

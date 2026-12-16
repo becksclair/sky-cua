@@ -225,10 +225,14 @@ export function createMacClient(config: SkyConfig): MacClient {
         if (response.type !== "mac_action") throw invalidArgument("Missing Mac action result.");
         const outcome = windowActionOutcome(response.outcome);
         const receipt = response.effect;
+        if (effect && receipt) {
+          assertKeys(recordInput(receipt, "effect receipt"), ["outcome", "possible_write", "revision", "reads", "fallback_reads"], "effect receipt");
+        }
         if (effect && (!receipt || receipt.possible_write !== true ||
+            outcome.code !== (outcome.success ? "Completed" : "SKY_CUA_ACTION_OUTCOME_UNKNOWN") ||
             receipt.outcome !== (outcome.success ? "verified" : "unknown") ||
             !Number.isSafeInteger(receipt.revision) || receipt.revision < (outcome.success ? 1 : 0) ||
-            !Number.isSafeInteger(receipt.reads) || receipt.reads < (outcome.success ? 1 : 0) ||
+            !Number.isSafeInteger(receipt.reads) || receipt.reads > 0xffff_ffff || receipt.reads < (outcome.success ? 1 : 0) ||
             !Number.isSafeInteger(receipt.fallback_reads) || receipt.fallback_reads < 0 ||
             receipt.fallback_reads > receipt.reads)) {
           throw invalidArgument("Missing or inconsistent effect receipt.");
