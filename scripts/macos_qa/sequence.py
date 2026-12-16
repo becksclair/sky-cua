@@ -46,6 +46,18 @@ def check_hits(app: str, owner: int, hits: list[Payload], count: int) -> None:
         last = hit["ns"]
 
 
+def check_order(app: str, record: Payload) -> None:
+    order = list("1234") if app == "Keypad" else ["Dune", "Middlemarch", "Persuasion", "Beloved"]
+    for hit, name in zip(record["hits"], CASES[app], strict=True):
+        if app == "Keypad":
+            order = order[1:] + order[:1]
+        else:
+            assert hit["selected"] == [name]
+        assert hit["order"] == order
+    assert record.get("order") == order
+    assert record.get("documentOrder") == order
+
+
 def check_receipt(reply: Payload, stop: str, count: int, possible: int) -> None:
     receipt = reply["receipt"]
     assert reply["type"] == "mac_sequence" and receipt["stop"] == stop, reply
@@ -252,10 +264,6 @@ class Trial:
         hits = ledger()["hits"]
         check_hits(self.app, self.client.owner, hits, 4)
         row["verified"] = now()
-        if self.app == "Reading List":
-            assert [h["selected"] for h in hits] == [[n] for n in CASES[self.app]]
-        else:
-            assert len({tuple(h["order"]) for h in hits}) == 4
         assert observed <= hits[0]["callback"]
         end = self.observe()
         row["final_observation"] = now()
@@ -432,9 +440,13 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                         assert row["after"]["buttons"] == row["after"]["modifiers"] == 0
                         if route != "point":
                             assert row["before"]["pointer"] == row["after"]["pointer"]
+                        if pair >= 0:
+                            row["ledger"] = ledger()
+                            check_order(app, row["ledger"])
                         row["ok"] = True
                     finally:
-                        row["ledger"] = ledger()
+                        if "ledger" not in row:
+                            row["ledger"] = ledger()
                         row["ended"] = now()
                         evidence("trials", row)
                         if not row["ok"] and stages and (CONTROL / "visible.jsonl").is_file():

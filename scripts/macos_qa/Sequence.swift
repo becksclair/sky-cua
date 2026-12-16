@@ -48,11 +48,25 @@ let ledger = directory.appendingPathComponent("ledger")
 }
 
 @MainActor func save() {
-    let order = (documents.last!.accessibilityChildren() ?? []).compactMap { ($0 as? Choice)?.title }
-    var data: [String: Any] = ["hits": hits, "order": order, "title": documents.last!.title,
+    let document = documents.last!
+    let children = document.accessibilityChildren() ?? []
+    #if KEYPAD
+    let order = children.compactMap { ($0 as? Choice)?.title }
+    #else
+    // Stock AppKit exposes accessibility proxies. Exclude the title-bar
+    // buttons by subrole, without filling or sorting the observed titles.
+    let order = children.compactMap { child -> String? in
+        guard let item = child as? NSAccessibilityProtocol,
+              item.accessibilityRole() == .button,
+              item.accessibilitySubrole() == nil else { return nil }
+        return item.accessibilityTitle()
+    }
+    #endif
+    var data: [String: Any] = ["hits": hits, "order": order, "title": document.title,
+        "documentOrder": document.choices.map { $0.title },
         "clock": clock_gettime_nsec_np(CLOCK_MONOTONIC),
         "thermal": ProcessInfo.processInfo.thermalState.rawValue]
-    if hits.isEmpty { data["initialLabels"] = titleInfo(documents.last!) }
+    if hits.isEmpty { data["initialLabels"] = titleInfo(document) }
     try! JSONSerialization.data(withJSONObject: data).write(to: ledger, options: .atomic)
 }
 
