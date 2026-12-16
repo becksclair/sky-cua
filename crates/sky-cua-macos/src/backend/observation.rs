@@ -1,8 +1,8 @@
 //! Samples what an AppShot depends on, before and after its read.
 //!
 //! The cheap sample reads only the window server, the process table and the
-//! current grants. Repaint and Accessibility checks run only while another
-//! caller's preview of the same window is live. An AppShot never opens one.
+//! current grants. Repaint and Accessibility checks run only while a
+//! preview of the same window is live. An AppShot never opens one.
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;

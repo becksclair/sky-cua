@@ -15,6 +15,7 @@ use sky_cua_platform::process::darwin::{ProcessGeneration, process_generation};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::sck;
+use crate::ax::AxRuntime;
 use crate::{MacosDesktopBackend, permissions, windows};
 use latest::Latest;
 pub(crate) use ledger::{Match, Registry, Repaint, Witness, clock, compare};
@@ -23,6 +24,9 @@ use native::{Stream, Surface, now};
 
 static STREAMS: Semaphore = Semaphore::const_new(2);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// How often a holder renews its preview. Well within the idle limit.
+const RENEW: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scope {
@@ -87,8 +91,8 @@ struct Session {
     stop: CuaCancellation,
 }
 
-// Only startup and an actual reader extend the idle deadline. Background
-// checks cannot keep an abandoned share alive.
+// Only startup, an actual reader and a holder extend the idle deadline.
+// Background checks cannot keep an abandoned share alive.
 struct Validation<'a>(&'a Session);
 
 impl Drop for Validation<'_> {
@@ -216,6 +220,61 @@ impl MacosDesktopBackend {
         scope: Scope,
         revoked: CuaCancellation,
     ) -> Result<Preview, Status> {
+        self.opener().start(scope, revoked).await
+    }
+
+    /// Keeps a preview of the window as it is now, and returns why it ended.
+    /// Runs in its own task, because its checks block and its caller may be
+    /// reading the same window.
+    pub(crate) async fn keep_preview(
+        &self,
+        pid: u32,
+        window_id: u32,
+        revoked: CuaCancellation,
+    ) -> Status {
+        let opener = self.opener();
+        tokio::spawn(async move { opener.keep(pid, window_id, revoked).await })
+            .await
+            .unwrap_or(Status::Lost)
+    }
+
+    fn opener(&self) -> Opener {
+        Opener {
+            ax: self.ax.clone(),
+            previews: self.previews.clone(),
+        }
+    }
+}
+
+/// What opening a preview needs from the backend.
+struct Opener {
+    ax: AxRuntime,
+    previews: Arc<Registry>,
+}
+
+impl Opener {
+    async fn keep(&self, pid: u32, window_id: u32, revoked: CuaCancellation) -> Status {
+        let Some(scope) = Scope::current(pid, window_id) else {
+            return Status::Lost;
+        };
+        let preview = match self.start(scope, revoked).await {
+            Ok(preview) => preview,
+            Err(status) => return status,
+        };
+        loop {
+            tokio::select! {
+                () = preview.session.stop.cancelled() => {}
+                () = tokio::time::sleep(RENEW) => {}
+            }
+            if let Err(status) = preview.verify().await
+                && status.terminal()
+            {
+                return status;
+            }
+        }
+    }
+
+    async fn start(&self, scope: Scope, revoked: CuaCancellation) -> Result<Preview, Status> {
         tokio::time::timeout(
             latest::VALIDATION_TIMEOUT,
             self.open_preview(scope, revoked),
@@ -392,6 +451,18 @@ fn access(grants: permissions::PermissionStatus, console_ready: bool) -> Result<
 }
 
 impl Scope {
+    /// The window as it is now. A later move or resize ends its preview.
+    fn current(pid: u32, window_id: u32) -> Option<Self> {
+        let owner = process_generation(pid)?;
+        let rows = windows::surfaces(i32::try_from(pid).ok()?);
+        let (_, bounds) = rows.into_iter().find(|(id, _)| *id == window_id)?;
+        Some(Self {
+            owner,
+            window_id,
+            bounds,
+        })
+    }
+
     fn validate(&self) -> Result<(), Status> {
         access(permissions::status(), crate::console::ready())?;
         let b = &self.bounds;

@@ -18,6 +18,8 @@ mod observation;
 mod scroll;
 mod window_order;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
@@ -68,7 +70,7 @@ pub struct MacosDesktopBackend {
     power: PowerAssertionManager,
     order: window_order::WindowOrder,
     observations: observation::Observations,
-    pub(crate) previews: capture::preview::Registry,
+    pub(crate) previews: Arc<capture::preview::Registry>,
 }
 
 impl MacosDesktopBackend {
@@ -79,7 +81,7 @@ impl MacosDesktopBackend {
             power: PowerAssertionManager::default(),
             order: window_order::WindowOrder::default(),
             observations: observation::Observations::default(),
-            previews: capture::preview::Registry::default(),
+            previews: Arc::default(),
         }
     }
 
@@ -803,6 +805,18 @@ impl DesktopBackend for MacosDesktopBackend {
             Ok(Err(takeover::Refusal::InputBusy)) => Err(Interruption::Activity),
             _ => Err(Interruption::Lost),
         }
+    }
+
+    async fn hold_preview(
+        &self,
+        window: &sky_cua_platform::model::MacWindowTarget,
+        revoked: sky_cua_platform::model::CuaCancellation,
+    ) {
+        let Ok(window_id) = window.window_id.parse() else {
+            return;
+        };
+        let status = self.keep_preview(window.pid, window_id, revoked).await;
+        tracing::debug!(?status, "held preview ended");
     }
 
     async fn reset_desktop_session_state(&self) {

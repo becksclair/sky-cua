@@ -101,10 +101,42 @@ impl Drop for Monitor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Opens {
+    #[default]
+    Live,
+    Fails,
+    Never,
+}
+
+/// A stand-in for the stream. Observations are verified only while it is live.
+#[derive(Default)]
+struct Preview {
+    opens: Mutex<Opens>,
+    opened: AtomicUsize,
+    live: Mutex<Option<CuaCancellation>>,
+    started: tokio::sync::Notify,
+    /// The window moved, so the stream ends by itself.
+    lost: tokio::sync::Notify,
+    ended: tokio::sync::Notify,
+}
+
+impl Preview {
+    fn is_live(&self) -> bool {
+        let live = self.live.lock().unwrap();
+        live.as_ref().is_some_and(|ended| !ended.is_cancelled())
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
+    }
+}
+
 #[derive(Clone)]
 struct Desktop {
     window: WindowBackend,
     person: Arc<Person>,
+    preview: Arc<Preview>,
     log: Arc<Mutex<Vec<Entry>>>,
     revision: Arc<AtomicU64>,
     cleanups: Arc<AtomicUsize>,
@@ -133,6 +165,7 @@ impl Desktop {
                 ..window
             },
             person: Arc::default(),
+            preview: Arc::default(),
             log: Arc::default(),
             revision: Arc::default(),
             cleanups: Arc::default(),
@@ -353,7 +386,11 @@ impl DesktopBackend for Desktop {
         ObservationClose {
             now: Some(now),
             attachments: evidence(Change::Sheet, Evidence::Changed),
-            pixels: evidence(Change::LostConfidence, Evidence::Unconfirmed),
+            pixels: if self.preview.is_live() {
+                evidence(Change::LostConfidence, Evidence::Unconfirmed)
+            } else {
+                Evidence::Missing
+            },
             semantics: Evidence::Unchanged,
             effect_pending: false,
         }
@@ -369,6 +406,27 @@ impl DesktopBackend for Desktop {
 
     async fn activate_window(&self, _: WindowTarget) -> Result<ActionOutcome, BackendError> {
         Ok(self.count_outside())
+    }
+
+    async fn hold_preview(&self, target: &MacWindowTarget, revoked: CuaCancellation) {
+        assert_eq!(*target, window());
+        let preview = &self.preview;
+        preview.opened.fetch_add(1, Ordering::SeqCst);
+        self.wander().await;
+        let opens = *preview.opens.lock().unwrap();
+        match opens {
+            Opens::Live => {}
+            Opens::Fails => return,
+            Opens::Never => std::future::pending().await,
+        }
+        *preview.live.lock().unwrap() = Some(revoked.clone());
+        preview.started.notify_one();
+        tokio::select! {
+            () = revoked.cancelled() => {}
+            () = preview.lost.notified() => {}
+        }
+        *preview.live.lock().unwrap() = None;
+        preview.ended.notify_one();
     }
 
     async fn arm_local_control(
@@ -1008,6 +1066,8 @@ async fn planned_early() -> (Host, Gate, (Basis, String)) {
         ..Desktop::new()
     })
     .await;
+    host.consent.authorize(Scope::Preview, TTL);
+    host.desktop.preview.started.notified().await;
     host.consent.authorize(Scope::Mutation, TTL);
     gate.reached.notified().await;
     let early = host.planning().await;
@@ -1082,6 +1142,106 @@ async fn operator_drops_an_early_plan_when_the_read_fails_or_the_user_stops_it()
     gate.release.notify_one();
     assert_eq!(host.closed().await, CloseReason::Requested);
     assert!(host.desktop.presses().is_empty());
+}
+
+#[tokio::test]
+async fn operator_opens_a_preview_only_while_its_own_grant_is_live() {
+    let (mut host, first) = Host::authorized(Desktop::new()).await;
+    let preview = host.desktop.preview.clone();
+    assert_eq!(preview.opened(), 0, "mutation shares no preview");
+
+    host.consent.authorize(Scope::Preview, TTL);
+    preview.started.notified().await;
+    assert_eq!(preview.opened(), 1);
+    // The session reads and presses without opening another.
+    host.send(propose(1, &first)).await;
+    let ready = host.ready().await;
+    assert_eq!((preview.opened(), preview.is_live()), (1, true));
+
+    // One that ended by itself is replaced, at the next read at the latest.
+    preview.lost.notify_one();
+    preview.ended.notified().await;
+    host.send(propose(2, &ready)).await;
+    preview.started.notified().await;
+    assert_eq!(preview.opened(), 2);
+    let ready = host.ready().await;
+
+    host.control.revoke(Scope::Preview);
+    assert!(!preview.is_live(), "this needed no task or queue");
+    host.send(propose(3, &ready)).await;
+    host.ready().await;
+    assert_eq!(preview.opened(), 2);
+    assert_eq!(host.desktop.presses(), [all(1), all(2), all(3)].concat());
+}
+
+#[tokio::test]
+async fn operator_drops_a_waiting_plan_when_its_preview_grant_ends() {
+    for end in ["revoked", "expired"] {
+        let (mut host, gate, early) = planned_early().await;
+        if end == "revoked" {
+            host.control.revoke(Scope::Preview);
+        } else {
+            host.consent
+                .authorize(Scope::Preview, Duration::from_millis(1));
+        }
+        assert_eq!(host.until(refused).await, (1, Refusal::Stale), "{end}");
+        assert!(!host.desktop.preview.is_live(), "{end}");
+        assert!(host.desktop.presses().is_empty(), "{end}");
+
+        // The read goes on, and the same plan can follow its result.
+        gate.release.notify_one();
+        let ready = host.ready().await;
+        assert_eq!(ready.1, early.1, "{end}");
+        host.send(propose(3, &ready)).await;
+        assert_eq!(host.until(done).await, 3, "{end}");
+        assert_eq!(host.desktop.preview.opened(), 1, "{end}");
+    }
+
+    type End = fn(&Host);
+    let closes: [(End, CloseReason); 2] = [
+        (|host| host.control.stop(), CloseReason::Requested),
+        (
+            |host| host.desktop.person.does(Interruption::Escape),
+            CloseReason::Escape,
+        ),
+    ];
+    for (close, reason) in closes {
+        let (mut host, gate, _) = planned_early().await;
+        close(&host);
+        assert!(!host.desktop.preview.is_live(), "{reason:?}");
+        assert_eq!(host.until(refused).await, (1, Refusal::Stale));
+        gate.release.notify_one();
+        assert_eq!(host.closed().await, reason);
+        assert!(host.desktop.presses().is_empty(), "{reason:?}");
+    }
+
+    let (host, _gate, _) = planned_early().await;
+    let preview = host.desktop.preview.clone();
+    host.served.abort();
+    assert!(host.served.await.unwrap_err().is_cancelled());
+    assert!(!preview.is_live(), "a lost session shares nothing");
+}
+
+#[tokio::test]
+async fn operator_never_waits_for_a_preview() {
+    for opens in [Opens::Fails, Opens::Never] {
+        let mut host = Host::begin(Desktop::new()).await;
+        let preview = host.desktop.preview.clone();
+        *preview.opens.lock().unwrap() = opens;
+        host.consent.authorize(Scope::Preview, TTL);
+        host.consent.authorize(Scope::Mutation, TTL);
+        let early = host.planning().await;
+        let ready = host.ready().await;
+        assert_eq!(early.1, ready.1, "{opens:?}");
+        host.send(propose(1, &ready)).await;
+        assert_eq!(host.until(done).await, 1, "{opens:?}");
+        host.ready().await;
+        // A failing one is tried again for each read, never in a loop.
+        let tries = if opens == Opens::Fails { 3 } else { 1 };
+        assert!((1..=tries).contains(&preview.opened()), "{opens:?}");
+        host.control.stop();
+        assert_eq!(host.closed().await, CloseReason::Requested);
+    }
 }
 
 #[tokio::test]
@@ -1367,6 +1527,7 @@ async fn operator_random_schedules_never_press_for_a_stale_command() {
             ..Desktop::with(window.clone())
         };
         let (mut host, mut old) = Host::authorized(desktop.clone()).await;
+        host.consent.authorize(Scope::Preview, TTL);
         let mut sent = 0;
         for _ in 0..16 {
             // A send fails once the session has closed.

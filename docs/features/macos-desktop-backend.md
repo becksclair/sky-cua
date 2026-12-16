@@ -234,7 +234,9 @@ between, the request fails with `SnapshotStale` instead of reading again.
 Chromium windows, partial trees and windows with a sheet or popover never
 qualify. No MCP or JavaScript request opens a preview, so their AppShots
 report `unverified` with `frame_fence_unavailable`, and `consistency` stays
-`partial`. The [research note](../research/2026-12-macos-appshot-fence.md)
+`partial`. An [operator session](operator-session.md) can hold a preview of its
+window. Every AppShot of that window is then checked against it and takes
+longer. The [research note](../research/2026-12-macos-appshot-fence.md)
 has the measurements.
 
 Ordinary title bar buttons can also prevent `verified`. In the macOS guest

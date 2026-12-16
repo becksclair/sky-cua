@@ -219,6 +219,7 @@ fn transcript_covers_every_event_and_matches_the_machine() {
     let now = bench.now;
     let mut send = |m: &mut Machine| m.receive(OWNER, host.next().unwrap(), now).is_some();
 
+    bench.m.authorize(Scope::Preview, TTL, now);
     bench.m.authorize(Scope::Mutation, TTL, now);
     bench.observe();
     assert!(send(&mut bench.m));
@@ -585,6 +586,7 @@ fn limits_expire_without_a_message() {
 /// One command waits for a read whose Accessibility part has arrived.
 fn waiting() -> (Bench, u64) {
     let mut bench = Bench::begin();
+    bench.m.authorize(Scope::Preview, 2 * TTL, bench.now);
     bench.m.authorize(Scope::Mutation, TTL, bench.now);
     let ticket = bench.m.begin_read().unwrap().number;
     bench.m.drafted(ticket, "snapshot-1", controls("North"));
@@ -649,9 +651,87 @@ fn an_early_plan_runs_only_when_the_finished_observation_confirms_it() {
 }
 
 #[test]
+fn an_early_plan_needs_a_preview_grant_that_is_still_live() {
+    // The clock decides, even when nothing has applied the expiry.
+    let (mut bench, ticket) = waiting();
+    bench.m.authorize(Scope::Preview, TTL / 2, bench.now);
+    let late = bench.now + TTL / 2;
+    assert!(bench.m.observed(ticket, observation(1), late).is_none());
+    assert_eq!(bench.m.phase(), Phase::Ready);
+    // The same plan can run against the finished observation.
+    bench.run(2);
+
+    // A new grant does not bring back a plan that the old one dropped.
+    let (mut bench, ticket) = waiting();
+    let early = bench.command(2);
+    bench.m.revoke(Scope::Preview);
+    bench.m.authorize(Scope::Preview, TTL, bench.now);
+    assert_eq!(bench.admit(early.clone()).err(), Some(Refusal::NotReady));
+    assert!(
+        bench
+            .m
+            .observed(ticket, observation(1), bench.now)
+            .is_none()
+    );
+    let early = Command { id: 3, ..early };
+    assert_eq!(bench.admit(early).err(), Some(Refusal::Stale));
+    bench.run(4);
+}
+
+#[test]
+fn a_preview_opens_for_its_own_grant_and_ends_with_it() {
+    let mut bench = Bench::begin();
+    let now = bench.now;
+    assert!(bench.m.begin_preview(now).is_none());
+    bench.m.authorize(Scope::Mutation, TTL, now);
+    bench.m.authorize(Scope::Guidance, TTL, now);
+    assert!(bench.m.begin_preview(now).is_none(), "another grant");
+
+    bench.m.authorize(Scope::Preview, TTL, now);
+    let ended = bench.m.begin_preview(now).unwrap();
+    assert!(bench.m.begin_preview(now).is_none(), "one try");
+    bench.observe();
+    assert!(bench.m.begin_preview(now).is_some(), "one more per read");
+    assert!(bench.m.begin_preview(now).is_none());
+    bench.m.pause(PauseReason::Activity);
+    bench.m.revoke(Scope::Mutation);
+    bench.m.authorize(Scope::Preview, 2 * TTL, now);
+    bench.m.expire(now + TTL);
+    assert!(!ended.is_cancelled(), "a renewed preview goes on");
+    bench.m.revoke(Scope::Preview);
+    assert!(ended.is_cancelled());
+    assert!(bench.m.begin_preview(now).is_none());
+
+    type End = fn(&mut Bench);
+    let ends: [(&str, End); 3] = [
+        ("expiry", |b| {
+            b.m.expire(b.now + TTL);
+        }),
+        ("late renewal", |b| {
+            b.m.authorize(Scope::Preview, TTL, b.now + TTL);
+        }),
+        ("close", |b| b.m.close(CloseReason::Disconnected)),
+    ];
+    for (name, end) in ends {
+        let mut bench = Bench::begin();
+        bench.m.authorize(Scope::Preview, TTL, bench.now);
+        let ended = bench.m.begin_preview(bench.now).unwrap();
+        end(&mut bench);
+        assert!(ended.is_cancelled(), "{name}");
+        let next = bench.m.begin_preview(bench.now + TTL);
+        assert!(next.is_none_or(|next| !next.is_cancelled()), "{name}");
+    }
+}
+
+#[test]
 fn every_interruption_drops_a_waiting_plan() {
     type Interrupt = fn(&mut Bench, u64);
-    let interruptions: [(&str, Interrupt); 8] = [
+    let interruptions: [(&str, Interrupt); 10] = [
+        ("preview revoked", |b, _| b.m.revoke(Scope::Preview)),
+        ("preview expired", |b, _| {
+            b.m.authorize(Scope::Preview, TTL / 2, b.now);
+            b.m.expire(b.now + TTL / 2);
+        }),
         ("intent", |b, _| {
             b.m.receive(OWNER, message(Body::Revise {}), b.now);
         }),
@@ -722,9 +802,11 @@ fn a_planner_sees_only_the_current_controls() {
 #[test]
 fn random_orders_never_admit_or_keep_a_stale_command() {
     let mut overlapped = 0;
-    for seed in 0..10_000 {
+    for seed in 0..20_000 {
         let mut rng = Rng(seed);
         let mut bench = Bench::ready();
+        bench.m.authorize(Scope::Preview, TTL, bench.now);
+        let mut previewed = true;
         let mut tickets = vec![];
         let mut history = vec![bench.command(0)];
         let mut running: Option<(u64, Admitted)> = None;
@@ -737,7 +819,7 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
 
         for _ in 0..40 {
             let mut started = None;
-            match rng.below(14) {
+            match rng.below(15) {
                 0 | 1 => tickets.extend(bench.m.begin_read()),
                 2 | 3 if !tickets.is_empty() => {
                     let ticket = tickets.swap_remove(rng.below(tickets.len()));
@@ -751,7 +833,7 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                         ..o
                     });
                     if let Some(job) = bench.m.observed(ticket.number, result, bench.now) {
-                        assert!(verified, "seed {seed}: ran without evidence");
+                        assert!(verified && previewed, "seed {seed}: ran without evidence");
                         assert_eq!(drafts.get(&ticket.number), Some(&label), "seed {seed}");
                         assert_eq!(held.take(), Some(job.command), "seed {seed}");
                         overlapped += 1;
@@ -818,6 +900,18 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
                     let snapshot = format!("snapshot-{number}");
                     bench.m.drafted(number, &snapshot, controls(label));
                 }
+                14 if rng.below(4) == 0 => {
+                    bench.m.revoke(Scope::Preview);
+                    if previewed {
+                        // An early plan needs the preview from start to end.
+                        authority = authority.filter(|(_, finished)| *finished);
+                    }
+                    previewed = false;
+                }
+                14 => {
+                    bench.m.authorize(Scope::Preview, TTL, bench.now);
+                    previewed = true;
+                }
                 _ => {}
             }
 
@@ -875,6 +969,9 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
             if started.is_some() {
                 authority = None;
                 running = started;
+            }
+            if authority.is_none() {
+                assert_eq!(held, None, "seed {seed}: a plan waits for nothing");
             }
         }
     }
