@@ -148,6 +148,7 @@ def native() -> None:
     for phase in ("sheet", "replace", "twin", "after-input"):
         assert result[phase]["verified"] == 0, phase
     assert "effect_unconfirmed" in result["after-input"]["causes"]
+    check_inputs(result, rows)
     moves = [row["x"] for row in ledger if row["event"] == "move"]
     for row, x in zip((r for r in rows if r["phase"] == "move"), moves, strict=True):
         assert row.get("code") == "SnapshotStale" or row["x"] == x, (row, x)
@@ -155,8 +156,23 @@ def native() -> None:
     outcomes = {row["phase"]: row["press"] for row in rows if "press" in row}
     assert outcomes["superseded"] == "SnapshotStale", outcomes
     assert {outcomes["held"], outcomes["current"]}.isdisjoint(REFUSED), outcomes
-    assert effects == [(1, window)] * 2, (outcomes, effects)
+    assert effects == [(1, window)] * 3, (outcomes, effects)
+    assert [r["window"] for r in ledger if r["event"] == "renamed"] == [window]
     assert rows[-1] == {"phase": "end", "captures": 0}
+
+
+def check_inputs(result: Payload, rows: list[Payload]) -> None:
+    """What each input left behind, starting from a window that had none."""
+    acts = {row["phase"]: row for row in rows if "press" in row}
+    unsettled = {p: r["causes"].get("effect_unconfirmed", 0) for p, r in result.items()}
+    for phase in ("clean", "after-refusal", "settled"):
+        assert result[phase]["verified"] > 0 and not unsettled[phase], (phase, result[phase])
+    assert acts["click-refused"]["press"] in REFUSED, acts
+    # An answered click is a posted event without a readback.
+    assert acts["click"]["press"] not in REFUSED, acts
+    assert result["after-click"]["verified"] == 0, result["after-click"]
+    assert unsettled["after-click"] == result["after-click"]["n"], result["after-click"]
+    assert acts["checked"]["effect"]["outcome"] == "verified", acts
 
 
 def chrome() -> None:

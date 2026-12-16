@@ -30,6 +30,11 @@ The first baseline comes from the observation. Subsequent baselines come from
 verified effects. Titles provide evidence only. A matching title does not
 identify a target or authorize a write.
 
+Before every press the service also checks the original observation again. If
+the service process, the session, a grant, the application process or the
+displays changed, the sequence stops with `refused` before that press. Earlier
+verified steps stay in the receipt.
+
 Only `complete` confirms all steps. Inspect the ordered `verified` prefix,
 `last_possible_write` and `skipped` together. An unknown write is outside
 both lists. `revision` is the latest verified read serial, never a new
@@ -56,5 +61,7 @@ scripted plan, four independently grounded checked presses and one planned
 set of pointer actions. The default cursor remains enabled. Cold samples,
 fault controls and warm attempts are distinct in `trials.jsonl`. Timing begins
 before the first capture and includes plan construction. Keep the final app
-change, verified completion and final observation separate. Keep all captures
+change, verified completion and final observation separate. The `unplug` control
+removes a second display while the second press reads its effect back. The third
+press must be refused although the window and its controls did not change. Keep all captures
 and event payloads private.

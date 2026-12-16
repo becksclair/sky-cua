@@ -194,23 +194,68 @@ impl Scene {
 
     /// Presses the button of one observation by its index.
     async fn press(&mut self, phase: &str, shot: &serde_json::Value) {
-        let elements = shot["semantic_projection"]["elements"].as_array().unwrap();
-        let button = elements.iter().find(|e| e["name"] == "Count").unwrap();
-        let frame = json!({
+        let index = &button(shot, "Count")["element_index"];
+        let operation = json!({"kind": "press", "element_index": index});
+        self.act(phase, shot, operation, None).await;
+    }
+
+    /// Clicks the middle of the same button, by its place in the image.
+    async fn click(&mut self, phase: &str, shot: &serde_json::Value) {
+        let bounds = &button(shot, "Count")["bounds"];
+        assert_eq!(bounds["space"], "stream_pixels");
+        let middle = |at: &str, size: &str| {
+            bounds[at].as_f64().unwrap() + bounds[size].as_f64().unwrap() / 2.0
+        };
+        let operation =
+            json!({"kind": "click", "x": middle("x", "width"), "y": middle("y", "height")});
+        self.act(phase, shot, operation, None).await;
+    }
+
+    async fn act(
+        &mut self,
+        phase: &str,
+        shot: &serde_json::Value,
+        operation: serde_json::Value,
+        effect: Option<serde_json::Value>,
+    ) {
+        let mut frame = json!({
             "type": "mac_action",
             "window": {"window_id": self.window_id.to_string(), "pid": self.pid},
             "context": {"session_id": "ours", "turn_id": phase, "appshot_id": shot["appshot_id"]},
             "snapshot_id": shot["action_snapshot"]["snapshot_id"],
-            "operation": {"kind": "press", "element_index": button["element_index"]},
+            "operation": operation,
             "post_action_sleep_ms": 0,
         });
-        let code = match self.daemon.handle(request(&frame)).await {
-            ServiceResponse::MacAction { outcome, .. } => outcome.code,
-            ServiceResponse::Error { code, .. } => code,
+        if let Some(effect) = effect {
+            frame["effect"] = effect;
+        }
+        let mut row = json!({"phase": phase});
+        match self.daemon.handle(request(&frame)).await {
+            ServiceResponse::MacAction {
+                outcome, effect, ..
+            } => {
+                row["press"] = json!(outcome.code);
+                row["effect"] = json!(effect);
+            }
+            ServiceResponse::Error { code, .. } => row["press"] = json!(code),
             other => panic!("{other:?}"),
-        };
-        writeln!(self.rows, "{}", json!({"phase": phase, "press": code})).unwrap();
+        }
+        writeln!(self.rows, "{row}").unwrap();
     }
+
+    async fn shots(&mut self, phase: &str) -> serde_json::Value {
+        let mut last = None;
+        for _ in 0..10 {
+            self.share().await;
+            last = self.shot(phase).await;
+        }
+        last.expect("the window held still")
+    }
+}
+
+fn button<'a>(shot: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    let elements = shot["semantic_projection"]["elements"].as_array().unwrap();
+    elements.iter().find(|e| e["name"] == name).unwrap()
 }
 
 /// The counter drawn in the published image. `None` when its checksum fails.
@@ -305,6 +350,31 @@ async fn observe_changes() {
         scene.shot("churn").await;
     }
     scene.send("rest").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // Nothing was sent to the window yet, so each input below is the only
+    // reason for what the AppShots after it say.
+    let clean = scene.shots("clean").await;
+    scene.send("move").await;
+    scene.click("click-refused", &clean).await;
+    scene.share().await;
+    let clean = scene.shots("after-refusal").await;
+    // A posted event, which no Accessibility write accompanies.
+    scene.click("click", &clean).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let clicked = scene.shots("after-click").await;
+    // The button read back its own effect. A later frame then settles both.
+    let index = &button(&clicked, "Rename")["element_index"];
+    let operation = json!({"kind": "press", "element_index": index});
+    let effect = json!({"kind": "window_title", "expected": "Renamed"});
+    scene
+        .act("checked", &clicked, operation, Some(effect))
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    scene.send("both").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    scene.shots("settled").await;
+    scene.send("restore").await;
     tokio::time::sleep(Duration::from_millis(400)).await;
 
     // One valid observation outlives repaints that only the preview sees.

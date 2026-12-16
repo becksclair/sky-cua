@@ -263,9 +263,11 @@ possible write, so a refusal that sent nothing changes nothing.
 
 The service tracks each window separately. Only a later input to the same
 window, with its own proof, replaces one that returned success without proof.
-Text and slider values, verified scrolling, selections and verified editor
-shortcuts are read back. Clicks, presses, menu actions, drags, physical input
-and ordinary scrolling are not. After one of those, a previewed window can stay
+Text and slider values, verified scrolling, selections, verified editor
+shortcuts and presses with an expected `effect` are read back. Other presses,
+clicks, menu actions, drags, physical input and ordinary scrolling are not. A
+checked press that does not return `verified` counts as an input that never
+returned success. In a sequence, each step proves only its own press. After one of those, a previewed window can stay
 unconfirmed although it already shows the effect. This also happens if the
 window painted the effect before the readback and has not painted since. For
 each process the service keeps the 16 windows last written to. It merges older

@@ -96,6 +96,15 @@ final class Key: NSView {
         window.contentView!.addSubview(marker)
         window.contentView!.addSubview(meter)
         window.contentView!.addSubview(button("Count", 1))
+        if !chrome {
+            let rename = Key("Rename")
+            rename.frame = NSRect(x: 200, y: 40, width: 120, height: 40)
+            rename.action = { [unowned self] in
+                self.window.title = "Renamed"
+                emit(["event": "renamed", "window": self.window.windowNumber])
+            }
+            window.contentView!.addSubview(rename)
+        }
     }
 
     static func document(_ frame: NSRect) -> NSWindow {
@@ -212,6 +221,7 @@ final class Key: NSView {
             other.contentView!.addSubview(button("Count", 3))
             other.order(.below, relativeTo: window.windowNumber)
             twin = other
+        case "restore": window.title = "Fence"
         case "untwin":
             twin?.close()
             twin = nil

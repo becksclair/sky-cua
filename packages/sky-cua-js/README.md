@@ -47,7 +47,9 @@ nodeRepl.write(after.appshot.semantic_projection.elements);
 On macOS, `appshot.observation` says whether pixels and text were checked as
 one state. `confidence: "unverified"` is normal, and `causes` says what was
 missing. `reuse: "read_only"` means the AppShot supports no input. `effect_unconfirmed`
-means that it may still show the window before your last action. No status
+means that it may still show the window before an earlier action. Without a
+preview this happens only if that action never returned success, and it lasts
+until the app exits. Do not observe repeatedly to wait for it to clear. No status
 authorizes input. Every action checks the live window again.
 
 Read `appshot.semantic_projection.elements` from the same observation. Indices

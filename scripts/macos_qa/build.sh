@@ -54,6 +54,8 @@ elif [[ $suite == sequence ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
     xcrun swiftc -target arm64-apple-macosx14.0 -D KEYPAD scripts/macos_qa/Sequence.swift -o "$stage/Keypad"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Sequence.swift -o "$stage/ReadingList"
+    xcrun clang -target arm64-apple-macosx14.0 -fobjc-arc -framework AppKit \
+        scripts/macos_qa/VirtualDisplay.m -o "$stage/VirtualDisplay"
 elif [[ $suite == effects || $suite == checked-effects ]]; then
     : "${MACOS_QA_ARCHIVE:?Pin the desktop archive for effect replay}"
     for fixture in Fixture Effects; do

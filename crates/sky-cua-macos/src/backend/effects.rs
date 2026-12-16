@@ -23,7 +23,7 @@ const WINDOWS: usize = 16;
 type Target = (u32, Option<u32>);
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct Effects(Arc<Mutex<State>>);
+pub(crate) struct Effects(Arc<Mutex<State>>);
 
 #[derive(Debug, Default)]
 struct State {
@@ -111,7 +111,7 @@ impl Effects {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn writer<'a>(
+    pub(crate) fn writer<'a>(
         &self,
         apps: impl IntoIterator<Item = Option<&'a FocusedApp>>,
     ) -> Writer {
@@ -133,7 +133,7 @@ impl Effects {
     /// does. Pass `None` without a preview. Nothing can then show an effect,
     /// which the read reports separately, so only an input that never returned
     /// success counts.
-    pub(super) fn pending(&self, owner: ProcessGeneration, frame: Option<Duration>) -> bool {
+    pub(crate) fn pending(&self, owner: ProcessGeneration, frame: Option<Duration>) -> bool {
         let state = self.state();
         (frame.is_some() && state.stray)
             || state

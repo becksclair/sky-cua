@@ -42,6 +42,7 @@ if args[1] == "sample" || args[1] == "front" {
         "buttons": NSEvent.pressedMouseButtons,
         "modifiers": NSEvent.modifierFlags.intersection([.command, .control, .shift, .option]).rawValue,
         "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+        "displays": NSScreen.screens.count,
         "windows": visibleWindows().map { row -> [String: Any] in
             return ["id": row["kCGWindowNumber"]!, "pid": row["kCGWindowOwnerPID"]!,
                     "alpha": row["kCGWindowAlpha"] ?? -1, "owner": row["kCGWindowOwnerName"] ?? "", "layer": row["kCGWindowLayer"]!,

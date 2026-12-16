@@ -1,7 +1,7 @@
 use super::*;
 use sky_cua_platform::model::{
     MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch, MacSequenceReceipt,
-    MacSequenceStop as Stop,
+    MacSequenceStop as Stop, ObservationAuthority, ObservationDisplay, ObservationMark,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -17,6 +17,39 @@ pub(super) enum Fault {
     BadCounts,
     Contradiction,
     Pending,
+    /// Changes what the observation depends on after this many presses.
+    Lose(usize, fn(&mut ObservationMark)),
+}
+
+/// Only `Lose` gives the observation a mark to check.
+pub(super) fn mark(backend: &WindowBackend) -> Option<ObservationMark> {
+    let Some(Fault::Lose(after, change)) = backend.fault else {
+        return None;
+    };
+    let frame = fake_window().bounds.unwrap();
+    let mut mark = ObservationMark {
+        service: 1,
+        authority: ObservationAuthority {
+            epoch: 0,
+            accessibility: true,
+        },
+        pid: 42,
+        started_at: 7,
+        window_id: 34,
+        frame,
+        focused: true,
+        surfaces: vec![],
+        displays: vec![ObservationDisplay {
+            display_id: "1".into(),
+            frame: None,
+            scale: Some(2.0),
+        }],
+        repaint: None,
+    };
+    if backend.writes.load(Ordering::SeqCst) >= after {
+        change(&mut mark);
+    }
+    Some(mark)
 }
 
 pub(super) fn controls() -> Vec<ElementNode> {
@@ -200,6 +233,47 @@ async fn sequence_requires_new_readback_and_never_retries_uncertain_steps() {
             usize::from(matches!(fault, Fault::WaitAfterThird))
         );
         assert!(daemon.desktop_lane.try_lock().is_ok());
+    }
+}
+
+#[tokio::test]
+async fn sequence_checks_the_observation_before_every_press() {
+    let restarted: fn(&mut ObservationMark) = |m| m.service += 1;
+    let regranted: fn(&mut ObservationMark) = |m| m.authority.epoch += 2;
+    let replaced: fn(&mut ObservationMark) = |m| m.started_at += 1;
+    let unplugged: fn(&mut ObservationMark) = |m| m.displays.clear();
+    for lose in [restarted, regranted, replaced, unplugged] {
+        // After the fourth press there is nothing left to refuse.
+        for after in 1..=4 {
+            let (backend, daemon, frame) = setup(Fault::Lose(after, lose)).await;
+            let before = backend.samples.load(Ordering::SeqCst);
+            let r = receipt(daemon.handle(request(&frame)).await);
+            let ids = [11, 12, 13, 14];
+            assert_eq!(
+                r.stop,
+                if after == 4 {
+                    Stop::Complete
+                } else {
+                    Stop::Refused
+                }
+            );
+            let verified: Vec<_> = r.verified.iter().map(|e| e.id).collect();
+            assert_eq!(verified, ids[..after]);
+            assert_eq!(r.last_possible_write, Some(ids[after - 1]));
+            assert_eq!(r.skipped, ids[after..]);
+            assert_eq!(r.revision, Some(after as u64));
+            assert_eq!(
+                backend.samples.load(Ordering::SeqCst) - before,
+                (after + 1).min(4)
+            );
+
+            // The observation was used up, so nothing can press again.
+            let again = receipt(daemon.handle(request(&frame)).await);
+            assert_eq!(again.stop, Stop::Refused);
+            assert_eq!(again.skipped, ids);
+            assert_eq!(backend.writes.load(Ordering::SeqCst), after);
+            assert!(daemon.desktop_lane.try_lock().is_ok());
+        }
     }
 }
 

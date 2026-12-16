@@ -1,6 +1,6 @@
 use super::*;
 mod sequence;
-use sky_cua_platform::model::{MacOperation, MacWindowTarget};
+use sky_cua_platform::model::{MacOperation, MacWindowTarget, ObservationMark};
 
 /// The captured window is covered. Looking up the frontmost window to
 /// authorize input here would target the wrong client.
@@ -10,6 +10,7 @@ struct WindowBackend {
     writes: Arc<AtomicUsize>,
     releases: Arc<AtomicUsize>,
     down: Arc<Notify>,
+    samples: Arc<AtomicUsize>,
     fault: Option<sequence::Fault>,
 }
 
@@ -23,6 +24,7 @@ impl WindowBackend {
             writes: Arc::default(),
             releases: Arc::default(),
             down: Arc::default(),
+            samples: Arc::default(),
             fault: None,
         }
     }
@@ -108,6 +110,18 @@ impl DesktopBackend for WindowBackend {
         _: CaptureScreenMode,
     ) -> Result<AppStateSnapshot, BackendError> {
         Ok(self.image())
+    }
+
+    async fn open_observation(
+        &self,
+        _: &WindowInfo,
+    ) -> Result<Option<ObservationMark>, BackendError> {
+        Ok(sequence::mark(self))
+    }
+
+    async fn sample_observation(&self, _: &ObservationMark) -> Option<ObservationMark> {
+        self.samples.fetch_add(1, Ordering::SeqCst);
+        sequence::mark(self)
     }
 
     async fn execute_action(&self, _: ActionRequest) -> Result<ActionOutcome, BackendError> {

@@ -618,6 +618,16 @@ mod tests {
 
     #[tokio::test]
     async fn effect_lane_skips_expired_queued_input_and_drains_an_admitted_write() {
+        use crate::backend::cua::Turn;
+        use crate::backend::effects::Effects;
+
+        let owner =
+            sky_cua_platform::process::darwin::process_generation(std::process::id()).unwrap();
+        let app = serde_json::from_value(serde_json::json!({
+            "app_id": "test", "name": "test", "pid": owner.pid, "window_handle": "1",
+        }))
+        .unwrap();
+        let [drained_write, queued] = [Effects::default(), Effects::default()];
         let lanes = Lanes::default();
         let (entered, started) = oneshot::channel();
         let (resume, wait) = mpsc::channel();
@@ -626,10 +636,11 @@ mod tests {
         let task = tokio::spawn({
             let lanes = lanes.clone();
             let cancel = cancel.clone();
+            let writer = drained_write.writer([Some(&app)]);
             async move {
-                crate::backend::cua::Turn::run(
+                Turn::run(
                     cancel,
-                    Default::default(),
+                    writer,
                     lanes.run_effect(
                         -169,
                         Instant::now() + Duration::from_secs(3),
@@ -647,14 +658,18 @@ mod tests {
         });
         started.await.unwrap();
         cancel.cancel();
-        let late = lanes
-            .run_effect(
+        let late = Turn::run(
+            Default::default(),
+            queued.writer([Some(&app)]),
+            lanes.run_effect(
                 -169,
                 Instant::now() + Duration::from_millis(10),
                 |_, _| -> Result<(), BackendError> { panic!("expired action reached lane") },
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(late.is_err());
+        assert!(!queued.pending(owner, Some(Duration::ZERO)));
         assert!(!task.is_finished());
         resume.send(()).unwrap();
         assert_eq!(
@@ -662,6 +677,8 @@ mod tests {
             "CuaActionOutcomeUnknown"
         );
         cleanup.await.unwrap();
+        // The write may still take effect, even without a preview to show it.
+        assert!(drained_write.pending(owner, None));
         lanes
             .run(-169, Duration::from_secs(1), |_, _| Ok(()))
             .await

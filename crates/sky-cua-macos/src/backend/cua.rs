@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::json;
 use sky_cua_platform::model::{
     ActionName, CoordinateSpace, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
-    CuaMouseButton, MacOperation,
+    CuaMouseButton, MacEffectOutcome, MacEffectReceipt, MacOperation,
 };
 
 use super::effects::Writer;
@@ -32,6 +32,31 @@ pub(crate) struct Turn {
     pub(crate) background_only: bool,
 }
 
+/// Whether an answer says that the action did what was asked. An unknown
+/// effect is also returned as `Ok`.
+pub(crate) trait Answer {
+    fn succeeded(&self) -> bool;
+}
+
+impl Answer for ActionOutcome {
+    fn succeeded(&self) -> bool {
+        self.success
+    }
+}
+
+impl Answer for MacEffectReceipt {
+    fn succeeded(&self) -> bool {
+        self.outcome == MacEffectOutcome::Verified
+    }
+}
+
+#[cfg(test)]
+impl Answer for () {
+    fn succeeded(&self) -> bool {
+        true
+    }
+}
+
 impl Turn {
     pub(super) fn desktop(
         cancellation: CuaCancellation,
@@ -46,7 +71,7 @@ impl Turn {
         }
     }
 
-    pub(crate) async fn run<T>(
+    pub(crate) async fn run<T: Answer>(
         cancellation: CuaCancellation,
         writer: Writer,
         work: impl Future<Output = Result<T, BackendError>>,
@@ -61,14 +86,14 @@ impl Turn {
         .await
     }
 
-    pub(super) async fn scope<T>(
+    pub(super) async fn scope<T: Answer>(
         self,
         work: impl Future<Output = Result<T, BackendError>>,
     ) -> Result<T, BackendError> {
         self.check()?;
         let result = TURN.scope(self.clone(), work).await;
         self.check()?;
-        if result.is_ok() {
+        if result.as_ref().is_ok_and(Answer::succeeded) {
             self.writer.finish();
         }
         result
@@ -254,7 +279,7 @@ pub(super) async fn execute(
         )
         .await?;
         let mut outcome = actions::success("Verified the requested Accessibility transition.");
-        if receipt.outcome != sky_cua_platform::model::MacEffectOutcome::Verified {
+        if !receipt.succeeded() {
             outcome.success = false;
             outcome.code = "SKY_CUA_ACTION_OUTCOME_UNKNOWN".into();
             outcome.message =
@@ -574,21 +599,29 @@ mod tests {
     use super::super::delivery::DeliveryRoute;
     use super::*;
 
+    fn target() -> (
+        sky_cua_platform::process::darwin::ProcessGeneration,
+        sky_cua_platform::model::FocusedApp,
+    ) {
+        let pid = std::process::id();
+        let app = serde_json::from_value(serde_json::json!({
+            "app_id": "test", "name": "test", "pid": pid, "window_handle": "1",
+        }));
+        let owner = sky_cua_platform::process::darwin::process_generation(pid);
+        (owner.unwrap(), app.unwrap())
+    }
+
     #[tokio::test]
     async fn only_a_successful_turn_with_a_readback_settles_its_write() {
         use super::super::effects::Effects;
         use crate::capture::preview;
-        use sky_cua_platform::process::darwin::process_generation;
 
-        let owner = process_generation(std::process::id()).unwrap();
-        let app = serde_json::from_value(serde_json::json!({
-            "app_id": "test", "name": "test", "pid": owner.pid, "window_handle": "1",
-        }))
-        .unwrap();
+        let (owner, app) = target();
         // Write, read back, cancel and fail, then what stays pending without
         // and with a later preview frame.
         for (write, confirm, cancel, fail, pending) in [
             (false, false, false, true, [false, false]),
+            (false, false, true, false, [false, false]),
             (true, true, false, false, [false, false]),
             (true, false, false, false, [false, true]),
             (true, true, false, true, [true, true]),
@@ -619,6 +652,67 @@ mod tests {
                 pending,
                 "{write} {confirm} {cancel} {fail}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_verified_receipt_settles_its_own_write() {
+        use super::super::effects::Effects;
+        use crate::capture::preview;
+        use MacEffectOutcome::*;
+
+        let (owner, app) = target();
+        for outcome in [
+            Verified,
+            AlreadyAtBoundary,
+            Refused,
+            Pending,
+            Unknown,
+            NoPredicate,
+        ] {
+            for write in [true, false] {
+                let effects = Effects::default();
+                // An ordinary press that returned, but read nothing back.
+                Turn::run(
+                    CuaCancellation::new(),
+                    effects.writer([Some(&app)]),
+                    async { Turn::current().unwrap().begin_write() },
+                )
+                .await
+                .unwrap();
+
+                let receipt = Turn::run(
+                    CuaCancellation::new(),
+                    effects.writer([Some(&app)]),
+                    async {
+                        let turn = Turn::current().unwrap();
+                        if write {
+                            turn.begin_write()?;
+                        }
+                        // Even a matching read does not count on its own.
+                        turn.confirm_effect();
+                        Ok(MacEffectReceipt {
+                            outcome,
+                            possible_write: write,
+                            revision: 1,
+                            reads: 1,
+                            fallback_reads: 0,
+                        })
+                    },
+                )
+                .await;
+                assert_eq!(receipt.unwrap().outcome, outcome);
+                let later = preview::clock() + std::time::Duration::from_secs(60);
+                assert_eq!(
+                    [None, Some(later)].map(|frame| effects.pending(owner, frame)),
+                    match (write, outcome) {
+                        (false, _) => [false, true],
+                        (true, Verified) => [false, false],
+                        (true, _) => [true, true],
+                    },
+                    "{outcome:?} {write}"
+                );
+            }
         }
     }
 

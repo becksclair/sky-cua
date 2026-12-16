@@ -6,9 +6,13 @@ import hashlib
 import itertools
 import json
 import random
+import re
 import shutil
 import socket
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 
 from effect_trace import now
 from macos_qa import presence
@@ -17,7 +21,16 @@ from macos_qa.appshot import rpc
 from macos_qa.delivery import Payload, control, coordinates, save
 from macos_qa.effects import Driver, driver, ledger
 from macos_qa.overlay import HOST
-from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
+from macos_qa.panel_recovery import Child
+from macos_qa.probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    bring_forward,
+    fixture,
+    sample,
+    wait_for,
+)
 
 CASES = {
     "Keypad": ["3", "1", "4", "2"],
@@ -87,6 +100,45 @@ def check_receipt(reply: Payload, stop: str, count: int, possible: int) -> None:
         assert effect["reads"] > 0 and effect["revision"] > revision
         revision = effect["revision"]
     assert receipt["revision"] == (revision or None)
+
+
+def stopped_gates(log: str) -> list[str]:
+    """Why the service stopped each sequence, from its own log."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    stops = [line for line in plain.splitlines() if "macOS sequence stopped" in line]
+    return [next(w for w in line.split() if w.startswith("gate=")) for line in stops]
+
+
+@contextmanager
+def unplugged_after_second(row: Payload) -> Iterator[None]:
+    """Remove a second display while the second press reads its effect back.
+
+    The window, its application and every control stay the same. Only the
+    per-step observation check can stop the third press.
+    """
+    gate, resume = CONTROL / "gate", CONTROL / "resume"
+    resume.unlink(missing_ok=True)
+    with closing(
+        Child([str(BUILD / "VirtualDisplay"), "1"], EVIDENCE / "sequence-display.log")
+    ) as second:
+        second.ask("attach", seconds=30)
+        wait_for(lambda: sample()["displays"] == 2, "second display")
+
+        def unplug() -> None:
+            wait_for(gate.exists, "second readback", 8)
+            start = now()
+            second.ask("detach")
+            wait_for(lambda: sample()["displays"] == 1, "display removal", 5)
+            row["unplug_ms"] = (now() - start) / MS
+            resume.touch()
+
+        worker = threading.Thread(target=unplug)
+        worker.start()
+        try:
+            yield
+        finally:
+            worker.join()
+            resume.unlink(missing_ok=True)
 
 
 def evidence(label: str, row: Payload) -> None:
@@ -314,6 +366,16 @@ class Trial:
             )
             return json.loads(stream.makefile().readline())
 
+    def unplug(self, row: Payload) -> None:
+        log = EVIDENCE / "visible.log"
+        before = len(log.read_text())
+        with unplugged_after_second(row):
+            self.fault("unplug", row)
+        assert row["unplug_ms"] < 750, "the display left after the readback was released"
+        row["gates"] = stopped_gates(log.read_text()[before:])
+        # The first is the live stop. The second is the refused replay.
+        assert row["gates"] == ['gate="observation_lost"', 'gate="owner"'], row["gates"]
+
     def fault(self, case: str, row: Payload) -> None:
         result = self.observe()
         args = self.plan(result)
@@ -416,6 +478,7 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                     "echo",
                     "replace",
                     "move",
+                    "unplug",
                     "cancel",
                     "disconnect",
                     "lost-reply",
@@ -446,7 +509,10 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                     try:
                         if pair < 0:
                             row["before"] = sample()
-                            test.fault(route, row)
+                            if route == "unplug":
+                                test.unplug(row)
+                            else:
+                                test.fault(route, row)
                         else:
                             test.record_panel(row, "before")
                             test.run(row)
