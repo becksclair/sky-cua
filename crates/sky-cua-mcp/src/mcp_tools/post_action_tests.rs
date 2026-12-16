@@ -3164,6 +3164,68 @@ fn press_steps_duplicate_missing_unnamed_or_disabled_stops_before_input() {
 }
 
 #[test]
+fn press_steps_refuse_to_match_controls_in_an_incomplete_tree() {
+    let img = TempImage::new(b"png");
+    let (registry, model, heuristics) = mac_registry(true);
+    let shot = |appshot_id: &str, snapshot_id: &str, title: &str, complete: bool| {
+        let mut response = make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title,
+                sha256: appshot_id,
+            },
+            img.path(),
+            json!([
+                {"element_index": 0, "parent_index": null, "role": "button", "name": "Start", "state_flags": ["enabled"]},
+                {"element_index": 1, "parent_index": null, "role": "button", "name": "Next", "state_flags": ["enabled"]}
+            ]),
+        );
+        if let ServiceResponse::AppShotCapture { result } = &mut response {
+            result.appshot.as_mut().unwrap().coverage.semantics_complete = complete;
+        }
+        response
+    };
+
+    // The original list is partial: no press. The fresh list is partial: stop after step 1.
+    for (original_complete, verified, requests) in [(false, 0, 1), (true, 1, 3)] {
+        let service = FakeMacService::macos([
+            Ok(shot("shot-1", "snap-1", "App", original_complete)),
+            Ok(verified_mac_action("Pressed Start", 2)),
+            Ok(shot("shot-2", "snap-2", "A", false)),
+        ]);
+        observe_window(&service, &registry, &model, &heuristics, 42, "100");
+        let reply = handle_session_tool_call(
+            &service,
+            &heuristics,
+            &model,
+            &registry,
+            "desktop_action",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "reversible": true,
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                    {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+                ]
+            }),
+        )
+        .expect("steps");
+        assert_eq!(reply["isError"], true);
+        let body = &reply["structuredContent"]["result"];
+        assert_eq!(body["stop_reason"], "tree_incomplete");
+        assert_eq!(body["verified_count"], verified);
+        assert_eq!(service.take_requests().len(), requests);
+    }
+}
+
+#[test]
 fn press_steps_refuses_missing_reversible_mixed_forms_bad_counts_and_background_only() {
     let service = FakeMacService::macos([]);
     let (registry, model, heuristics) = mac_registry(true);

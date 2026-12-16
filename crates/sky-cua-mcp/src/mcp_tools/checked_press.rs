@@ -1,7 +1,5 @@
 //! Checked macOS presses: single-step and bounded multi-step (`steps`).
 //! Uses the same session-scoped Mac AppShot and cancellable transport as drag_between.
-use std::fmt::Write as _;
-
 use super::post_action::{
     CaptureWindowSpec, CapturedWindow, ControlLocator, PostActionTarget, PostActionWaitPolicy,
     RecordedDesktopObservation, SequenceEligibilityRequest, SingleCaptureOutcome,

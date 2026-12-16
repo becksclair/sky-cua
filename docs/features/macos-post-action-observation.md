@@ -131,13 +131,15 @@ with `element_index` and `effect` referencing the single observation named by
   presses, the client takes a fresh exact-window capture before each subsequent
   step and matches the next pressed control (and any control referenced by a
   `value` or `selected` effect) by exact role, name, and hierarchy (unique in
-  both the original and fresh observations). Unnamed controls cannot be used
-  after step 1. Missing, duplicated, disabled, or hidden-text controls stop
-  before that press.
+  both the original and fresh observations). Both control lists must be
+  complete, because a partial list cannot show that a match is the only one.
+  Unnamed controls cannot be used after step 1. Missing, duplicated, disabled,
+  or hidden-text controls stop before that press.
 - **Stop on first non-verified step.** The call stops immediately on any
   `unknown`, `refused`, cancellation, closed/replaced window, or 10-second
   budget exhaustion (never starting a press without enough time left for its
-  1.5-second deadline). Verified steps are never repeated or undone.
+  1.5-second deadline). The final observation can add up to five seconds.
+  Verified steps are never repeated or undone.
 - **Reply and observation.** `isError` is `false` only when all steps verify;
   otherwise `isError` is `true` and the reply lists `route` (`"sequence"` or
   `"checked_presses"`), every step's status (`verified`, `unknown`, `refused`,

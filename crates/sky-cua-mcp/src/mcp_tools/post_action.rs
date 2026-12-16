@@ -149,6 +149,8 @@ pub(super) struct ControlLocator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlMatchFailure {
+    /// A partial tree can't show that a match is the only one.
+    TreeIncomplete,
     Missing,
     Unnamed,
     Ambiguous,
@@ -159,6 +161,7 @@ pub(super) enum ControlMatchFailure {
 impl ControlMatchFailure {
     pub(super) fn stop_reason(self) -> &'static str {
         match self {
+            Self::TreeIncomplete => "tree_incomplete",
             Self::Missing => "control_not_found",
             Self::Unnamed => "control_unnamed",
             Self::Ambiguous => "control_ambiguous",
@@ -169,6 +172,9 @@ impl ControlMatchFailure {
 
     pub(super) fn describe(self, subject: &str) -> String {
         match self {
+            Self::TreeIncomplete => {
+                format!("{subject} cannot be matched safely because the control list is incomplete")
+            }
             Self::Missing => format!("{subject} was not found in the observation"),
             Self::Unnamed => format!("{subject} has no name and cannot be matched after step 1"),
             Self::Ambiguous => format!("{subject} matched multiple controls; refusing to guess"),
@@ -179,6 +185,10 @@ impl ControlMatchFailure {
 }
 
 impl RecordedDesktopObservation {
+    fn tree_complete(&self) -> bool {
+        self.semantics_complete && !self.projection_truncated && !self.has_partial_ax_diagnostic
+    }
+
     fn control_at(&self, element_index: usize) -> Option<&ControlEntry> {
         self.controls
             .iter()
@@ -233,6 +243,9 @@ impl RecordedDesktopObservation {
         &self,
         element_index: usize,
     ) -> Result<ControlLocator, ControlMatchFailure> {
+        if !self.tree_complete() {
+            return Err(ControlMatchFailure::TreeIncomplete);
+        }
         let control = self
             .control_at(element_index)
             .ok_or(ControlMatchFailure::Missing)?;
@@ -258,6 +271,9 @@ impl RecordedDesktopObservation {
         locator: &ControlLocator,
         require_enabled: bool,
     ) -> Result<usize, ControlMatchFailure> {
+        if !self.tree_complete() {
+            return Err(ControlMatchFailure::TreeIncomplete);
+        }
         let mut matched: Option<&ControlEntry> = None;
         for control in &self.controls {
             if control.role == locator.role
@@ -299,9 +315,7 @@ impl RecordedDesktopObservation {
         {
             return None;
         }
-        if !self.semantics_complete
-            || self.projection_truncated
-            || self.has_partial_ax_diagnostic
+        if !self.tree_complete()
             || self.controls.is_empty()
             || self.controls.len() > MAX_SEQUENCE_NODES
             || !self
@@ -425,7 +439,7 @@ struct ControlEntry {
     element_index: usize,
     role: String,
     name: Option<String>,
-    /// Full trimmed name used for exact control matching across steps.
+    /// Exact, uncut name used to match controls and name sequence presses.
     raw_name: Option<String>,
     value: Option<String>,
     state_flags: Vec<String>,
@@ -1070,7 +1084,7 @@ fn compare_observations(
         };
     };
 
-    let title_changed = before.title != after.title;
+    let title_changed = before.raw_title != after.raw_title;
     let pixels_changed = match (&before.image_sha256, &after.image_sha256) {
         (Some(prev), Some(next)) => Some(prev != next),
         _ => None,
@@ -1893,11 +1907,10 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     let raw_name = element
         .get("name")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.trim().is_empty())
         .map(ToOwned::to_owned);
     let name = raw_name.as_deref().map(|raw| {
-        let (short, cut) = truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES);
+        let (short, cut) = truncate_utf8_with_ellipsis(raw.trim(), MAX_LABEL_BYTES);
         truncated |= cut;
         short
     });
