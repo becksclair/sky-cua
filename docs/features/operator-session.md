@@ -295,26 +295,32 @@ never asks for one. It does not show
 
 ### Result
 
-The trial passed on 16 December 2026 at `28bf7ead`, on its only run, in a macOS
-26.6.2 guest. The window logged 286 presses, each claimed once and proven once.
-None arrived while the monitor could not arm, after Escape or during the pause.
+The trial passed on 16 December 2026 at `4975d51e`, in a macOS 26.6.2 guest. It
+had also passed at `28bf7ead`, before `main` changed how the suites are built
+and started. Those are its only two runs. In each, the window logged 286
+presses, each claimed once and proven once. None arrived while the monitor could
+not arm, after Escape or during the pause.
 
 **The target of 1,000 ms is missed.** Each row is 28 sequences, from the start
 of a read to the fourth proof, with the recorded planning times:
 
-| Planning starts | Median | p95 | Under 1,000 ms |
-| --- | --- | --- | --- |
-| At `ready` | 1,247 ms | 1,420 ms | 0 of 28 |
-| At `planning` | 1,174 ms | 1,356 ms | 0 of 28 |
+| Commit | Planning starts | Median | p95 | Under 1,000 ms |
+| --- | --- | --- | --- | --- |
+| `4975d51e` | At `ready` | 1,192 ms | 1,465 ms | 0 of 28 |
+| `4975d51e` | At `planning` | 1,144 ms | 1,325 ms | 3 of 28 |
+| `28bf7ead` | At `ready` | 1,247 ms | 1,420 ms | 0 of 28 |
+| `28bf7ead` | At `planning` | 1,174 ms | 1,356 ms | 0 of 28 |
 
-The early start saved 66 ms at the median of the pairs. The bounds above gave
-1,284 ms and 1,240 ms, for other windows. The median of 1,174 ms is not
-evidence for the 1,161 ms bound, which needs streaming that is not built.
+The early start saved 80 ms and 66 ms at the median of the pairs. The bounds
+above gave 1,284 ms and 1,240 ms, for other windows. The medians of 1,144 ms and
+1,174 ms are not evidence for the 1,161 ms bound, which needs streaming that is
+not built.
 
-With no planning time at all, the last of four effects came 711 ms after the
-read began, and 584 ms of that lay between the first effect and the last.
-Escape stopped the session after 10.6 ms and the other key paused it after
-0.3 ms, one sample each. The event tap was gone at most 39 ms after `closed`.
+The other times are from `4975d51e`. With no planning time at all, the last of
+four effects came 575 ms after the read began, and 494 ms of that lay between
+the first effect and the last. Escape stopped the session after 15.3 ms and the
+other key paused it after 0.7 ms, one sample each. The event tap was gone at
+most 46 ms after `closed`.
 
 ## Not built yet
 
