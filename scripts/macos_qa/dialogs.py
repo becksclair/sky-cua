@@ -267,8 +267,15 @@ def dialog_scroll() -> None:
                 state = sample()
                 save("dialog-scroll-setup", state)
                 if focus_owner(state["front"], pid, -1, None) == "system-prompt":
-                    show("activate")
+                    show("activate-modal")
                     wait_for(lambda: sample()["front"] == pid, "fixture focus before scroll")
+                    wait_for(
+                        lambda: (
+                            "AXFocusedWindow AXWindow AXDialog modal 1"
+                            in inspect_ax(pid, "scroll-modal")
+                        ),
+                        "modal key window after activation",
+                    )
             shot = inspect(desktop, pid, target, kind, {owner, sibling, target})
             state = sample(*point)
             assert state["hit"] == pid and all(

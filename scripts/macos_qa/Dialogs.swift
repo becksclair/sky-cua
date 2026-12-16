@@ -230,8 +230,10 @@ final class Handler: NSObject {
             for group in hiddenGroups { group.setAccessibilityElement(true) }
             return
         }
-        if value == "activate" {
+        if value == "activate-modal" {
+            guard let panel, panel.title == "modal", app.modalWindow === panel else { return }
             app.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
             return
         }
         if value == "partial" {
