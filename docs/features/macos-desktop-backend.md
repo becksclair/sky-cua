@@ -255,6 +255,10 @@ possible write, so a refusal that sent nothing changes nothing.
 - An input that may have been written but never returned success stays
   unconfirmed until the process exits. This covers errors, timeouts and
   cancellation. A later input never clears it.
+- Cancellation before the action has returned its proof leaves the input
+  unconfirmed. If the proof was already returned and only the answer to the
+  caller is late or lost, the proof stays valid for later AppShots. The caller
+  still gets `unknown` or no answer, and the input is never repeated.
 - While a preview is live, every earlier input needs proof: the action read its
   effect back, and the matching preview frame was shown after that. A completed
   call or an acknowledgement is not proof.
@@ -267,13 +271,15 @@ Text and slider values, verified scrolling, selections, verified editor
 shortcuts and presses with an expected `effect` are read back. Other presses,
 clicks, menu actions, drags, physical input and ordinary scrolling are not. A
 checked press that does not return `verified` counts as an input that never
-returned success. In a sequence, each step proves only its own press. After one of those, a previewed window can stay
-unconfirmed although it already shows the effect. This also happens if the
-window painted the effect before the readback and has not painted since. For
-each process the service keeps the 16 windows last written to. It merges older
-ones, which can keep the cause until the process exits but never clears it. An
-input without a known recipient counts against every previewed window until the
-service restarts.
+returned success. In a sequence, each step proves only its own press.
+
+After an input that is not read back, a previewed window can stay unconfirmed
+although it already shows the effect. This also happens if the window painted
+the effect before the readback and has not painted since. For each process the
+service keeps the 16 windows last written to. It merges older ones, which can
+keep the cause until the process exits but never clears it. An input without a
+known recipient counts against every previewed window until the service
+restarts.
 
 The service removes temporary capture files and keeps the published image
 in a private runtime directory (0700, files 0600). Its reference expires

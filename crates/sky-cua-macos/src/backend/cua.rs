@@ -624,6 +624,7 @@ mod tests {
             (false, false, true, false, [false, false]),
             (true, true, false, false, [false, false]),
             (true, false, false, false, [false, true]),
+            (true, false, true, false, [true, true]),
             (true, true, false, true, [true, true]),
             (true, true, true, false, [true, true]),
         ] {
@@ -647,11 +648,12 @@ mod tests {
                 .await;
             assert_eq!(result.is_err(), cancel || fail);
             let later = preview::clock() + std::time::Duration::from_secs(60);
-            assert_eq!(
-                [None, Some(later)].map(|frame| effects.pending(owner, frame)),
-                pending,
-                "{write} {confirm} {cancel} {fail}"
-            );
+            let state = || [None, Some(later)].map(|frame| effects.pending(owner, frame));
+            assert_eq!(state(), pending, "{write} {confirm} {cancel} {fail}");
+
+            // The caller may still lose the answer. That changes no evidence.
+            cancellation.cancel();
+            assert_eq!(state(), pending, "{write} {confirm} {cancel} {fail}");
         }
     }
 

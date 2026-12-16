@@ -11,6 +11,8 @@ pub(super) enum Fault {
     Permission,
     WaitBeforeThird,
     WaitAfterThird,
+    /// Returns its proof normally, but only once the deadline has passed.
+    ProvenLate,
     Unknown,
     StaleEvidence,
     NoReadback,
@@ -106,6 +108,12 @@ pub(super) async fn dispatch(
             tokio::time::sleep(Duration::from_millis(10)).await;
             backend.releases.fetch_add(1, Ordering::SeqCst);
         }
+        Fault::ProvenLate => {
+            // Blocking keeps the caller from seeing the deadline first.
+            let now = std::time::Instant::now();
+            std::thread::sleep(dispatch.deadline.saturating_duration_since(now));
+            assert!(!cancel.is_cancelled());
+        }
         Fault::Unknown => {
             return Err(BackendError::new(
                 BackendErrorCode::CuaActionOutcomeUnknown,
@@ -197,9 +205,10 @@ async fn sequence_requires_new_readback_and_never_retries_uncertain_steps() {
         Fault::Contradiction,
         Fault::Unknown,
         Fault::WaitAfterThird,
+        Fault::ProvenLate,
     ] {
         let (backend, daemon, mut frame) = setup(fault).await;
-        if matches!(fault, Fault::WaitAfterThird) {
+        if matches!(fault, Fault::WaitAfterThird | Fault::ProvenLate) {
             frame["context"]["deadline_ms"] = json!(100);
         }
         let r = receipt(daemon.handle(request(&frame)).await);

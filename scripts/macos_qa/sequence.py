@@ -299,6 +299,10 @@ class Trial:
             row["returned"] = now()
             row["reply"] = reply
             check_receipt(reply, "complete", 4, 4)
+            # Admission, the checks between presses and the reply belong to no step.
+            steps = sum(step["elapsed_us"] for step in reply["receipt"]["verified"])
+            row["outside_steps_us"] = (row["returned"] - row["planned"]) // 1000 - steps
+            assert row["outside_steps_us"] >= 0
             assert reply["snapshot_id"] == args["plan"]["snapshot_id"]
             assert all(reply[k] == args["context"][k] for k in ("session_id", "turn_id"))
         else:
