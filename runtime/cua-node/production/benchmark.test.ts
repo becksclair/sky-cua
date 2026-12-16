@@ -266,7 +266,7 @@ setInterval(() => {}, 1000);
     );
   });
   try {
-    const exit = await stopChildProcess(child, 500, "benchmark fixture host");
+    const exit = await stopChildProcess(child, 100, "benchmark fixture host");
     assert.deepEqual(exit, { code: null, signal: "SIGKILL" });
     for (const pid of [child.pid, descendantPid]) {
       assert.throws(

@@ -116,6 +116,10 @@ def test_wrapper(
 
 @pytest.fixture
 def desktop_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    return make_desktop_core(tmp_path, monkeypatch)
+
+
+def configure_darwin(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_codesign(*args: str | Path) -> None:
         app = Path(args[-1])
         assert app.name == bundle.DARWIN_APP.name
@@ -130,6 +134,10 @@ def desktop_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(bundle, "_codesign", fake_codesign)
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(bundle.platform, "machine", lambda: "arm64")
+
+
+def make_desktop_core(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    configure_darwin(monkeypatch)
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
     release = tmp_path / "target/release"
     release.mkdir(parents=True)
@@ -179,6 +187,9 @@ def test_desktop_build_and_reinstall(
             return
         assert Path(command[1]).name == "build_plugin.py"
         assert "--portable-x86-64-v3" not in command
+        if "--binaries-only" in command:
+            return
+        assert "--stage-only" in command
         shutil.copytree(desktop_core, command[command.index("--dist-root") + 1])
 
     payload, archive = standalone.build_payload(

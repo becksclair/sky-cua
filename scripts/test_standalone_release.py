@@ -287,6 +287,43 @@ def test_computer_use_marketplace_metadata_is_surface_neutral() -> None:
         assert permanently_advertised_surface not in joined_prompts
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX compressor fixture")
+def test_archive_compressors_preserve_members_and_publish_only_on_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "payload"
+    root.mkdir()
+    member = root / ("x" * 120)
+    member.write_bytes(b"fixture")
+    pigz = tmp_path / "pigz"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    archive = tmp_path / "test.tar.gz"
+    standalone_release._archive_payload(root, archive)
+    assert archive.read_bytes()[3:8] == bytes(5), "gzip header names a file or a build time"
+    with tarfile.open(archive, "r:gz") as tar:
+        expected = tar.getnames()
+    assert expected == [root.name, f"{root.name}/{member.name}"]
+
+    pigz.write_text(f"""#!{sys.executable}
+import gzip, sys
+assert sys.argv[1:] == ["-n", "-6"]
+sys.stdout.buffer.write(gzip.compress(sys.stdin.buffer.read(), compresslevel=6, mtime=0))
+""")
+    pigz.chmod(0o755)
+    standalone_release._archive_payload(root, archive)
+    with tarfile.open(archive, "r:gz") as tar:
+        assert tar.getnames() == expected
+        tar.extractall(tmp_path / "unpacked", filter="data")
+    assert (tmp_path / "unpacked" / root.name / member.name).read_bytes() == member.read_bytes()
+
+    saved = archive.read_bytes()
+    pigz.write_text("#!/bin/sh\n/bin/cat >/dev/null\nexit 1\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        standalone_release._archive_payload(root, archive)
+    assert archive.read_bytes() == saved
+    assert not list(tmp_path.glob(".test.tar.gz.tmp-*"))
+
+
 def test_build_owns_generated_inputs_and_emits_one_fixed_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,6 +338,8 @@ def test_build_owns_generated_inputs_and_emits_one_fixed_archive(
         if command[0] == "bun":
             return
         if "build_model_documentation.py" in command[1]:
+            return
+        if "--binaries-only" in command:
             return
         output_flag = "--output-root" if "assemble_cua_node.py" in command[1] else "--dist-root"
         output = Path(command[command.index(output_flag) + 1])
@@ -323,15 +362,21 @@ def test_build_owns_generated_inputs_and_emits_one_fixed_archive(
         ("bun", "install", "--frozen-lockfile"),
         ("bun", "install", "--frozen-lockfile"),
     ]
-    assert [
-        command[0] if command == ("stage_companion",) else Path(command[1]).name
-        for command in calls[3:]
-    ] == [
-        "build_model_documentation.py",
+    assert {command[3] for command in calls[:3]} == {
+        f"--cwd={repo / workspace}"
+        for workspace in ("runtime/cua-node", "packages/browser-use", "packages/sky-cua-js")
+    }
+    assert len(calls) == 8
+    assert Path(calls[3][1]).name == "build_model_documentation.py"
+    assert sorted(Path(command[1]).name for command in calls[4:6]) == [
         "assemble_cua_node.py",
-        "stage_companion",
         "build_plugin.py",
     ]
+    binaries = next(command for command in calls[4:6] if "--binaries-only" in command)
+    assert binaries == (*calls[-1][:2], "--binaries-only", "--portable-x86-64-v3")
+    assert calls[-2] == ("stage_companion",)
+    assert Path(calls[-1][1]).name == "build_plugin.py"
+    assert "--stage-only" in calls[-1]
     assert calls[-1][-1] == "--portable-x86-64-v3"
     assert calls[-1][2:4] == ("--browser-runtime-mode", "standalone")
     assert (payload / "browser/browser-client.mjs").is_file()
@@ -411,6 +456,8 @@ def test_local_build_payload_omits_portable_release_mode(
     def fake_runner(command: Sequence[str]) -> None:
         calls.append(tuple(command))
         if command[0] == "bun" or "build_model_documentation.py" in command[1]:
+            return
+        if "--binaries-only" in command:
             return
         output_flag = "--output-root" if "assemble_cua_node.py" in command[1] else "--dist-root"
         output = Path(command[command.index(output_flag) + 1])

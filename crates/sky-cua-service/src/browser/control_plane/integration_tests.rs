@@ -327,7 +327,7 @@ async fn ownership_reconciliation_keeps_pending_and_drops_released_groups() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn production_runtime_periodically_expires_leases_and_reconciles_owners() {
     use super::GroupId;
     use super::integration::BrowserControlRuntime;

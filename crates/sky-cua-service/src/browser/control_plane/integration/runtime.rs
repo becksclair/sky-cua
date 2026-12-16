@@ -14,7 +14,11 @@ impl BrowserControlRuntime {
     }
 
     pub(crate) fn new_with_mode(_: crate::browser::BrowserControlMode) -> Arc<Self> {
-        let runtime = Self::with_recovery(default_recovery_path());
+        Self::with_status_timeout(browse::CONNECT_TIMEOUT)
+    }
+
+    pub(crate) fn with_status_timeout(status_timeout: Duration) -> Arc<Self> {
+        let runtime = Self::with_recovery(default_recovery_path(), status_timeout);
         let _ = runtime
             .shared
             .browse
@@ -24,10 +28,13 @@ impl BrowserControlRuntime {
 
     #[cfg(test)]
     pub(in crate::browser::control_plane) fn new_with_recovery_path(path: PathBuf) -> Arc<Self> {
-        Self::with_recovery(Some(Ok(path)))
+        Self::with_recovery(Some(Ok(path)), browse::CONNECT_TIMEOUT)
     }
 
-    fn with_recovery(recovery_path: Option<std::io::Result<PathBuf>>) -> Arc<Self> {
+    fn with_recovery(
+        recovery_path: Option<std::io::Result<PathBuf>>,
+        status_timeout: Duration,
+    ) -> Arc<Self> {
         let limits = QueueLimits::default();
         let generation = fixed_width_daemon_generation();
         let shared = Arc::new(Shared::default());
@@ -59,6 +66,7 @@ impl BrowserControlRuntime {
         }
         let runtime = Arc::new(Self {
             generation,
+            status_timeout,
             control,
             shared,
         });
@@ -245,7 +253,7 @@ impl BrowserControlRuntime {
             .expect("Browse configured before discovery");
         // Both Doctor and browser status start a fresh MCP client. Bound
         // the entire report, including scheduler access, with one timer.
-        return tokio::time::timeout(browse::CONNECT_TIMEOUT, async {
+        return tokio::time::timeout(self.status_timeout, async {
             let mut report = adapter.probe_status().await;
             let mut snapshot = self.control_plane_snapshot().await;
             snapshot.ready = report

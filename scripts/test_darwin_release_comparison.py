@@ -14,7 +14,7 @@ import verify_darwin_release as verify
 from _artifact_helpers import sha256_file
 from _standalone_release_command import VERSION_PATH, parse_stable_version
 from test_verify_darwin_release import _seal, _write
-from test_verify_darwin_release import desktop_core as desktop_core
+from test_verify_darwin_release import base_payload as base_payload
 from test_verify_darwin_release import payload as payload
 
 MAJOR, MINOR, PATCH = parse_stable_version(standalone.PRODUCT_VERSION)

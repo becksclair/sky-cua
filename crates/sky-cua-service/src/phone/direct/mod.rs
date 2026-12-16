@@ -3291,7 +3291,7 @@ mod tests {
                     "device-a".into(),
                     1,
                     cancel_rx,
-                    Duration::from_millis(500),
+                    Duration::from_millis(250),
                 )
                 .await
         });
@@ -3307,7 +3307,7 @@ mod tests {
         .await
         .unwrap();
 
-        // Ping every 100 ms for 1.5 s: three idle windows' worth of liveness.
+        // Ping every 50 ms for 750 ms: three idle windows' worth of liveness.
         for _ in 0..15 {
             client
                 .send(tokio_tungstenite::tungstenite::Message::Ping(
@@ -3315,7 +3315,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(!server.is_finished(), "pinged link must not idle out");
 

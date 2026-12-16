@@ -40,6 +40,7 @@ pub(in crate::browser::control_plane) struct IntegrationExecutor {
 
 pub(crate) struct BrowserControlRuntime {
     pub(super) generation: String,
+    pub(super) status_timeout: Duration,
     pub(in crate::browser::control_plane) control: ControlPlane,
     pub(in crate::browser::control_plane) shared: Arc<Shared>,
 }
