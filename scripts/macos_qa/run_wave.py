@@ -17,6 +17,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -96,7 +97,8 @@ FUNCTIONAL_SUITES = (
     "takeover",
 )
 WAVE = (*FUNCTIONAL_SUITES, *TIMED_SOLO_SUITES)
-# Diagnostics and combinations of the suites above.
+# Older source probes, and the suites that combine them. Among others they cover native
+# clicks, slow reads and the engine checks. Run them with `just verify-macos-smokes`.
 NOT_IN_WAVE = ("all", "chromium", "electron", "engines", "native", "preflight", "probes", "sampler")
 
 # Fast mode checks every effect and fault, and leaves the benchmarks to a full wave.
@@ -160,12 +162,17 @@ FAST_SECONDS = {"sequence": 130, "checked-effects": 70}
 DONE = ("passed", "reused", "deferred")
 QUIET_LOAD = 0.75  # of the host's cores
 QUIET_READINGS = 3
-# Sky Box refuses commands while an interrupted run still holds these locks.
+# Sky Box refuses commands for a moment while it parks a guest or ends a stopped run.
 BUSY = ("Another guest command is using", "Finish the active guest operation first")
+BUSY_TRIES = 60
 
 
 class WaveError(RuntimeError):
     """The wave cannot continue, or a result cannot be trusted."""
+
+
+# What an unusable host, guest or output looks like to the runner.
+FAILURES = (WaveError, OSError, ValueError, subprocess.SubprocessError)
 
 
 @dataclass(frozen=True)
@@ -238,26 +245,64 @@ class SkyBox:
     def __init__(self, queue_wait: int, consent_command: str | None = None):
         self.queue_wait = queue_wait
         self.consent_command = consent_command
+        self.stopped = threading.Event()
+        self.guard = threading.Lock()
+        self.running: set[subprocess.Popen[str]] = set()
 
     def test(
         self, tree: Path, job: Job, args: list[str], env: dict[str, str], log: Path
     ) -> dict[str, Any]:
         command = [SKY_BOX, "--wait", str(self.queue_wait), "test", "--", *job.suites, *args]
-        with log.open("w") as out:
-            run = subprocess.run(
-                command, cwd=tree, env=env, stdout=subprocess.PIPE, stderr=out, text=True
-            )
-            out.write(run.stdout)
-        try:
-            return json.loads(run.stdout.splitlines()[-1])
-        except (IndexError, ValueError):
-            raise WaveError(
-                f"Sky Box exited {run.returncode} without a result. See {log}"
-            ) from None
+        for _ in range(BUSY_TRIES):
+            with log.open("w") as out:
+                with self.guard:
+                    if self.stopped.is_set():
+                        raise WaveError("interrupted")
+                    # In its own session, so that interrupt() is the only way to stop it.
+                    run = subprocess.Popen(
+                        command,
+                        cwd=tree,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=out,
+                        text=True,
+                        start_new_session=True,
+                    )
+                    self.running.add(run)
+                stdout, _ = run.communicate()
+                with self.guard:
+                    self.running.discard(run)
+                out.write(stdout)
+            try:
+                return json.loads(stdout.splitlines()[-1])
+            except (IndexError, ValueError):
+                if not any(reason in log.read_text() for reason in BUSY):
+                    raise WaveError(
+                        f"Sky Box exited {run.returncode} without a result. See {log}"
+                    ) from None
+            self.sleep(2)
+        raise WaveError(f"Sky Box is still busy in {tree}")
+
+    def interrupt(self) -> None:
+        """Stop the running suites and start no others. Their guests still need a release."""
+        with self.guard:
+            self.stopped.set()
+            for run in self.running:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(run.pid, signal.SIGINT)
+
+    def changed(self, tree: Path, inputs: dict[str, dict[str, str]]) -> list[str]:
+        """Which inputs of a finished run no longer match what the wave recorded."""
+        paths = [str(tree)] if git(tree, "status", "--porcelain") else []
+        return paths + [
+            row["path"]
+            for row in inputs.values()
+            if tree_digest(Path(row["path"])) != row["sha256"]
+        ]
 
     def command(self, tree: Path, *args: str) -> subprocess.CompletedProcess[str]:
         """Run a short Sky Box command, after any operation that is still ending."""
-        for _ in range(60):
+        for _ in range(BUSY_TRIES):
             run = subprocess.run([SKY_BOX, *args], cwd=tree, capture_output=True, text=True)
             if not any(reason in run.stderr for reason in BUSY):
                 return run
@@ -286,9 +331,15 @@ class SkyBox:
         return subprocess.run(command, cwd=tree, stdout=sys.stderr).returncode == 0
 
     def guests(self) -> int:
+        """Running virtual machines, including those that Sky Box did not start."""
         command = ["/opt/homebrew/bin/tart", "list", "--source", "local", "--format", "json"]
         rows = json.loads(subprocess.check_output(command, timeout=30))
-        return sum(row["Running"] for row in rows)
+        count = sum(row["Running"] for row in rows)
+        if parallels := shutil.which("prlctl", path=f"{os.environ['PATH']}:/usr/local/bin"):
+            command = [parallels, "list", "--all", "--output", "name,status", "--json"]
+            rows = json.loads(subprocess.check_output(command, timeout=30))
+            count += sum(row["status"] == "running" for row in rows)
+        return count
 
     def load(self) -> float:
         """Recent load as a share of the host's cores."""
@@ -437,8 +488,8 @@ def decide(
     return rows
 
 
-def arrange(fresh: list[str], guests: int, *, batch: bool) -> list[list[Job]]:
-    """Split the functional suites over the guests, longest first."""
+def arrange(fresh: list[str], guests: int) -> list[list[Job]]:
+    """Split the functional suites over the guests, longest first, in as few runs as possible."""
 
     def seconds(suite: str) -> int:
         return SECONDS.get(suite, 45)
@@ -458,25 +509,24 @@ def arrange(fresh: list[str], guests: int, *, batch: bool) -> list[list[Job]]:
     plan = []
     for lane in filter(None, lanes):
         groups: list[tuple[str, ...]] = [(s,) for s in lane if s in CONSENT_CHAIN]
-        others = [suite for suite in lane if suite not in CONSENT_CHAIN]
-        if batch:
-            # Browse stages another browser under the variable that the others use.
-            together = tuple(suite for suite in others if suite != "browse")
-            groups += [together] if together else []
-            others = [suite for suite in others if suite == "browse"]
-        groups += [(suite,) for suite in others]
+        together = [s for s in lane if s not in CONSENT_CHAIN and s != "browse"]
+        if together:
+            groups.append(tuple(together))
+        if "browse" in lane:
+            # It stages another browser under the variable that the others use.
+            groups.append(("browse",))
         plan.append([Job(group, sum(map(seconds, group))) for group in groups])
     return plan
 
 
 def make_plan(
-    mode: str, rows: dict[str, dict[str, Any]], inputs: dict[str, Any], guests: int, *, batch: bool
+    mode: str, rows: dict[str, dict[str, Any]], inputs: dict[str, Any], guests: int
 ) -> Plan:
     fresh = [suite for suite in WAVE if rows[suite]["status"] == "planned"]
     estimates = SECONDS | (FAST_SECONDS if mode == "fast" else {})
     plan = Plan(
         mode,
-        arrange(fresh, guests, batch=batch),
+        arrange(fresh, guests),
         [Job((suite,), estimates[suite]) for suite in TIMED_SOLO_SUITES if suite in fresh],
         rows,
     )
@@ -526,7 +576,6 @@ class Wave:
         self.inputs = inputs
         self.quiet_wait = quiet_wait
         self.lock = threading.Lock()
-        self.stop = threading.Event()
         self.logs = 0
         self.summary: dict[str, Any] = {
             "schema_version": SCHEMA,
@@ -565,10 +614,14 @@ class Wave:
         repetitions = self.summary["suites"][job.suites[0]]["repetitions"]
         args = ["--repetitions", str(repetitions)] if repetitions else []
         env = job_environment(job, self.archive, self.inputs, solo=solo)
+        declared = {name for suite in job.suites for name in declared_inputs(suite)}
+        inputs = {name: row for name, row in self.inputs.items() if name in declared}
         try:
-            report = self.box.test(tree, job, args, env, log)
+            report = (self.alone if solo else self.box.test)(tree, job, args, env, log)
+            if changed := self.box.changed(tree, inputs):
+                raise WaveError(f"changed during the run: {', '.join(changed)}")
             results = self.judge(job, report)
-        except (WaveError, OSError, ValueError, KeyError, TypeError) as error:
+        except (*FAILURES, KeyError, TypeError) as error:
             self.record(job.suites, "failed", str(error) or type(error).__name__, log=str(log))
             return False
         for suite, (problem, evidence, seconds) in results.items():
@@ -582,6 +635,21 @@ class Wave:
             }
             self.record((suite,), "failed" if problem else "passed", problem or "ran", **facts)
         return not any(problem for problem, _, _ in results.values())
+
+    def alone(self, *run: Any) -> dict[str, Any]:
+        """Run a measurement and reject it if another guest was awake at any point."""
+        peak = 0
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            test = pool.submit(self.box.test, *run)
+            try:
+                while not wait([test], timeout=5).done:
+                    peak = max(peak, self.box.guests())
+            except KeyboardInterrupt:
+                self.box.interrupt()
+                raise
+        if max(peak, self.box.guests()) > 1:
+            raise WaveError("another guest ran beside this measurement")
+        return test.result()
 
     def judge(
         self, job: Job, report: dict[str, Any]
@@ -631,7 +699,7 @@ class Wave:
         chained = False
         try:
             for job in jobs:
-                if self.stop.is_set():
+                if self.box.stopped.is_set():
                     return
                 if chained and not job.chained:
                     self.box.release(tree)  # The chain leaves an install and its approvals.
@@ -663,42 +731,48 @@ class Wave:
             try:
                 wait(lanes)
             except KeyboardInterrupt:
-                self.stop.set()
+                self.box.interrupt()
                 raise
         # Every lane has finished and released its guest here.
         for number, result in enumerate(lanes, 1):
             if failure := result.exception():
                 self.error(f"lane {number}: {failure}")
 
-    def quiet(self) -> bool:
-        """Wait until nothing on the host can disturb a measurement."""
+    def disturbance(self) -> str | None:
+        """Wait until nothing on the host can affect a measurement, or say what does."""
         readings = waited = 0
         while readings < QUIET_READINGS:
-            calm = self.box.guests() == 0 and self.box.load() < QUIET_LOAD
+            try:
+                calm = self.box.guests() == 0 and self.box.load() < QUIET_LOAD
+            except FAILURES as error:
+                return f"cannot tell whether the host is quiet: {error}"
             readings = readings + 1 if calm else 0
             if readings < QUIET_READINGS:
                 if waited >= self.quiet_wait:
-                    return False
+                    return "the host never became quiet"
                 self.box.sleep(20)
                 waited += 20
-        return True
+        return None
 
-    def solo(self, tree: Path, job: Job) -> None:
-        """Run one timed suite and reject it if another guest ran beside it."""
-        if not self.quiet():
-            self.record(job.suites, "blocked", "the host never became quiet")
-            return
-        peak = 0
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                run = pool.submit(self.execute, tree, job, solo=True)
-                while not wait([run], timeout=5).done:
-                    peak = max(peak, self.box.guests())
-                peak = max(peak, self.box.guests())
-            if run.result() and peak > 1:
-                self.record(job.suites, "failed", "another guest ran beside this measurement")
-        finally:
-            self.box.release(tree)
+    def timed(self, tree: Path) -> None:
+        rows = self.summary["suites"]
+        unfinished = [job for job in self.plan.timed if rows[job.suites[0]]["status"] == "planned"]
+        reason = None
+        if self.summary["errors"] or any(row["status"] == "failed" for row in rows.values()):
+            reason = "a functional suite failed"
+        for job in unfinished:
+            reason = reason or self.disturbance()
+            if reason:
+                self.record(job.suites, "blocked", reason)
+                continue
+            try:
+                self.execute(tree, job, solo=True)
+            finally:
+                try:
+                    self.box.release(tree)
+                except FAILURES as error:
+                    self.error(str(error))
+                    reason = "an earlier guest is still running"
 
     def run(self, trees: list[Path], main_tree: Path) -> int:
         self.save()
@@ -709,27 +783,7 @@ class Wave:
             self.error("interrupted")
         return self.finish()
 
-    def timed(self, tree: Path) -> None:
-        rows = self.summary["suites"]
-        unfinished = [job for job in self.plan.timed if rows[job.suites[0]]["status"] == "planned"]
-        reason = None
-        if self.summary["errors"] or any(row["status"] == "failed" for row in rows.values()):
-            reason = "a functional suite failed"
-        for job in unfinished:
-            if reason:
-                self.record(job.suites, "blocked", reason)
-                continue
-            try:
-                self.solo(tree, job)
-            except (WaveError, OSError, subprocess.SubprocessError) as error:
-                # An unreleased guest or an unreadable host spoils every later measurement.
-                if rows[job.suites[0]]["status"] != "failed":
-                    self.record(job.suites, "failed", str(error))
-                reason = "an earlier measurement left the host in an unknown state"
-
     def finish(self) -> int:
-        if sha256_file(self.archive) != self.summary["archive"]["sha256"]:
-            self.error("the archive changed during the wave")
         statuses = {row["status"] for row in self.summary["suites"].values()}
         if self.summary["errors"] or "failed" in statuses:
             state, code = "failed", 1
@@ -753,7 +807,7 @@ def check_trees(trees: list[Path], revision: str, box: SkyBox) -> list[str]:
         try:
             if box.lease(tree):
                 problems.append(f"{tree} already has a guest. Release it first")
-        except (WaveError, OSError) as error:
+        except FAILURES as error:
             problems.append(f"Sky Box is unavailable: {error}")
     return problems
 
@@ -852,14 +906,12 @@ def main(argv: list[str] | None = None, box: SkyBox | None = None) -> int:
         inputs = gather_inputs(dict(os.environ))
         conditions = host_conditions()
         rows = decide(args.mode, report, inputs, conditions, baseline, tuple(args.only))
-        # The smoke runner reports several suites from one run only if it writes this file.
-        batch = "suites.json" in (ROOT / "scripts/macos_desktop_smoke.py").read_text()
-        plan = make_plan(args.mode, rows, inputs, args.max_functional_guests, batch=batch)
+        plan = make_plan(args.mode, rows, inputs, args.max_functional_guests)
         lanes = [ROOT, *([args.lane.resolve()] if args.lane else [])]
         if len(set(lanes)) < len(lanes):
             plan.problems.append("--lane must name another worktree")
         plan.problems += check_trees(lanes, revision, box)
-    except (WaveError, OSError, ValueError, subprocess.SubprocessError) as error:
+    except FAILURES as error:
         print(f"run_wave: {error}", file=sys.stderr)
         return 2
 
@@ -884,6 +936,13 @@ def main(argv: list[str] | None = None, box: SkyBox | None = None) -> int:
         print("run_wave: keep the evidence outside the checkout", file=sys.stderr)
         return 2
     output.mkdir(parents=True, mode=0o700)
+    # A build in the checkout must not replace the archive halfway through the wave.
+    archive = Path(shutil.copy(archive, output))
+    if sha256_file(archive) != report["sha256"]:
+        print("run_wave: the archive changed after its verification", file=sys.stderr)
+        return 2
+    for stop in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, signal.default_int_handler)
     wave = Wave(
         plan,
         box,
@@ -900,7 +959,7 @@ def main(argv: list[str] | None = None, box: SkyBox | None = None) -> int:
             if len(plan.lanes) > len(lanes):
                 lanes.append(stack.enter_context(second_lane(output, revision, box.release)))
             code = wave.run(lanes[: len(plan.lanes)], ROOT)
-    except (WaveError, OSError, subprocess.SubprocessError) as error:
+    except FAILURES as error:
         # A guest that is still leased keeps its worktree, so that it can be released.
         wave.error(str(error))
         code = wave.finish()

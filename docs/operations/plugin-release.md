@@ -359,8 +359,8 @@ not count as component changes. The comparison says nothing about arguments,
 external applications or the guest. `run_wave.py` checks those too.
 
 When you add a suite or a harness file, update `SUITES` and `HARNESS_OWNERS`
-in `scripts/verify_darwin_release.py`. Tests reject an unclassified suite and
-an owner that does not match the imports.
+in `scripts/verify_darwin_release.py`. Tests compare both with the smoke
+runner's imports and with what `build.sh` stages.
 
 ### Run the macOS QA wave
 
@@ -381,8 +381,18 @@ Then repeat the command without `--dry-run`. The wave has two phases:
 2. **Timed suites** start after both guests are released and no functional
    suite has failed. `sequence`, `checked-effects`, `effects`,
    `appshot-fence`, `preview-regions` and `native-timing` each run alone in a
-   new guest. The runner waits for a host without other guests and with a load
-   below 75% of its cores. It rejects a result if another guest ran beside it.
+   new guest. The runner waits for a host without other virtual machines and
+   with a load below 75% of its cores. It rejects a result if another one ran
+   beside it.
+
+Start from a clean commit and leave both worktrees alone until the wave ends.
+The wave runs its own copy of the archive. It rejects a result if the worktree
+or an external input changed during the run. Ctrl-C, SIGTERM and SIGHUP stop the
+suites, then release the guests and remove the temporary worktree.
+
+The wave leaves out `native`, `engines`, `probes` and the other source probes in
+`NOT_IN_WAVE`. Some native clicks, slow reads and engine checks exist only there.
+Run them with `just verify-macos-smokes` when a change affects them.
 
 | Mode | Use | `sequence` and `checked-effects` | `native-timing` and `preview-regions` |
 | --- | --- | --- | --- |

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import threading
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -112,6 +114,9 @@ class FakeBox(SkyBox):
         self.events.append(("consent", grant))
         return self.approves
 
+    def changed(self, tree: Path, inputs: dict[str, dict[str, str]]) -> list[str]:
+        return []
+
     def guests(self) -> int:
         return len(self.awake) + self.foreign
 
@@ -122,9 +127,9 @@ class FakeBox(SkyBox):
         self.events.append(("sleep", seconds))
 
 
-def _plan(mode: str = "full", guests: int = 2, *, batch: bool = False, **changes: Any) -> Plan:
+def _plan(mode: str = "full", guests: int = 2, **changes: Any) -> Plan:
     rows = run_wave.decide(mode, REPORT, INPUTS, CONDITIONS, **changes)
-    return run_wave.make_plan(mode, rows, INPUTS, guests, batch=batch)
+    return run_wave.make_plan(mode, rows, INPUTS, guests)
 
 
 def _wave(plan: Plan, box: FakeBox, tmp_path: Path, name: str = "wave") -> tuple[int, Any]:
@@ -167,10 +172,64 @@ def test_every_smoke_suite_has_one_place_in_the_wave() -> None:
     assert run_wave.SECONDS.keys() <= set(run_wave.WAVE)
 
 
-@pytest.mark.parametrize("batch", [False, True])
+def _build_needs() -> dict[str, set[str]]:
+    """What build.sh stages for each suite when the archive is set."""
+    source = (run_wave.ROOT / "scripts/macos_qa/build.sh").read_text()
+    cases = source[source.index("for suite in") : source.index("Unknown macOS QA suite")]
+    needs: dict[str, set[str]] = {}
+    for names, body in re.findall(r"^        ([a-z][\w| -]*)\)(.*?);;", cases, re.M | re.S):
+        found = {word for line in re.findall(r"need ([^;\n]+)", body) for word in line.split()}
+        needs.update(dict.fromkeys(names.split(" | "), found))
+    return needs
+
+
+def test_suite_map_matches_what_the_build_stages() -> None:
+    needs = _build_needs()
+    assert set(run_wave.WAVE) <= needs.keys()
+    fixtures = {"Keypad": "Sequence", "ReadingList": "Sequence"}
+    for suite in run_wave.WAVE:
+        assert verify.SUITES[suite].archive == ("archive" in needs[suite]) or suite == (
+            "panel-recovery"  # It takes one file out of the archive itself.
+        )
+        if needs[suite] & {"tests", '"${daemon[@]}"'}:
+            assert verify.SUITES[suite].source, suite
+        if suite != "browse":
+            engines = set(run_wave.ENGINES) <= set(run_wave.REQUIRED_INPUTS.get(suite, ()))
+            assert engines == ("engines" in needs[suite]), suite
+        for binary in needs[suite]:
+            path = f"scripts/macos_qa/{fixtures.get(binary, binary)}.swift"
+            assert suite in verify.HARNESS_OWNERS.get(path, run_wave.WAVE), (suite, path)
+
+
+def test_suites_that_start_the_node_repl_depend_on_it() -> None:
+    qa = run_wave.ROOT / "scripts/macos_qa"
+    users = {path.stem for path in qa.glob("*.py") if "installed_repl(" in path.read_text()}
+    users.remove("packaging")  # It defines the function. Every installed suite loads it.
+    assert {"effects", "indexed", "fence", "cua"} <= users
+    smoke = ast.parse((run_wave.ROOT / "scripts/macos_desktop_smoke.py").read_text())
+    for branch in ast.walk(smoke):
+        if not isinstance(branch, ast.If):
+            continue
+        loads = {
+            (node.module or "").removeprefix("macos_qa.")
+            for item in branch.body
+            for node in ast.walk(item)
+            if isinstance(node, ast.ImportFrom)
+        }
+        suites = {
+            node.value
+            for node in ast.walk(branch.test)
+            if isinstance(node, ast.Constant) and node.value in verify.SUITES
+        }
+        # cua-cancellation shares a branch with the others but talks to the client alone.
+        if loads & users:
+            for suite in suites - {"cua-cancellation"}:
+                assert {"cua_node", "sky_cua_js"} <= set(verify.SUITES[suite].components), suite
+
+
 @pytest.mark.parametrize("guests", [1, 2])
-def test_plan_runs_each_suite_once_and_keeps_the_consent_order(guests: int, batch: bool) -> None:
-    plan = _plan(guests=guests, batch=batch)
+def test_plan_runs_each_suite_once_and_keeps_the_consent_order(guests: int) -> None:
+    plan = _plan(guests=guests)
     assert len(plan.lanes) == guests
     planned = [suite for lane in plan.lanes for job in lane for suite in job.suites]
     assert sorted(planned) == sorted(run_wave.FUNCTIONAL_SUITES)
@@ -178,10 +237,9 @@ def test_plan_runs_each_suite_once_and_keeps_the_consent_order(guests: int, batc
 
     chain = plan.lanes[-1][: len(run_wave.CONSENT_CHAIN)]
     assert [job.suites for job in chain] == [(suite,) for suite in run_wave.CONSENT_CHAIN]
-    jobs = [job for lane in plan.lanes for job in lane]
-    assert any(len(job.suites) > 1 for job in jobs) == batch
+    jobs = [job.suites for lane in plan.lanes for job in lane if not job.chained]
     # Browse stages another Chrome under the same variable.
-    assert ("browse",) in [job.suites for job in jobs]
+    assert ("browse",) in jobs and len(jobs) == guests + 1
     if guests == 2:
         compiled = {s for s in run_wave.FUNCTIONAL_SUITES if verify.SUITES[s].source}
         assert compiled <= {suite for job in plan.lanes[0] for suite in job.suites}
@@ -195,16 +253,14 @@ def test_one_lane_needs_no_second_worktree() -> None:
     assert _plan(only=("sequence",)).lanes == []
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_two_guests_overlap_then_timed_suites_run_alone(tmp_path: Path, batch: bool) -> None:
+def test_two_guests_overlap_then_timed_suites_run_alone(tmp_path: Path) -> None:
     box = FakeBox(tmp_path)
-    plan = _plan(batch=batch, only=("packaging", "dialogs", "appshot", *run_wave.TIMED_SOLO_SUITES))
-    if batch:
-        assert plan.lanes[0][0].suites == ("appshot", "dialogs")
-        box.meet = threading.Barrier(2)  # Deadlocks unless both guests really run at once.
+    plan = _plan(only=("packaging", "dialogs", "appshot", *run_wave.TIMED_SOLO_SUITES))
+    assert plan.lanes[0][0].suites == ("appshot", "dialogs")
+    box.meet = threading.Barrier(2)  # Breaks unless both guests really run at once.
     code, summary = _wave(plan, box, tmp_path)
     assert code == 3 and summary["state"] == "incomplete"  # --only never proves a whole wave.
-    assert max(map(len, box.overlaps)) == 2 if batch else max(map(len, box.overlaps)) <= 2
+    assert max(map(len, box.overlaps)) == 2
 
     timed = set(run_wave.TIMED_SOLO_SUITES)
     assert all(len(active) == 1 for active in box.overlaps if active & timed)
@@ -253,6 +309,15 @@ def test_full_wave_passes_and_records_every_result(tmp_path: Path) -> None:
     ]
 
 
+def test_suites_after_the_consent_chain_get_a_new_guest(tmp_path: Path) -> None:
+    box = FakeBox(tmp_path)
+    _wave(_plan(guests=1), box, tmp_path)
+    kinds = [kind for kind, _ in box.events if kind != "sleep"]
+    last = box.events.index(("test", ("launch",)))
+    assert "release" not in kinds[:last]
+    assert box.events[last + 1][0] == "release" and box.events[last + 2][0] == "test"
+
+
 def test_modes_differ_only_in_repetitions_and_benchmarks(tmp_path: Path) -> None:
     for mode, repetitions in (("fast", "5"), ("full", "100")):
         box = FakeBox(tmp_path)
@@ -266,12 +331,9 @@ def test_modes_differ_only_in_repetitions_and_benchmarks(tmp_path: Path) -> None
         assert set(summary["plan"]["deferred"]) == deferred
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_functional_failure_runs_the_rest_and_blocks_every_measurement(
-    tmp_path: Path, batch: bool
-) -> None:
+def test_functional_failure_runs_the_rest_and_blocks_every_measurement(tmp_path: Path) -> None:
     box = FakeBox(tmp_path, broken=("exclusion",))
-    code, summary = _wave(_plan(batch=batch), box, tmp_path)
+    code, summary = _wave(_plan(), box, tmp_path)
     assert code == 1 and summary["state"] == "failed"
     rows = summary["suites"]
     assert rows["exclusion"]["status"] == "failed"
@@ -343,7 +405,7 @@ def test_a_batch_is_never_trusted_beyond_its_evidence(
     box = FakeBox(tmp_path)
     original = box.test
     monkeypatch.setattr(box, "test", lambda *args: {**original(*args), **change})
-    code, summary = _wave(_plan(batch=True, only=("dialogs", "appshot")), box, tmp_path)
+    code, summary = _wave(_plan(only=("dialogs", "appshot")), box, tmp_path)
     assert code == 1
     for suite in ("dialogs", "appshot"):
         assert summary["suites"][suite]["status"] == "failed"
@@ -363,13 +425,17 @@ def test_sky_box_failure_or_stuck_guest_blocks_measurements(
     assert code == 1 and summary["suites"]["dialogs"]["status"] == "failed"
     assert summary["suites"]["sequence"]["status"] == "blocked"
 
-    box = FakeBox(tmp_path)
-    monkeypatch.setattr(box, "release", refuse)
-    with pytest.raises(AssertionError, match="left running"):
-        _wave(_plan(only=("dialogs", "sequence")), box, tmp_path, "stuck")
-    summary = json.loads((tmp_path / "stuck/wave.json").read_bytes())
-    assert summary["state"] == "failed" and "lane 1" in summary["errors"][0]
-    assert box.ran() == ["dialogs"]
+    for name, only, ran, error in (
+        ("stuck", ("dialogs", "sequence"), ["dialogs"], "lane 1"),
+        ("stuck-timed", ("sequence", "effects"), ["sequence"], "Sky Box"),
+    ):
+        box = FakeBox(tmp_path)
+        monkeypatch.setattr(box, "release", refuse)
+        with pytest.raises(AssertionError, match="left running"):
+            _wave(_plan(only=only), box, tmp_path, name)
+        summary = json.loads((tmp_path / name / "wave.json").read_bytes())
+        assert summary["state"] == "failed" and error in summary["errors"][0]
+        assert box.ran() == ran
 
 
 def test_measurements_need_a_quiet_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -379,51 +445,83 @@ def test_measurements_need_a_quiet_host(tmp_path: Path, monkeypatch: pytest.Monk
         setattr(box, attribute, value)
         code, summary = _wave(plan(), box, tmp_path, name)
         assert code == 3 and box.ran() == []
-        assert "never became quiet" in summary["suites"]["sequence"]["reasons"][0]
+        for suite in ("sequence", "effects"):
+            assert "never became quiet" in summary["suites"][suite]["reasons"][0]
+        # One wait decides for every remaining measurement.
+        assert box.events.count(("sleep", 20)) == 2
 
-    # A guest that starts during the first measurement spoils that one alone.
     box = FakeBox(tmp_path)
-    original, release = box.test, box.release
+    monkeypatch.setattr(box, "guests", lambda: json.loads("not JSON"))
+    code, summary = _wave(plan(), box, tmp_path, "unreadable")
+    assert code == 3 and box.ran() == []
+    assert "cannot tell" in summary["suites"]["sequence"]["reasons"][0]
+
+
+@pytest.mark.parametrize("view", ["brief", "unreadable", "interrupt"])
+def test_a_disturbed_measurement_is_never_recorded_as_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str
+) -> None:
+    """The guest passes every time. Only what the host saw meanwhile differs."""
+    box = FakeBox(tmp_path)
+    seen, started = threading.Event(), threading.Event()
+    original = box.test
 
     def test(*args: Any) -> dict[str, Any]:
-        box.foreign = int(args[1].suites == ("sequence",))
+        if args[1].suites != ("sequence",):
+            return original(*args)
+        started.set()
+        assert seen.wait(10)
         return original(*args)
 
-    def leave(tree: Path) -> None:
-        box.foreign = 0
-        release(tree)
+    def guests() -> int:
+        if started.is_set() and not seen.is_set():
+            seen.set()
+            if view == "unreadable":
+                raise json.JSONDecodeError("not JSON", "", 0)
+            if view == "interrupt":
+                raise KeyboardInterrupt
+            return 2  # It starts and leaves again while the suite runs.
+        return len(box.awake)
 
+    real_wait = run_wave.wait
     monkeypatch.setattr(box, "test", test)
-    monkeypatch.setattr(box, "release", leave)
-    code, summary = _wave(plan(), box, tmp_path, "joined")
-    assert code == 1
-    assert "ran beside" in summary["suites"]["sequence"]["reasons"][0]
-    assert summary["suites"]["effects"]["status"] == "passed"
+    monkeypatch.setattr(box, "guests", guests)
+    monkeypatch.setattr(run_wave, "wait", lambda runs, **_: real_wait(runs, timeout=0.05))
+    code, summary = _wave(_plan(only=("sequence", "effects")), box, tmp_path)
+    assert code == 1 and summary["state"] == "failed"
+    assert box.ran()[0] == "sequence"  # It ended because the runner looked, not on a timeout.
+    row = summary["suites"]["sequence"]
+    if view == "interrupt":
+        assert summary["errors"] == ["interrupted"] and row["status"] == "planned"
+        assert summary["suites"]["effects"]["status"] == "planned"
+    else:
+        reason = "ran beside" if view == "brief" else "not JSON"
+        assert row["status"] == "failed" and reason in row["reasons"][0]
+        # The next measurement starts on a new guest, so it stands on its own.
+        assert summary["suites"]["effects"]["status"] == "passed"
 
 
 def test_interrupt_releases_the_guests_and_starts_nothing_else(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     box = FakeBox(tmp_path)
-    entered, interrupted = threading.Event(), threading.Event()
+    entered = threading.Event()
     original = box.test
 
     def test(*args: Any) -> dict[str, Any]:
         entered.set()
-        assert interrupted.wait(10)
+        assert box.stopped.wait(10)
         return original(*args)
 
     def wait(*_args: Any, **_kwargs: Any) -> None:
         assert entered.wait(10)
-        # The lanes may only finish once the runner has seen the interrupt.
-        threading.Timer(0.2, interrupted.set).start()
         raise KeyboardInterrupt
 
     monkeypatch.setattr(box, "test", test)
     monkeypatch.setattr(run_wave, "wait", wait)
-    code, summary = _wave(_plan(only=("dialogs", "appshot", "sequence")), box, tmp_path)
+    code, summary = _wave(_plan(guests=1), box, tmp_path)
     assert code == 1 and summary["errors"] == ["interrupted"]
-    assert len(box.ran()) == 1
+    assert box.ran() == ["packaging"]
 
 
 def _baseline(tmp_path: Path, **changes: Any) -> dict[str, Any]:
@@ -473,9 +571,7 @@ def test_unchanged_release_reuses_the_earlier_evidence(tmp_path: Path) -> None:
     assert row["status"] == "reused" and row["run_id"] == "earlier-sequence"
     assert row["archive_sha256"] == "b" * 64 and row["reused_from"] == "/earlier/wave.json"
 
-    code, summary = _wave(
-        run_wave.make_plan("full", rows, INPUTS, 2, batch=False), FakeBox(tmp_path), tmp_path
-    )
+    code, summary = _wave(run_wave.make_plan("full", rows, INPUTS, 2), FakeBox(tmp_path), tmp_path)
     assert code == 0 and summary["state"] == "passed"
     assert summary["suites"]["sequence"]["run_id"] == "earlier-sequence"
 
@@ -537,26 +633,53 @@ def test_failed_wave_resumes_on_the_same_archive(tmp_path: Path) -> None:
     assert fresh == {"exclusion", "cua", "launch", "upgrade-denied", *run_wave.TIMED_SOLO_SUITES}
     assert "installs the app for cua, launch" in rows["upgrade-denied"]["reasons"]
 
-    plan = run_wave.make_plan("full", rows, INPUTS, 2, batch=False)
+    plan = run_wave.make_plan("full", rows, INPUTS, 2)
     box = FakeBox(tmp_path / "again")
     code, summary = _wave(plan, box, tmp_path, "second")
     assert code == 0 and summary["state"] == "passed"
     assert set(box.ran()) == fresh
 
 
-def test_changed_archive_fails_the_finished_wave(
+def test_result_is_rejected_if_its_inputs_changed_during_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     box = FakeBox(tmp_path)
-    original = box.test
+    checked = []
 
-    def test(*args: Any) -> dict[str, Any]:
-        (tmp_path / "archive.tar.gz").write_bytes(b"rebuilt")
-        return original(*args)
+    def changed(_tree: Path, inputs: dict[str, Any]) -> list[str]:
+        checked.append(set(inputs))
+        return ["/inputs/brave"]
 
-    monkeypatch.setattr(box, "test", test)
-    code, summary = _wave(_plan(only=("menu",)), box, tmp_path)
-    assert code == 1 and summary["errors"] == ["the archive changed during the wave"]
+    monkeypatch.setattr(box, "changed", changed)
+    code, summary = _wave(_plan(only=("gestures",)), box, tmp_path)
+    assert code == 1 and checked == [set(run_wave.ENGINES)]
+    assert "changed during the run" in summary["suites"]["gestures"]["reasons"][0]
+
+
+def test_wave_runs_its_own_copy_of_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    archive = tmp_path / "archive.tar.gz"
+    archive.write_bytes(b"archive")
+    box = FakeBox(tmp_path)
+    box.archive = run_wave.sha256_file(archive)
+    report = {**REPORT, "sha256": box.archive}
+    monkeypatch.setattr(run_wave, "verify_archive", lambda *_: report)
+    monkeypatch.setattr(run_wave, "gather_inputs", lambda _: {})
+    monkeypatch.setattr(run_wave, "check_trees", lambda *_: [])
+    monkeypatch.setattr(run_wave, "git", lambda *_: REVISION)
+    monkeypatch.setattr(run_wave.signal, "signal", lambda *_: None)
+    args = ["--archive", str(archive), "--only", "menu", "--json", "--output"]
+    assert run_wave.main([*args, str(tmp_path / "first")], box) == 3
+    assert json.loads(capsys.readouterr().out)["suites"]["menu"]["status"] == "passed"
+    used = Path(box.environments["menu"]["MACOS_QA_ARCHIVE"])
+    assert used == tmp_path / "first/archive.tar.gz" and used.read_bytes() == b"archive"
+
+    archive.write_bytes(b"rebuilt")
+    assert run_wave.main([*args, str(tmp_path / "second")], box) == 2
+    assert "changed after its verification" in capsys.readouterr().err
+    assert run_wave.main([*args, str(run_wave.ROOT / "evidence")], box) == 2
+    assert box.ran() == ["menu"]
 
 
 def test_job_environment_stages_only_declared_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -658,7 +781,14 @@ def test_sky_box_client_reads_the_documented_contract(
     # A failing suite still reports. A Sky Box failure prints no result.
     answer("""echo '{"state": "failed", "exit_code": 1}'; exit 1""")
     assert box.test(tmp_path, job, [], {}, log)["exit_code"] == 1
-    answer("echo 'sky-box: lane_busy' >&2; exit 1")
+    # Sky Box parks a finished guest for a waiting worktree, and is busy meanwhile.
+    naps: list[float] = []
+    monkeypatch.setattr(box, "sleep", naps.append)
+    busy = "echo 'sky-box: Another guest command is using this worktree' >&2; exit 1"
+    answer(f"""[ -e busy ] || {{ touch busy; {busy}; }}; echo '{{"state": "passed"}}'""")
+    assert box.test(tmp_path, job, [], {"PATH": "/usr/bin:/bin"}, log) == {"state": "passed"}
+    assert naps == [2]
+    answer("echo 'sky-box: no such image' >&2; exit 1")
     with pytest.raises(WaveError, match="exited 1 without a result"):
         box.test(tmp_path, job, [], {}, log)
 
@@ -673,8 +803,7 @@ def test_sky_box_client_reads_the_documented_contract(
         box.release(tmp_path)
 
     # An interrupted run holds its locks until its guest operation has ended.
-    naps: list[float] = []
-    monkeypatch.setattr(box, "sleep", naps.append)
+    naps.clear()
     answer(
         """echo "$@" >> calls
         case $(wc -l < calls) in
@@ -686,7 +815,7 @@ def test_sky_box_client_reads_the_documented_contract(
     box.release(tmp_path)
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls == ["status", "status", *["release --lease 1"] * 2] and len(naps) == 2
-    answer("echo 'sky-box: Another guest command is using this worktree' >&2; exit 1")
+    answer(busy)
     with pytest.raises(WaveError, match="still busy"):
         box.release(tmp_path)
 
@@ -694,6 +823,54 @@ def test_sky_box_client_reads_the_documented_contract(
     approver = SkyBox(0, "/bin/test accessibility =")
     assert approver.consent(tmp_path, "accessibility")
     assert not approver.consent(tmp_path, "screen-recording")
+
+
+def test_interrupt_stops_the_whole_sky_box_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "sky-box"
+    program.write_text(
+        "#!/bin/sh\ntrap 'touch stopped; exit 1' INT\ntouch started\nwhile :; do sleep 0.1; done\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(run_wave, "SKY_BOX", program)
+    box = SkyBox(0)
+    outcome = []
+
+    def run() -> None:
+        with pytest.raises(WaveError, match="without a result") as error:
+            box.test(tmp_path, Job(("menu",), 0), [], {"PATH": "/usr/bin:/bin"}, tmp_path / "log")
+        outcome.append(error)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    deadline = time.monotonic() + 10
+    while not (tmp_path / "started").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    box.interrupt()
+    worker.join(10)
+    assert outcome and (tmp_path / "stopped").exists() and not box.running
+    with pytest.raises(WaveError, match="interrupted"):
+        box.test(tmp_path, Job(("menu",), 0), [], {}, tmp_path / "log")
+
+
+def test_every_running_virtual_machine_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = {
+        "tart": [{"Running": True}, {"Running": False}],
+        "prlctl": [{"status": "running"}, {"status": "suspended"}, {"status": "running"}],
+    }
+
+    def output(command: list[str], **_: Any) -> str:
+        return json.dumps(rows[Path(command[0]).name])
+
+    monkeypatch.setattr(run_wave.subprocess, "check_output", output)
+    monkeypatch.setattr(run_wave.shutil, "which", lambda *_, **__: "/usr/local/bin/prlctl")
+    assert SkyBox(0).guests() == 3
+    monkeypatch.setattr(run_wave.shutil, "which", lambda *_, **__: None)
+    assert SkyBox(0).guests() == 1
 
 
 def test_second_lane_is_a_temporary_worktree(
@@ -710,7 +887,13 @@ def test_second_lane_is_a_temporary_worktree(
     released = []
     with run_wave.second_lane(tmp_path, revision, released.append) as tree:
         assert run_wave.check_trees([tree], revision, FakeBox(tmp_path)) == []
-        (tree / "build-output").write_text("ignored")
+        app = tmp_path / "app"
+        app.write_text("1")
+        inputs = {"APP": {"path": str(app), "sha256": run_wave.tree_digest(app)}}
+        assert SkyBox(0).changed(tree, inputs) == []
+        app.write_text("2")
+        (tree / "edited").write_text("uncommitted")
+        assert SkyBox(0).changed(tree, inputs) == [str(tree), str(app)]
     assert released == [tree] and not tree.exists()
     assert len(run_wave.git(repo, "worktree", "list").splitlines()) == 1
 
