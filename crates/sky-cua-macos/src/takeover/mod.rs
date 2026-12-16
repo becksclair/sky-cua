@@ -2,9 +2,10 @@
 //! One-shot and background actions never construct this controller.
 //! Capture an Epoch *before* queuing work or asking a planner. Reuse that
 //! exact handle at each commit, including after any wait or target check.
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::CuaCancellation;
 
 #[cfg(all(test, target_os = "macos"))]
@@ -27,6 +28,20 @@ pub enum Reason {
     MonitorLost,
     SessionInactive,
     CleanupFailed,
+}
+
+impl Reason {
+    /// What the owner has to hear. It already knows what it did itself.
+    fn interruption(self) -> Option<Interruption> {
+        match self {
+            Self::Activity => Some(Interruption::Activity),
+            Self::Escape => Some(Interruption::Escape),
+            Self::MonitorLost | Self::SessionInactive | Self::CleanupFailed => {
+                Some(Interruption::Lost)
+            }
+            Self::HostPause | Self::HostStop | Self::Disconnected => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,6 +93,7 @@ pub struct Epoch {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    interrupted: OnceLock<OnInterrupt>,
     #[cfg(target_os = "macos")]
     echoes: Mutex<native::Echoes>,
 }
@@ -129,6 +145,7 @@ impl Session {
                 timing: None,
             }),
             changed: Condvar::new(),
+            interrupted: OnceLock::new(),
             #[cfg(target_os = "macos")]
             echoes: Mutex::default(),
         }));
@@ -171,10 +188,15 @@ impl Session {
             state.revision
         };
         let observation = observe().ok_or(Refusal::ObservationRequired)?;
+        Ok((self.finish_resume(revision)?, observation))
+    }
+
+    /// `revision` comes from before the observation began.
+    fn finish_resume(&self, revision: u64) -> Result<Epoch, Refusal> {
         #[cfg(target_os = "macos")]
         native::check_resume(&self.control)?;
         let mut state = self.control.lock();
-        if state.revision != revision || !matches!(state.phase, Phase::Paused(_)) {
+        if state.revision != revision || !matches!(state.phase, Phase::Paused(_)) || !state.idle() {
             return Err(Refusal::Interrupted);
         }
         state.epoch += 1;
@@ -182,7 +204,22 @@ impl Session {
         state.phase = Phase::Armed;
         state.signal = CuaCancellation::new();
         drop(state);
-        Ok((self.epoch()?, observation))
+        self.epoch()
+    }
+}
+
+/// For an owner whose observations are asynchronous.
+impl LocalControl for Session {
+    fn mark(&self) -> u64 {
+        self.control.lock().revision
+    }
+
+    fn ready(&self, mark: u64) -> bool {
+        if matches!(self.control.phase(), Phase::Paused(_)) {
+            return self.finish_resume(mark).is_ok();
+        }
+        let state = self.control.lock();
+        state.phase == Phase::Armed && state.revision == mark && !state.expired(Instant::now())
     }
 }
 
@@ -236,10 +273,13 @@ impl Control {
         #[cfg(test)]
         state.timing.get_or_insert((detected, Instant::now()));
         drop(state);
-        // No writer, overlay, callback or transport lock on this path. Wake
-        // cleanup before waking admission and any host waiter.
+        // No writer, overlay or transport lock on this path. Wake cleanup
+        // before waking admission, the owner and any host waiter.
         self.0.changed.notify_all();
         signal.cancel();
+        if let (Some(tell), Some(why)) = (self.0.interrupted.get(), reason.interruption()) {
+            tell(why);
+        }
     }
 
     fn cleanup(&self) {

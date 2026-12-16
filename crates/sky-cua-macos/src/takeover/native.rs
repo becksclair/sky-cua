@@ -97,11 +97,13 @@ impl Session {
     /// The daemon must admit a single interactive session and serialize
     /// writes through cleanup. Keep that slot until stopped and idle.
     /// No permission prompts, automatic fallback, foreground or overlay work.
-    pub fn arm_interactive() -> Result<Self, Refusal> {
+    /// `interrupted` runs on the monitor's threads and must return at once.
+    pub fn arm_interactive(interrupted: OnInterrupt) -> Result<Self, Refusal> {
         available()?;
         idle_input()?;
         let session = Self::start()?;
         let control = session.control();
+        let _ = control.0.interrupted.set(interrupted);
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("sky-local-stop".into())

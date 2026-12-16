@@ -10,6 +10,7 @@ use crate::daemon::operator::{Consent, Control, Planner, Subscriber};
 use crate::snapshot_manager::DRAG_CALLER;
 use sky_cua_platform::backend::ActionTargeting;
 use sky_cua_platform::early_read::{self, EarlyTree};
+use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
     AppShotEnvelope, MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch,
     ObservationClose, ObservationEvidence as Evidence,
@@ -63,9 +64,47 @@ enum Change {
     Unreadable,
 }
 
+/// A stand-in for the person at the Mac and the monitor that notices them.
+#[derive(Default)]
+struct Person {
+    monitor: Mutex<Option<OnInterrupt>>,
+    refuses: Mutex<Option<Interruption>>,
+    holds_input: AtomicBool,
+    interruptions: AtomicU64,
+    armed: AtomicUsize,
+    disarmed: AtomicUsize,
+}
+
+impl Person {
+    fn does(&self, what: Interruption) {
+        self.interruptions.fetch_add(1, Ordering::SeqCst);
+        let monitor = self.monitor.lock().unwrap().clone();
+        monitor.expect("nothing watches")(what);
+    }
+}
+
+struct Monitor(Arc<Person>);
+
+impl LocalControl for Monitor {
+    fn mark(&self) -> u64 {
+        self.0.interruptions.load(Ordering::SeqCst)
+    }
+
+    fn ready(&self, mark: u64) -> bool {
+        !self.0.holds_input.load(Ordering::SeqCst) && self.mark() == mark
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.0.disarmed.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone)]
 struct Desktop {
     window: WindowBackend,
+    person: Arc<Person>,
     log: Arc<Mutex<Vec<Entry>>>,
     revision: Arc<AtomicU64>,
     cleanups: Arc<AtomicUsize>,
@@ -93,6 +132,7 @@ impl Desktop {
                 fault: Some(sequence::Fault::None),
                 ..window
             },
+            person: Arc::default(),
             log: Arc::default(),
             revision: Arc::default(),
             cleanups: Arc::default(),
@@ -329,6 +369,19 @@ impl DesktopBackend for Desktop {
 
     async fn activate_window(&self, _: WindowTarget) -> Result<ActionOutcome, BackendError> {
         Ok(self.count_outside())
+    }
+
+    async fn arm_local_control(
+        &self,
+        interrupted: OnInterrupt,
+    ) -> Result<Box<dyn LocalControl>, Interruption> {
+        self.wander().await;
+        if let Some(why) = self.person.refuses.lock().unwrap().take() {
+            return Err(why);
+        }
+        *self.person.monitor.lock().unwrap() = Some(interrupted);
+        self.person.armed.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Monitor(self.person.clone())))
     }
 
     async fn execute_sequence_step(
@@ -578,6 +631,13 @@ fn all(command: u64) -> Vec<(u64, usize)> {
 fn refused(kind: &Kind) -> Option<(u64, Refusal)> {
     match kind {
         Kind::Refused { command, reason } => Some((*command, *reason)),
+        _ => None,
+    }
+}
+
+fn paused(kind: &Kind) -> Option<PauseReason> {
+    match kind {
+        Kind::Paused { reason } => Some(*reason),
         _ => None,
     }
 }
@@ -1013,10 +1073,6 @@ async fn operator_drops_an_early_plan_when_the_read_fails_or_the_user_stops_it()
     *host.desktop.change.lock().unwrap() = Some(Change::Unreadable);
     gate.release.notify_one();
     assert_eq!(host.until(refused).await, (1, Refusal::Stale));
-    let paused = |kind: &Kind| match kind {
-        Kind::Paused { reason } => Some(*reason),
-        _ => None,
-    };
     assert_eq!(host.until(paused).await, PauseReason::ObservationFailed);
     assert!(host.desktop.presses().is_empty());
 
@@ -1026,6 +1082,72 @@ async fn operator_drops_an_early_plan_when_the_read_fails_or_the_user_stops_it()
     gate.release.notify_one();
     assert_eq!(host.closed().await, CloseReason::Requested);
     assert!(host.desktop.presses().is_empty());
+}
+
+#[tokio::test]
+async fn operator_escape_stops_at_once_and_activity_pauses_until_a_resume() {
+    for (what, reason) in [
+        (Interruption::Escape, CloseReason::Escape),
+        (Interruption::Lost, CloseReason::MonitorLost),
+    ] {
+        let (mut host, gate, _) = planned_early().await;
+        host.desktop.person.does(what);
+        // Nothing else has run since, so this needed no task or queue.
+        assert!(host.control.closed());
+        gate.release.notify_one();
+        assert_eq!(host.closed().await, reason);
+        assert!(host.desktop.presses().is_empty());
+    }
+
+    let (mut host, gate, _) = planned_early().await;
+    for _ in 0..2 {
+        host.desktop.person.does(Interruption::Activity);
+        assert_eq!(host.until(paused).await, PauseReason::Activity);
+        host.consent.resume().unwrap();
+        // The interrupted read drains before the next one starts.
+        gate.release.notify_one();
+        gate.reached.notified().await;
+    }
+    gate.release.notify_one();
+    let ready = host.ready().await;
+    assert!(host.desktop.presses().is_empty());
+    host.send(propose(3, &ready)).await;
+    assert_eq!(host.until(done).await, 3);
+    assert_eq!(host.desktop.presses(), all(3));
+
+    let person = host.desktop.person.clone();
+    assert_eq!(person.armed.load(Ordering::SeqCst), 1);
+    host.control.stop();
+    gate.release.notify_one();
+    assert_eq!(host.closed().await, CloseReason::Requested);
+    assert_eq!(person.disarmed.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn operator_works_only_while_something_watches_for_the_person() {
+    let desktop = Desktop::new();
+    let person = desktop.person.clone();
+    let mut host = Host::begin(desktop).await;
+    tokio::task::yield_now().await;
+    assert_eq!(person.armed.load(Ordering::SeqCst), 0, "nobody consented");
+
+    *person.refuses.lock().unwrap() = Some(Interruption::Lost);
+    host.consent.authorize(Scope::Mutation, TTL);
+    assert_eq!(host.until(paused).await, PauseReason::Unmonitored);
+    *person.refuses.lock().unwrap() = Some(Interruption::Activity);
+    host.consent.resume().unwrap();
+    assert_eq!(host.until(paused).await, PauseReason::Activity);
+
+    // The monitor arms, but a key is still down when the read ends.
+    person.holds_input.store(true, Ordering::SeqCst);
+    host.consent.resume().unwrap();
+    assert_eq!(host.until(paused).await, PauseReason::Activity);
+    person.holds_input.store(false, Ordering::SeqCst);
+    host.consent.resume().unwrap();
+    let ready = host.ready().await;
+    assert_eq!(person.armed.load(Ordering::SeqCst), 1);
+    host.send(propose(1, &ready)).await;
+    assert_eq!(host.until(done).await, 1);
 }
 
 type Write = fn(&AppShotEnvelope) -> serde_json::Value;
@@ -1280,7 +1402,7 @@ async fn operator_random_schedules_never_press_for_a_stale_command() {
                     revised += 1;
                 }
                 6 => {
-                    host.control.pause(PauseReason::Activity);
+                    desktop.person.does(Interruption::Activity);
                     desktop.note(Entry::Stopped { through: sent });
                     while !host.control.closed() && host.consent.resume().is_err() {
                         tokio::task::yield_now().await;

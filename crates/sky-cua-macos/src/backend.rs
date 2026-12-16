@@ -21,6 +21,7 @@ mod window_order;
 use async_trait::async_trait;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
+use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScope, CaptureScreenMode, DiagnosticEntry, DisplayInfo,
@@ -37,6 +38,7 @@ use crate::capture::{self, CaptureSource};
 use crate::displays;
 use crate::permissions::{self, Permission, PermissionStatus};
 use crate::power_assertions::PowerAssertionManager;
+use crate::takeover;
 use crate::windows;
 
 /// Reported in `EnvironmentInfo.compositor`.
@@ -789,6 +791,18 @@ impl DesktopBackend for MacosDesktopBackend {
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::CuaBackendResponse, BackendError> {
         cua::execute(self, request, cancellation).await
+    }
+
+    async fn arm_local_control(
+        &self,
+        interrupted: OnInterrupt,
+    ) -> Result<Box<dyn LocalControl>, Interruption> {
+        let arm = move || takeover::Session::arm_interactive(interrupted);
+        match tokio::task::spawn_blocking(arm).await {
+            Ok(Ok(session)) => Ok(Box::new(session)),
+            Ok(Err(takeover::Refusal::InputBusy)) => Err(Interruption::Activity),
+            _ => Err(Interruption::Lost),
+        }
     }
 
     async fn reset_desktop_session_state(&self) {

@@ -423,7 +423,7 @@ impl Machine {
     pub fn observed(
         &mut self,
         ticket: u64,
-        observation: Option<Observation>,
+        observation: Result<Observation, PauseReason>,
         now: Instant,
     ) -> Option<Admitted> {
         // An interruption since the read began makes its result void.
@@ -431,9 +431,12 @@ impl Machine {
             return None;
         }
         self.reading = None;
-        let Some(observation) = observation.filter(|o| o.actionable) else {
-            self.pause(PauseReason::ObservationFailed);
-            return None;
+        let observation = match observation {
+            Ok(observation) if observation.actionable => observation,
+            result => {
+                self.pause(result.err().unwrap_or(PauseReason::ObservationFailed));
+                return None;
+            }
         };
         let confirmed = self.draft.as_ref().is_some_and(|draft| {
             observation.verified

@@ -180,8 +180,8 @@ impl Bench {
     }
 }
 
-fn observation(number: u64) -> Option<Observation> {
-    Some(Observation {
+fn observation(number: u64) -> Result<Observation, PauseReason> {
+    Ok(Observation {
         appshot_id: format!("appshot-{number}"),
         snapshot_id: format!("snapshot-{number}"),
         actionable: true,
@@ -458,23 +458,21 @@ fn an_interruption_voids_reads_and_only_consent_resumes() {
 
 #[test]
 fn an_observation_that_supports_no_input_pauses() {
-    for result in [
-        None,
-        observation(1).map(|o| Observation {
-            actionable: false,
-            ..o
-        }),
+    let failed = PauseReason::ObservationFailed;
+    let unusable = observation(1).map(|o| Observation {
+        actionable: false,
+        ..o
+    });
+    for (result, reason) in [
+        (Err(failed), failed),
+        (unusable, failed),
+        (Err(PauseReason::Unmonitored), PauseReason::Unmonitored),
     ] {
         let mut bench = Bench::begin();
         bench.m.authorize(Scope::Mutation, TTL, bench.now);
         let ticket = bench.m.begin_read().unwrap();
         assert!(bench.m.observed(ticket.number, result, bench.now).is_none());
-        assert_eq!(
-            bench.last(),
-            Kind::Paused {
-                reason: PauseReason::ObservationFailed
-            }
-        );
+        assert_eq!(bench.last(), Kind::Paused { reason });
     }
 }
 
@@ -625,7 +623,7 @@ fn an_early_plan_runs_only_when_the_finished_observation_confirms_it() {
         let early = bench.command(2);
         let mut result = observation(1).unwrap();
         change(&mut result);
-        let held = bench.m.observed(ticket, Some(result), bench.now);
+        let held = bench.m.observed(ticket, Ok(result), bench.now);
         assert!(held.is_none(), "{name}");
         let refused = Kind::Refused {
             command: 1,
@@ -670,7 +668,10 @@ fn every_interruption_drops_a_waiting_plan() {
             b.m.drafted(ticket, "snapshot-1", controls("North"));
         }),
         ("failed read", |b, ticket| {
-            assert!(b.m.observed(ticket, None, b.now).is_none());
+            assert!(
+                b.m.observed(ticket, Err(PauseReason::ObservationFailed), b.now)
+                    .is_none()
+            );
         }),
     ];
     for (name, interrupt) in interruptions {

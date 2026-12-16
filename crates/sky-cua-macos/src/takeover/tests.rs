@@ -191,3 +191,59 @@ fn every_loss_of_authority_is_terminal() {
         assert!(session.resume_after_user_request(|| Some(())).is_err());
     }
 }
+
+#[test]
+fn the_owner_hears_each_interruption_and_resumes_around_its_own_observation() {
+    let session = Session::start().unwrap();
+    let control = session.control();
+    let (heard, next) = mpsc::channel();
+    let tell: OnInterrupt = Arc::new(move |why| heard.send(why).unwrap());
+    assert!(control.0.interrupted.set(tell).is_ok());
+
+    let mark = session.mark();
+    assert!(session.ready(mark));
+    control.interrupt(Reason::Activity);
+    assert_eq!(next.try_recv(), Ok(Interruption::Activity));
+    assert!(
+        !session.ready(mark),
+        "the observation predates the activity"
+    );
+    assert_eq!(control.phase(), Phase::Paused(Reason::Activity));
+
+    let mark = session.mark();
+    control.interrupt(Reason::Activity);
+    assert_eq!(
+        next.try_recv(),
+        Ok(Interruption::Activity),
+        "repeated input"
+    );
+    assert!(!session.ready(mark));
+    assert!(session.ready(session.mark()));
+    assert_eq!(control.phase(), Phase::Armed);
+
+    let mark = session.mark();
+    control.pause();
+    assert!(next.try_recv().is_err(), "the owner paused it");
+    assert!(!session.ready(mark));
+    control.interrupt(Reason::Escape);
+    assert_eq!(next.try_recv(), Ok(Interruption::Escape));
+    assert!(!session.ready(session.mark()));
+    control.interrupt(Reason::MonitorLost);
+    assert!(next.try_recv().is_err(), "a stop is final");
+}
+
+#[test]
+fn held_input_is_released_before_a_resume_can_finish() {
+    let session = Session::start().unwrap();
+    let epoch = session.epoch().unwrap();
+    let (finish, wait) = mpsc::channel::<()>();
+    let held = epoch
+        .press(|| (), move || drop(wait.recv_timeout(LIMIT)))
+        .unwrap();
+    session.control().pause();
+    assert!(!session.ready(session.mark()));
+    finish.send(()).unwrap();
+    assert!(session.control().wait_idle(LIMIT));
+    assert!(session.ready(session.mark()));
+    drop(held);
+}

@@ -251,14 +251,20 @@ pub enum CancelReason {
 #[serde(rename_all = "snake_case")]
 pub enum PauseReason {
     Requested,
+    /// The person used the Mac.
     Activity,
     ObservationFailed,
+    /// Nothing can notice the person, so no command may run.
+    Unmonitored,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseReason {
     Requested,
+    /// The person pressed Escape.
+    Escape,
+    MonitorLost,
     Disconnected,
     Idle,
     Malformed,

@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 
 use crate::diagnostics::{BackendError, BackendErrorCode};
+use crate::local_control::{Interruption, LocalControl, OnInterrupt};
 use crate::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScreenMode, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
@@ -280,6 +281,15 @@ pub trait DesktopBackend: Send + Sync {
             BackendErrorCode::ActionUnsupportedForEnvironment,
             "the CUA action surface is not available for this backend",
         ))
+    }
+    /// Starts to watch for the person at the Mac. Call only after that person
+    /// has shared a window for control. `Activity` means that input is held
+    /// down now, so a later request can succeed.
+    async fn arm_local_control(
+        &self,
+        _interrupted: OnInterrupt,
+    ) -> Result<Box<dyn LocalControl>, Interruption> {
+        Err(Interruption::Lost)
     }
     async fn reset_portal_tokens(&self) -> Result<PortalTokenResetOutcome, BackendError> {
         Err(BackendError::new(

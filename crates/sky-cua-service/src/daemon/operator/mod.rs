@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
 use sky_cua_platform::early_read;
+use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
     AppShotCaptureFlags, AppShotEnvelope, MacEffectOutcome, MacOperation, MacSequenceEvidence,
     MacSequenceReceipt, MacSequenceStop as Stop, MacWindowTarget, ObservationConfidence,
     ObservationReuse,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OnceCell, mpsc, watch};
 use tokio::time::Instant;
 
 use super::sequence::SequenceWatch;
@@ -82,6 +83,15 @@ impl Control {
 
     pub(super) fn pause(&self, reason: PauseReason) {
         self.with(|m| m.pause(reason));
+    }
+
+    /// Runs on the monitor's thread, so no queue or task can delay it.
+    fn interrupted(&self, why: Interruption) {
+        match why {
+            Interruption::Activity => self.pause(PauseReason::Activity),
+            Interruption::Escape => self.with(|m| m.close(CloseReason::Escape)),
+            Interruption::Lost => self.with(|m| m.close(CloseReason::MonitorLost)),
+        }
     }
 
     pub(super) fn revoke(&self, scope: Scope) {
@@ -194,6 +204,9 @@ impl Drop for Job {
     }
 }
 
+/// Armed by the first read, which needs a mutation grant.
+type Local = OnceCell<Box<dyn LocalControl>>;
+
 async fn drive<T>(task: &mut Option<BoxFuture<'_, T>>) -> T {
     match task {
         Some(task) => task.await,
@@ -260,6 +273,7 @@ impl ServiceDaemon {
         let mut intake = Intake::default();
         let mut bytes = [0; 4096];
         let mut open = true;
+        let local = Local::new();
         let mut read: Option<BoxFuture<'_, Option<Job>>> = None;
         let mut work: Option<BoxFuture<'_, ()>> = None;
         loop {
@@ -270,7 +284,7 @@ impl ServiceDaemon {
                     return;
                 }
                 if let Some(ticket) = control.with(Machine::begin_read) {
-                    read = Some(Box::pin(self.read_for_operator(control.clone(), ticket)));
+                    read = Some(Box::pin(self.read_for_operator(&control, ticket, &local)));
                 }
             }
 
@@ -302,7 +316,35 @@ impl ServiceDaemon {
     }
 
     /// Returns the command that was planned during the read, if it may run.
-    async fn read_for_operator(&self, control: Control, ticket: ReadTicket) -> Option<Job> {
+    async fn read_for_operator(
+        &self,
+        control: &Control,
+        ticket: ReadTicket,
+        local: &Local,
+    ) -> Option<Job> {
+        let observation = self.observe_for_operator(control, &ticket, local).await;
+        control
+            .with(|m| m.observed(ticket.number, observation, Instant::now()))
+            .map(|admitted| Job::new(control, admitted))
+    }
+
+    async fn observe_for_operator(
+        &self,
+        control: &Control,
+        ticket: &ReadTicket,
+        local: &Local,
+    ) -> Result<Observation, PauseReason> {
+        let arm = || {
+            let control = control.clone();
+            let interrupted: OnInterrupt = Arc::new(move |why| control.interrupted(why));
+            self.backend.arm_local_control(interrupted)
+        };
+        let local = local.get_or_try_init(arm).await.map_err(|why| match why {
+            Interruption::Activity => PauseReason::Activity,
+            _ => PauseReason::Unmonitored,
+        })?;
+        let mark = local.mark();
+
         let context = CuaRequestContext {
             session_id: ticket.session.clone(),
             turn_id: format!("read-{}", ticket.number),
@@ -320,10 +362,10 @@ impl ServiceDaemon {
             ticket.cancel.clone(),
         );
         let listener = Arc::new({
-            let control = control.clone();
+            let (control, number) = (control.clone(), ticket.number);
             move |tree: early_read::EarlyTree<'_>| {
                 let controls = ControlMap::new(tree.window_title, tree.elements);
-                control.with(|m| m.drafted(ticket.number, tree.snapshot_id, controls));
+                control.with(|m| m.drafted(number, tree.snapshot_id, controls));
             }
         });
         let shot = match early_read::scope(listener, capture).await {
@@ -334,9 +376,12 @@ impl ServiceDaemon {
             Some(shot) => self.operator_observation(&shot).await,
             None => None,
         };
-        control
-            .with(|m| m.observed(ticket.number, observation, Instant::now()))
-            .map(|admitted| Job::new(&control, admitted))
+        let observation = observation.ok_or(PauseReason::ObservationFailed)?;
+        // A read that was interrupted must not arm the monitor again.
+        if ticket.cancel.is_cancelled() || !local.ready(mark) {
+            return Err(PauseReason::Activity);
+        }
+        Ok(observation)
     }
 
     async fn operator_observation(&self, shot: &AppShotEnvelope) -> Option<Observation> {

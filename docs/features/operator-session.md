@@ -13,6 +13,7 @@ owns the public binding.
 | `operator/mod.rs` | `Operator`, `Control`, `Consent`, `Subscriber` and the session loop |
 | `operator/transcript-v1.json` | One synthetic session that contains every event type |
 | `../../../sky-cua-platform/src/early_read.rs` | The hook that hands out a tree before its pixels |
+| `../../../sky-cua-platform/src/local_control.rs` | What the session needs from the [local takeover guard](local-takeover.md) |
 | `sequence.rs` | `SequenceWatch`, which reports steps and ends a plan between them |
 
 ## Who can do what
@@ -51,6 +52,36 @@ Admission uses up the observation. The existing executors then take the desktop
 lane and check owner, target, displays and each effect as they do for any other
 caller. Nothing queues behind a running command, because the next
 observation does not exist yet.
+
+## The person at the Mac
+
+The first read arms the local takeover guard. A read needs a mutation grant, so
+nothing is monitored before consent. The guard then stays armed until the
+session ends. If it cannot be armed, the session pauses as `unmonitored` and
+runs no command. The next resume tries again.
+
+| What happens | The session |
+| --- | --- |
+| Escape | closes as `escape` |
+| Any other key, click, scroll or pointer movement | pauses as `activity` |
+| Monitoring, the console session or the screen is lost | closes as `monitor_lost` |
+
+The guard's own thread makes that call. It takes only the session's state lock,
+which nothing holds across a wait.
+
+After a pause, the guard is armed again only by a finished read that began after
+the resume. Input during that read pauses the session again, and so does a key
+or button that is still down at the end.
+
+Limits:
+
+- The click that grants or resumes is followed by pointer movement, which can
+  pause the session at once. #179 must decide how a person resumes.
+- Physical input that another agent sends to another window looks like the
+  person's and pauses the session. An Escape sent that way ends it.
+- The session's own presses use Accessibility and create no input events. A
+  future command that posts input must go through the guard's `Epoch`, and the
+  session must then wait for `Control::wait_idle` before it closes.
 
 ## Other writers
 
@@ -148,8 +179,6 @@ median and gives up checking the whole plan before the first press.
 
 ## Not built yet
 
-- **Local takeover.** `sky-cua-macos::takeover` is not connected to the daemon.
-  Escape and user activity do not reach this session.
 - **Session presence.** The loop does not hold or refresh it.
 - **Preview.** The session does not open one, so early plans are confirmed only
   while something else previews the window.

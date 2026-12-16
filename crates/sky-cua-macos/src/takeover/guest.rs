@@ -54,7 +54,8 @@ fn live_takeover() {
             Some(pid),
             "before trial {trial}"
         );
-        let session = Session::arm_interactive().expect("requires existing listen and post access");
+        let session = Session::arm_interactive(Arc::new(|_| ()))
+            .expect("requires existing listen and post access");
         let control = session.control();
         let check_front = |stage: &str| {
             let front = windows::front_process_pid();

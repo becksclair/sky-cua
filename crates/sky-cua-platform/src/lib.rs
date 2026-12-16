@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod early_read;
 pub mod effect_trace;
 pub mod fd_hygiene;
+pub mod local_control;
 pub mod log_rotation;
 pub mod model;
 pub mod overlay_spec_generated;
