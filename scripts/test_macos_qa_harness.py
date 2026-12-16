@@ -46,14 +46,14 @@ echo "$*" >"$out"
     "cargo": """
 echo "cargo $*" >>calls.log
 mkdir -p target/debug
-if [[ $1 == test ]]; then
-    echo '{"reason":"compiler-artifact","profile":{"test":false},"executable":null,"target":{"name":"serde"}}'
+if [[ $1 == nextest ]]; then
+    rows=
     for name in sky_cua_macos sky-cua-service; do
         [[ " $* " == *" ${name//_/-} "* ]] || continue
         install -m 755 /dev/null "target/debug/$name-1234"
-        echo '{"reason":"compiler-artifact","profile":{"test":true},"executable":"target/debug/'$name'-1234","target":{"name":"'$name'"}}'
+        rows+=',"'$name'":{"binary-name":"'$name'","binary-path":"target/debug/'$name'-1234"}'
     done
-    echo '{"reason":"build-finished","success":true}'
+    echo '{"rust-binaries":{'"${rows#,}"'}}'
 else
     touch target/debug/sky-cua-{client,service,overlay-host}
 fi
@@ -203,7 +203,7 @@ def test_the_build_refuses_unknown_and_incompatible_suites(stage) -> None:
     assert any("Run it alone" in line for line in stage("preview-regions probes", code=2)[1])
     staged, calls = stage("preview-regions")
     assert staged == TESTS | {"RegionStage", "RegionTransfer"}
-    assert any(line.startswith("cargo test") and "--release" in line for line in calls)
+    assert any(line.startswith("cargo nextest") and "--release" in line for line in calls)
 
 
 SERVER = """#!{python}

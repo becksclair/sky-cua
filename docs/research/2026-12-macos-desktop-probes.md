@@ -10,7 +10,7 @@ once with the cover and sibling still above the target.
 ## Reproduce in a disposable guest
 
 Run from the checkout on Apple Silicon with Sky Box, Xcode Command Line
-Tools and a uv-managed Python 3.12. Supply a local Chromium
+Tools, cargo-nextest and a uv-managed Python 3.12. Supply a local Chromium
 browser bundle and a Darwin arm64 Electron distribution archive. The run
 used Brave 159.1.101.63 and Electron 45.4.1 on macOS 26.6.2 with one
 1440 × 900 display at 1×. The guest already had all three grants.

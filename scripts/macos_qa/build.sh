@@ -193,13 +193,11 @@ if needed tests; then
     packages=(-p sky-cua-macos --lib)
     ! needed service-tests || packages+=(-p sky-cua-service --bin sky-cua-service)
     ! selected preview-regions || packages+=(--release)
-    cargo test --locked --no-run --message-format=json-render-diagnostics "${packages[@]}" |
+    cargo nextest list --locked --list-type binaries-only --message-format json "${packages[@]}" |
         "$python" -c '
 import json, sys
-for line in sys.stdin:
-    row = json.loads(line)
-    if row["reason"] == "compiler-artifact" and row["profile"]["test"] and row["executable"]:
-        print(row["target"]["name"].replace("_", "-"), row["executable"], sep="\t")
+for binary in json.load(sys.stdin)["rust-binaries"].values():
+    print(binary["binary-name"].replace("_", "-"), binary["binary-path"], sep="\t")
 ' >"$cache/tests.tsv"
     while IFS=$'\t' read -r name path; do
         put "$path" "tests/$name"
