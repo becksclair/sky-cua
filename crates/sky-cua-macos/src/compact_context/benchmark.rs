@@ -2423,7 +2423,8 @@ fn run_browser_waking_scenario(
     let waking_resync = matches!(
         waking_decision,
         TargetDecision::RequestResync {
-            reason: ResyncReason::BrowserTreeWaking
+            reason: ResyncReason::BrowserTreeWaking,
+            ..
         }
     );
     let no_base_while_waking = client.base_revision().is_none() && u2.is_reset();

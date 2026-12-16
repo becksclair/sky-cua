@@ -159,6 +159,7 @@ pub(in crate::ax) struct Baseline {
     pub(in crate::ax) view: Projection,
     pub(in crate::ax) handles: Vec<AxElement>,
     pub(in crate::ax) stamps: Vec<Stamp>,
+    pub(in crate::ax) identity_gap: bool,
 }
 
 /// Read-only walk metadata paired with a `#166` `Delta` for compact context
@@ -258,6 +259,7 @@ impl Baseline {
                 },
                 handles: walk.handles,
                 stamps: walk.stamps,
+                identity_gap: walk.stats.identity_gap,
             },
             delta,
         )

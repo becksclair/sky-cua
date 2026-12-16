@@ -226,6 +226,37 @@ async fn live_compact_context_and_detail() {
             .contains(PROTECTED_SENTINEL)
     );
 
+    // 4b. Targeted attribute read requesting Value & ValueDescription on the
+    // protected NSSecureTextField MUST redact both and set content_suppressed (S8).
+    let prot_attrs = backend
+        .accessibility_control_detail(
+            &scope,
+            rev1,
+            &vault_ctrl.id,
+            &ControlDetailQuery::Attributes {
+                attributes: vec![
+                    DetailAttribute::Title,
+                    DetailAttribute::Value,
+                    DetailAttribute::ValueDescription,
+                    DetailAttribute::SelectedTextRange,
+                ],
+            },
+            &budget,
+        )
+        .await
+        .unwrap();
+    assert!(prot_attrs.protected && prot_attrs.content_suppressed);
+    let prot_attrs_json = serde_json::to_string(&prot_attrs).unwrap();
+    assert!(!prot_attrs_json.contains(PROTECTED_SENTINEL));
+    assert!(prot_attrs_json.len() <= budget.detail_max_bytes);
+    if let ControlDetailPayload::Attributes { ref values, .. } = prot_attrs.payload {
+        assert!(!values.contains_key("value"));
+        assert!(!values.contains_key("value_description"));
+        assert!(!values.contains_key("selected_text_range"));
+    } else {
+        panic!("expected Attributes payload, got {:?}", prot_attrs.payload);
+    }
+
     // 5. Targeted parameterized detail reads on unprotected NSTextView ("Document Notes").
     let notes_ctrl = map1
         .controls
@@ -395,33 +426,55 @@ async fn live_compact_context_and_detail() {
         "protected sentinel leaked after live protection flip!"
     );
 
-    // 6b. Recycled row: once "Folder A" mutates to "Folder B", a detail read on
-    // the previously captured "Details" descendant inside that row MUST fail
-    // closed with SnapshotStale.
-    if let Some(row_details) = map1
+    // 6b. Virtualized row detail read (S2): FIRST prove a positive read-only
+    // detail read on the unchanged identified row ("Folder A" -> "Details"),
+    // THEN recycle "Folder A" -> "Folder B" and prove the exact same detail
+    // read fails closed with SnapshotStale.
+    let row_details = map1
         .controls
         .iter()
         .find(|c| c.label.as_deref() == Some("Details") && c.disambiguation.virtualized)
-    {
-        send_command(&dir, "recycle-row").await;
-        let stale_row = backend
-            .accessibility_control_detail(
-                &scope,
-                rev1,
-                &row_details.id,
-                &ControlDetailQuery::Attributes {
-                    attributes: vec![DetailAttribute::Title],
-                },
-                &budget,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(stale_row.code, "SnapshotStale");
-        eprintln!(
-            "recycled row detail read failed closed: {}",
-            stale_row.message
-        );
-    }
+        .expect("virtualized row 'Details' control missing from map1");
+    let pre_recycle = backend
+        .accessibility_control_detail(
+            &scope,
+            rev1,
+            &row_details.id,
+            &ControlDetailQuery::Attributes {
+                attributes: vec![DetailAttribute::Title],
+            },
+            &budget,
+        )
+        .await
+        .expect("unchanged identified virtualized row detail read must succeed");
+    assert!(matches!(
+        pre_recycle.payload,
+        ControlDetailPayload::Attributes { ref values, .. }
+            if values.get("title").and_then(|v| v.as_str()) == Some("Details")
+    ));
+    eprintln!(
+        "pre-recycle row detail read ok: ax_trips={}",
+        pre_recycle.ax_round_trips
+    );
+
+    send_command(&dir, "recycle-row").await;
+    let stale_row = backend
+        .accessibility_control_detail(
+            &scope,
+            rev1,
+            &row_details.id,
+            &ControlDetailQuery::Attributes {
+                attributes: vec![DetailAttribute::Title],
+            },
+            &budget,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale_row.code, "SnapshotStale");
+    eprintln!(
+        "recycled row detail read failed closed: {}",
+        stale_row.message
+    );
 
     // 6c. Foreign session & stale revision detail queries MUST fail closed!
     let foreign_scope = ScopeKey::new("foreign-session", pid, main_window.window_id);

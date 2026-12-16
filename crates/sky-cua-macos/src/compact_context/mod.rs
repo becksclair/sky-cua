@@ -7,6 +7,7 @@
 //! projection directly from `#166`'s real Accessibility revisions and retained
 //! lane handles without minting any action authority.
 
+#[cfg(test)]
 pub mod benchmark;
 pub mod decision;
 pub mod delta;
@@ -72,8 +73,9 @@ pub enum PruningMode {
     /// Keep all informative structural containers without wrapper pruning.
     PreserveHierarchy,
     /// Intentionally destructive pruning used only as a negative control in
-    /// benchmarks and tests: drops ancestry, bounds, identifier, and
-    /// off-screen disambiguation so equal-label/off-screen choices fail.
+    /// tests/benchmarks: drops ancestry, bounds, identifier, and off-screen
+    /// disambiguation so equal-label/off-screen choices fail.
+    #[cfg(test)]
     OverPrunedUnsafe,
 }
 
@@ -326,17 +328,21 @@ pub struct AncestryStep {
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub label_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier: Option<String>,
 }
 
 /// Active modal/sheet/popover summary in the current window scope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DialogSummary {
     pub id: ScopedControlId,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<CompactBounds>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +412,8 @@ pub struct CompactNumericMeta {
 pub struct DisambiguationMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub identifier_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subrole: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,6 +422,15 @@ pub struct DisambiguationMeta {
     /// Values `> 1` warn clients that the label alone is not unique.
     #[serde(default, skip_serializing_if = "is_lte_one")]
     pub same_name_count: usize,
+    /// Count of traversed controls sharing this exact identifier.
+    /// Values `> 1` warn clients that the identifier alone is not unique.
+    #[serde(default, skip_serializing_if = "is_lte_one")]
+    pub same_identifier_count: usize,
+    /// Ancestry or dialog labels that are shared by more than one traversed
+    /// control with this `(role, normalized_label)` (or role when unlabeled),
+    /// warning clients that naming that container cannot prove uniqueness.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_ancestry_labels: Vec<String>,
     /// 1-based ordinal among sibling controls in the same parent container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sibling_ordinal: Option<usize>,
@@ -427,9 +444,12 @@ impl DisambiguationMeta {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.identifier.is_none()
+            && !self.identifier_truncated
             && self.subrole.is_none()
             && self.placeholder.is_none()
             && self.same_name_count <= 1
+            && self.same_identifier_count <= 1
+            && self.ambiguous_ancestry_labels.is_empty()
             && self.sibling_ordinal.is_none()
             && !self.virtualized
     }
@@ -453,6 +473,8 @@ pub struct CompactControl {
     pub ancestry: Vec<AncestryStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dialog_truncated: bool,
     pub state: ControlState,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
@@ -632,21 +654,34 @@ pub struct ControlDetailResult {
 
 /// Truncates `text` to at most `max_bytes` UTF-8 bytes on a valid char boundary,
 /// reserving room for `'…'` when truncated (matching `semantic_text.rs`).
+/// Returns `(bounded_string, consumed_content_utf16_units, was_truncated)`, where
+/// `consumed_content_utf16_units` counts only original source content and never
+/// the appended `'…'`.
 #[must_use]
-pub fn truncate_utf8_with_ellipsis(text: &str, max_bytes: usize) -> (String, bool) {
+pub fn truncate_utf8_with_content_utf16(text: &str, max_bytes: usize) -> (String, usize, bool) {
     if text.len() <= max_bytes {
-        return (text.to_string(), false);
+        return (text.to_string(), text.encode_utf16().count(), false);
     }
     const ELLIPSIS: char = '…';
     let ellipsis_bytes = ELLIPSIS.len_utf8();
     if max_bytes < ellipsis_bytes {
-        return (String::new(), true);
+        return (String::new(), 0, true);
     }
     let cutoff = text.floor_char_boundary(max_bytes - ellipsis_bytes);
+    let consumed = &text[..cutoff];
+    let consumed_utf16 = consumed.encode_utf16().count();
     let mut out = String::with_capacity(cutoff + ellipsis_bytes);
-    out.push_str(&text[..cutoff]);
+    out.push_str(consumed);
     out.push(ELLIPSIS);
-    (out, true)
+    (out, consumed_utf16, true)
+}
+
+/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a valid char boundary,
+/// reserving room for `'…'` when truncated (matching `semantic_text.rs`).
+#[must_use]
+pub fn truncate_utf8_with_ellipsis(text: &str, max_bytes: usize) -> (String, bool) {
+    let (out, _, truncated) = truncate_utf8_with_content_utf16(text, max_bytes);
+    (out, truncated)
 }
 
 pub(crate) fn is_false(value: &bool) -> bool {

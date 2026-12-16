@@ -41,19 +41,28 @@ Accessibility revisions without publishing an AppShot, evicting retained
 - Use `decide_target(client.current(), &query, &scope, Some(revision))` to pick
   a unique current control or fall back safely:
   - `UseControl`: exact unique match, enabled, on-screen, unclipped, current
-    revision, and not ambiguous with any omitted sibling.
+    revision, freshly read (not an unrefreshed cached row on a partial pull),
+    and proven unique across all traversed controls (reused identifiers,
+    shared container ancestry, and truncated labels/identifiers never claim
+    uniqueness).
   - `RequestDetail`: unique control whose text/label/value is truncated (calls
     `MacosDesktopBackend::accessibility_control_detail` with typed allowlisted
     `DetailAttribute`s or parameterized `TextRange` / `TextLine` /
     `RangeBounds` reads).
-  - `RequestScopedImage`: AX-poor canvas, sparse surface, unlabeled control,
-    clipped control, or off-screen control.
-  - `RequestResync`: foreign scope, revision mismatch, incomplete observation,
-    browser tree waking (`WebGap`), or target omitted by budget.
-  - `StopForDisambiguation`: multiple equal-label matches, omitted same-name
-    sibling without container/identifier disambiguator, disabled control,
-    protected text requested in full, or no exact match. Never substitutes a
-    similar label or a prior coordinate.
+  - `RequestScopedImage`: AX-poor canvas, sparse surface (ignoring window chrome
+    and root `AXRaise`/`AXFocused`), unlabeled control, clipped control,
+    off-screen control (relative to its dialog/popover surface and any enclosing
+    scroll/collection container), or permanent size/AX/omission/traversal caps
+    that would otherwise loop on reset.
+  - `RequestResync`: transient gaps only — foreign scope, revision mismatch,
+    transient incomplete observation (`AxTimedOut`, `AxIncomplete`,
+    `ObserverEventsLost`, `RepeatedHandle`), browser tree waking (`WebGap`), or
+    an unrefreshed cached control on a partial pull (`TargetNotRefreshed`, with
+    `target_id` for targeted refresh).
+  - `StopForDisambiguation`: multiple equal-label matches, omitted same-name /
+    same-identifier / shared-ancestry sibling, truncated disambiguator, disabled
+    control, protected text requested in full, or no exact match. Never
+    substitutes a similar label or a prior coordinate.
 
 ## Targeted Detail Reads
 
@@ -64,14 +73,33 @@ lane (`copy_multiple` and `AXUIElementCopyParameterizedAttributeValue` for
 Because AX getters can execute app code:
 
 - Live process generation, Accessibility permission, exact window bounds/scope,
-  exact complete `#166` revision, read-only identity stamp (including recycled
-  row ancestry), and positive live protection status (`AXSubrole` and
+  exact complete `#166` revision, read-only identity stamp (binding ancestor row
+  paths and direct row subtrees on demand from `#166`'s unpruned `Baseline` when
+  targeting uniquely identified virtualized rows, without changing `#166` walks
+  or action authority), and positive live protection status (`AXSubrole` and
   `NSAccessibilityContainsProtectedContentAttribute`) are verified **before**
   reading any attribute or range.
+- Protected fields redact `AXValue`, `AXValueDescription`, `AXSelectedTextRange`,
+  and all text/range/line/bounds payloads on both pre- and post-getter paths.
 - Positive live protection status, identity stamp, and window scope/bounds are
   verified **again after** the getter completes. If protection turned on during
-  the getter, any read text/value/bounds are discarded and `Redacted` is
+  the getter, any read text/value/value_description/bounds are discarded and
+  `Redacted` (or redacted `Attributes` with `content_suppressed: true`) is
   returned. If identity or scope drifted, `SnapshotStale` is returned.
+- Serialized `ControlDetailResult` responses are bounded strictly to
+  `budget.detail_max_bytes` (default `4,096` bytes), and
+  `TextRange.returned_length_utf16` counts only consumed source content UTF-16
+  code units (excluding any appended `'…'`).
+
+## Visibility and Clipping Limits
+
+- Off-screen and clipped checks use the containing `dialog`/`popover` surface
+  bounds (supporting popovers outside the parent window) intersected with any
+  enclosing `pane`/`list`/`table`/`tree`/`outline` scroll-container bounds
+  exposed in AX.
+- Custom views or web sub-containers that clip painting without exposing
+  enclosing scroll-container bounds in AX cannot be detected from AX geometry
+  alone; request a fresh scoped image when visual clipping is suspected.
 
 ## Safe Resync Recipe
 
@@ -121,6 +149,7 @@ occurs:
       "label": "Result 0",
       "state": { "enabled": true },
       "bounds": { "x": 128.0, "y": 155.0, "w": 250.0, "h": 32.0 },
+      "disambiguation": { "identifier": "output" },
       "detail_available": true
     },
     {
@@ -130,7 +159,8 @@ occurs:
       "label": "7",
       "state": { "enabled": true, "focused": true },
       "actions": ["click", "activate", "focus"],
-      "bounds": { "x": 125.0, "y": 220.0, "w": 110.0, "h": 40.0 }
+      "bounds": { "x": 125.0, "y": 220.0, "w": 110.0, "h": 40.0 },
+      "disambiguation": { "identifier": "seven" }
     },
     {
       "id": "sc:ax-1:p903:w80:n6",
@@ -139,7 +169,8 @@ occurs:
       "label": "%",
       "state": { "enabled": true },
       "actions": ["click", "activate", "focus"],
-      "bounds": { "x": 255.0, "y": 220.0, "w": 110.0, "h": 40.0 }
+      "bounds": { "x": 255.0, "y": 220.0, "w": 110.0, "h": 40.0 },
+      "disambiguation": { "identifier": "percent" }
     },
     {
       "id": "sc:ax-1:p903:w80:n8",
@@ -148,7 +179,8 @@ occurs:
       "label": "+",
       "state": { "enabled": true },
       "actions": ["click", "activate", "focus"],
-      "bounds": { "x": 385.0, "y": 220.0, "w": 110.0, "h": 40.0 }
+      "bounds": { "x": 385.0, "y": 220.0, "w": 110.0, "h": 40.0 },
+      "disambiguation": { "identifier": "plus" }
     },
     {
       "id": "sc:ax-1:p903:w80:n10",
@@ -157,7 +189,8 @@ occurs:
       "label": "=",
       "state": { "enabled": true },
       "actions": ["click", "activate", "focus"],
-      "bounds": { "x": 515.0, "y": 220.0, "w": 110.0, "h": 40.0 }
+      "bounds": { "x": 515.0, "y": 220.0, "w": 110.0, "h": 40.0 },
+      "disambiguation": { "identifier": "equals" }
     }
   ]
 }
@@ -202,6 +235,7 @@ updates observation-local indices while `id` stays bound to `"7"`.
         "label": "Result 7",
         "state": { "enabled": true },
         "bounds": { "x": 128.0, "y": 155.0, "w": 250.0, "h": 32.0 },
+        "disambiguation": { "identifier": "output" },
         "detail_available": true
       }
     },
@@ -214,7 +248,8 @@ updates observation-local indices while `id` stays bound to `"7"`.
         "label": "%",
         "state": { "enabled": true },
         "actions": ["click", "activate", "focus"],
-        "bounds": { "x": 125.0, "y": 220.0, "w": 110.0, "h": 40.0 }
+        "bounds": { "x": 125.0, "y": 220.0, "w": 110.0, "h": 40.0 },
+        "disambiguation": { "identifier": "percent" }
       }
     },
     {
@@ -226,7 +261,8 @@ updates observation-local indices while `id` stays bound to `"7"`.
         "label": "7",
         "state": { "enabled": true, "focused": true },
         "actions": ["click", "activate", "focus"],
-        "bounds": { "x": 255.0, "y": 220.0, "w": 110.0, "h": 40.0 }
+        "bounds": { "x": 255.0, "y": 220.0, "w": 110.0, "h": 40.0 },
+        "disambiguation": { "identifier": "seven" }
       }
     }
   ],
@@ -260,39 +296,44 @@ live IPC.
 
 | Scenario | Compact Full / Delta (B) | Raw JSON (B) | Rendered PNG (B) | Compact Choice | Raw JSON Choice | Pixel Locator Choice |
 |---|---:|---:|---:|---|---|---|
-| `four_button_task` | 1,636 / 1,448 | 2,742 | 6,037 | Unique (`wrong=0`) | Unique | Unique |
-| `large_finder_list` | 23,119 / 1,519 | 79,100 (>32 KiB) | 6,635 | Unique (`omitted=178`) | Unique (>32 KiB) | Unique (visible row) |
-| `virtualized_rows` | 2,158 / 2,158 (reset) | 1,676 | 6,082 | Unique (old ID rejected) | Unique | Ambiguous (`2` badges) |
-| `equal_labels_and_offscreen` | 2,058 / — | 2,272 | 6,092 | Unique via ancestry; `amb=1`, `fb=1` | Unique via ancestry | Ambiguous (`2` badges) |
+| `four_button_task` | 1,839 / 1,571 | 2,742 | 6,037 | Unique (`wrong=0`) | Unique | Unique |
+| `large_finder_list` | 23,207 / 1,519 | 79,100 (>32 KiB) | 6,635 | Unique (`omitted=178`) | Unique (>32 KiB) | Unique (visible row) |
+| `virtualized_rows` | 2,284 / 2,284 (reset) | 1,676 | 6,082 | Unique (old ID rejected) | Unique | Ambiguous (`2` badges) |
+| `equal_labels_and_offscreen` | 2,110 / — | 2,272 | 6,092 | Unique via ancestry; `amb=1`, `fb=1` | Unique via ancestry | Ambiguous (`2` badges) |
 | `ax_poor_canvas` (sparse semantics) | 827 / — | 516 | 5,909 | `RequestScopedImage` (`fb=1`) | Miss (`0` controls) | Unique (drawn target) |
-| `truncation_boundary` (4 KiB cap) | 3,902 / — | 38,199 (>32 KiB) | 7,269 | `RequestDetail(TextRange)` | Unique (>32 KiB) | Unique (clipped view) |
-| `protected_text` | 1,201 / 939 | 1,112 | 5,965 | Redacted (`0` leaks) | Suppressed (`miss=1`) | Masked (`Unlock` ok) |
-| `browser_tree_waking` | 1,518 / 1,093 (waking reset) | 1,786 | 6,022 | `RequestResync` -> Unique | Unique (awake) | Miss (waking) -> Unique |
+| `truncation_boundary` (4 KiB cap) | 3,942 / — | 38,199 (>32 KiB) | 7,269 | `RequestDetail(TextRange)` | Unique (>32 KiB) | Unique (clipped view) |
+| `protected_text` | 1,266 / 963 | 1,112 | 5,965 | Redacted (`0` leaks) | Suppressed (`miss=1`) | Masked (`Unlock` ok) |
+| `browser_tree_waking` | 1,606 / 1,134 (waking reset) | 1,786 | 6,022 | `RequestResync` -> Unique | Unique (awake) | Miss (waking) -> Unique |
 
 - **Where compact is larger than raw JSON:** On tiny 2–6 node trees
-  (`virtualized_rows`: 2,158 B vs 1,676 B; `ax_poor_canvas`: 827 B vs 516 B;
-  `protected_text` full: 1,201 B vs 1,112 B, though its delta is 939 B), the
+  (`virtualized_rows`: 2,284 B vs 1,676 B; `ax_poor_canvas`: 827 B vs 516 B;
+  `protected_text` full: 1,266 B vs 1,112 B, though its delta is 963 B), the
   fixed read-only envelope (`authority`, `untrusted_ui_data`, `data_notice`,
   `omissions`, `surface_signals`) outweighs raw node arrays.
-- **Over-pruned negative control (`PruningMode::OverPrunedUnsafe`):** Strips
-  ancestry, bounds, identifier, and off-screen state (1,375 B vs 2,097 B safe),
-  causing 1 failed equal-label disambiguation and 1 wrong choice on an
+- **Over-pruned negative control (`#[cfg(test)] PruningMode::OverPrunedUnsafe`):**
+  Strips ancestry, bounds, identifier, and off-screen state (1,375 B vs 2,149 B
+  safe), causing 1 failed equal-label disambiguation and 1 wrong choice on an
   off-screen control.
 
 ### Live macOS 26.6.2 Arm64 Guest Native Probe (`CompactContext.swift`)
 
 Measured separately from offline estimates in an isolated Sky Box guest:
 
-- Full bounded compact map (`max_elements=28` on 104 nodes): `8,212` B, `28`
-  controls, `76` omitted, `5` pruned wrappers, `323` live AX IPC round trips.
-- Live swap (`"7"` moving `display_index` `3 -> 5`): incremental delta
-  `3,507` B vs fresh full reset `8,200` B (`-57.2%`), exact control parity.
+- Full bounded compact map (`max_elements=28` on 103 nodes): `8,740` B, `28`
+  controls, `75` omitted, `5` pruned wrappers, `323` live AX IPC round trips.
+- Live swap (`"7"` moving `display_index` `2 -> 4`): incremental delta
+  `3,740` B vs fresh full reset `8,685` B (`-56.9%`), exact control parity.
 - Live targeted detail reads (`Document Notes` `NSTextView`): `AXStringForRange`
   `7` trips, `AXLineForIndex`+`AXRangeForLine`+`AXStringForRange` `9` trips,
   `AXBoundsForRange` `7` trips, batched `Attributes` `7` trips.
-- Live negative checks: `NSSecureTextField` redacted (`0` sentinel leaks),
-  mid-getter protection flip (`protection_changed_during_read`) redacted (`0`
-  sentinel leaks), recycled `AXRow` detail read refused (`SnapshotStale`),
-  foreign session/window and stale revision rejected, and one-shot action handle
-  survived `6+` read-only compact pulls without eviction or spurious callbacks.
-
+- Live virtualized row detail read (`Folder A -> Details` in `NSOutlineView`):
+  pre-recycle positive read succeeded (`103` live AX IPC round trips via
+  on-demand `Baseline` row-path binding), and post-recycle detail read failed
+  closed with `SnapshotStale` (`"macOS cannot verify a recycled ancestor of the
+  target; observe again"`).
+- Live negative checks: `NSSecureTextField` redacted `AXValue` and
+  `AXValueDescription` (`0` sentinel leaks), mid-getter protection flip
+  (`protection_changed_during_read`) redacted `AXValue`, `AXValueDescription`,
+  and text range (`0` sentinel leaks), foreign session/window and stale revision
+  rejected, and one-shot action handle survived `6+` read-only compact pulls
+  without eviction or spurious callbacks.

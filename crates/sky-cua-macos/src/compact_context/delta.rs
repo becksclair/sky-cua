@@ -406,6 +406,7 @@ fn same_control_ignoring_display_index(a: &CompactControl, b: &CompactControl) -
         && a.label_truncated == b.label_truncated
         && a.ancestry == b.ancestry
         && a.dialog == b.dialog
+        && a.dialog_truncated == b.dialog_truncated
         && a.state == b.state
         && a.actions == b.actions
         && a.bounds == b.bounds

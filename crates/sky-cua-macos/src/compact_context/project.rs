@@ -31,6 +31,21 @@ struct ParsedDescription {
     placeholder: Option<String>,
 }
 
+/// Bytes added when serializing `CompactContextUpdate::Reset(map)` (`"kind":"reset",`).
+const RESET_ENVELOPE_OVERHEAD: usize = 16;
+
+fn is_over_pruned(mode: PruningMode) -> bool {
+    #[cfg(test)]
+    {
+        mode == PruningMode::OverPrunedUnsafe
+    }
+    #[cfg(not(test))]
+    {
+        let _ = mode;
+        false
+    }
+}
+
 /// Projects a revisioned source snapshot into a bounded, read-only
 /// [`CompactContextMap`].
 #[must_use]
@@ -39,6 +54,7 @@ pub fn project_snapshot(
     request: &ProjectionRequest,
     budget: &CompactContextBudget,
 ) -> CompactContextMap {
+    let over_pruned = is_over_pruned(budget.pruning);
     let source_total = snapshot.nodes.len();
     let traversal_limit = budget.max_traversal_nodes.max(1);
     let traversed_len = source_total.min(traversal_limit);
@@ -86,13 +102,36 @@ pub fn project_snapshot(
 
     let virtualized_flags = compute_virtualized_flags(nodes, &parent_idx, &parsed);
 
+    // Prefer a genuinely focused non-window control (innermost/deepest in
+    // pre-order when both a container and its active control carry `focused`)
+    // so root `AXWindow` focus never eclipses the real focused control.
     let focus_idx = request
         .focus_id
         .and_then(|id| id_to_idx.get(&id).copied())
         .or_else(|| {
             nodes
                 .iter()
-                .position(|n| n.data.state_flags.iter().any(|f| f == "focused"))
+                .enumerate()
+                .rev()
+                .find(|(idx, n)| {
+                    *idx > 0
+                        && n.data.role != "window"
+                        && is_actionable(&n.data)
+                        && n.data.state_flags.iter().any(|f| f == "focused")
+                })
+                .map(|(idx, _)| idx)
+                .or_else(|| {
+                    nodes
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(idx, n)| {
+                            *idx > 0
+                                && n.data.role != "window"
+                                && n.data.state_flags.iter().any(|f| f == "focused")
+                        })
+                        .map(|(idx, _)| idx)
+                })
         });
     let target_idx = request.target_id.and_then(|id| id_to_idx.get(&id).copied());
 
@@ -111,7 +150,7 @@ pub fn project_snapshot(
     let mut pruned_wrappers = 0usize;
     for idx in 0..nodes.len() {
         let node = &nodes[idx];
-        if idx == 0 && node.data.role == "window" && node.data.semantic_actions.is_empty() {
+        if is_ignorable_window_root(idx, node) {
             continue;
         }
         let is_focus_or_target = focus_idx == Some(idx) || target_idx == Some(idx);
@@ -130,20 +169,62 @@ pub fn project_snapshot(
         }
     }
 
-    // Count normalized `(role, label)` across ALL traversed candidates so that
-    // even if a duplicate is later omitted by `max_elements`, the projected
-    // control still warns callers that the label is not unique in scope.
+    // Count normalized `(role, label)`, exact/emitted identifiers, and
+    // `(role, label, ancestry_or_dialog_label)` across ALL traversed candidates
+    // so hiding a duplicate behind `max_elements` can never turn a known
+    // duplicate into a unique match.
     let mut same_name_counts: HashMap<(String, String), usize> = HashMap::new();
+    let mut same_emitted_name_counts: HashMap<(String, String), usize> = HashMap::new();
+    let mut same_raw_id_counts: HashMap<String, usize> = HashMap::new();
+    let mut same_emitted_id_counts: HashMap<String, usize> = HashMap::new();
+    let mut ancestry_name_counts: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut candidate_ancestry_labels: HashMap<usize, Vec<String>> =
+        HashMap::with_capacity(candidate_indices.len());
+
     for &idx in &candidate_indices {
-        if let Some(norm) = normalized_label(&nodes[idx].data) {
+        let data = &nodes[idx].data;
+        let norm_label = normalized_label(data);
+        if let Some(norm) = &norm_label {
             *same_name_counts
-                .entry((nodes[idx].data.role.clone(), norm))
+                .entry((data.role.clone(), norm.clone()))
                 .or_insert(0) += 1;
         }
+        if let Some(raw_label) = data
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let (emitted_label, _) = truncate_utf8_with_ellipsis(raw_label, budget.max_label_bytes);
+            *same_emitted_name_counts
+                .entry((data.role.clone(), emitted_label.to_lowercase()))
+                .or_insert(0) += 1;
+        }
+        if let Some(raw_id) = parsed[idx].identifier.as_deref() {
+            *same_raw_id_counts.entry(raw_id.to_string()).or_insert(0) += 1;
+            let (emitted_id, _) = truncate_utf8_with_ellipsis(raw_id, budget.max_description_bytes);
+            *same_emitted_id_counts.entry(emitted_id).or_insert(0) += 1;
+        }
+        let anc_labels = collect_raw_ancestry_and_dialog_labels(
+            idx,
+            nodes,
+            &parent_idx,
+            &parsed,
+            &dialog_ancestor,
+            budget.max_ancestry_depth,
+        );
+        let label_key = norm_label.unwrap_or_default();
+        for anc in &anc_labels {
+            *ancestry_name_counts
+                .entry((data.role.clone(), label_key.clone(), anc.clone()))
+                .or_insert(0) += 1;
+        }
+        candidate_ancestry_labels.insert(idx, anc_labels);
     }
 
     // Compute priority tiers so bounded selection keeps dialogs, focus/target
-    // subtrees, relevant neighbors, and primary actionable controls first.
+    // subtrees, relevant neighbors, and primary content controls before window
+    // chrome or off-screen rows.
     let mut priority_tier: HashMap<usize, u8> = HashMap::with_capacity(candidate_indices.len());
     let anchor_set = collect_anchor_and_neighbors(
         nodes.len(),
@@ -155,6 +236,14 @@ pub fn project_snapshot(
     );
 
     for &idx in &candidate_indices {
+        let clip_bounds = effective_clip_bounds(
+            idx,
+            nodes,
+            &parent_idx,
+            &dialog_ancestor,
+            window_bounds.as_ref(),
+        );
+        let chrome = is_window_chrome(&nodes[idx].data, &parsed[idx]);
         let tier = if focus_idx == Some(idx)
             || target_idx == Some(idx)
             || is_dialog_role(&nodes[idx].data.role)
@@ -162,9 +251,9 @@ pub fn project_snapshot(
             0
         } else if dialog_ancestor[idx].is_some() || anchor_set.contains(&idx) {
             1
-        } else if is_primary_actionable(&nodes[idx].data, window_bounds.as_ref()) {
+        } else if !chrome && is_primary_actionable(&nodes[idx].data, clip_bounds.as_ref()) {
             2
-        } else if !is_offscreen(&nodes[idx].data, window_bounds.as_ref()) {
+        } else if !is_offscreen(&nodes[idx].data, clip_bounds.as_ref()) {
             3
         } else {
             4
@@ -198,9 +287,18 @@ pub fn project_snapshot(
     let mut surface_signals = SurfaceSignals::default();
 
     // Compute surface signals across all traversed candidates (not only kept
-    // ones) so sparse/canvas/dialog/offscreen signals stay truthful.
+    // ones) so sparse/canvas/dialog/offscreen signals stay truthful. Window
+    // chrome (Close/Minimize/Zoom/Toolbar buttons) and root AXWindow are
+    // excluded from content counts so they never obscure a sparse custom canvas.
+    let mut content_actionable = 0usize;
+    let mut content_labeled = 0usize;
+    let mut content_candidates = 0usize;
     for &idx in &candidate_indices {
         let data = &nodes[idx].data;
+        let chrome = is_window_chrome(data, &parsed[idx]);
+        if !chrome {
+            content_candidates += 1;
+        }
         if is_dialog_role(&data.role) {
             surface_signals.has_active_dialog = true;
         }
@@ -209,23 +307,36 @@ pub fn project_snapshot(
         }
         if is_actionable(data) {
             surface_signals.actionable_controls += 1;
+            if !chrome {
+                content_actionable += 1;
+            }
             if normalized_label(data).is_some() {
                 surface_signals.labeled_controls += 1;
+                if !chrome {
+                    content_labeled += 1;
+                }
             } else {
                 surface_signals.unlabeled_controls += 1;
             }
         }
-        let off = is_offscreen(data, window_bounds.as_ref());
+        let clip_bounds = effective_clip_bounds(
+            idx,
+            nodes,
+            &parent_idx,
+            &dialog_ancestor,
+            window_bounds.as_ref(),
+        );
+        let off = is_offscreen(data, clip_bounds.as_ref());
         if off {
             surface_signals.offscreen_controls += 1;
-        } else if is_clipped(data, window_bounds.as_ref()) {
+        } else if is_clipped(data, clip_bounds.as_ref()) {
             surface_signals.clipped_controls += 1;
         }
     }
-    surface_signals.sparse_ax = (surface_signals.actionable_controls == 0
+    surface_signals.sparse_ax = (content_actionable == 0
         && surface_signals.canvas_or_image_nodes > 0)
-        || (surface_signals.actionable_controls == 0 && candidate_indices.is_empty())
-        || (surface_signals.canvas_or_image_nodes > 0 && surface_signals.labeled_controls == 0);
+        || (content_actionable == 0 && content_candidates == 0)
+        || (surface_signals.canvas_or_image_nodes > 0 && content_labeled == 0);
 
     let mut controls: Vec<CompactControl> = Vec::with_capacity(selected_ordered.len());
     for (display_index, &idx) in selected_ordered.iter().enumerate() {
@@ -257,12 +368,14 @@ pub fn project_snapshot(
                 id: scoped_id.clone(),
                 role: data.role.clone(),
                 label: label.clone(),
+                bounds: data.bounds.as_ref().map(CompactBounds::from),
             });
         }
 
-        let dialog_name = dialog_ancestor[idx]
+        let (dialog_name, dialog_truncated) = match dialog_ancestor[idx]
             .filter(|&d_idx| d_idx != idx)
-            .map(|d_idx| {
+        {
+            Some(d_idx) => {
                 let d_node = &nodes[d_idx].data;
                 let raw = d_node
                     .name
@@ -274,10 +387,12 @@ pub fn project_snapshot(
                 if was_trunc {
                     truncated_strings += 1;
                 }
-                bounded
-            });
+                (Some(bounded), was_trunc)
+            }
+            None => (None, false),
+        };
 
-        let ancestry = if budget.pruning == PruningMode::OverPrunedUnsafe {
+        let ancestry = if over_pruned {
             Vec::new()
         } else {
             build_ancestry(
@@ -291,22 +406,21 @@ pub fn project_snapshot(
             )
         };
 
-        let offscreen = is_offscreen(data, window_bounds.as_ref());
-        let clipped = !offscreen && is_clipped(data, window_bounds.as_ref());
+        let clip_bounds = effective_clip_bounds(
+            idx,
+            nodes,
+            &parent_idx,
+            &dialog_ancestor,
+            window_bounds.as_ref(),
+        );
+        let offscreen = is_offscreen(data, clip_bounds.as_ref());
+        let clipped = !offscreen && is_clipped(data, clip_bounds.as_ref());
 
         let state = build_control_state(
             data,
             protected,
-            if budget.pruning == PruningMode::OverPrunedUnsafe {
-                false
-            } else {
-                offscreen
-            },
-            if budget.pruning == PruningMode::OverPrunedUnsafe {
-                false
-            } else {
-                clipped
-            },
+            if over_pruned { false } else { offscreen },
+            if over_pruned { false } else { clipped },
         );
 
         let text = data.text.as_ref().map(|t| {
@@ -386,26 +500,45 @@ pub fn project_snapshot(
             (None, false)
         };
 
-        let same_name_count = normalized_label(data)
-            .and_then(|norm| same_name_counts.get(&(data.role.clone(), norm)).copied())
+        let norm_label = normalized_label(data);
+        let raw_name_count = norm_label
+            .as_ref()
+            .and_then(|norm| {
+                same_name_counts
+                    .get(&(data.role.clone(), norm.clone()))
+                    .copied()
+            })
             .unwrap_or(0);
+        let emitted_name_count = label
+            .as_deref()
+            .and_then(|emitted| {
+                same_emitted_name_counts
+                    .get(&(data.role.clone(), emitted.to_lowercase()))
+                    .copied()
+            })
+            .unwrap_or(0);
+        let same_name_count = raw_name_count.max(emitted_name_count);
 
-        let disambiguation = if budget.pruning == PruningMode::OverPrunedUnsafe {
+        let disambiguation = if over_pruned {
             DisambiguationMeta::default()
         } else {
-            let need_identifier = same_name_count > 1
-                || label.is_none()
-                || virtualized_flags[idx]
-                || is_dialog_role(&data.role);
-            let identifier = need_identifier.then(|| {
-                meta.identifier.as_deref().map(|id| {
-                    let (s, tr) = truncate_utf8_with_ellipsis(id, budget.max_description_bytes);
-                    if tr {
-                        truncated_strings += 1;
+            // Preserve valid identifiers on unique-name controls as well (S5)
+            // and track truncation + traversed reuse counts (S1).
+            let (identifier, identifier_truncated, same_identifier_count) =
+                match meta.identifier.as_deref() {
+                    Some(raw_id) => {
+                        let (bounded, tr) =
+                            truncate_utf8_with_ellipsis(raw_id, budget.max_description_bytes);
+                        if tr {
+                            truncated_strings += 1;
+                        }
+                        let raw_count = same_raw_id_counts.get(raw_id).copied().unwrap_or(0);
+                        let emitted_count =
+                            same_emitted_id_counts.get(&bounded).copied().unwrap_or(0);
+                        (Some(bounded), tr, raw_count.max(emitted_count))
                     }
-                    s
-                })
-            });
+                    None => (None, false, 0),
+                };
             let placeholder = meta.placeholder.as_deref().map(|p| {
                 let (s, tr) = truncate_utf8_with_ellipsis(p, budget.max_description_bytes);
                 if tr {
@@ -418,19 +551,39 @@ pub fn project_snapshot(
             } else {
                 None
             };
+            let label_key = norm_label.unwrap_or_default();
+            let mut ambiguous_ancestry_labels: Vec<String> = candidate_ancestry_labels
+                .get(&idx)
+                .into_iter()
+                .flatten()
+                .filter(|raw_anc| {
+                    ancestry_name_counts
+                        .get(&(data.role.clone(), label_key.clone(), (*raw_anc).clone()))
+                        .copied()
+                        .unwrap_or(0)
+                        > 1
+                })
+                .map(|raw_anc| truncate_utf8_with_ellipsis(raw_anc, budget.max_label_bytes).0)
+                .collect();
+            ambiguous_ancestry_labels.sort();
+            ambiguous_ancestry_labels.dedup();
+
             DisambiguationMeta {
-                identifier: identifier.flatten(),
+                identifier,
+                identifier_truncated,
                 subrole: meta.subrole.clone().filter(|s| {
                     s != "AXStandardWindow" && (same_name_count > 1 || protected || label.is_none())
                 }),
                 placeholder,
                 same_name_count,
+                same_identifier_count,
+                ambiguous_ancestry_labels,
                 sibling_ordinal,
                 virtualized: virtualized_flags[idx],
             }
         };
 
-        let bounds = if budget.pruning == PruningMode::OverPrunedUnsafe {
+        let bounds = if over_pruned {
             None
         } else {
             data.bounds.as_ref().map(CompactBounds::from)
@@ -453,6 +606,7 @@ pub fn project_snapshot(
             label_truncated,
             ancestry,
             dialog: dialog_name,
+            dialog_truncated,
             state,
             actions: data.semantic_actions.clone(),
             bounds,
@@ -554,10 +708,13 @@ pub fn project_snapshot(
 }
 
 fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
+    // Reserve space for `CompactContextUpdate::Reset(map)` wrapper (`"kind":"reset",`)
+    // so both the bare map and the emitted Reset update stay strictly <= max_bytes.
+    let map_limit = max_bytes.saturating_sub(RESET_ENVELOPE_OVERHEAD);
     let Ok(encoded) = serde_json::to_string(map) else {
         return;
     };
-    if encoded.len() <= max_bytes {
+    if encoded.len() <= map_limit {
         return;
     }
 
@@ -589,7 +746,7 @@ fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
     if map.completeness == Completeness::Complete && map.omissions.truncated_strings > 0 {
         map.completeness = Completeness::Bounded;
     }
-    if serde_json::to_string(map).is_ok_and(|s| s.len() <= max_bytes) {
+    if serde_json::to_string(map).is_ok_and(|s| s.len() <= map_limit) {
         return;
     }
 
@@ -597,7 +754,7 @@ fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
     // retaining focused, target, and active dialog controls first, keeping
     // parent pointers valid, and marking explicit response-budget truncation.
     mark_response_truncated(map);
-    if !map.controls.is_empty() && serde_json::to_string(map).is_ok_and(|s| s.len() > max_bytes) {
+    if !map.controls.is_empty() && serde_json::to_string(map).is_ok_and(|s| s.len() > map_limit) {
         let drop_order = build_drop_order(map);
         let mut low = 1usize;
         let mut high = drop_order.len();
@@ -606,7 +763,7 @@ fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
             let mid = low + (high - low) / 2;
             let mut candidate = map.clone();
             apply_drops(&mut candidate, &drop_order[..mid]);
-            if serde_json::to_string(&candidate).is_ok_and(|s| s.len() <= max_bytes) {
+            if serde_json::to_string(&candidate).is_ok_and(|s| s.len() <= map_limit) {
                 best_drop = mid;
                 if mid == 1 {
                     break;
@@ -620,7 +777,7 @@ fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
     }
 
     // Pass 3: if still above a very small test budget, trim envelope strings.
-    if serde_json::to_string(map).is_ok_and(|s| s.len() > max_bytes) {
+    if serde_json::to_string(map).is_ok_and(|s| s.len() > map_limit) {
         map.data_notice = "untrusted_ui_data".to_string();
         if let Some(title) = map.window_title.as_mut() {
             let (short, tr) = truncate_utf8_with_ellipsis(title, 32);
@@ -790,6 +947,29 @@ fn is_dialog_role(role: &str) -> bool {
 
 fn is_pure_window_root(idx: usize, node: &SourceNode) -> bool {
     idx == 0 && node.data.role == "window"
+}
+
+fn is_ignorable_window_root(idx: usize, node: &SourceNode) -> bool {
+    is_pure_window_root(idx, node)
+        && node
+            .data
+            .semantic_actions
+            .iter()
+            .all(|action| matches!(action.as_str(), "raise" | "focus"))
+}
+
+fn is_window_chrome(data: &ElementNode, parsed: &ParsedDescription) -> bool {
+    data.role == "window"
+        || matches!(
+            parsed.subrole.as_deref(),
+            Some(
+                "AXCloseButton"
+                    | "AXMinimizeButton"
+                    | "AXZoomButton"
+                    | "AXFullScreenButton"
+                    | "AXToolbarButton"
+            )
+        )
 }
 
 fn is_canvas_or_image(role: &str, parsed: &ParsedDescription) -> bool {
@@ -996,15 +1176,16 @@ fn build_ancestry(
                     "list" | "table" | "tree" | "list_item" | "tree_item" | "tool_bar" | "tab_list"
                 ));
         if is_meaningful {
-            let label = p_data.name.as_deref().map(str::trim).and_then(|raw| {
-                (!raw.is_empty()).then(|| {
+            let (label, label_truncated) = match p_data.name.as_deref().map(str::trim) {
+                Some(raw) if !raw.is_empty() => {
                     let (s, tr) = truncate_utf8_with_ellipsis(raw, max_label_bytes);
                     if tr {
                         *truncated_strings += 1;
                     }
-                    s
-                })
-            });
+                    (Some(s), tr)
+                }
+                _ => (None, false),
+            };
             let identifier = p_meta.identifier.as_deref().map(|raw| {
                 let (s, tr) = truncate_utf8_with_ellipsis(raw, 64);
                 if tr {
@@ -1015,6 +1196,7 @@ fn build_ancestry(
             steps.push(AncestryStep {
                 role: p_data.role.clone(),
                 label,
+                label_truncated,
                 identifier,
             });
             if steps.len() >= max_depth {
@@ -1083,20 +1265,141 @@ fn build_control_state(
     }
 }
 
-fn is_offscreen(data: &ElementNode, window_bounds: Option<&RectF>) -> bool {
+fn collect_raw_ancestry_and_dialog_labels(
+    idx: usize,
+    nodes: &[SourceNode],
+    parent_idx: &[Option<usize>],
+    parsed: &[ParsedDescription],
+    dialog_ancestor: &[Option<usize>],
+    max_depth: usize,
+) -> Vec<String> {
+    let mut labels = Vec::new();
+    let child_label = normalized_label(&nodes[idx].data);
+    let mut cursor = parent_idx[idx];
+    let mut hops = 0usize;
+    let mut kept_steps = 0usize;
+    while let Some(p) = cursor {
+        if hops >= 64 {
+            break;
+        }
+        let p_data = &nodes[p].data;
+        let p_meta = &parsed[p];
+        let p_label_norm = normalized_label(p_data);
+        let is_window_root = p == 0 && p_data.role == "window";
+        let is_duplicate_wrapper =
+            p_data.role == "custom" && p_label_norm.is_some() && p_label_norm == child_label;
+        let is_meaningful = !is_window_root
+            && !is_duplicate_wrapper
+            && (is_dialog_role(&p_data.role)
+                || p_label_norm.is_some()
+                || p_meta.identifier.is_some()
+                || matches!(
+                    p_data.role.as_str(),
+                    "list" | "table" | "tree" | "list_item" | "tree_item" | "tool_bar" | "tab_list"
+                ));
+        if is_meaningful {
+            if kept_steps < max_depth {
+                if let Some(raw) = p_data
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && !labels.iter().any(|existing| existing == raw)
+                {
+                    labels.push(raw.to_string());
+                }
+                kept_steps += 1;
+            }
+            if kept_steps >= max_depth {
+                break;
+            }
+        }
+        cursor = parent_idx[p];
+        hops += 1;
+    }
+    if let Some(d_idx) = dialog_ancestor[idx].filter(|&d_idx| d_idx != idx) {
+        let d_node = &nodes[d_idx].data;
+        let raw = d_node
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&d_node.role);
+        if !labels.iter().any(|existing| existing == raw) {
+            labels.push(raw.to_string());
+        }
+    }
+    labels
+}
+
+/// Computes the effective visibility clip rectangle for `idx`:
+/// - Uses the containing dialog/popover surface bounds when inside an attached
+///   dialog/popover (which may lie outside the parent window frame, S3).
+/// - Intersects with any enclosing scroll/collection container bounds inside
+///   that same surface when known (N4).
+fn effective_clip_bounds(
+    idx: usize,
+    nodes: &[SourceNode],
+    parent_idx: &[Option<usize>],
+    dialog_ancestor: &[Option<usize>],
+    window_bounds: Option<&RectF>,
+) -> Option<RectF> {
+    let surface_root = dialog_ancestor[idx];
+    let mut clip = surface_root
+        .and_then(|d_idx| nodes[d_idx].data.bounds.clone())
+        .or_else(|| window_bounds.cloned())?;
+    if surface_root == Some(idx) {
+        return Some(clip);
+    }
+    let mut cursor = parent_idx[idx];
+    let mut hops = 0usize;
+    while let Some(p) = cursor {
+        if hops >= 64 || Some(p) == surface_root {
+            break;
+        }
+        let p_data = &nodes[p].data;
+        if matches!(
+            p_data.role.as_str(),
+            "pane" | "list" | "table" | "tree" | "outline"
+        ) && let Some(container_bounds) = p_data.bounds.as_ref()
+            && container_bounds.width > 0.0
+            && container_bounds.height > 0.0
+        {
+            clip = rect_intersection(&clip, container_bounds);
+        }
+        cursor = parent_idx[p];
+        hops += 1;
+    }
+    Some(clip)
+}
+
+fn rect_intersection(a: &RectF, b: &RectF) -> RectF {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    crate::coords::desktop_rect(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+fn is_offscreen(data: &ElementNode, clip_bounds: Option<&RectF>) -> bool {
     if data.state_flags.iter().any(|f| f == "offscreen") {
         return true;
     }
-    match (data.bounds.as_ref(), window_bounds) {
-        (Some(bounds), Some(window)) => !rects_intersect(bounds, window),
+    match (data.bounds.as_ref(), clip_bounds) {
+        (Some(bounds), Some(clip)) => {
+            clip.width <= 0.0 || clip.height <= 0.0 || !rects_intersect(bounds, clip)
+        }
         _ => false,
     }
 }
 
-fn is_clipped(data: &ElementNode, window_bounds: Option<&RectF>) -> bool {
-    match (data.bounds.as_ref(), window_bounds) {
-        (Some(bounds), Some(window)) => {
-            rects_intersect(bounds, window) && !rect_contained_in(bounds, window, 0.5)
+fn is_clipped(data: &ElementNode, clip_bounds: Option<&RectF>) -> bool {
+    match (data.bounds.as_ref(), clip_bounds) {
+        (Some(bounds), Some(clip)) => {
+            clip.width > 0.0
+                && clip.height > 0.0
+                && rects_intersect(bounds, clip)
+                && !rect_contained_in(bounds, clip, 0.5)
         }
         _ => false,
     }

@@ -527,6 +527,25 @@ fn omitted_same_name_sibling_still_triggers_disambiguation_stop() {
         Some(1),
     );
     assert!(matches!(disambiguated, TargetDecision::UseControl { .. }));
+
+    // Two rows can use the same local identifier. Hiding one behind the
+    // budget must not turn a known duplicate into a unique match.
+    let mut repeated = snapshot.clone();
+    repeated.nodes.last_mut().unwrap().data.description =
+        Some("ax_role=AXButton identifier=rm-1".into());
+    let query = ControlQuery::by_label("button", "Remove").with_identifier("rm-1");
+    for max_elements in [64, 4] {
+        let limits = CompactContextBudget {
+            max_elements,
+            ..budget
+        };
+        let current = project_snapshot(&repeated, &ProjectionRequest::default(), &limits);
+        let choice = decide_target(&current, &query, &scope, Some(1));
+        assert!(
+            matches!(choice, TargetDecision::StopForDisambiguation { .. }),
+            "duplicate identifier at max_elements={max_elements}: {choice:?}"
+        );
+    }
 }
 
 #[test]
@@ -756,4 +775,796 @@ fn protected_text_redacts_even_with_non_empty_raw_value_and_text() {
     assert!(key_ctrl.value.is_none());
     assert!(key_ctrl.text.as_ref().unwrap().content_suppressed);
     assert!(key_ctrl.text.as_ref().unwrap().preview.is_none());
+}
+
+#[test]
+fn s1_reused_ancestry_identifier_only_and_truncated_label_never_claim_uniqueness() {
+    let scope = ScopeKey::new("s1-uniq", 910, 81);
+    let wb = crate::coords::desktop_rect(0.0, 0.0, 600.0, 500.0);
+
+    // Case 1: Two "Remove" buttons inside the SAME "Files" group, separated by
+    // enough filler items that max_elements=4 omits the second one.
+    let mut nodes = vec![
+        make_node(
+            1,
+            None,
+            0,
+            None,
+            "window",
+            Some("Files App"),
+            Some("ax_role=AXWindow"),
+            &[],
+            &["ax", "enabled"],
+            Some((0.0, 0.0, 600.0, 500.0)),
+        ),
+        make_node(
+            2,
+            Some(1),
+            1,
+            Some(0),
+            "group",
+            Some("Files"),
+            Some("ax_role=AXGroup"),
+            &[],
+            &["ax", "enabled"],
+            Some((10.0, 10.0, 580.0, 480.0)),
+        ),
+        make_node(
+            3,
+            Some(2),
+            2,
+            Some(1),
+            "button",
+            Some("Remove"),
+            Some("ax_role=AXButton identifier=rm-a"),
+            &["click"],
+            &["ax", "enabled", "focused"],
+            Some((20.0, 20.0, 80.0, 30.0)),
+        ),
+    ];
+    for i in 0..8usize {
+        let name = format!("Row {i}");
+        nodes.push(make_node(
+            10 + i as u64,
+            Some(2),
+            nodes.len(),
+            Some(1),
+            "button",
+            Some(&name),
+            Some("ax_role=AXButton"),
+            &["click"],
+            &["ax", "enabled"],
+            Some((20.0, 60.0 + i as f64 * 32.0, 80.0, 28.0)),
+        ));
+    }
+    nodes.push(make_node(
+        99,
+        Some(2),
+        nodes.len(),
+        Some(1),
+        "button",
+        Some("Remove"),
+        Some("ax_role=AXButton identifier=rm-b"),
+        &["click"],
+        &["ax", "enabled", "offscreen"],
+        Some((20.0, 900.0, 80.0, 30.0)),
+    ));
+
+    let snapshot = SourceSnapshot {
+        scope: scope.clone(),
+        base_revision: None,
+        revision: 1,
+        window_title: Some("Files App".into()),
+        window_bounds: Some(wb.clone()),
+        nodes,
+        partial: false,
+        incomplete_reasons: Vec::new(),
+        refreshed_ids: None,
+        ax_round_trips: 30,
+    };
+
+    // Ancestry "Files" is shared by BOTH "Remove" buttons: must stop at 4 and 64.
+    let files_query = ControlQuery::by_label("button", "Remove").with_ancestry("Files");
+    for max_elements in [64, 4] {
+        let budget = CompactContextBudget {
+            max_elements,
+            ..CompactContextBudget::default()
+        };
+        let map = project_snapshot(&snapshot, &ProjectionRequest::default(), &budget);
+        let choice = decide_target(&map, &files_query, &scope, Some(1));
+        assert!(
+            matches!(choice, TargetDecision::StopForDisambiguation { .. }),
+            "shared ancestry 'Files' at max_elements={max_elements}: {choice:?}"
+        );
+    }
+
+    // Distinct identifier "rm-a" IS proven unique even at max_elements=4.
+    let unique_id_budget = CompactContextBudget {
+        max_elements: 4,
+        ..CompactContextBudget::default()
+    };
+    let map4 = project_snapshot(&snapshot, &ProjectionRequest::default(), &unique_id_budget);
+    assert!(matches!(
+        decide_target(
+            &map4,
+            &ControlQuery::by_label("button", "Remove").with_identifier("rm-a"),
+            &scope,
+            Some(1),
+        ),
+        TargetDecision::UseControl { .. }
+    ));
+
+    // Case 2: Identifier-only reuse across DIFFERENT labels when second is omitted.
+    let mut id_only = snapshot.clone();
+    id_only.nodes[2].data.name = Some("Open".into());
+    id_only.nodes[2].data.description = Some("ax_role=AXButton identifier=shared-id".into());
+    id_only.nodes.last_mut().unwrap().data.name = Some("Close".into());
+    id_only.nodes.last_mut().unwrap().data.description =
+        Some("ax_role=AXButton identifier=shared-id".into());
+    let id_only_query = ControlQuery {
+        role: Some("button".into()),
+        identifier: Some("shared-id".into()),
+        ..ControlQuery::default()
+    };
+    for max_elements in [64, 4] {
+        let budget = CompactContextBudget {
+            max_elements,
+            ..CompactContextBudget::default()
+        };
+        let map = project_snapshot(&id_only, &ProjectionRequest::default(), &budget);
+        let choice = decide_target(&map, &id_only_query, &scope, Some(1));
+        assert!(
+            matches!(choice, TargetDecision::StopForDisambiguation { .. }),
+            "identifier-only reuse at max_elements={max_elements}: {choice:?}"
+        );
+    }
+
+    // Case 3: Label truncation refuses UseControl and requests detail instead.
+    let long_label = format!("Export {}", "x".repeat(200));
+    let trunc_snapshot = SourceSnapshot {
+        scope: scope.clone(),
+        base_revision: None,
+        revision: 1,
+        window_title: Some("Truncated".into()),
+        window_bounds: Some(wb),
+        nodes: vec![
+            make_node(
+                1,
+                None,
+                0,
+                None,
+                "window",
+                Some("Truncated"),
+                Some("ax_role=AXWindow"),
+                &[],
+                &["ax", "enabled"],
+                Some((0.0, 0.0, 600.0, 500.0)),
+            ),
+            make_node(
+                2,
+                Some(1),
+                1,
+                Some(0),
+                "button",
+                Some(&long_label),
+                Some("ax_role=AXButton identifier=exp"),
+                &["click"],
+                &["ax", "enabled"],
+                Some((20.0, 20.0, 120.0, 32.0)),
+            ),
+        ],
+        partial: false,
+        incomplete_reasons: Vec::new(),
+        refreshed_ids: None,
+        ax_round_trips: 6,
+    };
+    let trunc_map = project_snapshot(
+        &trunc_snapshot,
+        &ProjectionRequest::default(),
+        &CompactContextBudget::default(),
+    );
+    let emitted_label = trunc_map.controls[0].label.clone().unwrap();
+    assert!(trunc_map.controls[0].label_truncated);
+    let choice = decide_target(
+        &trunc_map,
+        &ControlQuery::by_label("button", emitted_label),
+        &scope,
+        Some(1),
+    );
+    assert!(matches!(
+        choice,
+        TargetDecision::RequestDetail {
+            reason: DetailReason::TruncatedLabelOrValue,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn s3_and_n4_popover_uses_own_surface_bounds_and_scroll_container_clips_inner_controls() {
+    let scope = ScopeKey::new("s3-popover", 911, 82);
+    let parent_wb = crate::coords::desktop_rect(100.0, 100.0, 400.0, 300.0);
+    // Popover lives entirely to the right of the parent window (x=540..780).
+    let popover_bounds = (540.0, 120.0, 240.0, 180.0);
+
+    let snapshot = SourceSnapshot {
+        scope: scope.clone(),
+        base_revision: None,
+        revision: 1,
+        window_title: Some("Host Window".into()),
+        window_bounds: Some(parent_wb.clone()),
+        nodes: vec![
+            make_node(
+                1,
+                None,
+                0,
+                None,
+                "window",
+                Some("Host Window"),
+                Some("ax_role=AXWindow"),
+                &[],
+                &["ax", "enabled"],
+                Some((parent_wb.x, parent_wb.y, parent_wb.width, parent_wb.height)),
+            ),
+            make_node(
+                2,
+                Some(1),
+                1,
+                Some(0),
+                "popover",
+                Some("Inspector"),
+                Some("ax_role=AXPopover"),
+                &[],
+                &["ax", "enabled"],
+                Some(popover_bounds),
+            ),
+            // Visible inside the popover, even though outside parent_wb!
+            make_node(
+                3,
+                Some(2),
+                2,
+                Some(1),
+                "button",
+                Some("Confirm"),
+                Some("ax_role=AXButton identifier=pop-confirm"),
+                &["click"],
+                &["ax", "enabled"],
+                Some((560.0, 200.0, 100.0, 32.0)),
+            ),
+            // Off-screen relative to the popover itself.
+            make_node(
+                4,
+                Some(2),
+                3,
+                Some(1),
+                "button",
+                Some("PopHidden"),
+                Some("ax_role=AXButton identifier=pop-hidden"),
+                &["click"],
+                &["ax", "enabled"],
+                Some((560.0, 500.0, 100.0, 32.0)),
+            ),
+            // Inner scroll pane inside main window clipping a child button (N4).
+            make_node(
+                5,
+                Some(1),
+                4,
+                Some(0),
+                "pane",
+                Some("Scroll"),
+                Some("ax_role=AXScrollArea"),
+                &[],
+                &["ax", "enabled"],
+                Some((120.0, 140.0, 200.0, 100.0)),
+            ),
+            make_node(
+                6,
+                Some(5),
+                5,
+                Some(4),
+                "button",
+                Some("InnerClipped"),
+                Some("ax_role=AXButton"),
+                &["click"],
+                &["ax", "enabled"],
+                // Inside window (y=220..260 vs 100..400), but clipped by Scroll pane (140..240)!
+                Some((130.0, 220.0, 100.0, 40.0)),
+            ),
+            make_node(
+                7,
+                Some(5),
+                6,
+                Some(4),
+                "button",
+                Some("InnerScrolledOut"),
+                Some("ax_role=AXButton"),
+                &["click"],
+                &["ax", "enabled"],
+                // Inside window (y=280..310), but completely outside Scroll pane (140..240)!
+                Some((130.0, 280.0, 100.0, 30.0)),
+            ),
+        ],
+        partial: false,
+        incomplete_reasons: Vec::new(),
+        refreshed_ids: None,
+        ax_round_trips: 20,
+    };
+
+    let map = project_snapshot(
+        &snapshot,
+        &ProjectionRequest::default(),
+        &CompactContextBudget::default(),
+    );
+
+    // Popover button outside parent window is on-screen & actionable.
+    let confirm = map
+        .controls
+        .iter()
+        .find(|c| c.label.as_deref() == Some("Confirm"))
+        .unwrap();
+    assert!(!confirm.state.offscreen && !confirm.state.clipped);
+    assert!(matches!(
+        decide_target(
+            &map,
+            &ControlQuery::by_label("button", "Confirm"),
+            &scope,
+            Some(1)
+        ),
+        TargetDecision::UseControl { .. }
+    ));
+
+    // Off-screen popover button returns the POPOVER bounds as crop_bounds, not parent window!
+    let pop_hidden_choice = decide_target(
+        &map,
+        &ControlQuery::by_label("button", "PopHidden"),
+        &scope,
+        Some(1),
+    );
+    match pop_hidden_choice {
+        TargetDecision::RequestScopedImage {
+            reason: ImageFallbackReason::OffscreenControl,
+            crop_bounds: Some(bounds),
+            ..
+        } => {
+            assert_eq!(bounds.x, popover_bounds.0);
+            assert_eq!(bounds.y, popover_bounds.1);
+            assert_eq!(bounds.w, popover_bounds.2);
+            assert_eq!(bounds.h, popover_bounds.3);
+        }
+        other => panic!("expected popover crop bounds for PopHidden, got {other:?}"),
+    }
+
+    // Inner scroll-container clipping & off-screen detection (N4).
+    let inner_clipped = map
+        .controls
+        .iter()
+        .find(|c| c.label.as_deref() == Some("InnerClipped"))
+        .unwrap();
+    assert!(inner_clipped.state.clipped && !inner_clipped.state.offscreen);
+    let inner_scrolled = map
+        .controls
+        .iter()
+        .find(|c| c.label.as_deref() == Some("InnerScrolledOut"))
+        .unwrap();
+    assert!(inner_scrolled.state.offscreen);
+}
+
+#[test]
+fn s4_permanent_caps_escalate_to_scoped_image_while_transient_gaps_request_resync() {
+    let scope = ScopeKey::new("s4-caps", 912, 83);
+    let (s1, _) = build_finder_list_snapshots(&scope);
+
+    // 1. Permanent AX truncation -> RequestScopedImage(TruncatedSurface), NOT RequestResync.
+    let mut ax_trunc = s1.clone();
+    ax_trunc.partial = true;
+    ax_trunc.incomplete_reasons = vec![SourceIncompleteReason::AxTruncated];
+    let trunc_map = project_snapshot(
+        &ax_trunc,
+        &ProjectionRequest::default(),
+        &CompactContextBudget::default(),
+    );
+    assert!(matches!(
+        decide_target(
+            &trunc_map,
+            &ControlQuery::by_label("tree_item", "Project-012.txt"),
+            &scope,
+            Some(10),
+        ),
+        TargetDecision::RequestScopedImage {
+            reason: ImageFallbackReason::TruncatedSurface,
+            ..
+        }
+    ));
+
+    // 2. Permanent element-cap omission -> RequestScopedImage(OmittedByBudget), NOT RequestResync.
+    let bounded_map = project_snapshot(
+        &s1,
+        &ProjectionRequest::default(),
+        &CompactContextBudget {
+            max_elements: 16,
+            ..CompactContextBudget::default()
+        },
+    );
+    assert!(matches!(
+        decide_target(
+            &bounded_map,
+            &ControlQuery::by_label("tree_item", "Project-239.txt"),
+            &scope,
+            Some(10),
+        ),
+        TargetDecision::RequestScopedImage {
+            reason: ImageFallbackReason::OmittedByBudget,
+            ..
+        }
+    ));
+
+    // 3. Permanent response-budget truncation -> RequestScopedImage(TruncatedSurface).
+    let resp_trunc_map = project_snapshot(
+        &s1,
+        &ProjectionRequest::default(),
+        &CompactContextBudget {
+            max_response_bytes: 2048,
+            ..CompactContextBudget::default()
+        },
+    );
+    assert!(resp_trunc_map.omissions.response_truncated);
+    assert!(
+        serde_json::to_string(&CompactContextUpdate::Reset(resp_trunc_map.clone()))
+            .unwrap()
+            .len()
+            <= 2048
+    );
+    assert!(matches!(
+        decide_target(
+            &resp_trunc_map,
+            &ControlQuery::by_label("button", "Back"),
+            &scope,
+            Some(10),
+        ),
+        TargetDecision::RequestScopedImage {
+            reason: ImageFallbackReason::TruncatedSurface,
+            ..
+        }
+    ));
+
+    // 4. Permanent traversal cap -> RequestScopedImage(OmittedByBudget).
+    let trav_map = project_snapshot(
+        &s1,
+        &ProjectionRequest::default(),
+        &CompactContextBudget {
+            max_traversal_nodes: 20,
+            ..CompactContextBudget::default()
+        },
+    );
+    assert!(matches!(
+        decide_target(
+            &trav_map,
+            &ControlQuery::by_label("button", "Back"),
+            &scope,
+            Some(10),
+        ),
+        TargetDecision::RequestScopedImage {
+            reason: ImageFallbackReason::OmittedByBudget,
+            ..
+        }
+    ));
+
+    // 5. Transient timeout / lost observer events -> MUST still RequestResync.
+    for reason in [
+        SourceIncompleteReason::AxTimedOut,
+        SourceIncompleteReason::ObserverEventsLost,
+    ] {
+        let mut transient = s1.clone();
+        transient.partial = true;
+        transient.incomplete_reasons = vec![reason];
+        let map = project_snapshot(
+            &transient,
+            &ProjectionRequest::default(),
+            &CompactContextBudget::default(),
+        );
+        assert!(matches!(
+            decide_target(
+                &map,
+                &ControlQuery::by_label("button", "Back"),
+                &scope,
+                Some(10)
+            ),
+            TargetDecision::RequestResync {
+                reason: ResyncReason::IncompleteObservation,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn s5_unique_label_preserves_identifier_and_truncated_identifier_cannot_prove_uniqueness() {
+    let scope = ScopeKey::new("s5-id", 913, 84);
+    let wb = crate::coords::desktop_rect(0.0, 0.0, 500.0, 400.0);
+    let long_id = format!("id-{}", "k".repeat(200));
+    let snapshot = SourceSnapshot {
+        scope: scope.clone(),
+        base_revision: None,
+        revision: 1,
+        window_title: Some("Form".into()),
+        window_bounds: Some(wb),
+        nodes: vec![
+            make_node(
+                1,
+                None,
+                0,
+                None,
+                "window",
+                Some("Form"),
+                Some("ax_role=AXWindow"),
+                &[],
+                &["ax", "enabled"],
+                Some((0.0, 0.0, 500.0, 400.0)),
+            ),
+            make_node(
+                2,
+                Some(1),
+                1,
+                Some(0),
+                "button",
+                Some("Submit"),
+                Some("ax_role=AXButton identifier=submit-primary"),
+                &["click"],
+                &["ax", "enabled"],
+                Some((20.0, 20.0, 100.0, 32.0)),
+            ),
+            make_node(
+                3,
+                Some(1),
+                2,
+                Some(0),
+                "button",
+                Some("LongIdBtn"),
+                Some(&format!("ax_role=AXButton identifier={long_id}")),
+                &["click"],
+                &["ax", "enabled"],
+                Some((20.0, 70.0, 100.0, 32.0)),
+            ),
+        ],
+        partial: false,
+        incomplete_reasons: Vec::new(),
+        refreshed_ids: None,
+        ax_round_trips: 9,
+    };
+
+    let map = project_snapshot(
+        &snapshot,
+        &ProjectionRequest::default(),
+        &CompactContextBudget::default(),
+    );
+    // Unique-name button preserves its exact identifier and resolves cleanly.
+    let submit_choice = decide_target(
+        &map,
+        &ControlQuery::by_label("button", "Submit").with_identifier("submit-primary"),
+        &scope,
+        Some(1),
+    );
+    assert!(matches!(submit_choice, TargetDecision::UseControl { .. }));
+
+    // Truncated identifier is marked `identifier_truncated = true` and cannot prove uniqueness.
+    let long_ctrl = map
+        .controls
+        .iter()
+        .find(|c| c.label.as_deref() == Some("LongIdBtn"))
+        .unwrap();
+    assert!(long_ctrl.disambiguation.identifier_truncated);
+    let emitted_id = long_ctrl.disambiguation.identifier.clone().unwrap();
+    let trunc_id_choice = decide_target(
+        &map,
+        &ControlQuery::by_label("button", "LongIdBtn").with_identifier(emitted_id),
+        &scope,
+        Some(1),
+    );
+    assert!(matches!(
+        trunc_id_choice,
+        TargetDecision::StopForDisambiguation {
+            reason: DisambiguationReason::TruncatedDisambiguator,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn s6_root_window_focus_raise_and_chrome_do_not_hijack_focus_or_hide_sparse_canvas() {
+    let scope = ScopeKey::new("s6-chrome", 914, 85);
+    let wb = crate::coords::desktop_rect(0.0, 0.0, 640.0, 480.0);
+
+    // 1. Canvas window with AXWindow(raise, focused) + Close/Minimize/Zoom chrome.
+    let canvas_snap = SourceSnapshot {
+        scope: scope.clone(),
+        base_revision: None,
+        revision: 1,
+        window_title: Some("Canvas App".into()),
+        window_bounds: Some(wb.clone()),
+        nodes: vec![
+            make_node(
+                1,
+                None,
+                0,
+                None,
+                "window",
+                Some("Canvas App"),
+                Some("ax_role=AXWindow subrole=AXStandardWindow"),
+                &["raise"],
+                &["ax", "enabled", "focused"],
+                Some((0.0, 0.0, 640.0, 480.0)),
+            ),
+            make_node(
+                2,
+                Some(1),
+                1,
+                Some(0),
+                "button",
+                Some("Close"),
+                Some("ax_role=AXButton subrole=AXCloseButton"),
+                &["click", "activate"],
+                &["ax", "enabled"],
+                Some((12.0, 8.0, 14.0, 14.0)),
+            ),
+            make_node(
+                3,
+                Some(1),
+                2,
+                Some(0),
+                "button",
+                Some("Minimize"),
+                Some("ax_role=AXButton subrole=AXMinimizeButton"),
+                &["click", "activate"],
+                &["ax", "enabled"],
+                Some((32.0, 8.0, 14.0, 14.0)),
+            ),
+            make_node(
+                4,
+                Some(1),
+                3,
+                Some(0),
+                "canvas",
+                None,
+                Some("ax_role=AXCanvas"),
+                &[],
+                &["ax", "enabled"],
+                Some((0.0, 32.0, 640.0, 448.0)),
+            ),
+        ],
+        partial: false,
+        incomplete_reasons: Vec::new(),
+        refreshed_ids: None,
+        ax_round_trips: 12,
+    };
+    let canvas_map = project_snapshot(
+        &canvas_snap,
+        &ProjectionRequest::default(),
+        &CompactContextBudget::default(),
+    );
+    assert!(canvas_map.surface_signals.sparse_ax);
+    assert!(!canvas_map.controls.iter().any(|c| c.role == "window"));
+    assert!(matches!(
+        decide_target(
+            &canvas_map,
+            &ControlQuery::by_label("button", "Draw"),
+            &scope,
+            Some(1),
+        ),
+        TargetDecision::RequestScopedImage {
+            reason: ImageFallbackReason::AxPoorCanvas,
+            ..
+        }
+    ));
+
+    // 2. Root window with `focused` does not steal `focus_id` from a genuinely focused inner field.
+    let focused_snap = SourceSnapshot {
+        scope: scope.clone(),
+        base_revision: None,
+        revision: 2,
+        window_title: Some("Editor".into()),
+        window_bounds: Some(wb),
+        nodes: vec![
+            make_node(
+                1,
+                None,
+                0,
+                None,
+                "window",
+                Some("Editor"),
+                Some("ax_role=AXWindow"),
+                &["raise"],
+                &["ax", "enabled", "focused"],
+                Some((0.0, 0.0, 640.0, 480.0)),
+            ),
+            make_node(
+                2,
+                Some(1),
+                1,
+                Some(0),
+                "button",
+                Some("Save"),
+                Some("ax_role=AXButton"),
+                &["click"],
+                &["ax", "enabled", "focused"],
+                Some((20.0, 50.0, 80.0, 30.0)),
+            ),
+        ],
+        partial: false,
+        incomplete_reasons: Vec::new(),
+        refreshed_ids: None,
+        ax_round_trips: 6,
+    };
+    let focused_map = project_snapshot(
+        &focused_snap,
+        &ProjectionRequest::default(),
+        &CompactContextBudget::default(),
+    );
+    assert_eq!(focused_map.focus_id, Some(ScopedControlId::new(&scope, 2)));
+}
+
+#[test]
+fn s7_unrefreshed_control_in_partial_pull_requests_targeted_refresh_before_use() {
+    let scope = ScopeKey::new("s7-partial-refresh", 915, 86);
+    let (s1, s2) = build_four_button_snapshots(&scope);
+    // In s2, refreshed_ids = Some([2, 4, 6]) (Result, "7", "%").
+    // Button "+" (node 8) was NOT refreshed in this pull.
+    let mut producer = CompactContextProducer::default();
+    let req = ProjectionRequest::default();
+    let u1 = producer.emit(&s1, &req);
+    let u2 = producer.emit(&s2, &req);
+
+    let mut client = CompactContextClient::new(scope.clone());
+    client.apply(&u1).unwrap();
+    client.apply(&u2).unwrap();
+
+    // Refreshed button "7" (node 4) CAN be used immediately.
+    assert!(matches!(
+        decide_target(
+            client.current().unwrap(),
+            &ControlQuery::by_label("button", "7").with_action("click"),
+            &scope,
+            Some(2),
+        ),
+        TargetDecision::UseControl { .. }
+    ));
+
+    // Unrefreshed button "+" (node 8) MUST NOT return UseControl; must request
+    // a targeted refresh of node 8!
+    let plus_id = ScopedControlId::new(&scope, 8);
+    let plus_decision = decide_target(
+        client.current().unwrap(),
+        &ControlQuery::by_label("button", "+").with_action("click"),
+        &scope,
+        Some(2),
+    );
+    assert_eq!(
+        plus_decision,
+        TargetDecision::RequestResync {
+            reason: ResyncReason::TargetNotRefreshed,
+            target_id: Some(plus_id.clone()),
+        }
+    );
+
+    // After a targeted refresh that includes node 8 (rev 3), "+" resolves cleanly!
+    let mut s3 = s2.clone();
+    s3.base_revision = Some(2);
+    s3.revision = 3;
+    s3.refreshed_ids = Some(vec![8]);
+    let u3 = producer.emit(
+        &s3,
+        &ProjectionRequest {
+            target_id: Some(8),
+            focus_id: None,
+        },
+    );
+    client.apply(&u3).unwrap();
+    assert!(matches!(
+        decide_target(
+            client.current().unwrap(),
+            &ControlQuery::by_label("button", "+").with_action("click"),
+            &scope,
+            Some(3),
+        ),
+        TargetDecision::UseControl { ref id, .. } if id == &plus_id
+    ));
 }
