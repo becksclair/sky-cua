@@ -179,6 +179,9 @@ type DesktopAppShot = {
 export type MacAppShot = DesktopAppShot & { action_snapshot: { session_id: string } };
 
 export type MacOperation =
+  | { kind: "press"; element_index: number }
+  | { kind: "perform_action"; element_index: number; action: "show_menu" | "pick" | "increment" | "decrement" }
+  | { kind: "select_text"; element_index: number; offset: number; length: number }
   | { kind: "activate_window" }
   | { kind: "click"; x: number; y: number; mouse_button?: "left" | "right" | "l" | "r"; click_count?: number }
   | { kind: "drag_between"; from_x: number; from_y: number; destination: MacWindowTarget & { appshot_id: string; snapshot_id: string }; to_x: number; to_y: number }
@@ -1712,7 +1715,9 @@ export const SERVICE_PROTOCOL = {
       "get_app_state",
       "list_apps",
       "move",
+      "perform_action",
       "perform_secondary_action",
+      "press",
       "press_key",
       "scroll",
       "select_text",
@@ -1732,8 +1737,11 @@ export const SERVICE_PROTOCOL = {
       "mac.drag",
       "mac.drag_between.v1",
       "mac.move",
+      "mac.perform_action",
+      "mac.press",
       "mac.press_key",
       "mac.scroll",
+      "mac.select_text",
       "mac.set_value",
       "mac.type_text",
       "transport.max_frame_64_mib",
@@ -1937,6 +1945,63 @@ export const SERVICE_PROTOCOL = {
         "operation": {
           "kind": "type_text",
           "text": "example"
+        },
+        "post_action_sleep_ms": 0
+      },
+      "press": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "press",
+          "element_index": 1
+        },
+        "post_action_sleep_ms": 0
+      },
+      "perform_action": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "perform_action",
+          "element_index": 1,
+          "action": "show_menu"
+        },
+        "post_action_sleep_ms": 0
+      },
+      "select_text": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "select_text",
+          "element_index": 1,
+          "offset": 2,
+          "length": 3
         },
         "post_action_sleep_ms": 0
       }

@@ -188,7 +188,7 @@ impl AxRuntime {
             .map(Some)
     }
 
-    fn observed_window(
+    pub(super) fn observed_window(
         &self,
         snapshot: Option<&str>,
         id: u32,

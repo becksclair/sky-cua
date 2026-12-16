@@ -38,8 +38,11 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.drag",
     "mac.drag_between.v1",
     "mac.move",
+    "mac.perform_action",
+    "mac.press",
     "mac.press_key",
     "mac.scroll",
+    "mac.select_text",
     "mac.set_value",
     "mac.type_text",
     "transport.max_frame_64_mib",
@@ -420,9 +423,31 @@ pub struct MacWindowTarget {
     pub pid: u32,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MacControlAction {
+    ShowMenu,
+    Pick,
+    Increment,
+    Decrement,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MacOperation {
+    Press {
+        element_index: usize,
+    },
+    PerformAction {
+        element_index: usize,
+        action: MacControlAction,
+    },
+    /// Both fields count UTF-16 code units in the observed editor.
+    SelectText {
+        element_index: usize,
+        offset: u32,
+        length: u32,
+    },
     DragBetween {
         from_x: f64,
         from_y: f64,
@@ -2081,6 +2106,15 @@ mod tests {
             let mut input = frame.clone();
             input["background_only"] = invalid;
             assert!(serde_json::from_value::<ServiceRequest>(input).is_err());
+        }
+        for operation in [
+            json!({"kind":"press","element_index":0,"x":1,"y":1}),
+            json!({"kind":"press","backend_ref":"foreign"}),
+            json!({"kind":"click","x":1,"y":1,"element_index":2}),
+            json!({"kind":"perform_action","element_index":2,"action":"AXRaise"}),
+            json!({"kind":"select_text","element_index":2,"offset":0,"length":-1}),
+        ] {
+            assert!(serde_json::from_value::<MacOperation>(operation).is_err());
         }
         for key in ["key", "element_identifier", "resolved_capture"] {
             let mut invalid = frame.clone();

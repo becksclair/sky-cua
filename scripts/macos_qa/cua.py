@@ -569,7 +569,13 @@ def screen_only(cell: Cell, pid: int, peer: int, *, steal_focus: bool) -> None:
         """show(await sky.press_key({observation:shot.observation,key:'k'})
             .then(()=> 'sent', e=>e.code))""",
     )
-    immediate = checkpoint("key-returned", pid, peer, key=code)
+    press = cell(
+        "Denied indexed press",
+        """show(await sky.press({observation:shot.observation,element_index:0})
+            .then(()=> 'sent', e=>e.code))""",
+    )
+    immediate = checkpoint("key-returned", pid, peer, key=code, press=press)
+    assert press == "PermissionRequired", press
     with fixture("Cover") if steal_focus else nullcontext() as cover:
         if cover is not None:
             bring_forward("Cover", cover)

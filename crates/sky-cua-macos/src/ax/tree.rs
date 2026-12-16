@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use objc2_core_foundation::{CFArray, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFNumber, CFRetained, CFString, CFType};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 
 use super::element::{
@@ -27,7 +27,7 @@ const READ_FACTOR: usize = 4;
 ///
 /// Measured against Chromium (Brave), a batched read costs ~13 us per message
 /// plus ~2.3 us per attribute, so attributes only a few roles use are read
-/// in a second, role-gated batch (`TEXT_DETAIL`, `RANGE_DETAIL`,
+/// in a second, role-gated batch (`text_detail`, `RANGE_DETAIL`,
 /// `ROW_DETAIL`) instead of on every element.
 const ATTRIBUTES: &[&str] = &[
     "AXRole",
@@ -62,11 +62,18 @@ enum Slot {
     Children,
 }
 
-const TEXT_DETAIL: &[&str] = &[
-    "AXNumberOfCharacters",
-    "AXSelectedTextRange",
-    "AXPlaceholderValue",
-];
+fn text_detail() -> [&'static str; 5] {
+    // Getters can move the selection. Read the live range last, after
+    // requesting the array, and require both answers to agree.
+    [
+        "AXNumberOfCharacters",
+        "AXPlaceholderValue",
+        super::protected_content_attribute(),
+        "AXSelectedTextRanges",
+        "AXSelectedTextRange",
+    ]
+}
+
 const RANGE_DETAIL: &[&str] = &["AXMinValue", "AXMaxValue"];
 const ROW_DETAIL: &[&str] = &["AXDisclosing"];
 
@@ -96,7 +103,7 @@ impl Names {
     pub(crate) fn new() -> Self {
         Self {
             batch: cf_strings(ATTRIBUTES),
-            text_detail: cf_strings(TEXT_DETAIL),
+            text_detail: cf_strings(&text_detail()),
             range_detail: cf_strings(RANGE_DETAIL),
             row_detail: cf_strings(ROW_DETAIL),
             window_batch: cf_strings(WINDOW_ATTRIBUTES),
@@ -562,20 +569,29 @@ pub(super) fn read_element(
     match vocab::value_kind(&role, attrs.subrole.as_deref()) {
         vocab::ValueKind::Text => {
             let detail = read_detail(element, &names.text_detail, deadline, stats)?;
-            attrs.number_of_characters = detail(0)
-                .and_then(|value| as_f64(&value))
-                .map(|count| count as i64);
-            attrs.selected_text_range = detail(1).and_then(|value| as_range(&value));
-            attrs.placeholder = detail(2).and_then(|value| as_string(&value));
+            attrs.number_of_characters = detail.character_count();
+            attrs.selected_text_range = detail.selection(attrs.value.as_ref());
+            attrs.placeholder = detail.get(1).and_then(as_string);
+            attrs.protected = unreadable(Slot::Subrole) || detail.text_protected()?;
+            if attrs.selected_text_range.is_some()
+                && attrs.enabled == Some(true)
+                && attrs.focused == Some(true)
+                && !attrs.protected
+                && !vocab::is_secure(attrs.subrole.as_deref())
+            {
+                stats.round_trips += 1;
+                attrs.selection_settable =
+                    settable(element, &cf_string("AXSelectedTextRange"), deadline)? == Some(true);
+            }
         }
         vocab::ValueKind::Range => {
             let detail = read_detail(element, &names.range_detail, deadline, stats)?;
-            attrs.min_value = detail(0).and_then(|value| as_f64(&value));
-            attrs.max_value = detail(1).and_then(|value| as_f64(&value));
+            attrs.min_value = detail.get(0).and_then(as_f64);
+            attrs.max_value = detail.get(1).and_then(as_f64);
         }
         _ if role == "AXRow" && attrs.subrole.as_deref() == Some("AXOutlineRow") => {
             let detail = read_detail(element, &names.row_detail, deadline, stats)?;
-            attrs.disclosing = detail(0).and_then(|value| as_bool(&value));
+            attrs.disclosing = detail.get(0).and_then(as_bool);
         }
         _ => {}
     }
@@ -615,26 +631,85 @@ fn within(deadline: Instant) -> Result<(), AxErr> {
     }
 }
 
-/// A second, role-gated batch. Returns a slot accessor.
+/// Keep the error slots so a missing protection flag cannot look unsupported.
+struct Details(Vec<Result<CFRetained<CFType>, AxErr>>);
+
+impl Details {
+    fn get(&self, index: usize) -> Option<&CFType> {
+        self.0.get(index)?.as_deref().ok()
+    }
+
+    fn character_count(&self) -> Option<i64> {
+        self.get(0)?.downcast_ref::<CFNumber>()?.as_i64()
+    }
+
+    fn selection(&self, value: Option<&RawValue>) -> Option<(isize, isize)> {
+        let [count, _, _, ranges, range] = self.0.as_slice() else {
+            return None;
+        };
+        let (start, length) = as_range(range.as_deref().ok()?)?;
+        if start < 0 || length < 0 {
+            return None;
+        }
+        let end = start.checked_add(length)?;
+        let limit = match (count, value) {
+            (Err(AxErr::ATTRIBUTE_UNSUPPORTED), Some(RawValue::Text(text))) => {
+                isize::try_from(text.encode_utf16().count()).ok()?
+            }
+            _ => isize::try_from(self.character_count()?).ok()?,
+        };
+        if end > limit {
+            return None;
+        }
+        // A null batch slot (NO_VALUE) does not prove that the editor
+        // lacks multiple selections. Only explicit lack of support does.
+        match ranges {
+            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => {}
+            Ok(array) if element::as_single_range(array)? == (start, length) => {}
+            _ => return None,
+        }
+        Some((start, length))
+    }
+
+    fn text_protected(&self) -> Result<bool, AxErr> {
+        // Keep the control and its descendants on inconclusive detail reads,
+        // but suppress its value and withhold selection.
+        let [count, _, flag, ranges, range] = self.0.as_slice() else {
+            return Ok(true);
+        };
+        for error in [flag, ranges, range, count]
+            .into_iter()
+            .filter_map(|slot| slot.as_ref().err())
+        {
+            if matches!(
+                *error,
+                AxErr::CANNOT_COMPLETE | AxErr::INVALID_ELEMENT | AxErr::API_DISABLED
+            ) {
+                return Err(*error);
+            }
+        }
+        if matches!(ranges, Err(error) if !error.is_unsupported()) {
+            return Ok(true);
+        }
+        Ok(!super::unprotected_content(flag.as_deref().map_err(|e| *e)).unwrap_or(false))
+    }
+}
+
 fn read_detail(
     element: &AxElement,
     attributes: &CFArray<CFString>,
     deadline: Instant,
     stats: &mut WalkStats,
-) -> Result<impl Fn(usize) -> Option<CFRetained<CFType>>, AxErr> {
+) -> Result<Details, AxErr> {
     within(deadline)?;
     stats.round_trips += 1;
-    let values = match element.copy_multiple(attributes) {
-        Ok(values) => values,
-        Err(error) if error.is_timeout() => return Err(error),
-        Err(_) => Vec::new(),
-    };
-    Ok(move |index: usize| {
-        values
-            .get(index)
-            .and_then(|value| value.as_ref().ok())
-            .cloned()
-    })
+    match element.copy_multiple(attributes) {
+        Ok(values) => Ok(Details(values)),
+        Err(error @ (AxErr::CANNOT_COMPLETE | AxErr::API_DISABLED | AxErr::INVALID_ELEMENT)) => {
+            Err(error)
+        }
+        Err(_) => Ok(Details(Vec::new())),
+    }
 }
 
 fn settable(
@@ -653,6 +728,118 @@ fn settable(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2_application_services::{AXValue, AXValueType};
+    use objc2_core_foundation::CFRange;
+    use std::ptr::NonNull;
+
+    fn span(start: isize, length: isize) -> CFRetained<CFType> {
+        let mut range = CFRange::new(start, length);
+        // SAFETY: AXValue copies the matching CFRange during creation.
+        unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast()) }
+            .unwrap()
+            .into()
+    }
+
+    fn array(values: &[CFRetained<CFType>]) -> CFRetained<CFType> {
+        CFArray::from_retained_objects(values).as_opaque().into()
+    }
+
+    #[test]
+    fn selection_requires_agreeing_ranges_or_explicitly_unsupported_plural() {
+        assert_eq!(
+            &text_detail()[3..],
+            ["AXSelectedTextRanges", "AXSelectedTextRange"]
+        );
+        let absent = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
+        let mut detail = Details(vec![
+            Ok(CFNumber::new_i64(3).into()),
+            absent.clone(),
+            absent.clone(),
+            Ok(array(&[span(1, 2)])),
+            Ok(span(1, 2)),
+        ]);
+        assert_eq!(detail.selection(None), Some((1, 2)));
+        for plural in [
+            Ok(array(&[span(0, 0)])),
+            Ok(array(&[span(1, 1)])),
+            Ok(array(&[span(1, 2), span(1, 2)])),
+            Ok(array(&[])),
+            Ok(array(&[cf_string("wrong type").into()])),
+            Ok(span(1, 2)),
+            Err(AxErr::NO_VALUE),
+            Err(AxErr::FAILURE),
+            Err(AxErr::NOT_IMPLEMENTED),
+            Err(AxErr::ACTION_UNSUPPORTED),
+            Err(AxErr::CANNOT_COMPLETE),
+        ] {
+            detail.0[3] = plural;
+            assert_eq!(detail.selection(None), None);
+        }
+        detail.0[3] = absent.clone();
+        assert_eq!(detail.selection(None), Some((1, 2)));
+        detail.0[4] = Ok(cf_string("wrong type").into());
+        assert_eq!(detail.selection(None), None);
+        detail.0[4] = absent;
+        assert_eq!(detail.selection(None), None);
+        detail.0.truncate(3);
+        assert_eq!(detail.selection(None), None);
+    }
+
+    #[test]
+    fn selection_checks_integer_count_and_utf16_bounds_before_authorizing() {
+        let text = RawValue::Text("A😀".into());
+        let absent = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
+        let mut detail = Details(vec![absent.clone(); 5]);
+        detail.0[4] = Ok(span(3, 0));
+        assert_eq!(detail.selection(Some(&text)), Some((3, 0)));
+        assert_eq!(detail.selection(None), None);
+        for count in [
+            Err(AxErr::NO_VALUE),
+            Ok(cf_string("3").into()),
+            Ok(element::cf_number(3.5).into()),
+            Ok(CFNumber::new_i64(-1).into()),
+        ] {
+            detail.0[0] = count;
+            assert_eq!(detail.selection(Some(&text)), None);
+        }
+        detail.0[0] = Ok(CFNumber::new_i64(3).into());
+        for (start, length) in [(-1, 1), (1, -1), (3, 1), (isize::MAX, 1)] {
+            detail.0[3] = Ok(array(&[span(start, length)]));
+            detail.0[4] = Ok(span(start, length));
+            assert_eq!(detail.selection(Some(&text)), None);
+        }
+    }
+
+    #[test]
+    fn incomplete_text_details_do_not_establish_an_unprotected_editor() {
+        let count = text_detail().len();
+        let mut slots = vec![Err(AxErr::ATTRIBUTE_UNSUPPORTED); count];
+        assert_eq!(Details(slots.clone()).text_protected(), Ok(false));
+        for index in [0, 2, 3, 4] {
+            for error in [
+                AxErr::CANNOT_COMPLETE,
+                AxErr::INVALID_ELEMENT,
+                AxErr::API_DISABLED,
+            ] {
+                slots[index] = Err(error);
+                assert_eq!(Details(slots.clone()).text_protected(), Err(error));
+            }
+            slots[index] = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
+        }
+        for index in [2, 3] {
+            slots[index] = Err(AxErr::FAILURE);
+            assert_eq!(Details(slots.clone()).text_protected(), Ok(true));
+            slots[index] = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
+        }
+        slots[2] = Err(AxErr::NO_VALUE);
+        assert_eq!(Details(slots).text_protected(), Ok(true));
+        for n in [0, 3, 4] {
+            assert_eq!(
+                Details(vec![Err(AxErr::NO_VALUE); n]).text_protected(),
+                Ok(true)
+            );
+        }
+    }
 
     fn named(name: Option<&str>) -> vocab::NodeDraft {
         vocab::NodeDraft {

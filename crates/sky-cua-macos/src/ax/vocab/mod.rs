@@ -35,6 +35,8 @@ pub(crate) struct RawAttrs {
     pub expanded: Option<bool>,
     pub disclosing: Option<bool>,
     pub number_of_characters: Option<i64>,
+    pub protected: bool,
+    pub selection_settable: bool,
     pub selected_text_range: Option<(isize, isize)>,
     pub min_value: Option<f64>,
     pub max_value: Option<f64>,
@@ -92,6 +94,10 @@ pub(crate) fn wants_value_settable(role: &str, subrole: Option<&str>) -> bool {
         value_kind(role, subrole),
         ValueKind::Text | ValueKind::Range
     ) && !matches!(role, "AXProgressIndicator" | "AXLevelIndicator")
+}
+
+fn protected(attrs: &RawAttrs) -> bool {
+    attrs.protected || is_secure(attrs.subrole.as_deref())
 }
 
 pub(crate) fn is_secure(subrole: Option<&str>) -> bool {
@@ -245,11 +251,21 @@ pub(crate) fn toggleable(attrs: &RawAttrs) -> bool {
 /// Whether `SetValue` has an AX path: a settable text or range value on a
 /// non-secure element.
 pub(crate) fn value_editable(attrs: &RawAttrs) -> bool {
-    attrs.value_settable == Some(true) && !is_secure(attrs.subrole.as_deref())
+    attrs.value_settable == Some(true) && !protected(attrs)
+}
+
+/// A selection covers one bounded editor value. The caret is the selection's end.
+pub(super) fn selectable_text(text: &ElementTextReadback) -> Option<&str> {
+    let content = text.content.as_deref()?;
+    (!text.truncated
+        && !text.content_suppressed
+        && (0..=text.character_count).contains(&text.caret_offset?)
+        && content.encode_utf16().count() == text.character_count as usize)
+        .then_some(content)
 }
 
 /// Semantic action names in the shared vocabulary.
-pub(crate) fn semantic_actions(attrs: &RawAttrs) -> Vec<String> {
+fn semantic_actions(attrs: &RawAttrs, text: Option<&ElementTextReadback>) -> Vec<String> {
     let mut actions: Vec<String> = Vec::new();
     let mut push = |name: &str| {
         if !actions.iter().any(|existing| existing == name) {
@@ -280,6 +296,10 @@ pub(crate) fn semantic_actions(attrs: &RawAttrs) -> Vec<String> {
     if value_editable(attrs) {
         push("set_value");
     }
+    if attrs.selection_settable && value_editable(attrs) && text.and_then(selectable_text).is_some()
+    {
+        push("select_text");
+    }
     if has_action(attrs, "AXShowMenu") {
         push("showmenu");
     }
@@ -295,6 +315,7 @@ pub(crate) fn semantic_actions(attrs: &RawAttrs) -> Vec<String> {
 /// worth advertising for `perform_action`.
 fn passthrough_action(action: &str) -> Option<&'static str> {
     match action {
+        "AXPick" => Some("pick"),
         "AXIncrement" => Some("increment"),
         "AXDecrement" => Some("decrement"),
         "AXConfirm" => Some("confirm"),
@@ -323,7 +344,7 @@ pub(crate) fn state_flags(attrs: &RawAttrs, offscreen: bool) -> Vec<String> {
     if attrs.selected == Some(true) {
         flags.push("selected".to_string());
     }
-    if is_secure(attrs.subrole.as_deref()) {
+    if protected(attrs) {
         flags.push("password".to_string());
     }
     if attrs.value_settable == Some(false)
@@ -362,7 +383,7 @@ pub(crate) fn text_readback(attrs: &RawAttrs) -> Option<ElementTextReadback> {
     if value_kind(role, attrs.subrole.as_deref()) != ValueKind::Text {
         return None;
     }
-    let sensitive = is_secure(attrs.subrole.as_deref());
+    let sensitive = protected(attrs);
     let text = match &attrs.value {
         Some(RawValue::Text(text)) => Some(text.as_str()),
         _ => None,
@@ -383,7 +404,7 @@ pub(crate) fn text_readback(attrs: &RawAttrs) -> Option<ElementTextReadback> {
     let (caret_offset, selections) = match attrs.selected_text_range {
         Some((location, length)) if location >= 0 && length >= 0 => {
             let start = i32::try_from(location).unwrap_or(i32::MAX);
-            let end = i32::try_from(location + length).unwrap_or(i32::MAX);
+            let end = i32::try_from(location.saturating_add(length)).unwrap_or(i32::MAX);
             if length == 0 {
                 (Some(start), Vec::new())
             } else {
@@ -466,7 +487,7 @@ fn value_for(
     text: Option<&ElementTextReadback>,
     numeric: Option<&ElementNumericValueReadback>,
 ) -> Option<String> {
-    if is_secure(attrs.subrole.as_deref()) || name_source == NameSource::Value {
+    if protected(attrs) || name_source == NameSource::Value {
         return None;
     }
     if let Some(text) = text {
@@ -592,6 +613,7 @@ pub(crate) fn draft(attrs: &RawAttrs, window_frame: Option<(f64, f64, f64, f64)>
             .role
             .as_deref()
             .is_some_and(|role| value_kind(role, attrs.subrole.as_deref()) == ValueKind::Text);
+    let semantic_actions = semantic_actions(attrs, text.as_ref());
     NodeDraft {
         role,
         name,
@@ -601,7 +623,7 @@ pub(crate) fn draft(attrs: &RawAttrs, window_frame: Option<(f64, f64, f64, f64)>
         numeric_value,
         supports_editable_text,
         state_flags: state_flags(attrs, offscreen),
-        semantic_actions: semantic_actions(attrs),
+        semantic_actions,
         frame,
     }
 }

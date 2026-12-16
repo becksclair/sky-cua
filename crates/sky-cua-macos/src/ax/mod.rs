@@ -37,6 +37,7 @@ use sky_cua_platform::model::{ActionOutcome, ActionRequest, ElementNode};
 
 use crate::types::MacWindow;
 use actions::Executed;
+pub(crate) use actions::indexed::IndexedAction;
 pub(crate) use background::background_unavailable;
 use element::{AxElement, AxErr};
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
@@ -307,7 +308,7 @@ impl AxRuntime {
                     ),
                 ))
             }
-            Err(error) if call.action.requires_ax_success() || must_surface(&error) => Err(error),
+            Err(error) if call.action.must_surface_error(&error) => Err(error),
             Err(error) => {
                 tracing::debug!(
                     code = error.code,

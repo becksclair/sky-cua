@@ -216,6 +216,31 @@ async fn dispatch(
             Permission::Accessibility,
         ));
     }
+    let indexed = match operation {
+        MacOperation::Press { element_index } => Some((element_index, ax::IndexedAction::Press)),
+        MacOperation::PerformAction {
+            element_index,
+            action,
+        } => Some((element_index, ax::IndexedAction::Perform(action))),
+        MacOperation::SelectText {
+            element_index,
+            offset,
+            length,
+        } => Some((element_index, ax::IndexedAction::Select { offset, length })),
+        _ => None,
+    };
+    if let Some((index, action)) = indexed {
+        if background_only {
+            return Err(ax::background_unavailable(
+                "Indexed Accessibility actions have no verified background-only route",
+            ));
+        }
+        // Never enter the physical input planner, including on an expired reference.
+        return backend
+            .ax
+            .indexed_action(&snapshot, window_id, index, action)
+            .await;
+    }
     if background_only {
         if matches!(operation, MacOperation::ActivateWindow {}) {
             return Err(ax::background_unavailable(
@@ -266,6 +291,14 @@ async fn dispatch(
     // An AX write must never turn into selection and typing in a different
     // responder when its reference expires or the attribute isn't settable.
     if request.action == ActionName::SetValue {
+        if request.resolved_element.as_ref().is_some_and(|node| {
+            node.text.is_some() && !node.semantic_actions.iter().any(|name| name == "set_value")
+        }) {
+            return Err(BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "The observed editor did not offer set_value",
+            ));
+        }
         return backend
             .ax
             .try_semantic_action(&request)
@@ -368,6 +401,13 @@ pub(super) fn window_action(
     };
     let mut resolved_element = None;
     let (action, arguments) = match operation {
+        MacOperation::Press { .. }
+        | MacOperation::PerformAction { .. }
+        | MacOperation::SelectText { .. } => {
+            return Err(invalid(
+                "indexed actions require the Accessibility dispatcher",
+            ));
+        }
         MacOperation::DragBetween { .. } => return Err(invalid("missing paired observations")),
         MacOperation::ActivateWindow {} => return Err(invalid("activation is not input")),
         MacOperation::Click {
