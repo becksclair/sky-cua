@@ -1,6 +1,6 @@
 use super::post_action::{
-    PostActionTarget, attach_post_action_observation, default_include_observation,
-    is_uncertain_outcome_code,
+    PostActionTarget, PostActionWaitPolicy, attach_post_action_observation,
+    default_include_observation, is_uncertain_outcome_code,
 };
 use super::*;
 use sky_cua_platform::model::{
@@ -100,10 +100,16 @@ pub(super) fn handle(
                 "structuredContent":outcome,"isError":!outcome.success
             });
             if should_observe {
+                let wait_policy = if outcome.success {
+                    PostActionWaitPolicy::WaitForChange
+                } else {
+                    PostActionWaitPolicy::SingleCapture
+                };
                 Ok(attach_post_action_observation(
                     service,
                     model,
                     drag.include_observation,
+                    wait_policy,
                     target,
                     result,
                 ))
@@ -117,6 +123,7 @@ pub(super) fn handle(
                 service,
                 model,
                 drag.include_observation,
+                PostActionWaitPolicy::SingleCapture,
                 target,
                 result,
             ))
@@ -131,6 +138,7 @@ pub(super) fn handle(
                 service,
                 model,
                 drag.include_observation,
+                PostActionWaitPolicy::SingleCapture,
                 target,
                 result,
             ))
