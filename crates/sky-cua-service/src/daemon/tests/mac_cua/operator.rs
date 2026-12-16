@@ -816,8 +816,10 @@ async fn operator_steering_withdraws_a_queued_press_and_keeps_one_in_flight() {
     assert_eq!(host.desktop.presses(), [(2, 0), (3, 0)]);
 }
 
+type Write = fn(&AppShotEnvelope) -> serde_json::Value;
+
 /// Every way that another caller can write to the shared window.
-const WRITES: [(&str, fn(&AppShotEnvelope) -> serde_json::Value); 5] = [
+const WRITES: [(&str, Write); 5] = [
     ("mac_action", |shot| {
         outside(
             shot,

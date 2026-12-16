@@ -276,7 +276,8 @@ fn admission_needs_every_match_at_once() {
 
 #[test]
 fn a_single_press_needs_the_same_matches_and_a_sequence_keeps_its_limit() {
-    let press = |command: &mut Command, change: fn(&mut Press)| {
+    type Change = fn(&mut Press);
+    let press = |command: &mut Command, change: Change| {
         let plan = sequence(command);
         let mut press = Press {
             window: plan.window.clone(),
@@ -286,7 +287,7 @@ fn a_single_press_needs_the_same_matches_and_a_sequence_keeps_its_limit() {
         change(&mut press);
         command.plan = Plan::Press(press);
     };
-    let cases: [(Refusal, fn(&mut Press)); 3] = [
+    let cases: [(Refusal, Change); 3] = [
         (Refusal::OutOfScope, |p| p.window.pid = 43),
         (Refusal::OutOfScope, |p| p.snapshot_id = "snapshot-0".into()),
         (Refusal::Invalid, |p| {
