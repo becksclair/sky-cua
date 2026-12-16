@@ -144,6 +144,7 @@ impl Adapter {
                     },
                 },
                 capability_profile_id: "opencode-browse".into(),
+                observation: None,
                 diagnostics: image.diagnostics,
             };
             BrowserResponse::AppShot {

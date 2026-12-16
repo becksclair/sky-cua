@@ -308,6 +308,7 @@ impl PhoneManager {
                 .get(session_id)
                 .map(|p| p.profile.profile_id.clone())
                 .unwrap_or_default(),
+            observation: None,
             diagnostics: Vec::new(),
         })
     }

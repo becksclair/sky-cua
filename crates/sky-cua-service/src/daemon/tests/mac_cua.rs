@@ -506,6 +506,8 @@ async fn check_drag_pair() {
 }
 
 #[cfg(target_os = "macos")]
+mod fence;
+#[cfg(target_os = "macos")]
 mod preview;
 
 #[tokio::test]

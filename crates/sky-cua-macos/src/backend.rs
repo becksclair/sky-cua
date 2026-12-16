@@ -13,6 +13,7 @@ mod cross_drag;
 pub(crate) mod cua;
 mod delivery;
 pub(crate) mod focus;
+mod observation;
 mod scroll;
 mod window_order;
 
@@ -22,9 +23,10 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBu
 use sky_cua_platform::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScope, CaptureScreenMode, DiagnosticEntry, DisplayInfo,
-    DisplayTarget, DoctorReport, EnvironmentInfo, InputBackendKind, PortalCapabilities,
-    ScrollDirection, SemanticBackendKind, SessionKind, SessionPresenceIntent,
-    SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
+    DisplayTarget, DoctorReport, EnvironmentInfo, InputBackendKind, ObservationClose,
+    ObservationMark, PortalCapabilities, ScrollDirection, SemanticBackendKind, SessionKind,
+    SessionPresenceIntent, SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo,
+    WindowTarget,
 };
 use sky_cua_platform::new_snapshot_id;
 
@@ -62,6 +64,8 @@ pub struct MacosDesktopBackend {
     pub(crate) ax: AxRuntime,
     power: PowerAssertionManager,
     order: window_order::WindowOrder,
+    observations: observation::Observations,
+    pub(crate) previews: capture::preview::Registry,
 }
 
 impl MacosDesktopBackend {
@@ -71,6 +75,8 @@ impl MacosDesktopBackend {
             ax: AxRuntime::new(),
             power: PowerAssertionManager::default(),
             order: window_order::WindowOrder::default(),
+            observations: observation::Observations::default(),
+            previews: capture::preview::Registry::default(),
         }
     }
 
@@ -189,7 +195,7 @@ impl MacosDesktopBackend {
 
     /// The environment and the grant state it was derived from, read once.
     fn probe() -> (EnvironmentInfo, PermissionStatus) {
-        let status = permissions::status();
+        let status = permissions::for_read();
         (
             environment_from(status, displays::enumerate_displays()),
             status,
@@ -465,7 +471,9 @@ impl DesktopBackend for MacosDesktopBackend {
             ));
         }
 
+        let provisional = self.provisional(&snapshot_id);
         let mut focused_app = None;
+        let mut witness = None;
         let (source, scope) = if let Some(target) = target {
             let inventory = self.ax.windows().await;
             let window = windows::resolve_window_target(&inventory.rows, &target)?;
@@ -474,6 +482,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 .remember(&snapshot_id, &window, &inventory, &mut diagnostics)
                 .await;
             record_window_focus(&window, &mut diagnostics);
+            witness = self.witness(&window).filter(|_| children.is_empty());
             focused_app = Some(windows::window_to_focused_app(
                 &window,
                 &environment.displays,
@@ -500,9 +509,11 @@ impl DesktopBackend for MacosDesktopBackend {
             ));
         };
 
-        let capture = capture::capture(&snapshot_id, source, scope)
-            .await?
-            .finish();
+        let capture = capture::capture(&snapshot_id, source, scope, witness).await?;
+        self.observations
+            .record(&snapshot_id, None, capture.matched);
+        let capture = capture.finish();
+        provisional.keep();
 
         Ok(AppStateSnapshot {
             snapshot_id,
@@ -519,7 +530,40 @@ impl DesktopBackend for MacosDesktopBackend {
         })
     }
 
+    async fn open_observation(
+        &self,
+        window: &WindowInfo,
+    ) -> Result<Option<ObservationMark>, BackendError> {
+        self.open(window).await.map(Some)
+    }
+
+    async fn close_observation(
+        &self,
+        snapshot: &AppStateSnapshot,
+        opened: &ObservationMark,
+    ) -> ObservationClose {
+        self.close(snapshot, opened).await
+    }
+
+    async fn sample_observation(&self, mark: &ObservationMark) -> Option<ObservationMark> {
+        self.sample(
+            mark.pid,
+            mark.window_id,
+            Some(permissions::screen_capture()),
+        )
+    }
+
+    fn discard_observation(&self, snapshot_id: &str) {
+        self.discard(snapshot_id);
+    }
+
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
+        self.observations.input(
+            request
+                .resolved_focused_app
+                .as_ref()
+                .and_then(|app| app.pid),
+        );
         if request.arguments["background_only"] == true {
             return self.background_action(&request).await;
         }
@@ -708,9 +752,16 @@ impl DesktopBackend for MacosDesktopBackend {
         request: ActionRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<ActionOutcome, BackendError> {
-        cua::Turn::desktop(cancellation, request.arguments["background_only"] == true)
-            .scope(self.execute_action(request))
-            .await
+        let pid = request
+            .resolved_focused_app
+            .as_ref()
+            .and_then(|app| app.pid);
+        let outcome =
+            cua::Turn::desktop(cancellation, request.arguments["background_only"] == true)
+                .scope(self.execute_action(request))
+                .await?;
+        self.observations.finished(pid, &outcome);
+        Ok(outcome)
     }
 
     fn supports_mac_cua(&self) -> bool {
@@ -730,7 +781,26 @@ impl DesktopBackend for MacosDesktopBackend {
         request: sky_cua_platform::model::CuaBackendRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::CuaBackendResponse, BackendError> {
-        cua::execute(self, request, cancellation).await
+        use sky_cua_platform::model::{CuaBackendRequest, CuaBackendResponse};
+        let pid = |snapshot: &AppStateSnapshot| snapshot.focused_app.as_ref()?.pid;
+        let target = match &request {
+            CuaBackendRequest::Window { snapshot, .. } => pid(snapshot),
+            CuaBackendRequest::DragBetween {
+                source,
+                destination,
+                ..
+            } => {
+                self.observations.input(pid(source));
+                pid(destination)
+            }
+            CuaBackendRequest::Desktop(_) => None,
+        };
+        self.observations.input(target);
+        let response = cua::execute(self, request, cancellation).await?;
+        if let CuaBackendResponse::Window(outcome) = &response {
+            self.observations.finished(target, outcome);
+        }
+        Ok(response)
     }
 
     async fn reset_desktop_session_state(&self) {

@@ -564,6 +564,9 @@ def screen_only(cell: Cell, pid: int, peer: int, *, steal_focus: bool) -> None:
         "before-key", pid, peer, width=width, ax=shot.get("ax_status"), error=shot.get("error")
     )
     assert before["verified"] and width == WIDTH and before["ax"] == "unavailable", before
+    status = shot["appshot"]["observation"]
+    assert status["reuse"] == "read_only" and status["confidence"] == "unverified", status
+    assert "semantics_unavailable" in status["causes"], status
     code = cell(
         "Denied key",
         """show(await sky.press_key({observation:shot.observation,key:'k'})

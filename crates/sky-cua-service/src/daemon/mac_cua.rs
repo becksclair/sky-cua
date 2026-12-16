@@ -188,16 +188,20 @@ impl ServiceDaemon {
                 effect,
                 ..
             } => {
-                let mut snapshots = self.snapshots.lock().await;
-                window_request(
-                    &mut snapshots,
+                let request = window_request(
+                    &mut *self.snapshots.lock().await,
                     context,
                     window,
                     snapshot_id,
                     operation,
                     *background_only,
                     effect.clone().map(|e| (e, deadline)),
-                )?
+                )?;
+                self.check_observation(snapshot_id).await?;
+                if let MacOperation::DragBetween { destination, .. } = operation {
+                    self.check_observation(&destination.snapshot_id).await?;
+                }
+                request
             }
         };
         record(0, Mark::Validation);

@@ -44,6 +44,14 @@ def daemon_log() -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", (EVIDENCE / "daemon.log").read_text())
 
 
+class ToolFailure(RuntimeError):
+    """A refused tool call, with everything that the caller was told."""
+
+    def __init__(self, tool: str, result: Payload):
+        super().__init__(f"{tool} failed: {result.get('code')} {result.get('diagnostics')}")
+        self.result = result
+
+
 class Desktop:
     def __init__(self, client: McpClient, env: dict[str, str]):
         self.client = client
@@ -62,9 +70,7 @@ class Desktop:
         save(f"{number}-{tool}", {"args": args, "result": result, "error": response.get("isError")})
         if response.get("isError"):
             if not expected_error or result.get("code") != expected_error:
-                raise RuntimeError(
-                    f"{tool} failed: {result.get('code')} {result.get('diagnostics')}"
-                )
+                raise ToolFailure(tool, result)
         else:
             assert not expected_error, f"{tool} should have refused with {expected_error}"
         return result

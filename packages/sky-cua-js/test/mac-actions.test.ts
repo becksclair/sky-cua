@@ -408,3 +408,19 @@ test("only implicit pacing on a negotiated effect is omitted", async () => {
   }
   expect(dwell).toEqual([0, 100, 100, 100]);
 });
+
+test("an observation status reaches the caller and never changes the action handle", async () => {
+  const statuses: MacAppShot["observation"][] = [
+    { confidence: "unverified", reuse: "read_only", causes: ["frame_fence_unavailable", "semantics_partial"], rejected: ["window_changed"] },
+    { confidence: "verified", reuse: "revalidate" },
+    undefined
+  ];
+  let index = 0;
+  const client = await start(({ request }) =>
+    request.type === "mac_appshot" ? shot({ observation: statuses[index] }) : undefined);
+  for (; index < statuses.length; index++) {
+    const result = await client.appshot_capture({ request_id: "shot", target });
+    expect(result.appshot.observation).toEqual(statuses[index]!);
+    expect(result.observation).toEqual(observation);
+  }
+});

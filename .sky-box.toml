@@ -25,6 +25,7 @@ stage = [
     "scripts/macos_qa/upgrade.py",
     "scripts/macos_qa/presence.py",
     "scripts/macos_qa/appshot.py",
+    "scripts/macos_qa/fence.py",
     "scripts/macos_qa/app_launch.py",
     "scripts/macos_qa/cua.py",
     "scripts/macos_qa/indexed.py",

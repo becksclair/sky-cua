@@ -3,6 +3,16 @@ use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFTyp
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 
 pub(crate) fn ready() -> bool {
+    check(false)
+}
+
+/// Like `ready`, but a moment without any front application does not count
+/// as a lost session.
+pub(crate) fn active() -> bool {
+    check(true)
+}
+
+fn check(without_front: bool) -> bool {
     let Some(dict) = CGSessionCopyCurrentDictionary() else {
         return false;
     };
@@ -17,7 +27,7 @@ pub(crate) fn ready() -> bool {
     // NSWorkspace's frontmost application goes stale without a main run
     // loop. A synchronous name lookup also handles unbundled apps.
     let Some(pid) = crate::windows::front_process_pid() else {
-        return false;
+        return without_front && console_ready(flag, &[]);
     };
     let mut name = [0u8; 128];
     // SAFETY: the buffer is writable for the supplied byte count.

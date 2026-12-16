@@ -137,6 +137,19 @@ impl<H: Clone> RefStore<H> {
             .cloned()
     }
 
+    /// Every handle and stamp of one read.
+    pub(super) fn read(&self, pid: i32, generation: u64) -> Option<(Vec<H>, Vec<Stamp>)> {
+        self.reads
+            .iter()
+            .find(|read| read.pid == pid && read.generation == generation)
+            .map(|read| (read.handles.clone(), read.stamps.clone()))
+    }
+
+    pub(super) fn remove(&mut self, pid: i32, generation: u64) {
+        self.reads
+            .retain(|read| read.pid != pid || read.generation != generation);
+    }
+
     pub(crate) fn clear(&mut self) {
         self.reads.clear();
     }
@@ -192,6 +205,42 @@ mod tests {
         assert!(store.get(&key).is_none());
         key.generation = 2;
         assert_eq!(store.bound(&key).unwrap().0, "%");
+    }
+
+    #[test]
+    fn released_candidates_never_evict_the_last_valid_read_or_a_drag_source() {
+        let mut store = RefStore::default();
+        for pid in 10..10 + READS_TOTAL as u32 - 4 {
+            store.insert(
+                process(pid),
+                u64::from(pid),
+                vec![0],
+                vec![Stamp::default()],
+            );
+        }
+        // The process is at its own limit, and the store is full.
+        for generation in 1..=3 {
+            store.insert(
+                process(1),
+                generation,
+                vec![generation],
+                vec![Stamp::default()],
+            );
+        }
+        store.insert(process(2), 100, vec![100], vec![Stamp::default()]);
+        assert_eq!(store.len(), READS_TOTAL);
+        let valid = [(1, 3), (2, 100)];
+
+        for generation in 1_000..1_100 {
+            for pid in [1, 2, 3] {
+                store.insert(process(pid), generation, vec![0], vec![Stamp::default()]);
+                store.remove(pid as i32, generation);
+                for (pid, generation) in valid {
+                    assert!(store.read(pid, generation).is_some(), "{pid} {generation}");
+                }
+            }
+        }
+        assert!(store.len() <= READS_TOTAL);
     }
 
     #[test]

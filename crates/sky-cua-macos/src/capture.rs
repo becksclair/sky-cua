@@ -40,8 +40,9 @@ pub async fn capture(
     snapshot_id: &str,
     source: CaptureSource,
     scope: CaptureScope,
+    witness: Option<preview::Witness>,
 ) -> Result<PendingCapture, BackendError> {
-    if !permissions::status().screen_capture {
+    if !permissions::for_read().screen_capture {
         return Err(permissions::missing_permission_error(
             Permission::ScreenCapture,
         ));
@@ -84,10 +85,10 @@ pub async fn capture(
     };
     record(0, Mark::Frame);
     let dir = sky_cua_platform::capture_artifacts_dir();
-    let mut info = build_capture_info(&dir, snapshot_id, frame, scope, display).await?;
+    let mut info = build_capture_info(&dir, snapshot_id, frame, scope, display, witness).await?;
     if let Some(owner) = owner_rect {
         // Point conversion uses the union. Movement checks use the document.
-        info.0.source_logical_rect = Some(owner);
+        info.info.source_logical_rect = Some(owner);
     }
     Ok(info)
 }
@@ -121,17 +122,21 @@ pub fn empty_capture() -> CaptureInfo {
 
 /// Keep the file owned while the blocking encoder or a concurrent AX read
 /// may still outlive the caller's deadline.
-pub(crate) struct PendingCapture(CaptureInfo);
+pub(crate) struct PendingCapture {
+    info: CaptureInfo,
+    /// The live preview frame that every captured pixel equals.
+    pub(crate) matched: Option<preview::Match>,
+}
 
 impl PendingCapture {
     pub(crate) fn finish(mut self) -> CaptureInfo {
-        std::mem::replace(&mut self.0, empty_capture())
+        std::mem::replace(&mut self.info, empty_capture())
     }
 }
 
 impl Drop for PendingCapture {
     fn drop(&mut self) {
-        if let Some(path) = &self.0.screenshot_path {
+        if let Some(path) = &self.info.screenshot_path {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -149,6 +154,7 @@ async fn build_capture_info(
     frame: sck::CapturedFrame,
     capture_scope: CaptureScope,
     display: Option<DisplayRef>,
+    witness: Option<preview::Witness>,
 ) -> Result<PendingCapture, BackendError> {
     let logical_rect = frame.logical_rect.clone();
     let timings = frame.timings;
@@ -174,6 +180,8 @@ async fn build_capture_info(
                 ),
             ));
         }
+        // Compare the pixels themselves, before lossy encoding.
+        let matched = witness.and_then(|witness| witness.matches(&rgb));
         let convert_ms = convert_started.elapsed().as_millis();
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
@@ -218,7 +226,11 @@ async fn build_capture_info(
             ..empty_capture()
         };
         model.apply_to(&mut capture);
-        Ok((PendingCapture(capture), convert_ms))
+        let pending = PendingCapture {
+            info: capture,
+            matched,
+        };
+        Ok((pending, convert_ms))
     })
     .await
     .map_err(|error| {
@@ -233,7 +245,7 @@ async fn build_capture_info(
         shareable_content_reused = timings.content_reused,
         screenshot_ms = timings.screenshot.as_millis(),
         convert_ms,
-        encode_ms = pending.0.model_image_encode_ms,
+        encode_ms = pending.info.model_image_encode_ms,
         "macOS ScreenCaptureKit capture"
     );
 

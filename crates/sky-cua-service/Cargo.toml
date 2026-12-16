@@ -38,3 +38,6 @@ sky-cua-windows = { path = "../sky-cua-windows" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sky-cua-macos = { path = "../sky-cua-macos" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

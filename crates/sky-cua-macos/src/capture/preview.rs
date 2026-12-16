@@ -2,6 +2,7 @@
 //! file, display fallback or input authority crosses this boundary.
 
 mod latest;
+mod ledger;
 mod native;
 pub mod regions;
 
@@ -16,6 +17,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use super::sck;
 use crate::{MacosDesktopBackend, permissions, windows};
 use latest::Latest;
+pub(crate) use ledger::{Match, Registry, Repaint, Witness, clock, compare};
 pub use native::Pixels;
 use native::{Stream, Surface, now};
 
@@ -257,6 +259,7 @@ impl MacosDesktopBackend {
             revoked,
             stop: CuaCancellation::new(),
         });
+        self.previews.add(&session);
         let (reads, mut requests) = mpsc::channel::<oneshot::Sender<()>>(1);
         let (finish, closed) = oneshot::channel();
         let preview = Preview {

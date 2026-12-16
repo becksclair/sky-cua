@@ -59,7 +59,16 @@ def test_screen_only_keeps_the_failure_and_redacts_the_desktop(
 
     def cell(title: str, *args: Any, **kwargs: Any) -> Any:
         if title == "Image only":
-            return {"image": {"dimensions": {"width": cua.WIDTH}}, "ax_status": "unavailable"}
+            status = {
+                "confidence": "unverified",
+                "reuse": "read_only",
+                "causes": ["semantics_unavailable"],
+            }
+            return {
+                "image": {"dimensions": {"width": cua.WIDTH}},
+                "ax_status": "unavailable",
+                "appshot": {"observation": status},
+            }
         state["front"] = front
         return "PermissionRequired"
 

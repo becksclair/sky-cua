@@ -5012,6 +5012,7 @@ mod tests {
                         projected_semantic_nodes: Some(0),
                     },
                     capability_profile_id: "capability-1".into(),
+                    observation: None,
                     diagnostics: Vec::new(),
                 })),
             }),

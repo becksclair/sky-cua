@@ -472,6 +472,10 @@ impl Scope {
 }
 
 impl Observation {
+    pub(super) fn is(&self, snapshot: &str) -> bool {
+        self.snapshot == snapshot
+    }
+
     /// Run on the target process lane after queueing, before the first write.
     pub(super) fn validate(
         &self,

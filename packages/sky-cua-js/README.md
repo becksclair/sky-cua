@@ -44,6 +44,12 @@ nodeRepl.write(after.appshot.semantic_projection.elements);
 | `perform_action` | Pass `element_index` and an `action` of `show_menu` (advertised as `showmenu`), `pick`, `increment` or `decrement`. A menu request invokes AXShowMenu directly. Use `perform_secondary_action` for a right mouse click at a point. |
 | `select_text` | Pass `element_index`, zero-based `offset` and `length` in UTF-16 code units, as in JS string offsets. Zero length sets a caret. Both ends must fall on composed character boundaries. |
 
+On macOS, `appshot.observation` says whether pixels and text were checked as
+one state. `confidence: "unverified"` is normal, and `causes` says what was
+missing. `reuse: "read_only"` means the AppShot supports no input. `effect_unconfirmed`
+means that it may still show the window before your last action. No status
+authorizes input. Every action checks the live window again.
+
 Read `appshot.semantic_projection.elements` from the same observation. Indices
 can change after any action. Choose a unique control by its observed context
 and check `semantic_actions`. For example, on a focused editor offering

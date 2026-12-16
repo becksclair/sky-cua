@@ -175,6 +175,7 @@ mod desktop;
 mod mac_cua;
 mod sequence;
 use mac_cua::PendingAction;
+mod observation;
 mod phone;
 mod session_presence;
 

@@ -195,7 +195,62 @@ does not count as AX text. Setting `flags.include_ax_text` to false skips
 tree collection. A successful read with no text reports `empty`. A partial
 read can return useful text while `coverage.semantics_complete` is false.
 Pixels and AX share a snapshot ID but are sampled independently, so the
-service cannot promise an atomic frame.
+service cannot promise an atomic frame. It reports what it checked instead.
+
+**Observation status.** The service samples the window before and after each
+window read. The sample covers the service process, the login session and
+grants, the owning process and its start time, the window frame, the on-screen
+surfaces of the process, the displays and, if a preview of the window is live,
+its repaint count.
+
+A read is discarded with its image file and AX references if the process,
+grants, displays or window frame changed, if a sheet or popover of the window
+changed, or if a `frontmost` window lost focus. A repaint or AX change during
+the read discards it once, because an animated window may never hold still.
+The service then reads the window again, up to three times in all and only
+while another read fits the request deadline. Input is never repeated. The
+previous AppShot stays current until a new one is published. Screen Recording
+is checked before the read and again just before publication. If it was lost in
+between, the request fails with `SnapshotStale` instead of reading again.
+
+`appshot.observation` carries the result:
+
+| Field | Meaning |
+| --- | --- |
+| `confidence` | `verified` when pixels and AX were corroborated as one state, otherwise `unverified` |
+| `reuse` | `revalidate` when input is possible, `read_only` without Accessibility |
+| `causes` | What was missing for `verified` |
+| `rejected` | The cause of each read that was discarded before this one |
+
+`verified` needs all of these:
+
+- a live preview of the same window
+- a screenshot equal to the preview's newest frame
+- a second AX walk with the same elements
+- another screenshot, requested 50 ms after that walk and equal to the same
+  frame, because a preview sends nothing while its window is still
+- no repaint or AX notification from start to finish
+
+Chromium windows, partial trees and windows with a sheet or popover never
+qualify. No MCP or JavaScript request opens a preview, so their AppShots
+report `unverified` with `frame_fence_unavailable`, and `consistency` stays
+`partial`. The [research note](../research/2026-12-macos-appshot-fence.md)
+has the measurements.
+
+Ordinary title bar buttons can also prevent `verified`. In the macOS guest
+tests, screenshots and preview frames drew the buttons of an unchanged window
+differently. The comparison is exact and excludes no region, so such a window
+stays `unverified`.
+
+`verified` limits how far pixels and AX can disagree. It does not prove that
+they were sampled together. An app that changes AX before the read and paints
+only after the second screenshot can still look steady. No status authorizes
+input. Before every action the service checks that the process, grants and
+displays still match the AppShot, and the backend checks the exact target again.
+
+After an input, AppShots of that application report `effect_unconfirmed`
+until its effect has been read back and a later frame shows it. A completed
+call is not an effect.
 
 The service removes temporary capture files and keeps the published image
 in a private runtime directory (0700, files 0600). Its reference expires

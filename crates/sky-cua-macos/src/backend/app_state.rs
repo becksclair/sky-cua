@@ -99,6 +99,8 @@ impl MacosDesktopBackend {
         }
 
         let snapshot_id = new_snapshot_id();
+        let provisional = self.provisional(&snapshot_id);
+        let mut witness = None;
         let capabilities = capabilities(&environment);
         let mut diagnostics = DiagnosticBuilder::new();
         if !status.post_event {
@@ -119,6 +121,7 @@ impl MacosDesktopBackend {
                     .ax
                     .remember(&snapshot_id, window, inventory, &mut diagnostics)
                     .await;
+                witness = self.witness(window).filter(|_| children.is_empty());
                 Some((
                     CaptureSource::Window {
                         owner: window.clone(),
@@ -149,7 +152,7 @@ impl MacosDesktopBackend {
                     "no macOS window or display is available to capture",
                 )));
             };
-            Some(capture::capture(&snapshot_id, source, scope).await)
+            Some(capture::capture(&snapshot_id, source, scope, witness).await)
         };
         let tree_future = async {
             let window = selected.as_ref()?;
@@ -164,6 +167,14 @@ impl MacosDesktopBackend {
             Some(read_tree_with_retry(&self.ax, window, inventory, require_pixels).await)
         };
         let (capture_result, tree_read) = tokio::join!(capture_future, tree_future);
+        let reference = tree_read.as_ref().and_then(|read| {
+            let tree = read.result.as_ref().ok()?;
+            tree.elements.iter().find_map(|e| e.backend_ref.clone())
+        });
+        let matched = capture_result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok()?.matched);
+        self.observations.record(&snapshot_id, reference, matched);
 
         let capture = match capture_result {
             None => None,
@@ -195,6 +206,7 @@ impl MacosDesktopBackend {
             }
         };
 
+        provisional.keep();
         Ok(AppStateSnapshot {
             snapshot_id,
             created_at: chrono::Utc::now(),

@@ -166,7 +166,7 @@ impl ServiceDaemon {
     /// pid's only visible window and still reports the application.
     async fn verify_launch_capture(
         &self,
-        prepared: &PreparedAppShot,
+        prepared: &PreparedAppShot<'_>,
         window: &WindowInfo,
         bundle_id: &str,
         pid: u32,

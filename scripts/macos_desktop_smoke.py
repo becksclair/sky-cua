@@ -47,6 +47,7 @@ def main() -> None:
             "preview-regions",
             "native",
             "appshot",
+            "appshot-fence",
             "ax-revisions",
             "compact-context",
             "observation",
@@ -183,6 +184,7 @@ def main() -> None:
         "exclusion",
         "gestures",
         "dialogs-installed",
+        "appshot-fence",
     ) or suite.startswith(("cua", "upgrade")):
         from macos_qa.packaging import record_archive
 
@@ -327,6 +329,11 @@ def main() -> None:
             from macos_qa.preview_regions import preview_regions
 
             report.check("preview-regions", preview_regions, ", ".join(sorted(missing)))
+        elif suite == "appshot-fence":
+            from macos_qa.fence import run_fence
+
+            blocked = ", ".join(sorted(missing))
+            run_fence(lambda name, test: report.check(name, test, blocked))
         elif suite == "dialogs-installed":
             from macos_qa.attachments import installed
 

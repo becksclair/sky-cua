@@ -12,9 +12,11 @@ use sky_cua_platform::model::{
     AppShotCaptureFlags, AppShotCaptureResult, AppShotConsistency, AppShotCoverage,
     AppShotEnvelope, AppShotImage, AppShotTrigger, AppStateSnapshot, CaptureScope,
     CaptureScreenMode, ContentPersistence, ContentRef, ContentSource, ElementNode,
-    ModelImageFormat, SemanticBackendKind, ServiceResponse, WindowInfo, WindowTarget,
+    ModelImageFormat, ObservationCause, ObservationConfidence, ObservationMark, ObservationStatus,
+    SemanticBackendKind, ServiceResponse, WindowInfo, WindowTarget,
 };
 
+use super::observation::{Candidate, WindowRead, stale, torn};
 use super::*;
 
 const APPSHOT_TTL: Duration = Duration::from_secs(60 * 60);
@@ -23,11 +25,14 @@ const MAX_CLEANUP_ENTRIES: usize = 128;
 const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A completed AppShot capture that is not yet published: its snapshot is not
-/// the current action snapshot, and dropping it removes its artifact.
-pub(super) struct PreparedAppShot {
+/// the current action snapshot, and dropping it removes its artifact and
+/// native references.
+pub(super) struct PreparedAppShot<'a> {
     pub(super) result: AppShotCaptureResult,
     snapshot: AppStateSnapshot,
     artifact: PersistedArtifactGuard,
+    candidate: Candidate<'a>,
+    observed: Option<(ObservationMark, ObservationStatus)>,
 }
 
 impl ServiceDaemon {
@@ -56,7 +61,7 @@ impl ServiceDaemon {
         target: Option<WindowTarget>,
         frontmost: bool,
         flags: AppShotCaptureFlags,
-    ) -> Result<PreparedAppShot, BackendError> {
+    ) -> Result<PreparedAppShot<'_>, BackendError> {
         let deadline = tokio::time::Instant::now() + desktop_request_deadline();
         self.prepare_appshot_until(request_id, target, frontmost, flags, deadline)
             .await
@@ -69,7 +74,7 @@ impl ServiceDaemon {
         frontmost: bool,
         flags: AppShotCaptureFlags,
         deadline: tokio::time::Instant,
-    ) -> Result<PreparedAppShot, BackendError> {
+    ) -> Result<PreparedAppShot<'_>, BackendError> {
         if let Err(message) = validate_request_id(&request_id) {
             return Err(BackendError::new(BackendErrorCode::InvalidRequest, message));
         }
@@ -93,15 +98,21 @@ impl ServiceDaemon {
         let capture = self
             .with_desktop_deadline_until(
                 deadline,
-                sky_cua_platform::request_scope::scope(
-                    self.capture_window(target, flags.include_ax_text),
-                ),
+                // Reads hold whole snapshots. Keep them off the caller's stack.
+                Box::pin(self.observe_window(target, flags.include_ax_text, deadline)),
             )
             .await;
 
         let mut overlay = self.overlay.lock().await;
-        let (mut snapshot, window, ax_read_succeeded, mut sources) = match capture {
-            Ok(capture) => capture,
+        let WindowRead {
+            mut snapshot,
+            window,
+            ax_read_succeeded,
+            mut sources,
+            candidate,
+            mut observed,
+        } = match capture {
+            Ok(read) => read,
             Err(error) => {
                 overlay.restore_after_capture(guard);
                 return Err(error);
@@ -110,7 +121,17 @@ impl ServiceDaemon {
         snapshot
             .diagnostics
             .extend(guard.diagnostics.iter().cloned());
+        let source = screenshot_path(&snapshot);
         overlay.apply_to_snapshot(&mut snapshot);
+        if source != screenshot_path(&snapshot)
+            && let Some((_, status)) = &mut observed
+        {
+            // The drawn cursor was not part of the image that was checked.
+            status.confidence = ObservationConfidence::Unverified;
+            if !status.causes.contains(&ObservationCause::FrameUnconfirmed) {
+                status.causes.push(ObservationCause::FrameUnconfirmed);
+            }
+        }
         snapshot
             .diagnostics
             .extend(overlay.restore_after_capture(guard));
@@ -118,7 +139,8 @@ impl ServiceDaemon {
 
         // A synthesized cursor can replace the source with a sibling image.
         sources.track(&snapshot);
-        let result = self
+        let status = observed.as_ref().map(|(_, status)| status.clone());
+        let (result, snapshot, artifact) = self
             .with_desktop_deadline_until(deadline, async move {
                 tokio::task::spawn_blocking(move || {
                     let _sources = sources;
@@ -128,6 +150,7 @@ impl ServiceDaemon {
                         &window,
                         flags.include_ax_text,
                         ax_read_succeeded,
+                        status,
                     )?;
                     if let Some(capture) = snapshot.capture.as_mut() {
                         capture.screenshot_path = Some(result.image.path.clone());
@@ -143,34 +166,57 @@ impl ServiceDaemon {
                     )
                 })?
             })
-            .await;
+            .await?;
         // A detached worker can outlive the deadline. Only the waiting
         // request may publish the file and replace the action snapshot.
-        result.map(|(result, snapshot, artifact)| PreparedAppShot {
+        let prepared = PreparedAppShot {
             result,
             snapshot,
             artifact,
-        })
+            candidate,
+            observed,
+        };
+        if let Some((mark, _)) = &prepared.observed {
+            let lost = self
+                .with_desktop_deadline_until(deadline, async {
+                    Ok(mark.lost(self.backend.sample_observation(mark).await.as_ref()))
+                })
+                .await?;
+            if let Some(cause) = lost {
+                return Err(stale(cause));
+            }
+        }
+        Ok(prepared)
     }
 
     /// Makes a prepared capture's snapshot current and keeps its artifact.
-    pub(super) async fn publish_appshot(&self, prepared: PreparedAppShot) -> AppShotCaptureResult {
+    pub(super) async fn publish_appshot(
+        &self,
+        prepared: PreparedAppShot<'_>,
+    ) -> AppShotCaptureResult {
         let PreparedAppShot {
             result,
             snapshot,
             mut artifact,
+            candidate,
+            observed,
         } = prepared;
-        self.snapshots.lock().await.store(snapshot);
+        let mut snapshots = self.snapshots.lock().await;
+        match observed {
+            Some((mark, status)) => snapshots.store_observed(snapshot, mark, status.reuse),
+            None => snapshots.store(snapshot),
+        }
+        drop(snapshots);
+        candidate.commit();
         artifact.disarm();
         result
     }
 
-    async fn capture_window(
+    pub(super) async fn resolve_appshot_window(
         &self,
         target: Option<WindowTarget>,
-        include_ax: bool,
-    ) -> Result<(AppStateSnapshot, WindowInfo, bool, CaptureArtifactGuard), BackendError> {
-        let window = if let Some(target) = target {
+    ) -> Result<WindowInfo, BackendError> {
+        if let Some(target) = target {
             let exact = self.backend.resolve_window_target(&target).await?;
             // A backend may resolve by window ID alone. Check the owner too.
             if cfg!(target_os = "macos") && target.pid.is_some() && target.pid != exact.pid {
@@ -179,16 +225,22 @@ impl ServiceDaemon {
                     "AppShot window does not belong to the requested PID",
                 ));
             }
-            exact
+            Ok(exact)
         } else {
             self.backend.focused_window().await?.ok_or_else(|| {
                 BackendError::new(
                     BackendErrorCode::InvalidRequest,
                     "frontmost AppShot capture could not resolve a focused window",
                 )
-            })?
-        };
+            })
+        }
+    }
 
+    pub(super) async fn read_appshot_window(
+        &self,
+        window: WindowInfo,
+        include_ax: bool,
+    ) -> Result<WindowRead<'_>, BackendError> {
         // macOS retains the window and sheet under the snapshot ID. Read the
         // tree and pixels against one inventory and one retained observation.
         let combined = cfg!(target_os = "macos") && include_ax;
@@ -212,6 +264,7 @@ impl ServiceDaemon {
         };
         let mut sources = CaptureArtifactGuard::default();
         sources.track(&snapshot);
+        let candidate = self.candidate(&snapshot);
         let capture = snapshot.capture.as_ref().ok_or_else(|| {
             BackendError::new(
                 BackendErrorCode::Internal,
@@ -269,8 +322,34 @@ impl ServiceDaemon {
             }
             sky_cua_macos::coords::project_element_bounds(&mut snapshot.elements, capture)?;
         }
-        Ok((snapshot, window, ax_read_succeeded, sources))
+        Ok(WindowRead {
+            snapshot,
+            window,
+            ax_read_succeeded,
+            sources,
+            candidate,
+            observed: None,
+        })
     }
+}
+
+fn screenshot_path(snapshot: &AppStateSnapshot) -> Option<String> {
+    snapshot.capture.as_ref()?.screenshot_path.clone()
+}
+
+/// Whether the tree was read in full. Says nothing about its age.
+pub(super) fn semantics_complete(diagnostics: &[sky_cua_platform::model::DiagnosticEntry]) -> bool {
+    !diagnostics.iter().any(|diagnostic| {
+        matches!(
+            diagnostic.code.as_str(),
+            "AccessibilityUnavailable"
+                | "AccessibilityCoverageLimited"
+                | "AccessibilityTreeTimedOut"
+                | "AccessibilityTreeTruncated"
+                | "AccessibilityWebContentMissing"
+                | "AccessibilityWebActionsMissing"
+        )
+    })
 }
 
 fn ax_available(diagnostics: &[sky_cua_platform::model::DiagnosticEntry]) -> bool {
@@ -426,6 +505,7 @@ fn appshot_result(
     window: &WindowInfo,
     include_ax_text: bool,
     ax_read_succeeded: bool,
+    observation: Option<ObservationStatus>,
 ) -> Result<(AppShotCaptureResult, PersistedArtifactGuard), BackendError> {
     let capture = snapshot.capture.as_ref().ok_or_else(|| {
         BackendError::new(
@@ -448,8 +528,14 @@ fn appshot_result(
         snapshot.environment.semantic_backend.clone(),
         ax_text.is_some(),
     );
-    let (appshot, artifact) =
-        desktop_appshot_envelope(request_id, snapshot, window, capture, &ax_status)?;
+    let (appshot, artifact) = desktop_appshot_envelope(
+        request_id,
+        snapshot,
+        window,
+        capture,
+        &ax_status,
+        observation,
+    )?;
     let path = &artifact.path;
     let focused = snapshot.focused_app.as_ref();
     let focused_is_target = focused.is_some_and(|app| {
@@ -518,6 +604,7 @@ fn desktop_appshot_envelope(
     window: &WindowInfo,
     capture: &CaptureInfo,
     ax_status: &AppShotAccessibilityStatus,
+    observation: Option<ObservationStatus>,
 ) -> Result<(AppShotEnvelope, PersistedArtifactGuard), BackendError> {
     let source = capture
         .screenshot_path
@@ -602,23 +689,15 @@ fn desktop_appshot_envelope(
         "accessibility": ax_status,
     });
     let semantics_complete = *ax_status != AppShotAccessibilityStatus::Unavailable
-        && !snapshot.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic.code.as_str(),
-                "AccessibilityUnavailable"
-                    | "AccessibilityCoverageLimited"
-                    | "AccessibilityTreeTimedOut"
-                    | "AccessibilityTreeTruncated"
-                    | "AccessibilityWebContentMissing"
-                    | "AccessibilityWebActionsMissing"
-            )
-        });
+        && semantics_complete(&snapshot.diagnostics);
     let mut diagnostics = snapshot.diagnostics.clone();
-    diagnostics.push(sky_cua_platform::model::DiagnosticEntry {
-        code: "DesktopCaptureFenceUnavailable".to_string(),
-        message: "Screenshot and accessibility semantics were sampled separately; stability was not claimed without a target-generation fence.".to_string(),
-        details: None,
-    });
+    if !observation.as_ref().is_some_and(is_verified) {
+        diagnostics.push(sky_cua_platform::model::DiagnosticEntry {
+            code: "DesktopCaptureFenceUnavailable".to_string(),
+            message: "Screenshot and accessibility semantics were sampled separately; stability was not claimed without a target-generation fence.".to_string(),
+            details: None,
+        });
+    }
     if app_id == "unknown" {
         diagnostics.push(sky_cua_platform::model::DiagnosticEntry {
             code: "DesktopSubjectIdentityIncomplete".to_string(),
@@ -630,7 +709,7 @@ fn desktop_appshot_envelope(
         appshot_id: request_id.to_string(),
         trigger: AppShotTrigger::Observe,
         captured_at: Utc::now(),
-        consistency: desktop_consistency(&snapshot.diagnostics),
+        consistency: desktop_consistency(&snapshot.diagnostics, observation.as_ref()),
         capture: AppShotCapture::Desktop {
             app_id,
             window_id: window.window_id.clone(),
@@ -656,13 +735,14 @@ fn desktop_appshot_envelope(
             "desktop:{:?}:{:?}",
             snapshot.environment.semantic_backend, capture.backend
         ),
+        observation,
         diagnostics,
     };
     Ok((envelope, artifact_guard))
 }
 
 #[derive(Default)]
-struct CaptureArtifactGuard(Vec<PathBuf>);
+pub(super) struct CaptureArtifactGuard(Vec<PathBuf>);
 
 impl CaptureArtifactGuard {
     fn track(&mut self, snapshot: &AppStateSnapshot) {
@@ -721,16 +801,25 @@ fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+fn is_verified(status: &ObservationStatus) -> bool {
+    status.confidence == ObservationConfidence::Verified
+}
+
 fn desktop_consistency(
     diagnostics: &[sky_cua_platform::model::DiagnosticEntry],
+    observation: Option<&ObservationStatus>,
 ) -> AppShotConsistency {
-    if diagnostics.iter().any(|diagnostic| {
-        matches!(
-            diagnostic.code.as_str(),
-            "DesktopTargetChangedDuringCapture" | "CaptureChangedDuringCapture"
-        )
-    }) {
+    if observation.is_some_and(|status| torn(&status.causes).is_some())
+        || diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.code.as_str(),
+                "DesktopTargetChangedDuringCapture" | "CaptureChangedDuringCapture"
+            )
+        })
+    {
         AppShotConsistency::ChangedDuringCapture
+    } else if observation.is_some_and(is_verified) {
+        AppShotConsistency::Stable
     } else {
         // Pixels and semantics are independently sampled until a target
         // generation fence is available; never claim a false Stable frame.
@@ -882,14 +971,14 @@ mod tests {
 
     #[test]
     fn consistency_never_claims_stable_without_a_target_fence() {
-        assert_eq!(desktop_consistency(&[]), AppShotConsistency::Partial);
+        assert_eq!(desktop_consistency(&[], None), AppShotConsistency::Partial);
         let changed = vec![sky_cua_platform::model::DiagnosticEntry {
             code: "DesktopTargetChangedDuringCapture".to_string(),
             message: "simulated target change".to_string(),
             details: None,
         }];
         assert_eq!(
-            desktop_consistency(&changed),
+            desktop_consistency(&changed, None),
             AppShotConsistency::ChangedDuringCapture
         );
     }

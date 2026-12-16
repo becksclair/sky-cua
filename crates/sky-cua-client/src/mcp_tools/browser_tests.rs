@@ -2092,6 +2092,7 @@ fn browser_appshot_outcome_fixture(
             projected_semantic_nodes: semantics_complete.then_some(1),
         },
         capability_profile_id: "browser-v1".into(),
+        observation: None,
         diagnostics,
     }
 }
@@ -2147,6 +2148,7 @@ fn grouped_browser_observe_attaches_exact_appshot_image_and_envelope() {
             projected_semantic_nodes: Some(1),
         },
         capability_profile_id: "browser-v1".into(),
+        observation: None,
         diagnostics: vec![],
     };
     let service = FakeService::with_response(browser_service_response!(AppShot {

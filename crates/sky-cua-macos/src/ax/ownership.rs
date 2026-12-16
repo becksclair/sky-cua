@@ -506,7 +506,7 @@ impl AxRuntime {
         let rows = windows::candidates();
         let front = windows::front_process_pid();
         let mut jobs = JoinSet::new();
-        let accessibility = permissions::status().accessibility;
+        let accessibility = permissions::accessibility();
         if accessibility {
             let mut apps = HashMap::<_, Vec<_>>::new();
             for row in &rows {

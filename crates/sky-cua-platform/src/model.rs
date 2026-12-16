@@ -5,6 +5,7 @@ mod appshot;
 mod browser;
 mod browser_control;
 mod content;
+mod observation;
 mod phone;
 mod phone_capability;
 mod phone_direct;
@@ -48,6 +49,11 @@ pub use content::{
     PHONE_CONTENT_CHUNK_FIXED_HEADER_BYTES, PHONE_CONTENT_DEFAULT_CHUNK_BYTES,
     PHONE_CONTENT_DEFAULT_LEASE_MS, PHONE_CONTENT_MAX_TRANSFER_ID_BYTES,
     PHONE_CONTROL_MAX_JSON_BYTES, decode_content_chunk, encode_content_chunk,
+};
+pub use observation::{
+    Evidence as ObservationEvidence, ObservationAuthority, ObservationCause, ObservationClose,
+    ObservationConfidence, ObservationDisplay, ObservationMark, ObservationReuse,
+    ObservationStatus, ObservationSurface,
 };
 pub use phone::{
     PHONE_SMS_QUERY_SCHEMA, PhoneAccessibilityNode, PhoneAccessibilitySummary,

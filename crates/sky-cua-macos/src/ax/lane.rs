@@ -49,6 +49,8 @@ pub(crate) struct LaneContext {
     /// The application element, with `MESSAGING_TIMEOUT` set.
     pub app: AxElement,
     pub(super) tracker: std::cell::RefCell<Option<super::revision::Tracker>>,
+    /// The subscription of one observation read in progress.
+    pub(super) watch: std::cell::RefCell<Option<super::fence::Watch>>,
 }
 
 /// Lets a running job see that its caller has stopped waiting for it.
@@ -462,6 +464,7 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
         pid,
         app,
         tracker: Default::default(),
+        watch: Default::default(),
     };
     let mut last_pump = std::time::Instant::now();
     loop {
@@ -474,6 +477,7 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
             } else if let Some(t) = tracker.as_ref() {
                 t.pump();
             }
+            context.watch.borrow_mut().take_if(|watch| watch.expired());
             last_pump = std::time::Instant::now();
         }
         let watching = context.tracker.borrow().is_some();

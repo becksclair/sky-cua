@@ -14,6 +14,7 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     AccessibilitySetupReport, DoctorReport, EnvironmentInfo, SetupCommandReport,
 };
+use sky_cua_platform::request_scope;
 
 /// The TCC services the backend depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +206,38 @@ pub fn status() -> PermissionStatus {
             post_event: CGPreflightPostEventAccess(),
         }
     }
+}
+
+/// The grants for one window read. Screen Recording and Post Event each ask
+/// the privacy service, which takes milliseconds, so a read asks once.
+pub(crate) fn for_read() -> PermissionStatus {
+    const KEY: &str = "macos-permissions";
+    if let Some(status) = request_scope::get(KEY) {
+        return status;
+    }
+    // SAFETY: as in `status`.
+    let status = std::thread::scope(|scope| unsafe {
+        let post_event = scope.spawn(|| CGPreflightPostEventAccess());
+        PermissionStatus {
+            accessibility: AXIsProcessTrusted(),
+            screen_capture: CGPreflightScreenCaptureAccess(),
+            post_event: post_event.join().unwrap_or(false),
+        }
+    });
+    request_scope::put(KEY, status);
+    status
+}
+
+/// This one is answered without asking the privacy service.
+pub(crate) fn accessibility() -> bool {
+    // SAFETY: as in `status`.
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Asks again on every call.
+pub(crate) fn screen_capture() -> bool {
+    // SAFETY: as in `status`.
+    unsafe { CGPreflightScreenCaptureAccess() }
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]

@@ -5,9 +5,10 @@ use crate::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScreenMode, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
     DiagnosticEntry, DisplayInfo, DisplayTarget, DoctorCheck, DoctorReadiness, DoctorReport,
-    EnvironmentInfo, HeuristicMatch, InputBackendKind, LaunchedApplication,
-    PortalTokenResetOutcome, SemanticBackendKind, SessionPresenceIntent, SessionPresenceStatus,
-    WindowInfo, WindowTarget, WindowTargetingSetupReport,
+    EnvironmentInfo, HeuristicMatch, InputBackendKind, LaunchedApplication, ObservationClose,
+    ObservationEvidence, ObservationMark, PortalTokenResetOutcome, SemanticBackendKind,
+    SessionPresenceIntent, SessionPresenceStatus, WindowInfo, WindowTarget,
+    WindowTargetingSetupReport,
 };
 
 /// Which window a backend's `execute_action` acts on, and so what the
@@ -216,6 +217,35 @@ pub trait DesktopBackend: Send + Sync {
         }
         self.get_app_state(None, CaptureScreenMode::Always).await
     }
+    /// Samples what a read of `window` is about to depend on. `None` means the
+    /// backend cannot check its observations.
+    async fn open_observation(
+        &self,
+        _window: &WindowInfo,
+    ) -> Result<Option<ObservationMark>, BackendError> {
+        Ok(None)
+    }
+    /// Samples the same state after the read that produced `snapshot`.
+    async fn close_observation(
+        &self,
+        _snapshot: &AppStateSnapshot,
+        opened: &ObservationMark,
+    ) -> ObservationClose {
+        ObservationClose {
+            now: Some(opened.clone()),
+            attachments: ObservationEvidence::Missing,
+            pixels: ObservationEvidence::Missing,
+            semantics: ObservationEvidence::Missing,
+            effect_pending: false,
+        }
+    }
+    /// The current state of an earlier mark's window. `None` when it is gone.
+    async fn sample_observation(&self, _mark: &ObservationMark) -> Option<ObservationMark> {
+        None
+    }
+    /// Releases references retained for a snapshot that will not be published,
+    /// so repeated failures cannot evict those of the last valid one.
+    fn discard_observation(&self, _snapshot_id: &str) {}
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError>;
     /// Keep ownership of any native input until it has been released.
     async fn execute_mcp_action(

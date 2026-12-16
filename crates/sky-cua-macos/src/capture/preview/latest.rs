@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{FrameInfo, Status};
+use super::{FrameInfo, Status, ledger::Ledger};
 
 pub(super) const MAX_AGE: Duration = Duration::from_millis(250);
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,6 +26,7 @@ pub(super) struct Latest<T> {
     pub dropped: u64,
     consumed: bool,
     pub invalidations: u64,
+    pub ledger: Ledger<T>,
 }
 
 impl<T: Clone> Latest<T> {
@@ -42,6 +43,7 @@ impl<T: Clone> Latest<T> {
             dropped: 0,
             consumed: false,
             invalidations: 0,
+            ledger: Ledger::new(),
         }
     }
 
@@ -85,7 +87,12 @@ impl<T: Clone> Latest<T> {
         self.status = status;
         if status != Status::Idle {
             self.awaiting_repaint = false;
-            self.frame = None;
+            let frame = self.frame.take();
+            if status == Status::Stale {
+                self.ledger.expire(frame);
+            } else {
+                self.ledger.interrupt();
+            }
             self.invalidations += 1;
         }
     }
@@ -126,10 +133,15 @@ impl<T: Clone> Latest<T> {
         self.frame.is_some()
     }
 
+    pub fn frame(&self) -> Option<&Frame<T>> {
+        self.frame.as_ref()
+    }
+
     pub fn push(&mut self, mut frame: Frame<T>, now: Duration) {
         if self.check(now).is_err() {
             return;
         }
+        self.ledger.repainted();
         let presented = frame.info.display_time;
         if presented <= self.watermark || presented > now {
             self.dropped += 1;
@@ -149,6 +161,7 @@ impl<T: Clone> Latest<T> {
         self.status = Status::Complete;
         frame.info.sequence = self.sequence;
         self.frame = Some(frame);
+        self.ledger.held();
         self.consumed = false;
     }
 
