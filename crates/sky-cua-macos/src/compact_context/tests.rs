@@ -546,6 +546,26 @@ fn omitted_same_name_sibling_still_triggers_disambiguation_stop() {
             "duplicate identifier at max_elements={max_elements}: {choice:?}"
         );
     }
+    // A caller can omit the role. A link and button with the same label
+    // must still be ambiguous if only one makes it into the projection.
+    let mut mixed = snapshot;
+    let last = &mut mixed.nodes.last_mut().unwrap().data;
+    last.role = "link".into();
+    last.description = Some("ax_role=AXLink identifier=rm-2".into());
+    let mut any_role = ControlQuery::by_label("button", "Remove");
+    any_role.role = None;
+    for max_elements in [64, 4] {
+        let limits = CompactContextBudget {
+            max_elements,
+            ..budget
+        };
+        let current = project_snapshot(&mixed, &ProjectionRequest::default(), &limits);
+        let choice = decide_target(&current, &any_role, &scope, Some(1));
+        assert!(
+            matches!(choice, TargetDecision::StopForDisambiguation { .. }),
+            "mixed roles at max_elements={max_elements}: {choice:?}"
+        );
+    }
 }
 
 #[test]

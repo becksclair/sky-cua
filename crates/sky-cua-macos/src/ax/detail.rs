@@ -706,14 +706,16 @@ fn bind_baseline_stamp(baseline: &Baseline, idx: usize) -> Option<Stamp> {
         if path.len() == 8 || children[p].len() > 32 {
             return None;
         }
-        let p_stamp = &baseline.stamps[p];
+        // The baseline already propagates virtualization to descendants.
+        // Check each ancestor's own role here, including the row itself.
+        let p_stamp = bare_unvirtualized(p);
         if !p_stamp.reusable() {
             if !p_stamp.labeled_row() || p_stamp.row_id().is_none() || !unique_row(p) {
                 return None;
             }
             identified = true;
         }
-        path.push((baseline.handles[p].clone(), bare_unvirtualized(p)));
+        path.push((baseline.handles[p].clone(), p_stamp));
         parent = nodes[p].data.parent_index;
     }
     if !identified {
@@ -1147,6 +1149,7 @@ mod tests {
         use super::super::revision::{Change, Delta, Dirty, Node, Projection};
         use super::super::vocab;
 
+        #[derive(Clone, Copy)]
         struct RowSpec<'a> {
             token: i32,
             parent: Option<usize>,
@@ -1198,135 +1201,69 @@ mod tests {
             }
         };
 
-        // 1. Identified row descendant binds cleanly when unique and no identity_gap.
-        let ok_base = make_baseline(
-            &[
-                RowSpec {
-                    token: 1,
-                    parent: None,
-                    role: "AXWindow",
-                    title: Some("Win"),
-                    identifier: None,
-                },
-                RowSpec {
-                    token: 2,
-                    parent: Some(0),
-                    role: "AXRow",
-                    title: Some("Folder A"),
-                    identifier: Some("row-a"),
-                },
-                RowSpec {
-                    token: 3,
-                    parent: Some(1),
-                    role: "AXButton",
-                    title: Some("Details"),
-                    identifier: Some("details"),
-                },
-                RowSpec {
-                    token: 4,
-                    parent: Some(0),
-                    role: "AXRow",
-                    title: Some("Folder B"),
-                    identifier: Some("row-b"),
-                },
-            ],
-            false,
-        );
-        let bound = bind_baseline_stamp(&ok_base, 2).expect("identified row should bind");
+        let window = RowSpec {
+            token: 1,
+            parent: None,
+            role: "AXWindow",
+            title: Some("Win"),
+            identifier: None,
+        };
+        let row = RowSpec {
+            token: 2,
+            parent: Some(0),
+            role: "AXRow",
+            title: Some("Folder A"),
+            identifier: Some("row-a"),
+        };
+        let button = RowSpec {
+            token: 3,
+            parent: Some(1),
+            role: "AXButton",
+            title: Some("Details"),
+            identifier: Some("details"),
+        };
+        let sibling = RowSpec {
+            token: 4,
+            title: Some("Folder B"),
+            identifier: Some("row-b"),
+            ..row
+        };
+        let rows = [window, row, button, sibling];
+        let bound = bind_baseline_stamp(&make_baseline(&rows, false), 2).unwrap();
         assert!(bound.needs_path());
+        assert!(bind_baseline_stamp(&make_baseline(&rows, true), 2).is_none());
 
-        // 2. identity_gap refuses binding.
-        let gap_base = make_baseline(
-            &[
-                RowSpec {
-                    token: 1,
-                    parent: None,
-                    role: "AXWindow",
-                    title: Some("Win"),
-                    identifier: None,
-                },
-                RowSpec {
-                    token: 2,
-                    parent: Some(0),
-                    role: "AXRow",
-                    title: Some("Folder A"),
-                    identifier: Some("row-a"),
-                },
-                RowSpec {
-                    token: 3,
-                    parent: Some(1),
-                    role: "AXButton",
-                    title: Some("Details"),
-                    identifier: Some("details"),
-                },
-            ],
-            true,
-        );
-        assert!(bind_baseline_stamp(&gap_base, 2).is_none());
+        let unidentified = RowSpec {
+            identifier: None,
+            ..row
+        };
+        let duplicate = RowSpec {
+            identifier: row.identifier,
+            ..sibling
+        };
+        for unsafe_rows in [
+            [window, unidentified, button, sibling],
+            [window, row, button, duplicate],
+        ] {
+            assert!(bind_baseline_stamp(&make_baseline(&unsafe_rows, false), 2).is_none());
+        }
 
-        // 3. Unidentified row refuses binding for descendant.
-        let unid_base = make_baseline(
-            &[
-                RowSpec {
-                    token: 1,
-                    parent: None,
-                    role: "AXWindow",
-                    title: Some("Win"),
-                    identifier: None,
-                },
-                RowSpec {
-                    token: 2,
-                    parent: Some(0),
-                    role: "AXRow",
-                    title: Some("Folder A"),
-                    identifier: None,
-                },
-                RowSpec {
-                    token: 3,
-                    parent: Some(1),
-                    role: "AXButton",
-                    title: Some("Details"),
-                    identifier: Some("details"),
-                },
-            ],
-            false,
-        );
-        assert!(bind_baseline_stamp(&unid_base, 2).is_none());
-
-        // 4. Duplicate sibling row identifier refuses binding.
-        let dup_base = make_baseline(
-            &[
-                RowSpec {
-                    token: 1,
-                    parent: None,
-                    role: "AXWindow",
-                    title: Some("Win"),
-                    identifier: None,
-                },
-                RowSpec {
-                    token: 2,
-                    parent: Some(0),
-                    role: "AXRow",
-                    title: Some("Folder A"),
-                    identifier: Some("same-id"),
-                },
-                RowSpec {
-                    token: 3,
-                    parent: Some(1),
-                    role: "AXButton",
-                    title: Some("Details"),
-                    identifier: Some("details"),
-                },
-                RowSpec {
-                    token: 4,
-                    parent: Some(0),
-                    role: "AXRow",
-                    title: Some("Folder B"),
-                    identifier: Some("same-id"),
-                },
-            ],
-            false,
-        );
-        assert!(bind_baseline_stamp(&dup_base, 2).is_none());
+        // AppKit can expose a plain wrapper between a row and its button.
+        // A cell is itself virtualized, even inside an identified row.
+        let nested = RowSpec {
+            parent: Some(2),
+            ..button
+        };
+        for (role, valid) in [("AXCell", false), ("AXUnknown", true)] {
+            let wrapper = RowSpec {
+                token: 5,
+                parent: Some(1),
+                role,
+                title: None,
+                identifier: None,
+            };
+            let baseline = make_baseline(&[window, row, wrapper, nested, sibling], false);
+            assert_eq!(bind_baseline_stamp(&baseline, 3).is_some(), valid, "{role}");
+        }
     }
 }

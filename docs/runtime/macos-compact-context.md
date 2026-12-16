@@ -326,7 +326,7 @@ Measured separately from offline estimates in an isolated Sky Box guest:
 - Live targeted detail reads (`Document Notes` `NSTextView`): `AXStringForRange`
   `7` trips, `AXLineForIndex`+`AXRangeForLine`+`AXStringForRange` `9` trips,
   `AXBoundsForRange` `7` trips, batched `Attributes` `7` trips.
-- Live virtualized row detail read (`Folder A -> Details` in `NSOutlineView`):
+- Live virtualized row detail read (`Folder A -> Details` in a custom `AXRow` fixture):
   pre-recycle positive read succeeded (`103` live AX IPC round trips via
   on-demand `Baseline` row-path binding), and post-recycle detail read failed
   closed with `SnapshotStale` (`"macOS cannot verify a recycled ancestor of the

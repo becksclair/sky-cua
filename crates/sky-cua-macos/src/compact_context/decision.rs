@@ -357,19 +357,15 @@ pub fn decide_target(
                 reason: DisambiguationReason::AmbiguousWithOmittedSibling,
             };
         }
-        if query.label.is_none() && query.identifier.is_none() && map.omissions.omitted_elements > 0
-        {
-            return TargetDecision::StopForDisambiguation {
-                candidates: vec![control.id.clone()],
-                reason: DisambiguationReason::AmbiguousWithOmittedSibling,
-            };
-        }
     }
 
-    // Unqualified duplicate label across traversed controls must stop (S1).
+    // Duplicate counts are scoped by role and label. If either is missing,
+    // a pruned control can still match unless an identifier proves uniqueness.
+    let omitted_match =
+        map.omissions.omitted_elements > 0 && (query.role.is_none() || query.label.is_none());
     if query.identifier.is_none()
-        && query.ancestry_label.is_none()
-        && control.disambiguation.same_name_count > 1
+        && (omitted_match
+            || (query.ancestry_label.is_none() && control.disambiguation.same_name_count > 1))
     {
         return TargetDecision::StopForDisambiguation {
             candidates: vec![control.id.clone()],
