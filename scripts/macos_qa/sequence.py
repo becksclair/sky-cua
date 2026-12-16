@@ -337,7 +337,7 @@ class Trial:
                 if i and route == "single":
                     args = self.plan(self.observe())
                 step = args["plan"]["steps"][i]
-                call = {
+                call: Payload = {
                     "index": step["element_index"],
                     "name": CASES[self.app][i],
                     "live_indices": [s["element_index"] for s in args["plan"]["steps"]],
@@ -505,7 +505,7 @@ def run_sequence(repetitions: int, *, stages: bool) -> None:
                     (CONTROL / "gate").unlink(missing_ok=True)
                     mode = "pause" if route in {"disconnect", "cancel"} else route
                     bring_forward(role, pid, mode)
-                    row = {
+                    row: Payload = {
                         "app": app,
                         "route": route,
                         "pair": pair,

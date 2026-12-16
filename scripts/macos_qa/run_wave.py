@@ -447,7 +447,7 @@ def arrange(fresh: list[str], guests: int, *, batch: bool) -> list[list[Job]]:
 
     plan = []
     for lane in filter(None, lanes):
-        groups = [(suite,) for suite in lane if suite in CONSENT_CHAIN]
+        groups: list[tuple[str, ...]] = [(s,) for s in lane if s in CONSENT_CHAIN]
         others = [suite for suite in lane if suite not in CONSENT_CHAIN]
         if batch:
             # Browse stages another browser under the variable that the others use.
