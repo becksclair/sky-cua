@@ -5,7 +5,8 @@ sharing of one document. Pass its process generation, window ID and desktop
 bounds to `MacosDesktopBackend::start_preview` with a fresh `CuaCancellation`.
 Propagate withdrawal, takeover, pause and session loss into that signal.
 Dropping the reader disconnects it. Await `stop()` for native shutdown.
-There is no public subscription, automatic start, encoding or model delivery.
+There is no public subscription, automatic start or model delivery.
+[Changed regions](2026-12-macos-changed-regions.md) covers encoding in memory.
 
 `read` borrows BGRA rows synchronously. Compute a result inside the callback
 and publish it only on success. A cancellation or scope change during the

@@ -60,6 +60,15 @@ pub(super) struct Surface {
 unsafe impl Send for Surface {}
 
 impl Surface {
+    #[cfg(test)]
+    pub fn synthetic(buffer: CFRetained<CVPixelBuffer>) -> Self {
+        let permit = super::STREAMS.try_acquire().unwrap();
+        Self {
+            buffer,
+            _permit: Arc::new(permit),
+        }
+    }
+
     pub fn with_pixels<R>(&self, consume: impl FnOnce(Pixels<'_>) -> R) -> Result<R, Status> {
         struct Lock<'a>(&'a CVPixelBuffer);
         impl Drop for Lock<'_> {
@@ -276,6 +285,8 @@ impl Output {
             if !CGRectMakeWithDictionaryRepresentation(Some(value), &mut rect) {
                 return Err(Status::Incomplete);
             }
+            #[cfg(test)]
+            super::regions::record_dirty(mach_time(ticks as u64), dict);
             let buffer = sample.image_buffer().ok_or(Status::Incomplete)?;
             let bounds = &self.session.scope.bounds;
             if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA

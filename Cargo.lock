@@ -2628,7 +2628,9 @@ checksum = "703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214"
 name = "sky-cua-capture"
 version = "0.3.1"
 dependencies = [
+ "base64",
  "image",
+ "libc",
  "sky-cua-platform",
  "webp",
 ]

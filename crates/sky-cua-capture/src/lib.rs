@@ -7,7 +7,8 @@
 //! encoding metadata so action coordinates can be mapped back to the underlying
 //! display. All three backends use the same encoder and metadata mapping.
 
-use std::io::Write;
+pub mod regions;
+
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -23,6 +24,8 @@ const MODEL_SCREENSHOT_MAX_WIDTH: u32 = 1440;
 const MODEL_SCREENSHOT_MAX_HEIGHT: u32 = 900;
 const MODEL_SCREENSHOT_JPEG_QUALITY: u8 = 85;
 const MODEL_SCREENSHOT_WEBP_QUALITY: u8 = 85;
+/// libwebp's default effort, from 0 (fastest) to 6.
+const MODEL_SCREENSHOT_WEBP_METHOD: i32 = 4;
 const MODEL_SCREENSHOT_MIN_BOUND: u32 = 64;
 const MODEL_SCREENSHOT_MAX_BOUND: u32 = 4096;
 const MODEL_SCREENSHOT_MAX_WIDTH_ENV: &str = "SKY_CUA_MODEL_SCREENSHOT_MAX_WIDTH";
@@ -228,76 +231,21 @@ fn encode_model_capture(
     };
     let rgb = resized.to_rgb8();
     let encode_started = Instant::now();
-    let file = std::fs::File::create(&target_path).map_err(|error| {
+    let encoded = encode_rgb(&rgb, format, quality, MODEL_SCREENSHOT_WEBP_METHOD)?;
+    std::fs::write(&target_path, &encoded).map_err(|error| {
         BackendError::new(
             BackendErrorCode::Internal,
             format!(
-                "failed to create model screenshot {}: {error}",
+                "failed to write model screenshot {}: {error}",
                 target_path.display()
             ),
         )
     })?;
-    match format {
-        ModelScreenshotFormat::Jpeg => {
-            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, quality);
-            encoder
-                .write_image(
-                    rgb.as_raw(),
-                    rgb.width(),
-                    rgb.height(),
-                    image::ExtendedColorType::Rgb8,
-                )
-                .map_err(|error| {
-                    BackendError::new(
-                        BackendErrorCode::Internal,
-                        format!(
-                            "failed to write model JPEG screenshot {}: {error}",
-                            target_path.display()
-                        ),
-                    )
-                })?;
-        }
-        ModelScreenshotFormat::Webp => {
-            let encoder = webp::Encoder::from_rgb(rgb.as_raw(), rgb.width(), rgb.height());
-            let encoded = encoder.encode(f32::from(quality));
-            let mut writer = std::io::BufWriter::new(file);
-            writer.write_all(encoded.as_ref()).map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!(
-                        "failed to write model WebP screenshot {}: {error}",
-                        target_path.display()
-                    ),
-                )
-            })?;
-            writer.flush().map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!(
-                        "failed to flush model WebP screenshot {}: {error}",
-                        target_path.display()
-                    ),
-                )
-            })?;
-        }
-    }
     let encode_ms = encode_started
         .elapsed()
         .as_millis()
         .try_into()
         .unwrap_or(u64::MAX);
-    let bytes = std::fs::metadata(&target_path)
-        .map(|metadata| metadata.len())
-        .map_err(|error| {
-            BackendError::new(
-                BackendErrorCode::Internal,
-                format!(
-                    "failed to stat model screenshot {} after encode: {error}",
-                    target_path.display()
-                ),
-            )
-        })?;
-
     Ok(ModelCaptureImage {
         pixel_size: Some(PixelSize {
             width: rgb.width(),
@@ -308,9 +256,52 @@ fn encode_model_capture(
         original_pixel_size,
         format,
         quality,
-        bytes: Some(bytes),
+        bytes: Some(encoded.len() as u64),
         encode_ms,
     })
+}
+
+/// Encode without touching the filesystem. Saved model images and in-memory
+/// regions share this so a host can decode either the same way.
+fn encode_rgb(
+    rgb: &image::RgbImage,
+    format: ModelScreenshotFormat,
+    quality: u8,
+    webp_method: i32,
+) -> Result<Vec<u8>, BackendError> {
+    let failed = |error: &dyn std::fmt::Debug| {
+        BackendError::new(
+            BackendErrorCode::Internal,
+            format!(
+                "failed to encode model {} screenshot: {error:?}",
+                format.as_str()
+            ),
+        )
+    };
+    match format {
+        ModelScreenshotFormat::Jpeg => {
+            let mut encoded = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
+                .write_image(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    image::ExtendedColorType::Rgb8,
+                )
+                .map_err(|error| failed(&error))?;
+            Ok(encoded)
+        }
+        ModelScreenshotFormat::Webp => {
+            let mut config =
+                webp::WebPConfig::new().map_err(|()| failed(&"unsupported libwebp version"))?;
+            config.quality = f32::from(quality);
+            config.method = webp_method;
+            webp::Encoder::from_rgb(rgb.as_raw(), rgb.width(), rgb.height())
+                .encode_advanced(&config)
+                .map(|encoded| encoded.to_vec())
+                .map_err(|error| failed(&error))
+        }
+    }
 }
 
 /// Derive `logical_to_pixel_scale` from the model image and logical rect on a
@@ -418,6 +409,16 @@ mod tests {
         pixels.save(&raw).unwrap();
         let from_file = prepare_model_capture(&dir, "file", &raw).unwrap();
         let expected = image::open(&from_file.path).unwrap().to_rgb8();
+        // Saved images keep the default libwebp settings, byte for byte.
+        let resized = image::DynamicImage::from(pixels.clone())
+            .resize(1440, 900, super::MODEL_SCREENSHOT_FILTER)
+            .to_rgb8();
+        assert_eq!(
+            std::fs::read(&from_file.path).unwrap(),
+            webp::Encoder::from_rgb(resized.as_raw(), 1440, 90)
+                .encode(85.0)
+                .to_vec()
+        );
         assert_eq!(expected.dimensions(), (1440, 90));
         for path in [Some(raw.as_path()), None] {
             let model =

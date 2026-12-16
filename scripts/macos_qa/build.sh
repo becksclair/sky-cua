@@ -17,6 +17,13 @@ if [[ $suite == preview ]]; then
     for fixture in ExclusionFixture OverlayFixture; do
         xcrun swiftc -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"
     done
+elif [[ $suite == preview-regions ]]; then
+    # Encoding time is part of the measurement.
+    cargo nextest archive --locked --release -p sky-cua-macos --lib --archive-file "$stage/probes.tar.zst"
+    cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
+    for fixture in RegionStage RegionTransfer; do
+        xcrun swiftc -O -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"
+    done
 elif [[ $suite == cross-drag ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/CrossDrag.swift -o "$stage/CrossDrag"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
