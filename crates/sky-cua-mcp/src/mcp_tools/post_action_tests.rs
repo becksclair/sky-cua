@@ -594,8 +594,10 @@ fn macos_action_attaches_image_when_pixels_change_without_control_changes() {
 
 #[test]
 fn macos_action_attaches_image_on_partial_tree_or_disagreement_diagnostics() {
+    type AppShotEdit = fn(&mut AppShotEnvelope);
+
     let img = TempImage::new(b"partial-png");
-    let cases: [(&str, fn(&mut AppShotEnvelope)); 2] = [
+    let cases: [(&str, AppShotEdit); 2] = [
         ("timed_out_tree", |shot: &mut AppShotEnvelope| {
             shot.coverage.semantics_complete = false;
             shot.diagnostics.push(DiagnosticEntry {
