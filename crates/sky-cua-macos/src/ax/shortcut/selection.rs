@@ -36,10 +36,25 @@ fn read_with(
     let length = slot(&values, offset)?
         .and_then(integer)
         .ok_or_else(unsupported)?;
-    let ranges = slot(&values, offset + 1)?;
-    let range = slot(&values, offset + 2)?
-        .and_then(as_range)
-        .ok_or_else(unsupported)?;
+    // A null list can hide multiple selections. Only an explicitly
+    // unsupported attribute allows us to rely on the singular range.
+    let ranges = values.get(offset + 1).ok_or_else(unsupported)?;
+    let singular = slot(&values, offset + 2);
+    let ranges = match ranges {
+        Ok(value) => Some(value),
+        Err(AxErr::ATTRIBUTE_UNSUPPORTED) => None,
+        Err(error) => {
+            if error.is_unsupported() {
+                // Preserve a timeout, stale element or permission error on the required range.
+                singular?;
+            }
+            if *error == AxErr::NO_VALUE {
+                return Err(unsupported());
+            }
+            return Err(ax_error(*error, "editor selections"));
+        }
+    };
+    let range = singular?.and_then(as_range).ok_or_else(unsupported)?;
     if length < 0 {
         return Err(unsupported());
     }
@@ -126,9 +141,52 @@ mod tests {
             let current = sample(with_line, ranges(3), 3).unwrap();
             assert_eq!(current.first_line, with_line);
             assert_eq!(current.range, (3, 0));
-            for absent in [AxErr::ATTRIBUTE_UNSUPPORTED, AxErr::NO_VALUE] {
-                assert_eq!(sample(with_line, Err(absent), 3).unwrap(), current);
-            }
+            assert_eq!(
+                sample(with_line, Err(AxErr::ATTRIBUTE_UNSUPPORTED), 3).unwrap(),
+                current
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_plural_errors_never_authorize_a_single_caret() {
+        for with_line in [true, false] {
+            assert_eq!(
+                sample(with_line, Err(AxErr::NO_VALUE), 3).unwrap_err().code,
+                unsupported().code
+            );
+        }
+        // A missing list cannot mask a stale editor or timeout on the required range.
+        for (plural, singular, expected) in [
+            (
+                AxErr::NO_VALUE,
+                AxErr::CANNOT_COMPLETE,
+                AxErr::CANNOT_COMPLETE,
+            ),
+            (
+                AxErr::NOT_IMPLEMENTED,
+                AxErr::INVALID_ELEMENT,
+                AxErr::INVALID_ELEMENT,
+            ),
+            (
+                AxErr::ACTION_UNSUPPORTED,
+                AxErr::CANNOT_COMPLETE,
+                AxErr::CANNOT_COMPLETE,
+            ),
+            (
+                AxErr::INVALID_ELEMENT,
+                AxErr::CANNOT_COMPLETE,
+                AxErr::INVALID_ELEMENT,
+            ),
+        ] {
+            let result = read_with(false, |_| {
+                Ok(vec![
+                    Ok(CFNumber::new_i64(9).into()),
+                    Err(plural),
+                    Err(singular),
+                ])
+            });
+            assert_eq!(result.unwrap_err().code, ax_error(expected, "test").code);
         }
     }
 
@@ -207,6 +265,8 @@ mod tests {
                 AxErr::CANNOT_COMPLETE,
                 AxErr::INVALID_ELEMENT,
                 AxErr::FAILURE,
+                AxErr::ACTION_UNSUPPORTED,
+                AxErr::NOT_IMPLEMENTED,
             ] {
                 let expected = ax_error(error, "test").code;
                 assert_eq!(sample(with_line, Err(error), 3).unwrap_err().code, expected);
