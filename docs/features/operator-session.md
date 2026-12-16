@@ -240,7 +240,49 @@ press takes 549 ms at the median, and this change leaves it alone.
 Starting steps from a partial plan is left out. It saves 5.6 to 35.3 ms at the
 median and gives up checking the whole plan before the first press.
 
+## Guest trial
+
+`just verify-macos-smokes operator` runs five sessions, one after another,
+against a synthetic AppKit window in a disposable Sky Box guest. It uses the
+real backend, a scripted planner and no model. Every command is sent once.
+
+| Session | What happens | Ended by |
+| --- | --- | --- |
+| `runs` | Eleven sequences of four verified presses | a `stop` message |
+| `escape` | Escape while the third press is being checked | Escape |
+| `activity` | Another key during a read, then a resume and one sequence | the transport closing |
+| `dropped` | One sequence | dropping the server task |
+| `last` | One sequence | `Control::stop` |
+
+The window logs each press and each input event itself, and a helper process
+posts the keys. `live_operator_session` records the daemon's claims, and
+`scripts/macos_qa/operator_session.py` matches them with the window's log. The
+trial fails if
+
+- a press is missing, happens twice, or falls outside its command and its proof
+- a command ends as anything but the expected event
+- anything reaches the window after Escape or during the pause, for one second
+- the paused read is used, or an old plan is accepted after the resume
+- an event tap exists before consent, is missing while the session runs, or is
+  still there one second after `closed`
+- the window logs input that the trial did not send
+
+`evidence/operator.json` holds the times: the first sequence alone, and the
+median and p95 of the other ten. They describe one unoptimized build in one
+guest with no model. Keep them apart from the bounds above.
+
+The trial does not show
+
+- input from a physical keyboard. The keys are posted at the HID level by
+  another process, as in the [local takeover](local-takeover.md) trial
+- a stop while a press is on its way to the app. Both interruptions are placed
+  where the result is certain
+- the daemon as installed, its socket, or any caller other than this test
+- that the monitor's tap is gone when `closed` arrives. The monitor can stop
+  nothing from then on, and its thread removes the tap shortly afterwards
+- lock, sleep, user switching or a monitor that the system disables
+
 ## Not built yet
 
 - **Session presence.** The loop does not hold or refresh it.
-- **Live proof.** Nothing here has run against a real window.
+- **Live proof.** The guest trial above has not been run yet.
