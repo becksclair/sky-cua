@@ -13,8 +13,9 @@ use sky_cua_platform::backend::ActionTargeting;
 use sky_cua_platform::early_read::{self, EarlyTree};
 use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
-    AppShotEnvelope, MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch,
-    ObservationCause, ObservationClose, ObservationConfidence, ObservationEvidence as Evidence,
+    AppShotEnvelope, DiagnosticEntry, MacEffect, MacEffectOutcome, MacEffectReceipt,
+    MacSequenceDispatch, ObservationCause, ObservationClose, ObservationConfidence,
+    ObservationEvidence as Evidence,
 };
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
