@@ -260,6 +260,69 @@ Python bytecode out of the copied installer. Other skills and unrelated
 top-level user files are outside the comparison. A matching receipt binds
 the archive identity only. Check the guest suite's result separately.
 
+### Reuse proven candidate results
+
+For each standalone release, build the final combined candidate from the
+merged `main` commit that will be the parent of the release commit. A PR
+head can have the same tree and a different producer revision after squash.
+Run the full suite on this candidate. Keep the exact archive, source
+revision, build and verification reports, individual suite results and
+raw evidence outside the checkout.
+After publication, compare that candidate with the actual package from the
+published tag. Reuse passing behavioral results only where you can establish
+equivalence. Results from another release or an earlier feature branch do
+not qualify.
+
+For repeatable builds, keep the toolchain, signing settings and absolute
+build paths stable. Use a clean staging directory at the same path for each
+build and retain its outputs separately. A different linker UUID or signing
+timestamp changes the signed bytes. Never strip or replace these to make
+the comparison pass.
+
+**Always run fresh on the release.** Keep all required release gates. Verify
+the published tag, package provenance, checksums and signatures. Test clean
+installation, upgrade from the previous release, rollback and restoration.
+Check permissions, client and service integration, and live smoke behavior
+using the tagged package. Observe the intended effect in the target. An
+acknowledgment alone cannot prove it.
+
+On Apple Silicon, run the archive and guest checks above on the release.
+Set `candidate` to the retained candidate archive and `candidate_guest` to
+the corresponding guest's `evidence/archive.json`. Repeat
+`--candidate-receipt` for additional candidate receipts. Keep `--receipt`
+for the exact tagged bytes.
+
+```bash
+verify_darwin_release --receipt "$guest" \
+  --candidate-archive "$candidate" --candidate-receipt "$candidate_guest" \
+  > "$work/comparison.json"
+```
+
+Require exit zero and a `candidate_comparison` in the report. The verifier
+checks both archives independently, pins the candidate to the sole parent
+of the annotated tag's commit and permits only the version bump in Git.
+It compares all member paths and modes and hashes each payload file,
+including the signed binaries, packaged JavaScript, runtime, configuration
+and resources. The only permitted byte changes are the product version,
+producer revision and the checksums that depend on them. The report lists
+the shared hash for each matching file and both hashes for each changed
+file. Archive compression and timestamps may differ. Tests that depend on
+any changed field must run again.
+
+**Decide per suite.** A package match proves only the package inputs.
+For each result, record the suite, run ID, outcome, archive digest, evidence
+path and digest, and whether it is **fresh** or **reused**. For reuse, link
+the comparison and original passing run. Confirm the harness and fixtures
+came from the pinned clean tree. Compare hashes of generated or external
+inputs, including staged scripts, fixtures and configuration. Check the
+effective arguments, environment and test conditions on both sides, including
+OS build, architecture, guest image, app versions, display geometry, grants
+and relevant load for timings. A changed harness, missing record or uncertain
+behavior requires a fresh run of the affected coverage. If you cannot
+establish package identity or bound the affected set, run the full relevant
+suite again. This applies to every platform, including those without a
+comparison tool. A failed release verification blocks installation.
+
 ### Consumer contract and local evidence
 
 - Select the target archive and compare its embedded product, target and
@@ -351,7 +414,8 @@ uv run ruff format --check scripts
 uv run ruff check scripts
 uv run basedpyright
 uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py \
-  scripts/test_verify_darwin_release.py scripts/test_release_pipeline.py
+  scripts/test_verify_darwin_release.py scripts/test_darwin_release_comparison.py \
+  scripts/test_release_pipeline.py
 python3 install.py build
 tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
 ```

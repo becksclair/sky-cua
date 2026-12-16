@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an Apple Silicon standalone archive against Git and an optional installation."""
+"""Check an Apple Silicon archive against Git, an installation or a tested candidate."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from _standalone_release_command import (
     PRODUCT_VERSION_ASSIGNMENT,
     STABLE_VERSION_PATTERN,
     VERSION_PATH,
+    parse_stable_version,
 )
 from standalone_release import INSTALL_SCRIPTS, _desktop_manifest, _validate_cua_node
 
@@ -110,8 +111,8 @@ def _git_files(revision: str) -> dict[str, bytes]:
     return files
 
 
-def _extract(archive: BinaryIO, work: Path) -> set[str]:
-    seen = set()
+def _extract(archive: BinaryIO, work: Path) -> tuple[set[str], dict[str, int]]:
+    modes = {}
     files = set()
     with tarfile.open(fileobj=archive, mode="r:gz") as source:
         for member in source:
@@ -124,13 +125,13 @@ def _extract(archive: BinaryIO, work: Path) -> set[str]:
                 or not (member.isdir() or member.isfile())
             ):
                 raise Mismatch("unsafe archive member or wrong Darwin package root")
-            if path in seen or (member.isfile() and (work / path).exists()):
+            if member.name in modes or (member.isfile() and (work / path).exists()):
                 raise Mismatch(f"duplicate archive member: {path}")
-            seen.add(path)
+            modes[member.name] = member.mode
             source.extract(member, work, filter="data")
             if member.isfile():
                 files.add(str(path.relative_to(PACKAGE)))
-    return files
+    return files, modes
 
 
 def _record(path: str, data: bytes) -> dict[str, Any]:
@@ -347,37 +348,160 @@ def _installed(root: Path, installed: Path, files: set[str]) -> None:
                 raise Mismatch(f"installed unexpected file: {path}")
 
 
+def _check_archive(
+    path: Path,
+    work: Path,
+    expected: str,
+    report: dict[str, Any],
+    receipts: list[Path],
+    installed: Path | None = None,
+) -> tuple[set[str], dict[str, int]]:
+    report["producer_commit"] = _revision(expected)
+    with path.open("rb") as archive:
+        report["sha256"] = hashlib.file_digest(archive, "sha256").hexdigest()
+        archive.seek(0)
+        files, modes = _extract(archive, work)
+    _verify(work / PACKAGE, files, expected, report)
+    if installed:
+        _installed(work / PACKAGE, installed, files)
+        report["installed_files"] = len(files)
+    for index, receipt_path in enumerate(receipts, 1):
+        receipt = json.loads(receipt_path.read_bytes())
+        if not isinstance(receipt, dict):
+            raise Mismatch(f"receipt {index} must be a JSON object")
+        required = {"producer_commit", "sha256", "release_eligible"}
+        for key in sorted(required | (report.keys() & receipt.keys())):
+            if receipt.get(key) != report[key] or type(receipt[key]) is not type(report[key]):
+                raise Mismatch(f"receipt {index} mismatch: {key}")
+        if "first_mismatch" in receipt:
+            raise Mismatch(f"receipt {index} records a failed check")
+    return files, modes
+
+
+def _candidate_parent(tag: str, revision: str) -> str:
+    if _git("cat-file", "-t", f"refs/tags/{tag}").strip() != b"tag":
+        raise Mismatch("comparison requires the annotated release tag")
+    parents = _git("show", "-s", "--format=%P", revision).decode().split()
+    if len(parents) != 1:
+        raise Mismatch("the release must have one candidate parent")
+    parent = parents[0]
+    changes = _git("diff-tree", "-r", "--no-renames", "--name-only", "-z", parent, revision)
+    old_mode, new_mode = (
+        _git("ls-tree", ref, "--", str(VERSION_PATH)).split(b" ", 1)[0]
+        for ref in (parent, revision)
+    )
+    if old_mode != new_mode or changes != os.fsencode(VERSION_PATH) + b"\0":
+        raise Mismatch("release changes more than the standalone version")
+    return parent
+
+
+def _compare_candidate(
+    tested: Path, released: Path, files: set[str], before: dict[str, Any], after: dict[str, Any]
+) -> dict[str, Any]:
+    """Permit only the producer and version substitutions and their dependent hashes."""
+    if parse_stable_version(before["version"]) >= parse_stable_version(after["version"]):
+        raise Mismatch("standalone version did not increase")
+
+    linked = (ATTESTATION, "licenses/PROVENANCE.json", "sbom.cdx.json")
+    changes = (*linked, "manifest.json", "RELEASE.json", str(VERSION_PATH))
+    identical = {}
+    for name in sorted(files.difference(changes)):
+        digest = sha256_file(tested / name)
+        if sha256_file(released / name) != digest:
+            raise Mismatch(f"candidate payload mismatch: {name}")
+        identical[name] = digest
+
+    # Derive the new bytes from the old in dependency order. Re-serializing the
+    # JSON instead could conceal other changes, including duplicate keys.
+    producer = (before["producer_commit"], after["producer_commit"])
+    version = (f'"{before["version"]}"', f'"{after["version"]}"')
+    metadata: dict[str, tuple[str, str]] = {}
+    for path in changes:
+        original = (tested / path).read_bytes()
+        if path in linked:
+            record = json.loads(original)
+            if path == "sbom.cdx.json":
+                commits = [
+                    prop["value"]
+                    for prop in record["metadata"]["properties"]
+                    if prop["name"] == "sky-cua:producer-commit"
+                ]
+            else:
+                commits = [record["producer_commit"]]
+            if commits != [producer[0]]:
+                raise Mismatch(f"candidate producer mismatch: {path}")
+        substitutions = [version if path in ("RELEASE.json", str(VERSION_PATH)) else producer]
+        if path == "manifest.json":
+            substitutions.extend(metadata[name] for name in linked)
+        elif path == "RELEASE.json":
+            substitutions.append(metadata["manifest.json"])
+        expected = original
+        for old, new in substitutions:
+            if expected.count(old.encode()) != 1:
+                raise Mismatch(f"ambiguous release metadata: {path}")
+            expected = expected.replace(old.encode(), new.encode())
+        if (released / path).read_bytes() != expected:
+            raise Mismatch(f"non-version change: {path}")
+        metadata[path] = (
+            hashlib.sha256(original).hexdigest(),
+            hashlib.sha256(expected).hexdigest(),
+        )
+
+    return {
+        "candidate": before,
+        "metadata_sha256_before_after": metadata,
+        "identical_files": len(identical),
+        "identical_sha256": identical,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--expected", required=True, help="standalone-vX.Y.Z or full commit SHA")
     parser.add_argument("--installed-root", type=Path)
     parser.add_argument("--receipt", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--candidate-archive", type=Path, help="fully tested parent of the release tag"
+    )
+    parser.add_argument(
+        "--candidate-receipt",
+        type=Path,
+        action="append",
+        default=[],
+        help="require a matching candidate archive receipt (repeatable)",
+    )
     args = parser.parse_args(argv)
     report: dict[str, Any] = {"target": DARWIN_ARM64}
     try:
         if sys.platform != "darwin":
             raise Mismatch("run on macOS to verify the app signature")
-        report["producer_commit"] = _revision(args.expected)
-        with tempfile.TemporaryDirectory() as work, args.archive.open("rb") as archive:
-            report["sha256"] = hashlib.file_digest(archive, "sha256").hexdigest()
-            archive.seek(0)
-            root = Path(work) / PACKAGE
-            files = _extract(archive, Path(work))
-            _verify(root, files, args.expected, report)
-            if args.installed_root:
-                _installed(root, args.installed_root, files)
-                report["installed_files"] = len(files)
-        for index, path in enumerate(args.receipt, 1):
-            receipt = json.loads(path.read_bytes())
-            if not isinstance(receipt, dict):
-                raise Mismatch(f"receipt {index} must be a JSON object")
-            required = {"producer_commit", "sha256", "release_eligible"}
-            for key in sorted(required | (report.keys() & receipt.keys())):
-                if receipt.get(key) != report[key] or type(receipt[key]) is not type(report[key]):
-                    raise Mismatch(f"receipt {index} mismatch: {key}")
-            if "first_mismatch" in receipt:
-                raise Mismatch(f"receipt {index} records a failed check")
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            files, modes = _check_archive(
+                args.archive, folder, args.expected, report, args.receipt, args.installed_root
+            )
+            if args.candidate_archive or args.candidate_receipt:
+                if not (
+                    args.candidate_archive
+                    and args.candidate_receipt
+                    and args.expected.startswith("standalone-v")
+                ):
+                    raise Mismatch(
+                        "comparison requires a release tag, candidate archive and candidate receipt"
+                    )
+                parent = _candidate_parent(args.expected, report["producer_commit"])
+                candidate: dict[str, Any] = {"target": DARWIN_ARM64}
+                tested = folder / "tested"
+                previous, previous_modes = _check_archive(
+                    args.candidate_archive, tested, parent, candidate, args.candidate_receipt
+                )
+                _compare("archive mode", previous_modes, modes)
+                if previous != files:
+                    raise Mismatch("candidate and release file types differ")
+                report["candidate_comparison"] = _compare_candidate(
+                    tested / PACKAGE, folder / PACKAGE, files, candidate, report
+                )
     except Mismatch as error:
         report["first_mismatch"] = str(error)
     except FileNotFoundError as error:
