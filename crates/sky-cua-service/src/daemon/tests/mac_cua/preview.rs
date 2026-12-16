@@ -52,8 +52,8 @@ async fn hold_observations() {
         environment: None,
     };
     let ledger = WindowBackend::new();
-    let single = daemon_with_backend(Box::new(ledger.clone()));
-    let drag = daemon_with_backend(Box::new(ledger.clone()));
+    let single = ledger.daemon();
+    let drag = ledger.daemon();
     let action = observe(&single).await;
     let endpoints = pair(&drag, "ours").await;
     let scope = Scope {

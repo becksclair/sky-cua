@@ -5,6 +5,7 @@ use std::time::Duration;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
+use sky_cua_platform::Env;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::PixelSize;
 
@@ -17,19 +18,21 @@ pub struct PipeWireFrameCapture {
 }
 
 const FORCE_FAILURE_ENV: &str = "SKY_CUA_FORCE_PIPEWIRE_CAPTURE_FAILURE";
+const JOIN_TIMEOUT_ENV: &str = "SKY_CUA_PIPEWIRE_CAPTURE_JOIN_TIMEOUT_MS";
 
-/// Deadline for joining the blocking GStreamer capture task. Overridable via
-/// `SKY_CUA_PIPEWIRE_CAPTURE_JOIN_TIMEOUT_MS` so tests can exercise the
-/// timeout path without waiting out the production default.
+/// Deadline for joining the blocking GStreamer capture task, read once per
+/// process.
 fn capture_join_timeout() -> Duration {
     static TIMEOUT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *TIMEOUT.get_or_init(|| {
-        std::env::var("SKY_CUA_PIPEWIRE_CAPTURE_JOIN_TIMEOUT_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(Duration::from_secs(15))
-    })
+    *TIMEOUT.get_or_init(|| capture_join_timeout_from(&Env::process()))
+}
+
+fn capture_join_timeout_from(env: &Env) -> Duration {
+    env.var(JOIN_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(15))
 }
 
 pub async fn capture_png_frame(
@@ -37,7 +40,7 @@ pub async fn capture_png_frame(
     node_id: u32,
     remote_fd: OwnedFd,
 ) -> Result<PipeWireFrameCapture, BackendError> {
-    if should_force_capture_failure() {
+    if should_force_capture_failure(&Env::process()) {
         return Err(BackendError::new(
             BackendErrorCode::PipeWireStreamFailed,
             format!("forced PipeWire capture failure via {FORCE_FAILURE_ENV} for downgrade smoke"),
@@ -63,7 +66,7 @@ pub async fn capture_png_frame(
     let handle = tokio::task::spawn_blocking(move || {
         capture_png_frame_blocking(blocking_output_path, node_id, remote_fd)
     });
-    join_capture_task(handle).await?;
+    join_capture_task(handle, capture_join_timeout()).await?;
 
     let pixel_size = screenshot::pixel_size_from_path(&output_path);
     Ok(PipeWireFrameCapture {
@@ -72,7 +75,7 @@ pub async fn capture_png_frame(
     })
 }
 
-/// Bound the join of a `spawn_blocking` capture task to [`capture_join_timeout`].
+/// Bound the join of a `spawn_blocking` capture task to `deadline`.
 ///
 /// A `pipeline.set_state(Null)` teardown deep inside the blocking task can
 /// deadlock; without a bound, awaiting the `JoinHandle` hangs the async
@@ -83,8 +86,9 @@ pub async fn capture_png_frame(
 /// to completion independently and cannot corrupt caller-side state.
 async fn join_capture_task<T: Send + 'static>(
     handle: tokio::task::JoinHandle<Result<T, BackendError>>,
+    deadline: Duration,
 ) -> Result<T, BackendError> {
-    match tokio::time::timeout(capture_join_timeout(), handle).await {
+    match tokio::time::timeout(deadline, handle).await {
         Ok(join_result) => join_result.map_err(|error| {
             BackendError::new(
                 BackendErrorCode::PipeWireStreamFailed,
@@ -94,15 +98,14 @@ async fn join_capture_task<T: Send + 'static>(
         Err(_) => Err(BackendError::new(
             BackendErrorCode::PipeWireStreamFailed,
             format!(
-                "PipeWire frame capture task exceeded the {:?} join timeout and was abandoned",
-                capture_join_timeout()
+                "PipeWire frame capture task exceeded the {deadline:?} join timeout and was abandoned"
             ),
         )),
     }
 }
 
-fn should_force_capture_failure() -> bool {
-    std::env::var_os(FORCE_FAILURE_ENV).is_some_and(|value| {
+fn should_force_capture_failure(env: &Env) -> bool {
+    env.var_os(FORCE_FAILURE_ENV).is_some_and(|value| {
         !value.is_empty() && value != "0" && value != "false" && value != "FALSE"
     })
 }
@@ -289,11 +292,12 @@ pub(crate) fn duplicate_remote_fd(remote_fd: &OwnedFd) -> Result<OwnedFd, Backen
 
 #[cfg(test)]
 mod tests {
-    use serial_test::serial;
+    use sky_cua_platform::Env;
     use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 
     use super::{
-        FORCE_FAILURE_ENV, PipeWireFrameCapture, join_capture_task, should_force_capture_failure,
+        FORCE_FAILURE_ENV, JOIN_TIMEOUT_ENV, PipeWireFrameCapture, capture_join_timeout_from,
+        join_capture_task, should_force_capture_failure,
     };
 
     #[test]
@@ -306,30 +310,18 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn forced_failure_flag_obeys_common_falsey_values() {
-        let original = std::env::var_os(FORCE_FAILURE_ENV);
-        unsafe { std::env::remove_var(FORCE_FAILURE_ENV) };
-        assert!(!should_force_capture_failure());
-        unsafe { std::env::set_var(FORCE_FAILURE_ENV, "0") };
-        assert!(!should_force_capture_failure());
-        unsafe { std::env::set_var(FORCE_FAILURE_ENV, "false") };
-        assert!(!should_force_capture_failure());
-        unsafe { std::env::set_var(FORCE_FAILURE_ENV, "1") };
-        assert!(should_force_capture_failure());
-        if let Some(value) = original {
-            unsafe { std::env::set_var(FORCE_FAILURE_ENV, value) };
-        } else {
-            unsafe { std::env::remove_var(FORCE_FAILURE_ENV) };
-        }
+        let with_flag = |value: &str| Env::empty().with(FORCE_FAILURE_ENV, value);
+
+        assert!(!should_force_capture_failure(&Env::empty()));
+        assert!(!should_force_capture_failure(&with_flag("0")));
+        assert!(!should_force_capture_failure(&with_flag("false")));
+        assert!(should_force_capture_failure(&with_flag("1")));
     }
 
-    // Each test runs in its own nextest process, so setting this env var
-    // before the first call to `capture_join_timeout()` (which caches it in
-    // a `OnceLock`) is race-free within that process.
     #[tokio::test]
     async fn capture_join_task_exceeding_the_timeout_returns_pipewire_stream_failed() {
-        unsafe { std::env::set_var("SKY_CUA_PIPEWIRE_CAPTURE_JOIN_TIMEOUT_MS", "50") };
+        let deadline = capture_join_timeout_from(&Env::empty().with(JOIN_TIMEOUT_ENV, "50"));
         let handle = tokio::task::spawn_blocking(|| -> Result<(), BackendError> {
             // Long enough to comfortably outlast the 50ms test deadline;
             // `spawn_blocking` tasks are not abortable, so the tokio runtime
@@ -338,7 +330,7 @@ mod tests {
             Ok(())
         });
         let started = std::time::Instant::now();
-        let result = join_capture_task(handle).await;
+        let result = join_capture_task(handle, deadline).await;
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
             "join_capture_task should return promptly once the timeout elapses, took {:?}",
@@ -352,9 +344,9 @@ mod tests {
 
     #[tokio::test]
     async fn capture_join_task_within_the_timeout_returns_the_task_result() {
-        unsafe { std::env::set_var("SKY_CUA_PIPEWIRE_CAPTURE_JOIN_TIMEOUT_MS", "5000") };
+        let deadline = capture_join_timeout_from(&Env::empty().with(JOIN_TIMEOUT_ENV, "5000"));
         let handle = tokio::task::spawn_blocking(|| -> Result<u32, BackendError> { Ok(42) });
-        let result = join_capture_task(handle)
+        let result = join_capture_task(handle, deadline)
             .await
             .expect("task within the timeout should succeed");
         assert_eq!(result, 42);

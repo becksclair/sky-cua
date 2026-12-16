@@ -10,7 +10,8 @@ async fn shutdown_remembers_sigterm_before_first_poll() {
     // Wait for delivery independently so the receiver cannot subscribe late.
     let mut observer = signal(SignalKind::terminate()).expect("test observer");
     let shutdown = shutdown_signal();
-    // SAFETY: nextest isolates this test. Only signal this process.
+    // SAFETY: only signals this process. The observer above replaced SIGTERM's
+    // default action, so the process survives.
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
     timeout(Duration::from_secs(3), observer.recv())
         .await
@@ -81,7 +82,7 @@ async fn drain_serves_connections_queued_on_a_displaced_listener() {
     let queued_two =
         std::os::unix::net::UnixStream::connect(&socket_path).expect("queue second client");
 
-    let daemon = Arc::new(ServiceDaemon::new_for_tests().expect("daemon"));
+    let daemon = Arc::new(ServiceDaemon::new_for_tests());
     let connections = Arc::new(ConnectionTracker::default());
     let drained = drain_pending_connections(&listener, &daemon, &connections).await;
 
@@ -113,9 +114,9 @@ fn singleton_lock_excludes_second_daemon_until_released() {
     assert!(second.is_none(), "second daemon must not acquire the lock");
 
     drop(first);
-    let third =
-        acquire_singleton_lock(&socket_path).expect("post-release acquisition should not error");
-    assert!(third.is_some(), "lock must be reacquirable after release");
+    let third = crate::test_paths::after_close(|| {
+        acquire_singleton_lock(&socket_path).expect("post-release acquisition should not error")
+    });
 
     drop(third);
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -157,7 +158,7 @@ async fn connection_tracking_returns_to_idle_without_cleanup_io() {
 #[tokio::test]
 async fn malformed_json_line_gets_error_response_and_connection_survives() {
     let (client, server) = tokio::io::duplex(64 * 1024);
-    let daemon = Arc::new(ServiceDaemon::new_for_tests().expect("daemon"));
+    let daemon = Arc::new(ServiceDaemon::new_for_tests());
     let handle = tokio::spawn(handle_stream(server, daemon));
 
     let (mut read_half, mut write_half) = tokio::io::split(client);
@@ -215,7 +216,7 @@ async fn malformed_json_line_gets_error_response_and_connection_survives() {
 #[tokio::test]
 async fn oversized_line_gets_error_response_and_connection_closes() {
     let (client, server) = tokio::io::duplex(64 * 1024);
-    let daemon = Arc::new(ServiceDaemon::new_for_tests().expect("daemon"));
+    let daemon = Arc::new(ServiceDaemon::new_for_tests());
     let handle = tokio::spawn(handle_stream(server, daemon));
 
     let (mut read_half, mut write_half) = tokio::io::split(client);

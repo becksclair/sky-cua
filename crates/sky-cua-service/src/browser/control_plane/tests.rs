@@ -3,7 +3,6 @@ use std::{
     fs,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use tokio::sync::{mpsc, oneshot};
@@ -61,12 +60,11 @@ impl Executor for FakeExecutor {
 }
 
 fn recovery_test_path(label: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     std::env::temp_dir()
-        .join(format!("sky-cua-control-recovery-{label}-{nonce}"))
+        .join(format!(
+            "sky-cua-control-recovery-{label}-{}",
+            uuid::Uuid::new_v4()
+        ))
         .join(persistence::RECOVERY_JOURNAL_FILE)
 }
 

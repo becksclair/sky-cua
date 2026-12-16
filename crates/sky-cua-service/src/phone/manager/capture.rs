@@ -126,12 +126,13 @@ impl PhoneManager {
         let serial_owned = ctx.serial.clone();
         let snapshot_id_owned = snapshot_id.clone();
         let device_size_for_blocking = device_size.clone();
+        let model_image = include_image.then_some(self.model_image);
         let assembly = tokio::task::spawn_blocking(move || {
             assemble_capture(
                 png,
                 decoded_image,
                 cursor_point,
-                include_image,
+                model_image,
                 device_size_for_blocking,
                 &serial_owned,
                 &snapshot_id_owned,

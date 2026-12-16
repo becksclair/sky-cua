@@ -10,20 +10,20 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use sky_cua_platform::log_rotation::{DAEMON_LOG_ROTATE_BYTES, guarded_rotate_oversized};
-use sky_cua_platform::sky_cua_state_dir;
+use sky_cua_platform::{Env, paths::sky_cua_state_dir_with_env};
 
 /// Stderr destination for a daemon spawn. `stem` names the per-endpoint log
 /// file (`<stem>.log`); distinct daemons (default vs. isolated-desktop socket)
 /// must use distinct stems so their logs do not interleave.
-pub(crate) fn daemon_stderr_destination(stem: &str) -> Stdio {
-    match open_daemon_log(stem) {
+pub(crate) fn daemon_stderr_destination(stem: &str, env: &Env) -> Stdio {
+    match open_daemon_log(stem, env) {
         Ok(file) => Stdio::from(file),
         Err(_) => Stdio::null(),
     }
 }
 
-fn open_daemon_log(stem: &str) -> std::io::Result<File> {
-    let dir = sky_cua_state_dir()?;
+fn open_daemon_log(stem: &str, env: &Env) -> std::io::Result<File> {
+    let dir = sky_cua_state_dir_with_env(env)?;
     std::fs::create_dir_all(&dir)?;
     open_rotating_log(&dir, stem)
 }
@@ -32,8 +32,8 @@ fn open_daemon_log(stem: &str) -> std::io::Result<File> {
 /// (`<state-dir>/<stem>.log`). Handed to the daemon via `DAEMON_LOG_PATH_ENV` so
 /// it can self-rotate at runtime. `None` when the per-user state dir cannot be
 /// resolved, in which case the daemon falls back to plain stderr.
-pub(crate) fn daemon_log_path(stem: &str) -> Option<PathBuf> {
-    let dir = sky_cua_state_dir().ok()?;
+pub(crate) fn daemon_log_path(stem: &str, env: &Env) -> Option<PathBuf> {
+    let dir = sky_cua_state_dir_with_env(env).ok()?;
     Some(dir.join(format!("{stem}.log")))
 }
 

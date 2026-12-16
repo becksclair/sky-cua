@@ -190,11 +190,11 @@ impl Limits {
     /// The configured model image size, format and quality.
     #[must_use]
     pub fn model() -> Self {
-        let format = crate::model_screenshot_format();
+        let settings = crate::ModelImageSettings::from_env(&sky_cua_platform::Env::process());
         Self {
-            bounds: crate::model_screenshot_bounds(),
-            format,
-            quality: crate::model_screenshot_quality(format),
+            bounds: settings.bounds,
+            format: settings.format,
+            quality: settings.quality,
             max_bytes: MAX_ENCODED_BYTES,
         }
     }

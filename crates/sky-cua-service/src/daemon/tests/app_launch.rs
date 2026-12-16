@@ -2,6 +2,7 @@
 //! one launched window, and the exact-window destination AppShot.
 
 use sky_cua_platform::backend::ActionTargeting;
+use sky_cua_platform::config::{MACHINE_CONFIG_PATH_ENV, MACOS_APP_LAUNCH_ENV};
 use sky_cua_platform::model::DiagnosticEntry;
 
 use super::*;
@@ -131,6 +132,7 @@ impl DesktopBackend for LaunchBackend {
 struct Launch {
     backend: LaunchBackend,
     dir: PathBuf,
+    env: Env,
 }
 
 impl Launch {
@@ -143,10 +145,13 @@ impl Launch {
         let mut capture = capture_with_path(&source);
         capture.capture_scope = CaptureScope::Window;
         set_opt_in(&dir, Some(true));
-        // SAFETY: each nextest test runs in its own process. Keeps AppShot
-        // artifacts in this fixture's directory.
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+        // Keeps AppShot artifacts in this fixture's directory.
+        let env = Env::process()
+            .with("XDG_RUNTIME_DIR", &dir)
+            .with(MACHINE_CONFIG_PATH_ENV, machine_config(&dir))
+            .without(MACOS_APP_LAUNCH_ENV);
         Self {
+            env,
             backend: LaunchBackend {
                 inner: FakeBackend {
                     snapshot: snapshot(Some(capture), Vec::new()),
@@ -175,7 +180,7 @@ impl Launch {
     }
 
     fn daemon(&self) -> ServiceDaemon {
-        daemon_with_backend(Box::new(self.backend.clone()))
+        daemon_with_backend(Box::new(self.backend.clone())).with_env(self.env.clone())
     }
 
     async fn run_on(&self, daemon: &ServiceDaemon, bundle_id: &str) -> ServiceResponse {
@@ -188,7 +193,7 @@ impl Launch {
 
     /// AppShot artifacts this fixture's captures left on disk.
     fn artifacts(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(sky_cua_platform::appshot_artifacts_dir())
+        std::fs::read_dir(sky_cua_platform::appshot_artifacts_dir_with_env(&self.env))
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default()
     }
@@ -204,19 +209,16 @@ impl Drop for Launch {
     }
 }
 
-/// Points this test process at a machine config with the given opt-in.
-/// Nextest runs each test in its own process, so the variable is private.
+fn machine_config(dir: &Path) -> PathBuf {
+    dir.join("sky-cua.toml")
+}
+
+/// Writes the fixture's machine config with the given opt-in.
 fn set_opt_in(dir: &Path, enabled: Option<bool>) {
-    let path = dir.join("sky-cua.toml");
     let text = enabled
         .map(|enabled| format!("macos_app_launch = {enabled}\n"))
         .unwrap_or_default();
-    std::fs::write(&path, text).expect("write machine config");
-    // SAFETY: each nextest test runs in its own process.
-    unsafe {
-        std::env::set_var(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV, &path);
-        std::env::remove_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV);
-    }
+    std::fs::write(machine_config(dir), text).expect("write machine config");
 }
 
 fn window(id: &str, pid: u32, focused: bool) -> WindowInfo {
@@ -627,7 +629,7 @@ async fn launch_is_refused_without_the_machine_opt_in() {
 #[tokio::test]
 async fn an_opt_out_applies_to_a_running_service() {
     let fixture = Launch::new("launch-live-opt-out");
-    let daemon = daemon_with_backend(Box::new(fixture.backend.clone()));
+    let daemon = fixture.daemon();
     let request = ServiceRequest::LaunchInstalledApplication {
         bundle_id: BUNDLE_ID.to_string(),
     };
@@ -646,7 +648,7 @@ async fn an_opt_out_applies_to_a_running_service() {
 #[tokio::test]
 async fn an_invalid_config_after_startup_refuses_without_quoting_it() {
     let fixture = Launch::new("launch-invalid-config");
-    let daemon = daemon_with_backend(Box::new(fixture.backend.clone()));
+    let daemon = fixture.daemon();
     std::fs::write(
         fixture.dir.join("sky-cua.toml"),
         "macos_app_launch = true\nprivate-marker-7f3a = [unterminated\n",
@@ -668,9 +670,8 @@ async fn an_invalid_config_after_startup_refuses_without_quoting_it() {
 
 #[tokio::test]
 async fn the_process_veto_overrides_the_opt_in() {
-    let fixture = Launch::new("launch-veto");
-    // SAFETY: each nextest test runs in its own process.
-    unsafe { std::env::set_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV, "0") };
+    let mut fixture = Launch::new("launch-veto");
+    fixture.env = fixture.env.clone().with(MACOS_APP_LAUNCH_ENV, "0");
     assert_eq!(
         refusal_code(fixture.run(BUNDLE_ID).await),
         "MacosAppLaunchDisabled"

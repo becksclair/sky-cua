@@ -84,8 +84,10 @@ impl Default for LinuxDesktopBackend {
 impl LinuxDesktopBackend {
     #[must_use]
     pub fn new() -> Self {
-        let session_env_report = session_env::hydrate_session_env();
-        let session_env_hydrated_at = Instant::now();
+        let session_env = SessionEnvCache {
+            report: session_env::hydrate_session_env(),
+            hydrated_at: Instant::now(),
+        };
         // Warm the KWin scripting-reachability cache on a plain thread at
         // construction so even callers that supply a pre-built environment
         // (bypassing probe_environment's awaited warmup) find the cache
@@ -104,6 +106,12 @@ impl LinuxDesktopBackend {
         if !cfg!(test) {
             crate::atspi::status::spawn_startup_assertion();
         }
+        Self::with_session_env(session_env)
+    }
+
+    /// Build the backend around an already hydrated session environment,
+    /// without writing the process environment or starting probes.
+    fn with_session_env(session_env: SessionEnvCache) -> Self {
         Self {
             portal: RemoteDesktopSessionManager::new(),
             atspi: Arc::new(Mutex::new(None)),
@@ -115,10 +123,7 @@ impl LinuxDesktopBackend {
                 );
                 AppActionPolicies::default()
             }),
-            session_env: Arc::new(StdMutex::new(SessionEnvCache {
-                report: session_env_report,
-                hydrated_at: session_env_hydrated_at,
-            })),
+            session_env: Arc::new(StdMutex::new(session_env)),
             session_presence: SessionPresenceManager::new(),
             virtual_input: Arc::new(OnceLock::new()),
             display_topology: Arc::new(StdMutex::new(None)),

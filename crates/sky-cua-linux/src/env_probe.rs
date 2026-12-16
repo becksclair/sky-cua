@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 
+use sky_cua_platform::Env;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     CaptureBackendKind, EnvironmentInfo, InputBackendKind, PortalCapabilities, SemanticBackendKind,
@@ -13,13 +14,19 @@ use crate::virtual_input;
 use crate::x11;
 
 pub async fn probe_environment() -> Result<EnvironmentInfo, BackendError> {
+    probe_environment_with_env(&Env::process()).await
+}
+
+/// `env` supplies the session variables. The X11, portal and input probes that
+/// run once a display is named still read the process environment.
+async fn probe_environment_with_env(env: &Env) -> Result<EnvironmentInfo, BackendError> {
     debug!("probing Linux desktop environment");
-    let xdg_session_type = non_empty_env("XDG_SESSION_TYPE");
-    let display_var = non_empty_env("DISPLAY");
-    let wayland_display = non_empty_env("WAYLAND_DISPLAY");
+    let xdg_session_type = non_empty_var(env, "XDG_SESSION_TYPE");
+    let display_var = non_empty_var(env, "DISPLAY");
+    let wayland_display = non_empty_var(env, "WAYLAND_DISPLAY");
 
     let compositor = detect_compositor();
-    let desktop_environment = detect_desktop_environment();
+    let desktop_environment = detect_desktop_environment(env);
     if display_var.is_none() && wayland_display.is_none() {
         crate::portal::readiness::clear_capture_unavailable();
         return Ok(EnvironmentInfo {
@@ -110,7 +117,11 @@ pub async fn probe_environment() -> Result<EnvironmentInfo, BackendError> {
 }
 
 pub(crate) fn non_empty_env(name: &str) -> Option<String> {
-    env::var(name)
+    non_empty_var(&Env::process(), name)
+}
+
+fn non_empty_var(env: &Env, name: &str) -> Option<String> {
+    env.var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -330,8 +341,9 @@ fn detect_compositor() -> Option<String> {
     None
 }
 
-fn detect_desktop_environment() -> Option<String> {
-    let from_env = env::var("XDG_CURRENT_DESKTOP")
+fn detect_desktop_environment(env: &Env) -> Option<String> {
+    let from_env = env
+        .var("XDG_CURRENT_DESKTOP")
         .ok()
         .filter(|value| !value.trim().is_empty());
     if from_env.is_some() {
@@ -384,48 +396,20 @@ pub fn require_supported_environment(environment: &EnvironmentInfo) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use serial_test::serial;
+    use sky_cua_platform::Env;
     use sky_cua_platform::model::{
         CaptureBackendKind, EnvironmentInfo, InputBackendKind, PortalCapabilities,
         SemanticBackendKind, SessionKind,
     };
 
     use super::{
-        infer_session_kind, probe_environment, require_supported_environment,
+        infer_session_kind, probe_environment_with_env, require_supported_environment,
         select_capture_backend, select_input_backend,
     };
 
     #[tokio::test]
-    #[serial]
     async fn probe_without_display_env_returns_unsupported_without_portal_probe() {
-        struct EnvRestore {
-            display: Option<std::ffi::OsString>,
-            wayland_display: Option<std::ffi::OsString>,
-        }
-
-        impl Drop for EnvRestore {
-            fn drop(&mut self) {
-                match self.display.take() {
-                    Some(value) => unsafe { std::env::set_var("DISPLAY", value) },
-                    None => unsafe { std::env::remove_var("DISPLAY") },
-                }
-                match self.wayland_display.take() {
-                    Some(value) => unsafe { std::env::set_var("WAYLAND_DISPLAY", value) },
-                    None => unsafe { std::env::remove_var("WAYLAND_DISPLAY") },
-                }
-            }
-        }
-
-        let _restore = EnvRestore {
-            display: std::env::var_os("DISPLAY"),
-            wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
-        };
-        unsafe {
-            std::env::remove_var("DISPLAY");
-            std::env::remove_var("WAYLAND_DISPLAY");
-        }
-
-        let environment = probe_environment()
+        let environment = probe_environment_with_env(&Env::empty())
             .await
             .expect("headless probe should produce an environment");
 

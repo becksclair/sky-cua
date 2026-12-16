@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use sky_cua_overlay_host::{OverlayHostBackend, ReadableWake};
+use sky_cua_platform::Env;
 
 use super::{ParentWatch, run_accept_loop, serve_client, shut_down_backend};
 
@@ -19,11 +20,15 @@ const MIN_RUN_LOOP_TURN: Duration = Duration::from_millis(1);
 /// connects, and its timeout is the frame-pacing timer. Off the main thread
 /// (the transport tests) there is no run loop to integrate with and the
 /// backend is the no-op overlay, so the shared polling accept loop serves.
-pub(super) fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
+pub(super) fn run_unix_socket_event_loop(listener: UnixListener, env: &Env) -> Result<()> {
     let Some(wake) = ReadableWake::attach(listener.as_raw_fd()) else {
-        return run_accept_loop(|| listener.accept().map(|(stream, _)| stream), "socket");
+        return run_accept_loop(
+            || listener.accept().map(|(stream, _)| stream),
+            "socket",
+            env,
+        );
     };
-    let mut backend = OverlayHostBackend::from_env();
+    let mut backend = OverlayHostBackend::with_env(env);
     let parent = ParentWatch::new();
     let mut last_tick = Instant::now();
     loop {

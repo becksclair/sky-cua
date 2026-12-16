@@ -2,7 +2,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
     BROWSER_SNAPSHOT_DEFAULT_ELEMENT_LIMIT, BROWSER_SNAPSHOT_MAX_ELEMENT_LIMIT, BrowserRequest,
-    BrowserResponse, ServiceRequest, ServiceResponse,
+    BrowserResponse, ServiceRequest, ServiceResponse, browser_eval_enabled_with_env,
 };
 
 mod args;
@@ -35,7 +35,6 @@ use response::{
 pub(super) use response::{browser_open_summary, browser_status_summary};
 #[cfg(test)]
 pub(super) use sky_cua_platform::model::BROWSER_EVAL_ENV;
-pub(super) use sky_cua_platform::model::browser_eval_enabled;
 
 use super::{McpService, invalid_request_tool_error, tool_error};
 
@@ -534,7 +533,9 @@ pub(super) fn handle_tool_call(
             }
         }
         "browser_eval" => {
-            if !browser_eval_enabled_policy.unwrap_or_else(browser_eval_enabled) {
+            if !browser_eval_enabled_policy
+                .unwrap_or_else(|| browser_eval_enabled_with_env(&service.env()))
+            {
                 return tool_error(
                     "BrowserEvalDisabled",
                     "browser_eval is disabled via SKY_CUA_BROWSER_EVAL. Remove the \

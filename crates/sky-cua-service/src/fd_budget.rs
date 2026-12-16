@@ -124,9 +124,13 @@ mod tests {
     #[test]
     fn census_counts_this_process_only_above_threshold() {
         assert!(fd_census(usize::MAX).is_none());
-        let (total, kinds) = fd_census(0).unwrap();
-        assert!(total >= 3);
-        // The census's own listing fds can come and go between the passes.
-        assert!(kinds.values().sum::<usize>().abs_diff(total) <= 2);
+        // The census's own listing fds can come and go between the passes, and
+        // so can those of other tests in this process. Try for a quiet moment.
+        let agrees = (0..1000).any(|_| {
+            let (total, kinds) = fd_census(0).unwrap();
+            assert!(total >= 3);
+            kinds.values().sum::<usize>().abs_diff(total) <= 2
+        });
+        assert!(agrees, "the two passes never agreed");
     }
 }

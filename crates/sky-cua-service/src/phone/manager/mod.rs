@@ -55,6 +55,8 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use sky_cua_capture::ModelImageSettings;
+use sky_cua_platform::Env;
 use sky_cua_platform::config::{ResolvedPhoneSelection, resolved_phone_selection};
 use sky_cua_platform::model::{
     DiagnosticEntry, PHONE_SMS_QUERY_SCHEMA, PhoneCapabilityProfile, PhoneObserveRequest,
@@ -158,6 +160,7 @@ struct ScrcpyRuntime {
 pub(crate) struct PhoneManager {
     runner: Arc<dyn CommandRunner>,
     selection: ResolvedPhoneSelection,
+    model_image: ModelImageSettings,
     /// Per-session capability profile cache, keyed by `session_id`.
     profiles: HashMap<String, CachedProfile>,
     /// Per-session runtime state, keyed by `session_id`.
@@ -215,6 +218,7 @@ impl PhoneManager {
         Self {
             runner,
             selection,
+            model_image: ModelImageSettings::from_env(&Env::process()),
             profiles: HashMap::new(),
             sessions: HashMap::new(),
             scrcpy_host_size_default: None,

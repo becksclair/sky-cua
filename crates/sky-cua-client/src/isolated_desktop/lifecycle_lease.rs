@@ -5,6 +5,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use anyhow::{Context, Result, anyhow};
+use sky_cua_platform::Env;
 
 use super::sky_cua_runtime_dir;
 
@@ -18,7 +19,7 @@ pub(super) struct IsolatedDesktopLifecycleLease {
 
 impl IsolatedDesktopLifecycleLease {
     pub(super) fn acquire(display_number: u32) -> Result<Self> {
-        let directory = sky_cua_runtime_dir().ok_or_else(|| {
+        let directory = sky_cua_runtime_dir(&Env::process()).ok_or_else(|| {
             anyhow!("cannot lock isolated desktop lifecycle because XDG_RUNTIME_DIR is unset")
         })?;
         std::fs::create_dir_all(&directory).with_context(|| {

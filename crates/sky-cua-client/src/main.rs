@@ -12,8 +12,8 @@ mod mcp_tools;
 mod operator_cli;
 mod output_shapes;
 mod service_launcher;
-#[cfg(test)]
-mod test_env;
+#[cfg(all(test, unix))]
+mod test_support;
 
 use std::process::ExitCode;
 

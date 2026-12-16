@@ -1,12 +1,7 @@
 use super::*;
 
 fn settings(f: &Fixture, keys: &str) {
-    let binary = f.root.join("browse");
-    fs::write(
-        f.root.join("sky.toml"),
-        format!("[browser_control]\nbrowse_binary = {binary:?}\n{keys}"),
-    )
-    .unwrap();
+    write_config(&f.root.join("sky.toml"), "/fake/browse", keys);
 }
 
 #[tokio::test]
@@ -27,13 +22,12 @@ async fn browse_default_stays_bound_across_order_restart_disconnect_and_override
 
     // A verified setup pins exactly the selected pairing. No caller ever
     // sees the UUID, even when two paired profiles have the same name.
-    let binary = f.root.join("browse");
-    let mut client = Client::connect(binary.to_str().unwrap()).await.unwrap();
+    let mut client = Client::connect(&f.browse, "").await.unwrap();
     let status = client.call("status", json!({}), false).await.unwrap();
-    let (_, pin) = profile::identify(binary.to_str().unwrap(), &status, "test", None)
+    let (_, pin) = profile::identify(&f.browse, "", &status, "test", None)
         .await
         .unwrap();
-    let path = profile::binding_path(None).unwrap();
+    let path = profile::binding_path(None, &f.env).unwrap();
     pin.save(&path).unwrap();
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("943e354e"));
@@ -108,7 +102,11 @@ async fn browse_default_stays_bound_across_order_restart_disconnect_and_override
     let mut b = f.connect("b");
     let info = b.call("getInfo", json!({})).await;
     assert_eq!(info["result"]["id"], "browse:team");
-    assert!(!profile::binding_path(Some("team")).unwrap().exists());
+    assert!(
+        !profile::binding_path(Some("team"), &f.env)
+            .unwrap()
+            .exists()
+    );
     f.runtime
         .high_level(
             BrowserRequest::Open {
@@ -152,7 +150,11 @@ async fn browse_missing_or_ambiguous_pairing_never_creates_a_binding() {
         assert!(!result.to_string().contains("943e354e"));
     }
     assert_eq!(f.calls("tabs"), 0);
-    assert!(!profile::binding_path(Some("test")).unwrap().exists());
+    assert!(
+        !profile::binding_path(Some("test"), &f.env)
+            .unwrap()
+            .exists()
+    );
 }
 
 #[tokio::test]

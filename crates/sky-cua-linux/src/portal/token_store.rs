@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sky_cua_platform::portal_tokens_path;
+use sky_cua_platform::{Env, portal_tokens_path};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedPortalToken {
@@ -93,9 +93,13 @@ pub(crate) enum PortalCompositorFamily {
 }
 
 pub(crate) fn current_compositor_hint() -> Option<String> {
-    let xdg_current_desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
-    let desktop_session = std::env::var("DESKTOP_SESSION").ok();
-    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    current_compositor_hint_with_env(&Env::process())
+}
+
+fn current_compositor_hint_with_env(env: &Env) -> Option<String> {
+    let xdg_current_desktop = env.var("XDG_CURRENT_DESKTOP").ok();
+    let desktop_session = env.var("DESKTOP_SESSION").ok();
+    let wayland_display = env.var("WAYLAND_DISPLAY").ok();
     match (xdg_current_desktop, desktop_session, wayland_display) {
         (Some(desktop), _, Some(_))
             if desktop.to_ascii_lowercase().contains("kde")
@@ -121,9 +125,16 @@ pub(crate) fn portal_compositor_family(value: &str) -> Option<PortalCompositorFa
 }
 
 pub(crate) fn portal_token_compositor_mismatch(record: &PersistedPortalToken) -> Option<String> {
+    portal_token_compositor_mismatch_with_env(record, &Env::process())
+}
+
+fn portal_token_compositor_mismatch_with_env(
+    record: &PersistedPortalToken,
+    env: &Env,
+) -> Option<String> {
     let token_compositor = record.compositor.as_deref()?;
     let token_family = portal_compositor_family(token_compositor)?;
-    let current_compositor = current_compositor_hint()?;
+    let current_compositor = current_compositor_hint_with_env(env)?;
     let current_family = portal_compositor_family(&current_compositor)?;
     if token_family == current_family {
         return None;
@@ -158,11 +169,12 @@ fn set_owner_only_file_permissions(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use serial_test::serial;
+    use sky_cua_platform::Env;
 
     use super::{
-        PersistedPortalToken, PortalCompositorFamily, PortalTokenStore, current_compositor_hint,
-        portal_compositor_family, portal_token_compositor_mismatch,
+        PersistedPortalToken, PortalCompositorFamily, PortalTokenStore,
+        current_compositor_hint_with_env, portal_compositor_family,
+        portal_token_compositor_mismatch_with_env,
     };
 
     fn temp_path(name: &str) -> std::path::PathBuf {
@@ -222,41 +234,10 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn compositor_mismatch_detects_cross_portal_tokens() {
-        struct EnvRestore {
-            xdg_current_desktop: Option<std::ffi::OsString>,
-            desktop_session: Option<std::ffi::OsString>,
-            wayland_display: Option<std::ffi::OsString>,
-        }
-
-        impl Drop for EnvRestore {
-            fn drop(&mut self) {
-                match self.xdg_current_desktop.take() {
-                    Some(value) => unsafe { std::env::set_var("XDG_CURRENT_DESKTOP", value) },
-                    None => unsafe { std::env::remove_var("XDG_CURRENT_DESKTOP") },
-                }
-                match self.desktop_session.take() {
-                    Some(value) => unsafe { std::env::set_var("DESKTOP_SESSION", value) },
-                    None => unsafe { std::env::remove_var("DESKTOP_SESSION") },
-                }
-                match self.wayland_display.take() {
-                    Some(value) => unsafe { std::env::set_var("WAYLAND_DISPLAY", value) },
-                    None => unsafe { std::env::remove_var("WAYLAND_DISPLAY") },
-                }
-            }
-        }
-
-        let _restore = EnvRestore {
-            xdg_current_desktop: std::env::var_os("XDG_CURRENT_DESKTOP"),
-            desktop_session: std::env::var_os("DESKTOP_SESSION"),
-            wayland_display: std::env::var_os("WAYLAND_DISPLAY"),
-        };
-        unsafe {
-            std::env::set_var("XDG_CURRENT_DESKTOP", "KDE");
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-            std::env::remove_var("DESKTOP_SESSION");
-        }
+        let env = Env::empty()
+            .with("XDG_CURRENT_DESKTOP", "KDE")
+            .with("WAYLAND_DISPLAY", "wayland-0");
 
         let record = PersistedPortalToken {
             restore_token: "token-1".to_string(),
@@ -268,9 +249,9 @@ mod tests {
         };
 
         assert_eq!(
-            current_compositor_hint(),
+            current_compositor_hint_with_env(&env),
             Some("kde-kwin-wayland".to_string())
         );
-        assert!(portal_token_compositor_mismatch(&record).is_some());
+        assert!(portal_token_compositor_mismatch_with_env(&record, &env).is_some());
     }
 }

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
-use sky_cua_platform::{config::AgentSurfacePolicy, model::BROWSER_EVAL_ENV};
+use sky_cua_platform::{Env, config::AgentSurfacePolicy, model::BROWSER_EVAL_ENV};
 
 const BROWSER_RANKING_ENV: &str = "SKY_CUA_BROWSER_RANKING";
 
@@ -65,10 +65,10 @@ pub(crate) enum DesktopLaunchSurface {
 
 impl DesktopLaunchSurface {
     /// The surface for this host, with the macOS opt-in read now.
-    pub(crate) fn for_host() -> Self {
+    pub(crate) fn for_host(env: &Env) -> Self {
         if cfg!(target_os = "macos") {
             Self::MacosBundle {
-                enabled: sky_cua_platform::config::resolved_macos_app_launch().is_ok(),
+                enabled: sky_cua_platform::config::resolved_macos_app_launch_with_env(env).is_ok(),
             }
         } else {
             Self::IsolatedCommand
@@ -337,10 +337,14 @@ fn string_contains_embedded_argument_fields(value: &str) -> bool {
 }
 
 pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> {
+    mcp_process_config_with_env(&Env::process())
+}
+
+pub(crate) fn mcp_process_config_with_env(env: &Env) -> Result<McpProcessConfig, String> {
     let mut diagnostics = Vec::new();
     // Enabled by default; only an explicit off/0/false disables it. An invalid
     // value is reported and falls back to the enabled default.
-    let browser_eval_enabled = match std::env::var(BROWSER_EVAL_ENV) {
+    let browser_eval_enabled = match env.var(BROWSER_EVAL_ENV) {
         Ok(value) => match parse_feature_switch(&value) {
             Some(value) => value,
             None => {
@@ -350,7 +354,7 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
         },
         Err(_) => true,
     };
-    let browser_ranking_enabled = match std::env::var(BROWSER_RANKING_ENV) {
+    let browser_ranking_enabled = match env.var(BROWSER_RANKING_ENV) {
         Ok(value) => match parse_feature_switch(&value) {
             Some(value) => value,
             None => {
@@ -358,9 +362,11 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
                 false
             }
         },
-        Err(std::env::VarError::NotPresent) => sky_cua_platform::config::load_machine_config()?
-            .browser_ranking
-            .unwrap_or(false),
+        Err(std::env::VarError::NotPresent) => {
+            sky_cua_platform::config::load_machine_config_with_env(env)?
+                .browser_ranking
+                .unwrap_or(false)
+        }
         Err(std::env::VarError::NotUnicode(value)) => {
             diagnostics.push(McpConfigDiagnostic::BrowserRankingValueInvalid {
                 value: value.to_string_lossy().into_owned(),
@@ -368,7 +374,7 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
             false
         }
     };
-    let model_supports_images_override = match std::env::var("SKY_CUA_MODEL_SUPPORTS_IMAGES") {
+    let model_supports_images_override = match env.var("SKY_CUA_MODEL_SUPPORTS_IMAGES") {
         Ok(value) => match parse_bool_runtime(&value) {
             Some(value) => Some(value),
             None => {
@@ -379,9 +385,9 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
         Err(_) => None,
     };
 
-    let surfaces = sky_cua_platform::config::resolved_agent_surface_policy()?;
+    let surfaces = sky_cua_platform::config::resolved_agent_surface_policy_with_env(env)?;
     if surfaces.browser {
-        sky_cua_platform::config::resolved_browser_control_config()?;
+        sky_cua_platform::config::resolved_browser_control_config_with_env(env)?;
     }
     Ok(McpProcessConfig {
         browse: true,
@@ -389,7 +395,7 @@ pub(crate) fn mcp_process_config_from_env() -> Result<McpProcessConfig, String> 
         browser_ranking_enabled,
         surfaces,
         model_supports_images_override,
-        desktop_launch: DesktopLaunchSurface::for_host(),
+        desktop_launch: DesktopLaunchSurface::for_host(env),
         diagnostics,
     })
 }
@@ -567,7 +573,7 @@ fn tool_names(tools: &Value) -> BTreeSet<String> {
 pub(crate) fn tool_definitions(model: &ModelSessionInfo) -> Value {
     build_tool_definitions(
         model.can_receive_images(),
-        super::browser::browser_eval_enabled(),
+        sky_cua_platform::model::browser_eval_enabled(),
     )
 }
 

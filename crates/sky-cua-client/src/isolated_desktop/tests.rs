@@ -44,15 +44,8 @@ fn isolated_desktop_removes_wayland_and_stale_atspi_bus_env() {
 
 #[test]
 fn isolated_desktop_socket_path_follows_runtime_dir_convention() {
-    let _guard = crate::test_env::env_lock();
-    let old = std::env::var_os("XDG_RUNTIME_DIR");
-    // SAFETY: serialized by the crate-wide test env lock; restored below.
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000") };
-    let path = isolated_socket_path(100).expect("socket path resolves");
-    match old {
-        Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
-        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
-    }
+    let env = Env::empty().with("XDG_RUNTIME_DIR", "/run/user/1000");
+    let path = isolated_socket_path(100, &env).expect("socket path resolves");
     assert_eq!(
         path,
         PathBuf::from("/run/user/1000/sky-cua/service-isolated-100.sock")
@@ -61,33 +54,21 @@ fn isolated_desktop_socket_path_follows_runtime_dir_convention() {
 
 #[test]
 fn isolated_desktop_socket_path_requires_runtime_dir() {
-    let _guard = crate::test_env::env_lock();
-    let old = std::env::var_os("XDG_RUNTIME_DIR");
-    // SAFETY: serialized by the crate-wide test env lock; restored below.
-    unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
-    let result = isolated_socket_path(100);
-    if let Some(value) = old {
-        // SAFETY: serialized by the crate-wide test env lock; restores the pre-test value.
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) }
-    }
-    assert!(result.is_err());
+    assert!(isolated_socket_path(100, &Env::empty()).is_err());
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn owned_bus_state_round_trips_and_rejects_malformed() {
-    let _guard = crate::test_env::env_lock();
-    let old = std::env::var_os("XDG_RUNTIME_DIR");
     let temp = std::env::temp_dir().join(format!("sky-cua-owned-bus-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
-    // SAFETY: serialized by the crate-wide test env lock; restored below.
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &temp) };
+    let env = &Env::empty().with("XDG_RUNTIME_DIR", &temp);
 
-    assert_eq!(read_owned_bus(123), None);
+    assert_eq!(read_owned_bus(123, env), None);
     // The record carries the bus daemon's generation, so use a live pid.
     let pid = std::process::id();
-    persist_owned_bus(123, "unix:path=/run/sandbox-bus,guid=abc", pid);
-    let (address, identity) = read_owned_bus(123).expect("record round-trips");
+    persist_owned_bus(123, "unix:path=/run/sandbox-bus,guid=abc", pid, env);
+    let (address, identity) = read_owned_bus(123, env).expect("record round-trips");
     assert_eq!(address, "unix:path=/run/sandbox-bus,guid=abc");
     assert_eq!(identity.pid, pid);
     assert_eq!(
@@ -95,39 +76,28 @@ fn owned_bus_state_round_trips_and_rejects_malformed() {
         super::owned_process::process_start_ticks(pid).unwrap()
     );
     // An init/invalid owner pid is rejected as malformed.
-    persist_owned_bus(124, "unix:path=/run/x", 1);
-    assert_eq!(read_owned_bus(124), None);
-    remove_owned_bus_state(123);
-    assert_eq!(read_owned_bus(123), None);
+    persist_owned_bus(124, "unix:path=/run/x", 1, env);
+    assert_eq!(read_owned_bus(124, env), None);
+    remove_owned_bus_state(123, env);
+    assert_eq!(read_owned_bus(123, env), None);
 
     let _ = std::fs::remove_dir_all(&temp);
-    match old {
-        Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
-        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
-    }
 }
 
 #[test]
 fn recover_owned_bus_drops_a_stale_record() {
-    let _guard = crate::test_env::env_lock();
-    let old = std::env::var_os("XDG_RUNTIME_DIR");
     let temp = std::env::temp_dir().join(format!("sky-cua-stale-bus-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
-    // SAFETY: serialized by the crate-wide test env lock; restored below.
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &temp) };
+    let env = &Env::empty().with("XDG_RUNTIME_DIR", &temp);
 
     // Persist a record whose pid is THIS process — not a `dbus-daemon`, so the
     // recorded bus is treated as dead: `recover_owned_bus` returns `None` and
     // removes the stale record so the caller restarts rather than reusing it.
-    persist_owned_bus(200, "unix:path=/run/dead-bus", std::process::id());
-    assert_eq!(recover_owned_bus(200), None);
-    assert_eq!(read_owned_bus(200), None);
+    persist_owned_bus(200, "unix:path=/run/dead-bus", std::process::id(), env);
+    assert_eq!(recover_owned_bus(200, env), None);
+    assert_eq!(read_owned_bus(200, env), None);
 
     let _ = std::fs::remove_dir_all(&temp);
-    match old {
-        Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
-        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
-    }
 }
 
 #[test]
@@ -144,12 +114,9 @@ fn owned_bus_record_without_a_generation_is_never_trusted() {
 #[test]
 #[cfg(target_os = "linux")]
 fn reaping_a_record_for_an_exited_bus_removes_it_without_signalling() {
-    let _guard = crate::test_env::env_lock();
-    let old = std::env::var_os("XDG_RUNTIME_DIR");
     let temp = std::env::temp_dir().join(format!("sky-cua-reap-bus-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
-    // SAFETY: serialized by the crate-wide test env lock; restored below.
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &temp) };
+    let env = &Env::empty().with("XDG_RUNTIME_DIR", &temp);
 
     // A record naming this test process with a different start time describes
     // a generation that has exited; reaping must forget it and signal nothing.
@@ -160,14 +127,10 @@ fn reaping_a_record_for_an_exited_bus_removes_it_without_signalling() {
         format!("unix:path=/run/gone-bus\n{}\n1\n", std::process::id()),
     )
     .unwrap();
-    super::owned_bus::reap_persisted_owned_bus(201).expect("an exited bus needs no signal");
-    assert_eq!(read_owned_bus(201), None);
+    super::owned_bus::reap_persisted_owned_bus(201, env).expect("an exited bus needs no signal");
+    assert_eq!(read_owned_bus(201, env), None);
 
     let _ = std::fs::remove_dir_all(&temp);
-    match old {
-        Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
-        None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
-    }
 }
 
 #[test]

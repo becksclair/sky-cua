@@ -31,13 +31,10 @@ use crate::x11::windowing::{X11WindowInfo, X11WindowRegion};
 #[test]
 fn multi_action_cached_path_does_not_rerun_proc_or_systemctl_hydration() {
     let now = Instant::now();
-    let backend = LinuxDesktopBackend {
-        session_env: Arc::new(StdMutex::new(SessionEnvCache {
-            report: DoctorSessionEnvReport::default(),
-            hydrated_at: now,
-        })),
-        ..LinuxDesktopBackend::new()
-    };
+    let backend = LinuxDesktopBackend::with_session_env(SessionEnvCache {
+        report: DoctorSessionEnvReport::default(),
+        hydrated_at: now,
+    });
     let mut hydration_runs = 0;
 
     for action_offset in [
@@ -57,13 +54,10 @@ fn multi_action_cached_path_does_not_rerun_proc_or_systemctl_hydration() {
 #[test]
 fn expired_environment_cache_rehydrates_before_backend_reselection() {
     let now = Instant::now();
-    let backend = LinuxDesktopBackend {
-        session_env: Arc::new(StdMutex::new(SessionEnvCache {
-            report: DoctorSessionEnvReport::default(),
-            hydrated_at: now - ENVIRONMENT_CACHE_TTL,
-        })),
-        ..LinuxDesktopBackend::new()
-    };
+    let backend = LinuxDesktopBackend::with_session_env(SessionEnvCache {
+        report: DoctorSessionEnvReport::default(),
+        hydrated_at: now - ENVIRONMENT_CACHE_TTL,
+    });
     let mut hydration_runs = 0;
 
     let report = backend.refresh_session_env_if_stale_with(now, || {
