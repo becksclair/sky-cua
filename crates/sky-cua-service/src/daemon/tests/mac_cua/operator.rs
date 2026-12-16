@@ -6,11 +6,13 @@ use crate::daemon::operator::contract::{
 };
 use crate::daemon::operator::machine::{IDLE, JOURNAL, Scope};
 use crate::daemon::operator::tests::{OWNER, Rng, window};
-use crate::daemon::operator::{Consent, Control, Subscriber};
+use crate::daemon::operator::{Consent, Control, Planner, Subscriber};
 use crate::snapshot_manager::DRAG_CALLER;
 use sky_cua_platform::backend::ActionTargeting;
+use sky_cua_platform::early_read::{self, EarlyTree};
 use sky_cua_platform::model::{
     AppShotEnvelope, MacEffect, MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch,
+    ObservationClose, ObservationEvidence as Evidence,
 };
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -51,6 +53,16 @@ impl Gate {
     }
 }
 
+/// What happens to the window between its Accessibility read and its pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    LabelSwap,
+    Moved,
+    Sheet,
+    LostConfidence,
+    Unreadable,
+}
+
 #[derive(Clone)]
 struct Desktop {
     window: WindowBackend,
@@ -63,6 +75,10 @@ struct Desktop {
     settle: Option<(usize, Gate)>,
     /// Holds native cleanup after a cancelled press.
     cleanup: Option<Gate>,
+    /// Holds every read after its Accessibility tree and before its pixels.
+    pixels: Option<Gate>,
+    /// Applies to one read.
+    change: Arc<Mutex<Option<Change>>>,
     jitter: Option<Arc<Mutex<Rng>>>,
 }
 
@@ -83,6 +99,8 @@ impl Desktop {
             outside: Arc::default(),
             settle: None,
             cleanup: None,
+            pixels: None,
+            change: Arc::default(),
             jitter: None,
         }
     }
@@ -96,8 +114,54 @@ impl Desktop {
         log.iter().filter_map(press).collect()
     }
 
-    fn mark(&self, entry: Entry) {
+    fn note(&self, entry: Entry) {
         self.log.lock().unwrap().push(entry);
+    }
+
+    fn takes(&self, change: Change) -> bool {
+        self.change
+            .lock()
+            .unwrap()
+            .take_if(|next| *next == change)
+            .is_some()
+    }
+
+    async fn finish_read(&self, state: &AppStateSnapshot) -> Result<(), BackendError> {
+        early_read::publish(EarlyTree {
+            snapshot_id: &state.snapshot_id,
+            window_title: state
+                .focused_app
+                .as_ref()
+                .and_then(|app| app.window_title.as_deref()),
+            elements: &state.elements,
+        });
+        if let Some(gate) = &self.pixels {
+            gate.pass().await;
+        }
+        self.wander().await;
+        if self.takes(Change::Unreadable) {
+            return Err(BackendError::new(
+                BackendErrorCode::CaptureFrameBlank,
+                "no pixels",
+            ));
+        }
+        Ok(())
+    }
+
+    fn swap_labels(&self, state: &mut AppStateSnapshot) {
+        if !state.elements.is_empty() && self.takes(Change::LabelSwap) {
+            let north = state.elements[0].name.take();
+            state.elements[0].name = state.elements[1].name.take();
+            state.elements[1].name = north;
+        }
+    }
+
+    /// Every observation has a mark, and the mark never changes by itself.
+    fn mark(&self) -> Option<ObservationMark> {
+        sequence::mark(&WindowBackend {
+            fault: Some(sequence::Fault::Lose(usize::MAX, |_| {})),
+            ..self.window.clone()
+        })
     }
 
     fn count_outside(&self) -> ActionOutcome {
@@ -200,7 +264,10 @@ impl DesktopBackend for Desktop {
         target: Option<WindowTarget>,
         display: Option<DisplayTarget>,
     ) -> Result<AppStateSnapshot, BackendError> {
-        self.window.screenshot(target, display).await
+        let state = self.window.screenshot(target, display).await?;
+        // Only the Mac reads the tree and the pixels together.
+        self.finish_read(&state).await?;
+        Ok(state)
     }
 
     async fn get_app_state_for_window(
@@ -208,7 +275,48 @@ impl DesktopBackend for Desktop {
         window: &WindowInfo,
         mode: CaptureScreenMode,
     ) -> Result<AppStateSnapshot, BackendError> {
-        self.window.get_app_state_for_window(window, mode).await
+        let mut state = self.window.get_app_state_for_window(window, mode).await?;
+        if mode == CaptureScreenMode::Always {
+            self.finish_read(&state).await?;
+        }
+        self.swap_labels(&mut state);
+        Ok(state)
+    }
+
+    async fn open_observation(
+        &self,
+        _: &WindowInfo,
+    ) -> Result<Option<ObservationMark>, BackendError> {
+        Ok(self.mark())
+    }
+
+    async fn sample_observation(&self, _: &ObservationMark) -> Option<ObservationMark> {
+        self.mark()
+    }
+
+    async fn close_observation(
+        &self,
+        _: &AppStateSnapshot,
+        opened: &ObservationMark,
+    ) -> ObservationClose {
+        let mut now = opened.clone();
+        if self.takes(Change::Moved) {
+            now.frame.x += 1.0;
+        }
+        let evidence = |change, otherwise| {
+            if self.takes(change) {
+                otherwise
+            } else {
+                Evidence::Unchanged
+            }
+        };
+        ObservationClose {
+            now: Some(now),
+            attachments: evidence(Change::Sheet, Evidence::Changed),
+            pixels: evidence(Change::LostConfidence, Evidence::Unconfirmed),
+            semantics: Evidence::Unchanged,
+            effect_pending: false,
+        }
     }
 
     fn action_targeting(&self) -> ActionTargeting {
@@ -262,6 +370,7 @@ struct Host {
     desktop: Desktop,
     control: Control,
     consent: Consent,
+    planner: Planner,
     events: Subscriber,
     seen: Vec<Kind>,
     /// Events before this one were already matched.
@@ -281,6 +390,7 @@ impl Host {
         let (operator, consent) =
             DRAG_CALLER.sync_scope(Some(OWNER), || daemon.begin_operator(window()))?;
         let control = operator.control();
+        let planner = operator.planner();
         let mut events = control.subscribe();
         let (_, first) = events.next().await;
         let (client, server) = tokio::io::duplex(64);
@@ -295,6 +405,7 @@ impl Host {
             desktop,
             control,
             consent,
+            planner,
             events,
             session: first[0].session.clone(),
             seen: first.into_iter().map(|event| event.event).collect(),
@@ -331,7 +442,11 @@ impl Host {
         for kind in &self.seen {
             match kind {
                 Kind::Revision { basis: new, .. } => basis = *new,
-                Kind::Ready {
+                Kind::Planning {
+                    basis: new,
+                    snapshot_id,
+                }
+                | Kind::Ready {
                     basis: new,
                     snapshot_id,
                     ..
@@ -347,6 +462,14 @@ impl Host {
             Kind::Ready {
                 basis, snapshot_id, ..
             } => Some((*basis, snapshot_id.clone())),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn planning(&mut self) -> (Basis, String) {
+        self.until(|kind| match kind {
+            Kind::Planning { basis, snapshot_id } => Some((*basis, snapshot_id.clone())),
             _ => None,
         })
         .await
@@ -816,6 +939,95 @@ async fn operator_steering_withdraws_a_queued_press_and_keeps_one_in_flight() {
     assert_eq!(host.desktop.presses(), [(2, 0), (3, 0)]);
 }
 
+/// Holds a plan made from the Accessibility tree of a read that has no
+/// pixels yet.
+async fn planned_early() -> (Host, Gate, (Basis, String)) {
+    let gate = Gate::default();
+    let mut host = Host::begin(Desktop {
+        pixels: Some(gate.clone()),
+        ..Desktop::new()
+    })
+    .await;
+    host.consent.authorize(Scope::Mutation, TTL);
+    gate.reached.notified().await;
+    let early = host.planning().await;
+    let controls = host.planner.controls(&early.1).unwrap();
+    let names: Vec<_> = controls.controls.iter().map(|c| c.name.clone()).collect();
+    assert_eq!(names[..2], [Some("North".into()), Some("South".into())]);
+
+    host.send(propose(1, &early)).await;
+    // This refusal shows that the first plan has arrived and waits.
+    host.send(propose(2, &early)).await;
+    assert_eq!(host.until(refused).await, (2, Refusal::Busy));
+    assert!(host.desktop.presses().is_empty());
+    (host, gate, early)
+}
+
+#[tokio::test]
+async fn operator_runs_an_early_plan_once_the_whole_read_confirms_it() {
+    let (mut host, gate, early) = planned_early().await;
+    gate.release.notify_one();
+    assert_eq!(host.ready().await, early);
+    assert_eq!(host.until(done).await, 1);
+    assert_eq!(host.desktop.presses(), all(1));
+}
+
+#[tokio::test]
+async fn operator_drops_an_early_plan_when_the_window_changed_under_it() {
+    for change in [
+        Change::LabelSwap,
+        Change::Moved,
+        Change::Sheet,
+        Change::LostConfidence,
+    ] {
+        let (mut host, gate, early) = planned_early().await;
+        *host.desktop.change.lock().unwrap() = Some(change);
+        gate.release.notify_one();
+        let dropped = host.until(refused).await;
+        assert_eq!(dropped, (1, Refusal::Stale), "{change:?}");
+        if matches!(change, Change::Moved | Change::Sheet) {
+            // The service discards that read and takes a new one.
+            assert_ne!(host.planning().await.1, early.1, "{change:?}");
+            gate.reached.notified().await;
+            gate.release.notify_one();
+        }
+        let ready = host.ready().await;
+        assert!(ready.0.observation > early.0.observation, "{change:?}");
+        assert!(host.desktop.change.lock().unwrap().is_none(), "{change:?}");
+        assert!(host.desktop.presses().is_empty(), "{change:?}");
+
+        // A plan against the finished observation can still run. The same
+        // plan is enough when only the evidence was missing.
+        if change == Change::LostConfidence {
+            assert_eq!(ready.1, early.1);
+            host.send(propose(3, &ready)).await;
+            assert_eq!(host.until(done).await, 3);
+            assert_eq!(host.desktop.presses(), all(3));
+        }
+    }
+}
+
+#[tokio::test]
+async fn operator_drops_an_early_plan_when_the_read_fails_or_the_user_stops_it() {
+    let (mut host, gate, _) = planned_early().await;
+    *host.desktop.change.lock().unwrap() = Some(Change::Unreadable);
+    gate.release.notify_one();
+    assert_eq!(host.until(refused).await, (1, Refusal::Stale));
+    let paused = |kind: &Kind| match kind {
+        Kind::Paused { reason } => Some(*reason),
+        _ => None,
+    };
+    assert_eq!(host.until(paused).await, PauseReason::ObservationFailed);
+    assert!(host.desktop.presses().is_empty());
+
+    let (mut host, gate, _) = planned_early().await;
+    host.control.stop();
+    assert_eq!(host.until(refused).await, (1, Refusal::Stale));
+    gate.release.notify_one();
+    assert_eq!(host.closed().await, CloseReason::Requested);
+    assert!(host.desktop.presses().is_empty());
+}
+
 type Write = fn(&AppShotEnvelope) -> serde_json::Value;
 
 /// Every way that another caller can write to the shared window.
@@ -1064,12 +1276,12 @@ async fn operator_random_schedules_never_press_for_a_stale_command() {
                         _ => None,
                     };
                     host.until(applied).await;
-                    desktop.mark(Entry::Revised { through: sent });
+                    desktop.note(Entry::Revised { through: sent });
                     revised += 1;
                 }
                 6 => {
                     host.control.pause(PauseReason::Activity);
-                    desktop.mark(Entry::Stopped { through: sent });
+                    desktop.note(Entry::Stopped { through: sent });
                     while !host.control.closed() && host.consent.resume().is_err() {
                         tokio::task::yield_now().await;
                     }
@@ -1091,7 +1303,7 @@ async fn operator_random_schedules_never_press_for_a_stale_command() {
             }
         }
         host.control.stop();
-        desktop.mark(Entry::Stopped { through: sent });
+        desktop.note(Entry::Stopped { through: sent });
         tokio::time::timeout(LIMIT, &mut host.served)
             .await
             .unwrap()

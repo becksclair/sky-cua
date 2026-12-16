@@ -5,6 +5,7 @@
 //! neither waits for the other.
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
+use sky_cua_platform::early_read::{self, EarlyTree};
 use sky_cua_platform::effect_trace::{Event as Mark, record};
 use sky_cua_platform::model::{
     AppSelector, AppStateSnapshot, CaptureInfo, CaptureScope, CaptureScreenMode, ElementNode,
@@ -164,7 +165,20 @@ impl MacosDesktopBackend {
                     retried_after: None,
                 });
             }
-            Some(read_tree_with_retry(&self.ax, window, inventory, require_pixels).await)
+            let read = read_tree_with_retry(&self.ax, window, inventory, require_pixels).await;
+            if let Ok(tree) = &read.result
+                && is_useful_tree(&tree.elements)
+                && !tree.timed_out
+                && !tree.truncated
+                && tree.web_gap.is_none()
+            {
+                early_read::publish(EarlyTree {
+                    snapshot_id: &snapshot_id,
+                    window_title: window.title.as_deref(),
+                    elements: &tree.elements,
+                });
+            }
+            Some(read)
         };
         let (capture_result, tree_read) = tokio::join!(capture_future, tree_future);
         let reference = tree_read.as_ref().and_then(|read| {

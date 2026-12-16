@@ -17,9 +17,10 @@
   {"host": {"v": 1, "session": "synthetic", "body": {"type": "propose", "command": {"id": 3, "basis": {"observation": 3, "intent": 1, "control": 3}, "plan": {"kind": "press", "window": {"window_id": "34", "pid": 42}, "snapshot_id": "snapshot-3", "step": {"id": 11, "element_index": 0, "effect": {"kind": "window_title", "expected": "North"}}}}}}},
   {"host": {"v": 1, "session": "synthetic", "body": {"type": "cancel", "command": 3}}},
   {"event": {"v": 1, "session": "synthetic", "seq": 12, "event": {"type": "cancelled", "command": 3, "reason": "requested", "verified": [], "skipped": [11]}}},
-  {"event": {"v": 1, "session": "synthetic", "seq": 13, "event": {"type": "ready", "basis": {"observation": 4, "intent": 1, "control": 3}, "appshot_id": "appshot-4", "snapshot_id": "snapshot-4"}}},
+  {"event": {"v": 1, "session": "synthetic", "seq": 13, "event": {"type": "planning", "basis": {"observation": 4, "intent": 1, "control": 3}, "snapshot_id": "snapshot-4"}}},
   {"host": {"v": 1, "session": "synthetic", "body": {"type": "propose", "command": {"id": 4, "basis": {"observation": 4, "intent": 1, "control": 3}, "plan": {"kind": "sequence", "window": {"window_id": "34", "pid": 42}, "snapshot_id": "snapshot-4", "deadline_unix_ms": 1800000000000, "background_only": false, "reversible_presses": ["North", "South"], "steps": [{"id": 11, "element_index": 0, "effect": {"kind": "window_title", "expected": "North"}}, {"id": 12, "element_index": 1, "effect": {"kind": "window_title", "expected": "South"}}]}}}}},
-  {"event": {"v": 1, "session": "synthetic", "seq": 14, "event": {"type": "verified", "command": 4, "step": {"id": 11, "elapsed_us": 21000, "effect": {"outcome": "verified", "possible_write": true, "revision": 8, "reads": 1, "fallback_reads": 0}}, "remaining": 1, "after_intent": false}}},
-  {"event": {"v": 1, "session": "synthetic", "seq": 15, "event": {"type": "unknown", "command": 4, "verified": [11], "possible_write": 12, "skipped": []}}},
-  {"event": {"v": 1, "session": "synthetic", "seq": 16, "event": {"type": "closed", "reason": "uncertain_write"}}}
+  {"event": {"v": 1, "session": "synthetic", "seq": 14, "event": {"type": "ready", "basis": {"observation": 4, "intent": 1, "control": 3}, "appshot_id": "appshot-4", "snapshot_id": "snapshot-4"}}},
+  {"event": {"v": 1, "session": "synthetic", "seq": 15, "event": {"type": "verified", "command": 4, "step": {"id": 11, "elapsed_us": 21000, "effect": {"outcome": "verified", "possible_write": true, "revision": 8, "reads": 1, "fallback_reads": 0}}, "remaining": 1, "after_intent": false}}},
+  {"event": {"v": 1, "session": "synthetic", "seq": 16, "event": {"type": "unknown", "command": 4, "verified": [11], "possible_write": 12, "skipped": []}}},
+  {"event": {"v": 1, "session": "synthetic", "seq": 17, "event": {"type": "closed", "reason": "uncertain_write"}}}
 ]

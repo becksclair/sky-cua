@@ -6,9 +6,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
+use sky_cua_platform::early_read;
 use sky_cua_platform::model::{
-    AppShotCaptureFlags, MacEffectOutcome, MacOperation, MacSequenceEvidence, MacSequenceReceipt,
-    MacSequenceStop as Stop, MacWindowTarget, ObservationReuse,
+    AppShotCaptureFlags, AppShotEnvelope, MacEffectOutcome, MacOperation, MacSequenceEvidence,
+    MacSequenceReceipt, MacSequenceStop as Stop, MacWindowTarget, ObservationConfidence,
+    ObservationReuse,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{mpsc, watch};
@@ -17,7 +19,7 @@ use tokio::time::Instant;
 use super::sequence::SequenceWatch;
 use super::*;
 use crate::snapshot_manager::{Caller, caller};
-use contract::{CloseReason, Event, Intake, PauseReason, Plan, Press, Refusal};
+use contract::{CloseReason, ControlMap, Event, Intake, PauseReason, Plan, Press, Refusal};
 use machine::{Admitted, Machine, Observation, Phase, ReadTicket, Scope, Stops};
 
 pub(super) mod contract;
@@ -44,6 +46,10 @@ pub(super) struct Consent(Control);
 
 /// Dropping the session stops it.
 pub(super) struct Operator(Control);
+
+/// Reads what a planner may see. It holds no authority, and sends nothing
+/// anywhere.
+pub(super) struct Planner(Control);
 
 pub(super) struct Subscriber {
     control: Control,
@@ -119,6 +125,18 @@ impl Operator {
     pub(super) fn control(&self) -> Control {
         self.0.clone()
     }
+
+    pub(super) fn planner(&self) -> Planner {
+        Planner(self.control())
+    }
+}
+
+impl Planner {
+    /// The controls of the snapshot that the last `planning` or `ready` event
+    /// named. `None` once a command, a pause or newer state has replaced it.
+    pub(super) fn controls(&self, snapshot_id: &str) -> Option<Arc<ControlMap>> {
+        self.0.with(|m| m.controls(snapshot_id))
+    }
 }
 
 impl Drop for Operator {
@@ -176,7 +194,7 @@ impl Drop for Job {
     }
 }
 
-async fn drive(task: &mut Option<BoxFuture<'_, ()>>) {
+async fn drive<T>(task: &mut Option<BoxFuture<'_, T>>) -> T {
     match task {
         Some(task) => task.await,
         None => std::future::pending().await,
@@ -242,7 +260,7 @@ impl ServiceDaemon {
         let mut intake = Intake::default();
         let mut bytes = [0; 4096];
         let mut open = true;
-        let mut read: Option<BoxFuture<'_, ()>> = None;
+        let mut read: Option<BoxFuture<'_, Option<Job>>> = None;
         let mut work: Option<BoxFuture<'_, ()>> = None;
         loop {
             let wake = control.with(|m| m.expire(Instant::now()));
@@ -270,7 +288,12 @@ impl ServiceDaemon {
                         control.with(|m| m.close(CloseReason::Disconnected));
                     }
                 },
-                () = drive(&mut read) => read = None,
+                job = drive(&mut read) => {
+                    read = None;
+                    if let Some(job) = job {
+                        work = Some(Box::pin(self.run_for_operator(job)));
+                    }
+                }
                 () = drive(&mut work) => work = None,
                 _ = latest.changed() => {}
                 () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {}
@@ -278,40 +301,64 @@ impl ServiceDaemon {
         }
     }
 
-    async fn read_for_operator(&self, control: Control, ticket: ReadTicket) {
+    /// Returns the command that was planned during the read, if it may run.
+    async fn read_for_operator(&self, control: Control, ticket: ReadTicket) -> Option<Job> {
         let context = CuaRequestContext {
             session_id: ticket.session.clone(),
             turn_id: format!("read-{}", ticket.number),
             appshot_id: None,
             deadline_ms: None,
         };
-        let reply = self
-            .capture_mac_appshot(
-                context,
-                format!("operator-{}", ticket.number),
-                Some(ticket.window.clone()),
-                false,
-                AppShotCaptureFlags {
-                    include_ax_text: true,
-                },
-                ticket.cancel.clone(),
-            )
-            .await;
-        let shot = match reply {
+        let capture = self.capture_mac_appshot(
+            context,
+            format!("operator-{}", ticket.number),
+            Some(ticket.window.clone()),
+            false,
+            AppShotCaptureFlags {
+                include_ax_text: true,
+            },
+            ticket.cancel.clone(),
+        );
+        let listener = Arc::new({
+            let control = control.clone();
+            move |tree: early_read::EarlyTree<'_>| {
+                let controls = ControlMap::new(tree.window_title, tree.elements);
+                control.with(|m| m.drafted(ticket.number, tree.snapshot_id, controls));
+            }
+        });
+        let shot = match early_read::scope(listener, capture).await {
             ServiceResponse::AppShotCapture { result } => result.appshot,
             _ => None,
         };
-        let observation = shot.map(|shot| Observation {
+        let observation = match shot {
+            Some(shot) => self.operator_observation(&shot).await,
+            None => None,
+        };
+        control
+            .with(|m| m.observed(ticket.number, observation, Instant::now()))
+            .map(|admitted| Job::new(&control, admitted))
+    }
+
+    async fn operator_observation(&self, shot: &AppShotEnvelope) -> Option<Observation> {
+        let snapshot_id = &shot.action_snapshot.snapshot_id;
+        let controls = {
+            let snapshots = self.snapshots.lock().await;
+            let snapshot = snapshots.get(snapshot_id)?;
+            let app = snapshot.focused_app.as_ref();
+            let title = app.and_then(|app| app.window_title.as_deref());
+            ControlMap::new(title, &snapshot.elements)
+        };
+        let status = shot.observation.as_ref();
+        Some(Observation {
+            appshot_id: shot.appshot_id.clone(),
+            snapshot_id: snapshot_id.clone(),
             actionable: shot.coverage.semantics_complete
                 && !shot.coverage.projection_truncated
-                && shot
-                    .observation
-                    .as_ref()
-                    .is_none_or(|status| status.reuse == ObservationReuse::Revalidate),
-            appshot_id: shot.appshot_id.clone(),
-            snapshot_id: shot.action_snapshot.snapshot_id.clone(),
-        });
-        control.with(|m| m.observed(&ticket, observation));
+                && status.is_none_or(|status| status.reuse == ObservationReuse::Revalidate),
+            verified: status
+                .is_some_and(|status| status.confidence == ObservationConfidence::Verified),
+            controls: Arc::new(controls),
+        })
     }
 
     async fn run_for_operator(&self, mut job: Job) {

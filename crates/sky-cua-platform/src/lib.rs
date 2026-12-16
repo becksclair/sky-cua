@@ -2,6 +2,7 @@ pub mod app_instructions;
 pub mod backend;
 pub mod config;
 pub mod diagnostics;
+pub mod early_read;
 pub mod effect_trace;
 pub mod fd_hygiene;
 pub mod log_rotation;

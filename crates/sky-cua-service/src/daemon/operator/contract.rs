@@ -4,7 +4,9 @@
 //!
 //! No message grants or resumes authority. That needs [`super::Consent`].
 use serde::{Deserialize, Serialize};
-use sky_cua_platform::model::{MacSequence, MacSequenceEvidence, MacSequenceStep, MacWindowTarget};
+use sky_cua_platform::model::{
+    ElementNode, MacSequence, MacSequenceEvidence, MacSequenceStep, MacWindowTarget,
+};
 
 pub const VERSION: u16 = 1;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -99,6 +101,41 @@ pub enum Body {
     Stop {},
 }
 
+/// What a planner sees of a window. It leaves out values, text, positions and
+/// native references.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlMap {
+    pub window_title: Option<String>,
+    pub controls: Vec<Control>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub element_index: usize,
+    pub role: String,
+    pub name: Option<String>,
+    pub state_flags: Vec<String>,
+    pub semantic_actions: Vec<String>,
+}
+
+impl ControlMap {
+    pub fn new(window_title: Option<&str>, elements: &[ElementNode]) -> Self {
+        let control = |node: &ElementNode| Control {
+            element_index: node.element_index,
+            role: node.role.clone(),
+            name: node.name.clone(),
+            state_flags: node.state_flags.clone(),
+            semantic_actions: node.semantic_actions.clone(),
+        };
+        Self {
+            window_title: window_title.map(str::to_owned),
+            controls: elements.iter().map(control).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
@@ -120,6 +157,14 @@ pub enum Kind {
     Revision {
         basis: Basis,
         cause: Cause,
+    },
+    /// Planning can start from this snapshot's [`ControlMap`], but the read
+    /// has not finished. A command from this basis waits for `ready` and is
+    /// refused unless the finished observation confirms what it was planned
+    /// from.
+    Planning {
+        basis: Basis,
+        snapshot_id: String,
     },
     /// One command planned from this basis may run.
     Ready {

@@ -12,15 +12,19 @@ owns the public binding.
 | `operator/machine.rs` | `Machine`: phases, grants, admission and the event journal. No I/O |
 | `operator/mod.rs` | `Operator`, `Control`, `Consent`, `Subscriber` and the session loop |
 | `operator/transcript-v1.json` | One synthetic session that contains every event type |
+| `../../../sky-cua-platform/src/early_read.rs` | The hook that hands out a tree before its pixels |
 | `sequence.rs` | `SequenceWatch`, which reports steps and ends a plan between them |
 
 ## Who can do what
 
 - **`Consent` grants and resumes.** It stays with whatever represents the
-  user's decision. No message can do either.
+  user's decision, away from the planner and its connection. No message can do
+  either. #179 must name its owner before any binding ships.
 - **`Control` only reduces authority**: stop, pause and revoke. It takes one
   short lock and never waits for the writer, a model, a subscriber or cleanup.
 - **`Operator` is the host connection.** Dropping it stops the session.
+- **`Planner` reads controls.** It sees the current observation's control map
+  and nothing else.
 - **`Subscriber` reads events.** The journal keeps the last 64. A reader that
   falls behind is told how many it missed and delays nobody.
 
@@ -32,8 +36,9 @@ stays taken through pauses and until the last native step has drained.
 
 ## When a command can run
 
-A command carries an increasing ID, a complete `MacSequence` and the `basis`
-it was planned from. All of these must hold at once:
+A command carries an increasing ID, the `basis` it was planned from and one
+complete plan: a `MacSequence` of two to four steps, or one press. A press runs
+as a checked `mac_action`. All of these must hold at once:
 
 - its whole line arrived, from the caller and for the session that began
 - its ID is newer than every earlier one, including refused ones
@@ -42,10 +47,53 @@ it was planned from. All of these must hold at once:
 - the mutation grant is live
 - window and snapshot are the ones just observed, and the plan is valid
 
-Admission uses up the observation. The existing executor then takes the desktop
-lane and checks owner, target, displays and each effect as it does for any
-other sequence. Nothing queues behind a running command, because the next
+Admission uses up the observation. The existing executors then take the desktop
+lane and check owner, target, displays and each effect as they do for any other
+caller. Nothing queues behind a running command, because the next
 observation does not exist yet.
+
+## Other writers
+
+While the mutation grant is live, paused or not, every other caller's write to
+the shared window fails with `WindowInOperatorSession`. That covers
+`mac_action`, `mac_sequence`, desktop actions, window activation and a drag that
+ends in the window. The check runs with the desktop lane held, so a write that
+queued before the grant is refused too.
+
+Reads, stops, cancels and writes to other windows work as before. A read by
+another caller still replaces the latest snapshot, so it can make a command end
+as `refused`.
+
+The check applies expiry and the 60 second idle limit itself. Revocation, a
+stop, expiry, idleness and a lost session all free the window, even when nothing
+serves the session.
+
+It does not cover browser tools, which do not use the desktop lane. A sheet
+with its own window ID counts as another window.
+
+## Planning before the pixels arrive
+
+The Accessibility tree is complete before the screenshot is. `planning` then
+announces the snapshot, and `Planner::controls` returns its control map: the
+window title, and the index, role, name, state and actions of each control. It
+leaves out values, text, positions and native references. The map stays in this
+process. How it reaches a model is for #179.
+
+One command can wait for the rest of the read. It runs only if the finished
+observation
+
+- has the same snapshot and an equal control map
+- is `verified`, so a live preview and a second Accessibility read agreed
+- still passes every check in the list above
+
+Anything else refuses the command as `stale` and sends nothing: a changed
+label, a moved window, a new sheet, missing evidence, a repeated read, new
+intent or any interruption.
+
+Without a live preview of the window, no observation is `verified`. `ready`
+then arrives with a new basis and the same snapshot, so the host can send the
+same plan again at once. That command has the evidence that every command has
+today.
 
 ## Phases
 
@@ -53,7 +101,9 @@ observation does not exist yet.
 | --- | --- | --- | --- |
 | none | begin | `Stopped` | `begin` |
 | `Stopped` | mutation granted | `Observing` | `revision` |
+| `Observing` | Accessibility part of a read | `Observing` | `planning` |
 | `Observing` | usable read | `Ready` | `ready` |
+| `Observing` | usable read confirms a waiting command | `Working` | `ready` |
 | `Observing` | failed or read-only result | `Paused` | `paused` |
 | `Ready` | command admitted | `Working` | none |
 | `Working` | step proven | `Working` | `verified` |
@@ -79,11 +129,28 @@ step in flight finishes and proves its effect, so steering keeps the session
 usable. One press from the old plan can therefore still land after new intent.
 Its `verified` event then says `after_intent`.
 
+## Speed
+
+The target is four verified actions in under 1,000 ms. These are bounds from 28
+recorded warm DeepSeek runs, not measurements of this code.
+
+| Plan | Median | p95 | Under 1,000 ms |
+| --- | --- | --- | --- |
+| As recorded | 1,284 ms | 1,406 ms | 1 of 28 |
+| Plan from the end of the Accessibility read | 1,240 ms | 1,359 ms | 1 of 28 |
+| Also start the first step before the whole plan arrives | 1,161 ms | 1,322 ms | 2 of 28 |
+
+Overlap alone does not reach the target. Waiting for AppKit to settle after each
+press takes 549 ms at the median, and this change leaves it alone.
+
+Starting steps from a partial plan is left out. It saves 5.6 to 35.3 ms at the
+median and gives up checking the whole plan before the first press.
+
 ## Not built yet
 
 - **Local takeover.** `sky-cua-macos::takeover` is not connected to the daemon.
   Escape and user activity do not reach this session.
 - **Session presence.** The loop does not hold or refresh it.
-- **Overlap.** Reads are whole AppShots, and planning starts after `ready`.
-- **Content for the planner.** `ready` names the observation only.
+- **Preview.** The session does not open one, so early plans are confirmed only
+  while something else previews the window.
 - **Live proof.** Nothing here has run against a real window.
