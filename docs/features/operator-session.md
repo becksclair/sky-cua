@@ -62,7 +62,8 @@ observation does not exist yet.
 The first read arms the local takeover guard. A read needs a mutation grant, so
 nothing is monitored before consent. The guard then stays armed until the
 session ends. If it cannot be armed, the session pauses as `unmonitored` and
-runs no command. The next resume tries again.
+runs no command. The next resume tries again. Escape while the guard is
+starting still ends the session.
 
 | What happens | The session |
 | --- | --- |
