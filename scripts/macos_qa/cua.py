@@ -345,65 +345,106 @@ def drags(cell: Cell, owner: int) -> None:
 
 
 def queued_cancellation(cell: Cell, owner: int) -> None:
-    observation = capture(cell, "queued")["observation"]
-    assert observation["window_id"] == str(owner)
-    endpoint = str(RUNTIME / "service.sock")
-    log = EVIDENCE / "Repl.log"
+    """Cancel a key while a checked press holds the desktop writer.
 
-    def send(channel: socket.socket, turn: str, *, probe: bool = False) -> None:
-        # A real key with post-action pacing holds the lane. The duplicate
-        # probe carries an unusable observation even if no turn is active.
+    The fixture counts the press but withholds its title until told, so the
+    press stays inside the writer. If that wait ends early the press reports an
+    unknown outcome and this check fails.
+    """
+    shot = capture(cell, "queued")
+    observation = shot["observation"]
+    assert observation["window_id"] == str(owner)
+    projection = shot["appshot"]["semantic_projection"]
+    press = {
+        "kind": "press",
+        "element_index": control(projection, "button", "Count Repl")["element_index"],
+    }
+    log = EVIDENCE / "Repl.log"
+    prior = len(log.read_text().splitlines())
+    hold, queued = CONTROL / "hold-title", CONTROL / "queue-check"
+    record: Payload = {}
+
+    def rows() -> list[Payload]:
+        return [json.loads(row) for row in log.read_text().splitlines()[prior:]]
+
+    def send(channel: socket.socket, turn: str, operation: Payload, **fields: Any) -> None:
+        context = {
+            "session_id": "guest-repl",
+            "turn_id": turn,
+            "appshot_id": observation["appshot_id"],
+            "deadline_ms": fields.pop("deadline_ms", 5000),
+        }
         frame = {
             "type": "mac_action",
-            "context": {
-                "session_id": "guest-repl",
-                "turn_id": turn,
-                "appshot_id": observation["appshot_id"],
-            },
+            "context": context,
             "window": {"window_id": str(owner), "pid": observation["pid"]},
-            "snapshot_id": "invalid-probe" if probe else observation["snapshot_id"],
-            "operation": {"kind": "press_key", "key": "k"},
-            "post_action_sleep_ms": 0 if probe else 3500,
+            "snapshot_id": observation["snapshot_id"],
+            "operation": operation,
+            "post_action_sleep_ms": 0,
+            **fields,
         }
-        channel.connect(endpoint)
+        channel.connect(str(RUNTIME / "service.sock"))
         channel.sendall((json.dumps(frame) + "\n").encode())
 
-    def registered(turn: str) -> None:
-        wait_for((CONTROL / "queue-check").is_file, "REPL submitted input")
-        with socket.socket(socket.AF_UNIX) as probe:
-            probe.settimeout(2)
-            send(probe, turn, probe=True)
-            with probe.makefile("rb") as stream:
+    def probe(label: str, turn: str) -> str:
+        """Ask for the writer with an observation that can never act."""
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.settimeout(2)
+            key = {"kind": "press_key", "key": "k"}
+            send(channel, turn, key, snapshot_id="invalid-probe", deadline_ms=50)
+            with channel.makefile("rb") as stream:
                 response = json.loads(stream.readline())
-            assert response.get("code") == "SKY_CUA_DUPLICATE_ACTIVE_TURN", response
+        record[label] = response
+        assert response["type"] == "error", response
+        if response["code"] == "SKY_CUA_DEADLINE_EXCEEDED":
+            assert "waiting for the desktop lane" in response["message"], response
+            return "writer held"
+        return response["code"]
 
-    with socket.socket(socket.AF_UNIX) as blocker:
-        blocker.settimeout(8)
-        send(blocker, "hold-desktop")
-        wait_for(
-            lambda: any(
-                json.loads(row).get("value") == 5
-                for row in log.read_text().splitlines()
-                if '"key"' in row
-            ),
-            "lane holder key",
-        )
-        marker = CONTROL / "queue-check"
-        marker.unlink(missing_ok=True)
-        cell(
-            "Cancel queued key",
-            "const queued=sky.press_key({observation:shot.observation,key:'k'});"
-            "await new Promise(r=>setTimeout(r,75));"
-            f"(await import('node:fs')).writeFileSync({json.dumps(str(marker))},'');"
-            "await queued;",
-            cancel_when=registered,
-        )
-        with blocker.makefile("rb") as stream:
-            result = json.loads(stream.readline())
+    def registered(turn: str) -> None:
+        wait_for(queued.is_file, "REPL submitted input")
+        record["turn"] = turn
+        assert probe("queued", turn) == "SKY_CUA_DUPLICATE_ACTIVE_TURN", record
+
+    queued.unlink(missing_ok=True)
+    hold.touch()
+    try:
+        with socket.socket(socket.AF_UNIX) as blocker:
+            blocker.settimeout(8)
+            effect = {"kind": "window_title", "expected": "Repl 5"}
+            send(blocker, "hold-desktop", press, effect=effect)
+            wait_for(lambda: bool(rows()), "checked press")
+            assert probe("held", "before-queue") == "writer held", record
+            cell(
+                "Cancel queued key",
+                "const queued=sky.press_key({observation:shot.observation,key:'k'});"
+                "await new Promise(r=>setTimeout(r,75));"
+                f"(await import('node:fs')).writeFileSync({json.dumps(str(queued))},'');"
+                "await queued;",
+                cancel_when=registered,
+            )
+            # The cancelled turn must end while the press still owns the writer.
+            wait_for(
+                lambda: probe("withdrawn", record["turn"]) == "writer held",
+                "cancelled turn to end behind the writer",
+                seconds=1,
+            )
+            assert probe("holder", "hold-desktop") == "SKY_CUA_DUPLICATE_ACTIVE_TURN", record
+            assert len(rows()) == 1, rows()
+            (CONTROL / "Repl").write_text("publish")
+            with blocker.makefile("rb") as stream:
+                record["press"] = result = json.loads(stream.readline())
         assert result["type"] == "mac_action" and result["outcome"]["success"], result
-    time.sleep(0.5)
-    readback(5, "verified reply")
-    print("MCP cancellation withdrew a registered, queued key", flush=True)
+        assert result["effect"]["outcome"] == "verified", result
+        # The lane is fair. Reaching validation means nothing is still queued.
+        assert probe("drained", "after-queue") == "SnapshotStale", record
+        time.sleep(0.5)
+        assert rows() == [{"changed": "Repl", "value": 5, "window": owner}], rows()
+        readback(5, "verified reply")
+    finally:
+        hold.unlink(missing_ok=True)
+        save("repl-queue", record | {"input": rows()})
+    print("MCP cancellation withdrew a queued key while a press held the writer", flush=True)
 
 
 def redirects() -> list[Payload]:

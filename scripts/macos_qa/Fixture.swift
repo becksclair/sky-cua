@@ -153,7 +153,11 @@ final class Counter: NSButton {
     @objc func increment() {
         let target = window as! TestWindow
         target.count += 1
-        target.title = "\(target.label) \(target.count)"
+        // Lets a checked press wait for its title until "publish".
+        let hold = control.appendingPathComponent("hold-title").path
+        if role != "Repl" || !FileManager.default.fileExists(atPath: hold) {
+            target.title = "\(target.label) \(target.count)"
+        }
         emit(["changed": target.label, "value": target.count, "window": target.windowNumber])
     }
 
@@ -282,6 +286,10 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
             let state = windows.map { [$0.label, String($0.count), $0.editor!.stringValue] }
             try! JSONSerialization.data(withJSONObject: state).write(
                 to: control.appendingPathComponent("readback"), options: .atomic)
+            return
+        }
+        if command == "publish" {
+            main.title = "\(main.label) \(main.count)"
             return
         }
         if command == "sheet" {
