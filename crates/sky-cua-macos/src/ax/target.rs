@@ -161,6 +161,12 @@ impl AxRuntime {
         Ok(observed)
     }
 
+    pub(crate) fn chromium_snapshot(&self, snapshot: &str, id: u32) -> Result<bool, BackendError> {
+        Ok(super::hosts_chromium_engine(
+            &self.observed_window(Some(snapshot), id)?.window,
+        ))
+    }
+
     pub(crate) async fn drag_endpoint(
         &self,
         snapshot: &str,

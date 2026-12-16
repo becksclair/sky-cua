@@ -223,7 +223,10 @@ async fn dispatch(
             ));
         }
         let pane = if let MacOperation::Scroll { x, y, .. } = &operation {
-            Some(scroll_pane(&snapshot, (*x, *y))?)
+            let web = backend
+                .ax
+                .chromium_snapshot(&snapshot.snapshot_id, window_id)?;
+            Some(scroll_pane(&snapshot, (*x, *y), web)?)
         } else {
             None
         };
@@ -282,10 +285,35 @@ async fn dispatch(
 pub(super) fn scroll_pane(
     snapshot: &AppStateSnapshot,
     pixels: (f64, f64),
+    web: bool,
 ) -> Result<sky_cua_platform::model::ElementNode, BackendError> {
     let capture = snapshot.capture.as_ref();
+    let named_region = |node: &&sky_cua_platform::model::ElementNode| {
+        if node.role != "group" || node.name.as_ref().is_none_or(|name| name.trim().is_empty()) {
+            return false;
+        }
+        let mut current = node.parent_index;
+        for _ in 0..32 {
+            let Some(parent) = current.and_then(|i| snapshot.elements.get(i)) else {
+                return false;
+            };
+            if parent.role == "document" {
+                return true;
+            }
+            current = parent.parent_index;
+        }
+        false
+    };
+    // The engine of the observed window selects the eligible role.
+    // Overlapping named regions, including nested ones, are ambiguous.
     let mut found = None;
-    for node in snapshot.elements.iter().filter(|n| n.role == "pane") {
+    for node in snapshot.elements.iter().filter(|n| {
+        if web {
+            named_region(n)
+        } else {
+            n.role == "pane"
+        }
+    }) {
         let Some(bounds) = &node.bounds else { continue };
         let rect = match bounds.space {
             CoordinateSpace::DesktopLogical => crate::coords::element_bounds(bounds, capture)?,
@@ -308,9 +336,12 @@ pub(super) fn scroll_pane(
             ));
         }
     }
-    found
-        .cloned()
-        .ok_or_else(|| ax::background_unavailable("No observed scroll pane at that point"))
+    if let Some(node) = found {
+        return Ok(node.clone());
+    }
+    Err(ax::background_unavailable(
+        "No observed scroll pane or named web region at that point",
+    ))
 }
 
 pub(super) fn window_action(

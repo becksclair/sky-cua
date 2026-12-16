@@ -35,16 +35,21 @@ use std::time::Duration;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::ActionRequest;
 
+use super::background::background_unavailable;
 use super::element::{
     AxElement, AxErr, as_element, as_elements_capped, as_f64, as_point, as_size, as_string,
     cf_number, cf_string,
 };
 use super::lane::{JobGuard, LaneContext};
+use super::ownership::descends_from;
 use super::refs::AxRef;
+use super::target::{Observation, stale};
 use super::tree::{Names, ax_error};
 use super::window::find_window;
 use super::{ACTION_WAIT, AxRuntime};
+use crate::permissions::{self, Permission};
 use crate::types::MacWindow;
+use crate::windows;
 
 /// Points CoreGraphics assigns to one line of a line-unit wheel event, the
 /// unit of `input::scroll`.
@@ -255,6 +260,64 @@ struct Scroll<'a, 'g> {
     distance: f64,
 }
 
+pub(super) struct Region<'a> {
+    pub observed: &'a Observation,
+    pub root: &'a AxElement,
+    pub frame: Rect,
+    pub front: i32,
+    pub point: Option<(f64, f64)>,
+}
+
+impl Region<'_> {
+    pub(super) fn reveal(
+        self,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        mutating: &AtomicBool,
+        direction: Direction,
+        distance: f64,
+    ) -> Result<BackgroundScroll, BackendError> {
+        let chain = ancestry(self.root, Some(guard))?;
+        if chain
+            .last()
+            .is_none_or(|link| link.element != self.observed.scope.root)
+        {
+            return Err(stale(
+                "scrolling region no longer belongs to the observed window",
+            ));
+        }
+        let mut pages = chain
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.role == "AXWebArea");
+        let page = pages
+            .next()
+            .ok_or_else(|| background_unavailable("Select a scrolling region within a page"))?
+            .0;
+        if pages.next().is_some()
+            || !direction.vertical()
+            || chain.first().is_none_or(|link| link.role != "AXGroup")
+        {
+            return Err(background_unavailable(
+                "Only vertical row reveal in a single document is supported",
+            ));
+        }
+        let bounds = &self.observed.window.bounds;
+        let window = [bounds.x, bounds.y, bounds.width, bounds.height];
+        let scroll = Scroll {
+            context,
+            guard,
+            mutating,
+            direction,
+            distance,
+        };
+        let result = scroll.reveal(&chain[..=page], window, Some(&self));
+        // A request can expire inside the last read, even at a confirmed edge.
+        guard.ensure_wanted()?;
+        result
+    }
+}
+
 impl Scroll<'_, '_> {
     fn run(
         &self,
@@ -266,7 +329,7 @@ impl Scroll<'_, '_> {
         let window_element =
             find_window(self.context, self.guard, &Names::new(), window, app_windows)?;
         self.guard.ensure_wanted()?;
-        let chain = ancestry(start);
+        let chain = ancestry(start, None)?;
         let Some(top) = chain.last() else {
             return Ok(BackgroundScroll::Unavailable(
                 "the snapshot element no longer answers Accessibility".to_string(),
@@ -284,7 +347,7 @@ impl Scroll<'_, '_> {
             window.bounds.height,
         ];
         if web && let Some(web_area) = chain.iter().position(|link| link.role == "AXWebArea") {
-            return self.reveal(&chain[..=web_area], window_frame);
+            return self.reveal(&chain[..=web_area], window_frame, None);
         }
         for link in &chain {
             if link.role != "AXScrollArea" {
@@ -411,19 +474,34 @@ impl Scroll<'_, '_> {
 
     /// The Chromium route. `chain` runs from the requested element up to
     /// its web area.
-    fn reveal(&self, chain: &[Link], window: Rect) -> Result<BackgroundScroll, BackendError> {
+    fn reveal(
+        &self,
+        chain: &[Link],
+        window: Rect,
+        strict: Option<&Region<'_>>,
+    ) -> Result<BackgroundScroll, BackendError> {
+        let checked = strict.is_some();
         let web = chain.last().expect("the chain ends at the web area");
-        let Some(page) = frame(&web.element).and_then(|rect| intersect(rect, window)) else {
+        let Some(page) =
+            scan_frame(&web.element, checked)?.and_then(|rect| intersect(rect, window))
+        else {
             return Ok(BackgroundScroll::Unavailable(
                 "the web area has no visible frame".to_string(),
             ));
         };
         let mut container = (web, page, "page");
         for link in &chain[..chain.len() - 1] {
-            let Some(rect) = frame(&link.element).filter(|rect| real_size(*rect)) else {
+            let Some(rect) = scan_frame(&link.element, checked)?.filter(|rect| real_size(*rect))
+            else {
                 continue;
             };
-            let Some(children) = edge_frames(&link.element, rect, self.direction) else {
+            let Some(children) = edge_frames(
+                &link.element,
+                rect,
+                self.direction,
+                strict.map(|_| self.guard),
+            )?
+            else {
                 return Ok(BackgroundScroll::Unavailable(
                     "a region around the element could not be read, so the scrolling region is unknown".to_string(),
                 ));
@@ -443,13 +521,62 @@ impl Scroll<'_, '_> {
             break;
         }
         let (link, viewport, what) = container;
-        let Some(nodes) = self.descendants(&link.element, viewport) else {
+        if let Some(region) = strict {
+            if link.element != chain[0].element || what != "region" {
+                return Err(background_unavailable(
+                    "Select one fully visible scrolling region in the page",
+                ));
+            }
+            if !same_frame(Some(viewport), Some(region.frame)) {
+                return Err(stale("scrolling region moved"));
+            }
+            if !clear_of_edges(viewport, page) {
+                return Err(background_unavailable(
+                    "Cannot rule out clipping by the page",
+                ));
+            }
+            for ancestor in &chain[1..chain.len() - 1] {
+                self.guard.ensure_wanted()?;
+                if !scan_frame(&ancestor.element, checked)?
+                    .is_some_and(|outer| clear_of_edges(viewport, outer))
+                {
+                    return Err(background_unavailable(
+                        "Cannot rule out clipping by an enclosing web region",
+                    ));
+                }
+            }
+        }
+        let Some((nodes, branches)) = self.descendants(&link.element, viewport, checked)? else {
             return Ok(BackgroundScroll::Unavailable(format!(
                 "the web {what}'s content could not be read completely, so its edge is unknown"
             )));
         };
         let rects: Vec<(Rect, bool)> = nodes.iter().map(|node| (node.1, node.2)).collect();
-        let Some(pick) = pick_clamped(viewport, self.direction, self.distance, &rects) else {
+        let pick = pick_clamped(viewport, self.direction, self.distance, &rects);
+        if let Some(region) = strict {
+            // A hidden row can collapse to a 1x1 corner on the opposite
+            // edge. Report an unconfirmed boundary before misalignment.
+            if pick.is_none() && !confirmed_edge(viewport, self.direction, &rects) {
+                return Err(background_unavailable(
+                    "Cannot confirm the edge of this scrolling region",
+                ));
+            }
+            require_column(viewport, &rects, region.point, branches)?;
+            region
+                .observed
+                .validate(self.context, self.guard, Some(&link.element), None)?;
+            if !same_frame(scan_frame(&link.element, checked)?, Some(region.frame))
+                || !same_frame(
+                    scan_frame(&web.element, checked)?.and_then(|r| intersect(r, window)),
+                    Some(page),
+                )
+                || !descends_from(&link.element, &web.element, self.guard)?
+                || windows::front_process_pid() != Some(region.front)
+            {
+                return Err(stale("page or region changed during row selection"));
+            }
+        }
+        let Some(pick) = pick else {
             return Ok(self.at_boundary(&format!("the web {what}")));
         };
         // Rows clear of the edges, since a clipped row can turn into a
@@ -464,7 +591,61 @@ impl Scroll<'_, '_> {
             .collect();
         let step = references.len().div_ceil(MAX_REFERENCES).max(1);
         let references: Vec<usize> = references.into_iter().step_by(step).collect();
-        let container_before = frame(&link.element);
+        let container_before = scan_frame(&link.element, checked)?;
+        if let Some(region) = strict {
+            let (row, old, _) = &nodes[pick.index];
+            let Some(&reference) = references.first() else {
+                return Err(background_unavailable("No visible row can verify movement"));
+            };
+            // Only reveal a text leaf in this region. A nested document or
+            // scroll area could consume the action instead.
+            let row_chain = ancestry(row, Some(self.guard))?;
+            let Some(through) = row_chain.iter().position(|l| l.element == link.element) else {
+                return Err(stale("chosen row left the observed region"));
+            };
+            if through == 0
+                || row_chain.first().is_none_or(|l| l.role != "AXStaticText")
+                || row_chain[..through].iter().any(|l| {
+                    matches!(
+                        l.role.as_str(),
+                        "AXWebArea" | "AXScrollArea" | "AXScrollBar"
+                    )
+                })
+            {
+                return Err(background_unavailable(
+                    "Select a single region with text rows in one document",
+                ));
+            }
+            // A named group can expose two lists stacked vertically with
+            // all the slivers at the outer edges. A wrapper specific to one
+            // list would then clip the other list's visible rows.
+            for ancestor in &row_chain[1..through] {
+                self.guard.ensure_wanted()?;
+                if !scan_frame(&ancestor.element, checked)?
+                    .is_some_and(|wrapper| shared_wrapper(viewport, wrapper, &rects))
+                {
+                    return Err(background_unavailable(
+                        "The chosen row may belong to a nested list",
+                    ));
+                }
+            }
+            let (witness, visible, _) = &nodes[reference];
+            if !descends_from(witness, &link.element, self.guard)?
+                || !same_frame(scan_frame(witness, checked)?, Some(*visible))
+                || !same_frame(scan_frame(row, checked)?, Some(*old))
+                || !same_frame(container_before, Some(region.frame))
+            {
+                return Err(stale("cannot confirm the chosen row and its region"));
+            }
+            if !permissions::status().accessibility {
+                return Err(permissions::missing_permission_error(
+                    Permission::Accessibility,
+                ));
+            }
+            if windows::front_process_pid() != Some(region.front) {
+                return Err(stale("foreground changed before row reveal"));
+            }
+        }
 
         self.begin_write()?;
         nodes[pick.index]
@@ -490,10 +671,25 @@ impl Scroll<'_, '_> {
                 )
             })
             .collect();
+        if strict.is_some()
+            && (!shown
+                || moves.iter().any(|m| {
+                    !matches!(
+                          m,Some(Moved::By(points) | Moved::Past(points)) if *points >= EPSILON
+                    )
+                }))
+        {
+            return Err(unknown(
+                "could not confirm the reveal and movement of the visible rows".into(),
+            ));
+        }
         let distance = match furthest(&moves) {
             Some(Moved::By(points)) if points >= EPSILON => format!("by {points:.0} points"),
-            Some(Moved::Past(points)) => format!("by at least {points:.0} points"),
-            None if shown => "an unmeasured distance".to_string(),
+            Some(Moved::Past(points)) if points >= EPSILON => {
+                // Rounding up would overstate a lower bound.
+                format!("by at least {} points", (points * 10.0).floor() / 10.0)
+            }
+            None if shown && strict.is_none() => "an unmeasured distance".to_string(),
             _ => {
                 return Err(unknown(
                     "AXScrollToVisible was sent but no visible content moved".to_string(),
@@ -508,46 +704,59 @@ impl Scroll<'_, '_> {
         })
     }
 
-    /// Descendants of `root` with a frame, in document order, as (element,
-    /// frame, is_leaf). Subtrees wholly behind the viewport are skipped.
+    /// Return the framed descendants in document order and the number of
+    /// branching parents, including the root and wrappers without a frame.
+    /// Only ordinary scrolling skips subtrees wholly behind the viewport.
     /// `None` when the scan stopped early or a child list could not be read,
     /// since a missing sliver would then not show that the edge was reached.
     fn descendants(
         &self,
         root: &AxElement,
         viewport: Rect,
-    ) -> Option<Vec<(AxElement, Rect, bool)>> {
+        strict: bool,
+    ) -> Result<Option<(Vec<Row>, usize)>, BackendError> {
         let mut out = Vec::new();
-        let mut stack: Vec<(AxElement, usize)> = children(root)?
-            .into_iter()
-            .rev()
-            .map(|child| (child, 1))
-            .collect();
+        let Some(initial) = children(root, strict)? else {
+            return Ok(None);
+        };
+        let mut branches = usize::from(initial.len() > 1);
+        let mut stack: Vec<(AxElement, usize)> =
+            initial.into_iter().rev().map(|child| (child, 1)).collect();
         let mut visited = 0;
         while let Some((element, depth)) = stack.pop() {
             visited += 1;
-            if visited > MAX_NODES || self.guard.is_abandoned() {
-                return None;
+            if strict {
+                self.guard.ensure_wanted()?;
+            }
+            if visited > MAX_NODES || (!strict && self.guard.is_abandoned()) {
+                return Ok(None);
             }
             // A container without a frame can still hold rows, and is
             // bounded by the same depth as one with a frame.
-            let rect = frame(&element);
-            if rect.is_some_and(|rect| behind(self.direction, viewport, rect)) {
+            let rect = scan_frame(&element, strict)?;
+            if !strict && rect.is_some_and(|rect| behind(self.direction, viewport, rect)) {
                 continue;
             }
-            let kids = children(&element)?;
+            let Some(kids) = children(&element, strict)? else {
+                return Ok(None);
+            };
             if depth >= MAX_DEPTH && !kids.is_empty() {
-                return None;
+                return Ok(None);
             }
             let leaf = kids.is_empty();
+            branches += usize::from(kids.len() > 1);
             stack.extend(kids.into_iter().rev().map(|child| (child, depth + 1)));
             if let Some(rect) = rect {
                 out.push((element, rect, leaf));
+            } else if strict && leaf {
+                return Ok(None);
             }
         }
-        Some(out)
+        Ok(Some((out, branches)))
     }
 }
+
+type Row = (AxElement, Rect, bool);
 
 /// One element on the way from the requested element to its window.
 struct Link {
@@ -555,51 +764,79 @@ struct Link {
     role: String,
 }
 
-fn ancestry(start: &AxElement) -> Vec<Link> {
+fn ancestry(start: &AxElement, strict: Option<&JobGuard<'_>>) -> Result<Vec<Link>, BackendError> {
     let mut chain = Vec::new();
     let mut current = Some(start.clone());
     while let Some(element) = current.take() {
-        let Some(role) = element
-            .copy_attribute(&cf_string("AXRole"))
-            .ok()
-            .and_then(|role| as_string(&role))
-        else {
+        if let Some(guard) = strict {
+            guard.ensure_wanted()?;
+        }
+        let read = |attribute: &str| {
+            scan_read(
+                element.copy_attribute(&cf_string(attribute)),
+                strict.is_some(),
+            )
+        };
+        let Some(role) = read("AXRole")?.as_deref().and_then(as_string) else {
             break;
         };
         let top = matches!(role.as_str(), "AXWindow" | "AXApplication");
         if !top && chain.len() < MAX_ASCENT {
-            current = element
-                .copy_attribute(&cf_string("AXParent"))
-                .ok()
-                .and_then(as_element);
+            current = read("AXParent")?.and_then(as_element);
         }
         chain.push(Link { element, role });
     }
-    chain
+    if strict.is_some() && chain.last().is_none_or(|link| link.role != "AXWindow") {
+        return Err(background_unavailable(
+            "Cannot verify a complete path to the observed window",
+        ));
+    }
+    Ok(chain)
 }
 
-/// The children of `element`, or `None` when they could not all be read.
-fn children(element: &AxElement) -> Option<Vec<AxElement>> {
-    match element.copy_attribute(&cf_string("AXChildren")) {
-        Ok(value) => {
-            let (children, dropped) = as_elements_capped(&value, MAX_CHILDREN);
-            (!dropped).then_some(children)
-        }
-        Err(error) if error.is_unsupported() || error == AxErr::NO_VALUE => Some(Vec::new()),
-        Err(_) => None,
+// A strict scan can refuse an unsupported attribute, but it must preserve
+// invalid references, timeouts and permission failures for the caller.
+fn scan_read<T>(result: Result<T, AxErr>, strict: bool) -> Result<Option<T>, BackendError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if !strict || error.is_unsupported() => Ok(None),
+        Err(error) => Err(ax_error(error, "reading the web scrolling region")),
     }
+}
+
+/// A missing AXChildren means a leaf. A truncated or unreadable list is incomplete.
+fn children(element: &AxElement, strict: bool) -> Result<Option<Vec<AxElement>>, BackendError> {
+    let result = element.copy_attribute(&cf_string("AXChildren"));
+    if result.as_ref().is_err_and(|e| e.is_unsupported()) {
+        return Ok(Some(Vec::new()));
+    }
+    Ok(scan_read(result, strict)?.and_then(|value| {
+        let (children, dropped) = as_elements_capped(&value, MAX_CHILDREN);
+        (!dropped).then_some(children)
+    }))
 }
 
 /// Frames that can show a region with frame `rect` clips its content: its
 /// children's, and those inside children clamped to one of its edges along
 /// the axis, since a wrapper clamped to the region hides the rows past it.
 /// `None` when a child list could not be read or there were too many.
-fn edge_frames(element: &AxElement, rect: Rect, direction: Direction) -> Option<Vec<Rect>> {
+fn edge_frames(
+    element: &AxElement,
+    rect: Rect,
+    direction: Direction,
+    guard: Option<&JobGuard<'_>>,
+) -> Result<Option<Vec<Rect>>, BackendError> {
     let mut frames = Vec::new();
     let mut pending = vec![(element.clone(), 0)];
     while let Some((node, depth)) = pending.pop() {
-        for child in children(&node)? {
-            let child_rect = frame(&child);
+        let Some(kids) = children(&node, guard.is_some())? else {
+            return Ok(None);
+        };
+        for child in kids {
+            if let Some(guard) = guard {
+                guard.ensure_wanted()?;
+            }
+            let child_rect = scan_frame(&child, guard.is_some())?;
             if let Some(child_rect) = child_rect {
                 frames.push(child_rect);
             }
@@ -611,18 +848,27 @@ fn edge_frames(element: &AxElement, rect: Rect, direction: Direction) -> Option<
             }
         }
         if frames.len() > MAX_NODES {
-            return None;
+            return Ok(None);
         }
     }
-    Some(frames)
+    Ok(Some(frames))
 }
 
 pub(super) fn frame(element: &AxElement) -> Option<Rect> {
-    let position = element.copy_attribute(&cf_string("AXPosition")).ok()?;
-    let size = element.copy_attribute(&cf_string("AXSize")).ok()?;
-    let (x, y) = as_point(&position)?;
-    let (width, height) = as_size(&size)?;
-    Some([x, y, width, height])
+    scan_frame(element, false).ok().flatten()
+}
+
+fn scan_frame(element: &AxElement, strict: bool) -> Result<Option<Rect>, BackendError> {
+    let read = |key| scan_read(element.copy_attribute(&cf_string(key)), strict);
+    let Some(position) = read("AXPosition")? else {
+        return Ok(None);
+    };
+    let Some(size) = read("AXSize")? else {
+        return Ok(None);
+    };
+    Ok(as_point(&position)
+        .zip(as_size(&size))
+        .map(|((x, y), (w, h))| [x, y, w, h]))
 }
 
 /// The new scroll-bar value for moving `distance` points in `direction`
@@ -709,6 +955,120 @@ pub(crate) fn visible_inside(direction: Direction, rect: Rect, page: Rect) -> bo
         && (page_start + page_length) - (start + length) > 1.5
 }
 
+// AXScrollToVisible can move an enclosing scroller along either axis.
+fn clear_of_edges(view: Rect, outer: Rect) -> bool {
+    visible_inside(Direction::Down, view, outer) && visible_inside(Direction::Right, view, outer)
+}
+
+fn require_column(
+    view: Rect,
+    nodes: &[(Rect, bool)],
+    point: Option<(f64, f64)>,
+    branches: usize,
+) -> Result<(), BackendError> {
+    if !single_column(view, nodes, point) {
+        return Err(background_unavailable(
+            "Expected a single column of aligned text rows under the scroll point",
+        ));
+    }
+    // Visible rows alone cannot identify the list: they can all belong
+    // to one nested scroller while its siblings are clamped to an edge.
+    // Exactly one parent may have more than one child in this region.
+    if branches != 1 {
+        return Err(background_unavailable(
+            "The rows may belong to a nested list",
+        ));
+    }
+    Ok(())
+}
+
+fn shared_wrapper(view: Rect, wrapper: Rect, nodes: &[(Rect, bool)]) -> bool {
+    let visible = nodes
+        .iter()
+        .filter(|(rect, leaf)| *leaf && real_size(*rect) && contains(view, *rect))
+        .map(|(rect, _)| *rect);
+    // A clamped paragraph can overlap the last row by one point.
+    if wrapper[3] <= 1.5 || visible.clone().all(|rect| contains(wrapper, rect)) {
+        return true;
+    }
+    // A clipped paragraph wrapper may show only padding. It must touch
+    // an edge, cover no visible text and be shorter than a whole row.
+    touches_edge(Direction::Down, view, wrapper)
+        && visible.clone().all(|r| intersect(wrapper, r).is_none())
+        && visible
+            .clone()
+            .any(|r| clear_inside(Direction::Down, view, r) && wrapper[3] < r[3])
+}
+
+/// Chromium can expose two independent CSS scrollers as anonymous groups
+/// in a single named region. A row from either group could move alone. Only
+/// admit one aligned column, and require a JS point in its text span.
+fn single_column(view: Rect, nodes: &[(Rect, bool)], point: Option<(f64, f64)>) -> bool {
+    let mut rows = nodes.iter().filter(|(_, leaf)| *leaf).map(|(r, _)| r);
+    let Some(first) = rows.next() else {
+        return false;
+    };
+    let mut previous = f64::NEG_INFINITY;
+    let mut below = false;
+    std::iter::once(first).chain(rows).all(|row| {
+        if (row[0] - first[0]).abs() >= 1.5
+            || row[2] <= 1.5
+            || point.is_some_and(|(x, y)| {
+                !(row[0]..row[0] + row[2]).contains(&x)
+                    || !(view[1]..view[1] + view[3]).contains(&y)
+            })
+        {
+            return false;
+        }
+        let bottom = row[1] + row[3];
+        // Chromium sometimes reports ordered rows above the list in
+        // page coordinates. They cannot be witnesses or reveal targets.
+        if real_size(*row) {
+            if below
+                || row[1] < previous - 0.5
+                || !(contains(view, *row)
+                    || (bottom <= view[1]
+                        && row[0] >= view[0]
+                        && row[0] + row[2] <= view[0] + view[2]))
+            {
+                return false;
+            }
+            previous = bottom;
+            return true;
+        }
+        // Clamped slivers can overlap a clipped row by one point.
+        let at_bottom = row[1] >= view[1] + view[3] - 2.5;
+        if !at_bottom && (below || row[1] > view[1] + 1.5) {
+            return false;
+        }
+        below = at_bottom;
+        contains(view, *row) && bottom >= previous - 0.5
+    })
+}
+
+/// No clamped sliver alone does not establish a boundary. A clipped first
+/// or last row can still have a nontrivial height. Require an interior row
+/// for comparison before interpreting a flush edge as a whole row.
+fn confirmed_edge(view: Rect, direction: Direction, nodes: &[(Rect, bool)]) -> bool {
+    let gap = |r: &Rect| {
+        if direction.forward() {
+            view[1] + view[3] - r[1] - r[3]
+        } else {
+            r[1] - view[1]
+        }
+    };
+    let rows = nodes.iter().filter(|(_, leaf)| *leaf).map(|(r, _)| *r);
+    let Some(edge) = rows.clone().min_by(|a, b| gap(a).total_cmp(&gap(b))) else {
+        return false;
+    };
+    real_size(edge)
+        && contains(view, edge)
+        && (gap(&edge) > 1.5
+            || rows
+                .clone()
+                .any(|r| clear_inside(direction, view, r) && (r[3] - edge[3]).abs() < 0.5))
+}
+
 /// A sliver chosen for revealing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ClampedPick {
@@ -776,7 +1136,7 @@ pub(crate) fn pick_clamped(
 pub(crate) enum Moved {
     /// It moved this far in the requested direction (negative: the other way).
     By(f64),
-    /// It left the viewport, which it was at least this far from.
+    /// Only a sliver remains. This is a lower bound on its movement.
     Past(f64),
 }
 
@@ -790,7 +1150,7 @@ pub(crate) fn displacement(
     let (old, old_length) = direction.span(before);
     let (start, length) = direction.span(viewport);
     let after = after?;
-    let (new, _) = direction.span(after);
+    let (new, new_length) = direction.span(after);
     // Scrolling down moves content up, toward smaller coordinates.
     let toward = if direction.forward() {
         old - new
@@ -800,9 +1160,9 @@ pub(crate) fn displacement(
     if real_size(after) {
         return Some(Moved::By(toward));
     }
-    // Clamped to a sliver at the edge the content moves toward: it
-    // scrolled out of view, at least this far. A sliver at the other edge
-    // means the content moved the wrong way.
+    // At the exit edge a sliver may be real visible text or a clamped
+    // offscreen frame. Count only the distance to its inner edge.
+    // A sliver at the opposite edge means the content moved the wrong way.
     let exited = if direction.forward() {
         new <= start + 1.5
     } else {
@@ -810,9 +1170,9 @@ pub(crate) fn displacement(
     };
     Some(if exited {
         Moved::Past(if direction.forward() {
-            old + old_length - start
+            old + old_length - (new + new_length).max(start)
         } else {
-            start + length - old
+            new.min(start + length) - old
         })
     } else {
         Moved::By(toward.min(0.0) - EPSILON)
