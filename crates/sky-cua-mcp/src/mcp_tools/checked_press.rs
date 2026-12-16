@@ -51,6 +51,7 @@ pub(super) fn handle(
         explicit_pid: Some(press.pid),
         explicit_window_id: Some(press.window_id.clone()),
         cross_window_note: None,
+        background_only: false,
     };
     let context = CuaRequestContext {
         session_id,

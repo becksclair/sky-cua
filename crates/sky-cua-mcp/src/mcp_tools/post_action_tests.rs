@@ -1105,6 +1105,64 @@ fn refusal_before_input_does_not_capture_new_observation() {
 }
 
 #[test]
+fn follow_up_to_a_background_only_action_takes_no_presence_hold() {
+    let img = TempImage::new(b"png");
+    let shot = |appshot_id, snapshot_id| {
+        make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: appshot_id,
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "OK"}]),
+        )
+    };
+    for strict in [true, false] {
+        let service = FakeMacService::macos([
+            Ok(shot("shot-1", "snap-1")),
+            Ok(ServiceResponse::ExecuteAction {
+                outcome: completed_outcome("Typed"),
+            }),
+            Ok(shot("shot-2", "snap-2")),
+        ]);
+        let (registry, model, heuristics) = mac_registry(true);
+        observe_window(&service, &registry, &model, &heuristics, 42, "100");
+        handle_session_tool_call(
+            &service,
+            &heuristics,
+            &model,
+            &registry,
+            "desktop_keyboard",
+            json!({
+                "operation": "press_key",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "key": "x",
+                "background_only": strict
+            }),
+        )
+        .expect("key press");
+
+        let requests = service.take_requests();
+        let flags: Vec<bool> = requests
+            .iter()
+            .filter_map(|request| match request {
+                ServiceRequest::MacAppShot {
+                    background_only, ..
+                } => Some(*background_only),
+                _ => None,
+            })
+            .collect();
+        assert!(!flags[0], "observe is an ordinary read");
+        assert!(flags.len() > 1 && flags[1..].iter().all(|flag| *flag == strict));
+    }
+}
+
+#[test]
 fn closed_window_does_not_guess_new_target_and_asks_for_observation() {
     let img = TempImage::new(b"png");
     let service = FakeMacService::macos([

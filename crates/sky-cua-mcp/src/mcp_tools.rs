@@ -1006,6 +1006,7 @@ fn handle_action_call(
         explicit_pid,
         explicit_window_id,
         cross_window_note: None,
+        background_only: parse_optional_bool(&arguments, "background_only", false)?,
     };
     let request = ActionRequest {
         action,

@@ -381,6 +381,7 @@ fn capture(target: Option<(u32, &str)>) -> ServiceRequest {
         flags: AppShotCaptureFlags {
             include_ax_text: true,
         },
+        background_only: false,
     }
 }
 

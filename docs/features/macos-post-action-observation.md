@@ -85,6 +85,9 @@ The update runs in the MCP client over the existing service wire contract:
 - **Hidden text stays hidden.** Controls flagged as `password`, secure text
   roles, or `content_suppressed: true` have their values stripped before
   caching, comparison, and output.
+- **Background-only stays passive.** The capture after a `background_only`
+  action carries the same flag, so it neither requests nor extends automatic
+  sleep prevention. A separate `observe` still does.
 - **Cancellation and disconnect.** Cancelled or disconnected calls do not start
   a post-action capture and shut down in-flight post-action reads without
   delaying cleanup.

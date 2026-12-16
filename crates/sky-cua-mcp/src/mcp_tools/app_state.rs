@@ -184,6 +184,7 @@ pub(super) fn handle_desktop_observe_appshot(
             target: Some(sky_cua_platform::model::MacWindowTarget { pid, window_id }),
             frontmost: false,
             flags,
+            background_only: false,
         }
     } else {
         ServiceRequest::AppShotCapture {

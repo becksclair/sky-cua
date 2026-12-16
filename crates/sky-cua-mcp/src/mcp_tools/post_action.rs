@@ -233,6 +233,8 @@ pub(crate) struct PostActionTarget {
     pub(crate) explicit_pid: Option<u32>,
     pub(crate) explicit_window_id: Option<String>,
     pub(crate) cross_window_note: Option<String>,
+    /// The action ran under `background_only`, so its capture must too.
+    pub(crate) background_only: bool,
 }
 
 pub(crate) fn is_uncertain_outcome_code(code: &str) -> bool {
@@ -293,6 +295,7 @@ pub(crate) fn attach_post_action_observation(
         expected_pid,
         &window_id,
         require_session_scoped,
+        target.background_only,
     ) {
         Ok(request) => request,
         Err(message) => {
@@ -395,6 +398,7 @@ fn build_capture_request(
     pid: Option<u32>,
     window_id: &str,
     require_session_scoped: bool,
+    background_only: bool,
 ) -> Result<ServiceRequest, String> {
     let request_id = format!("post-action-{}", uuid::Uuid::new_v4());
     let flags = AppShotCaptureFlags {
@@ -422,10 +426,12 @@ fn build_capture_request(
             }),
             frontmost: false,
             flags,
+            background_only,
         });
     }
 
-    if require_session_scoped {
+    // Only the exact-window request can promise to take no presence hold.
+    if require_session_scoped || background_only {
         return Err(
             "Post-action observation unavailable: exact PID and numeric window ID are required to keep session scoping; call observe(surface=\"desktop\") before the next action."
                 .to_string(),

@@ -58,6 +58,7 @@ pub(super) fn handle(
         explicit_pid: Some(drag.destination.pid),
         explicit_window_id: Some(drag.destination.window_id.clone()),
         cross_window_note,
+        background_only: false,
     };
     let context = CuaRequestContext {
         session_id,
