@@ -320,7 +320,7 @@ mod tests {
     };
 
     use super::{compose_synthetic_cursor, compose_synthetic_cursor_with_size};
-    use crate::test_paths::unique_temp_dir;
+    use sky_cua_platform::test_support::unique_temp_dir;
 
     #[test]
     fn composites_chrome_cursor_asset_into_png_screenshot_near_requested_point() {

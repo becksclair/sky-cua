@@ -66,10 +66,10 @@ in the thin caller adapters. See the crate README for a direct-call example.
 ## Source paths
 
 - `crates/sky-cua-model-client/`: generic JSON transport and offline tests.
-- `crates/sky-cua-client/src/browser_rank_models.rs`: Jev adapter and shared pool.
-- `crates/sky-cua-client/src/browser_rank_models/terra.rs`: tool-free Terra adapter.
-- `crates/sky-cua-client/src/mcp_tools/browser_ranking.rs`: routing and live ref validation.
-- `crates/sky-cua-client/src/mcp_tools/definitions/`: opt-in registry and schemas.
+- `crates/sky-cua-mcp/src/browser_rank_models.rs`: Jev adapter and shared pool.
+- `crates/sky-cua-mcp/src/browser_rank_models/terra.rs`: tool-free Terra adapter.
+- `crates/sky-cua-mcp/src/mcp_tools/browser_ranking.rs`: routing and live ref validation.
+- `crates/sky-cua-mcp/src/mcp_tools/definitions/`: opt-in registry and schemas.
 
 ## Related
 

@@ -44,32 +44,6 @@ async fn maintenance_tick_fires_despite_continuous_accept_errors() {
 }
 
 #[cfg(unix)]
-#[test]
-fn flock_retries_eintr_until_a_terminal_outcome() {
-    let mut results = vec![
-        Err(std::io::Error::from_raw_os_error(libc::EINTR)),
-        Err(std::io::Error::from_raw_os_error(libc::EINTR)),
-        Ok(()),
-    ]
-    .into_iter();
-    let outcome = nonblocking_flock_outcome(|| results.next().expect("attempt"))
-        .expect("retry loop should reach the Ok attempt");
-    assert_eq!(outcome, FlockOutcome::Acquired);
-
-    let mut results = vec![
-        Err(std::io::Error::from_raw_os_error(libc::EINTR)),
-        Err(std::io::Error::from_raw_os_error(libc::EWOULDBLOCK)),
-    ]
-    .into_iter();
-    let outcome = nonblocking_flock_outcome(|| results.next().expect("attempt"))
-        .expect("held lock is a terminal outcome");
-    assert_eq!(outcome, FlockOutcome::Held);
-
-    let mut results = vec![Err(std::io::Error::from_raw_os_error(libc::EACCES))].into_iter();
-    assert!(nonblocking_flock_outcome(|| results.next().expect("attempt")).is_err());
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn drain_serves_connections_queued_on_a_displaced_listener() {
     let temp_dir = std::env::temp_dir().join(format!("sky-cua-drain-test-{}", std::process::id()));
@@ -90,36 +64,6 @@ async fn drain_serves_connections_queued_on_a_displaced_listener() {
     drop(queued_two);
     let _ = std::fs::remove_dir_all(&temp_dir);
     assert_eq!(drained, 2, "both queued connections must be served");
-}
-
-#[cfg(unix)]
-#[test]
-fn singleton_lock_excludes_second_daemon_until_released() {
-    let temp_dir =
-        std::env::temp_dir().join(format!("sky-cua-singleton-test-{}", std::process::id()));
-    std::fs::create_dir_all(&temp_dir).expect("create test temp dir");
-    let socket_path = temp_dir.join("service.sock");
-
-    let first = acquire_singleton_lock(&socket_path)
-        .expect("first acquisition should not error")
-        .expect("first acquisition should win the lock");
-    let lock_path = socket_path.with_file_name("service.sock.lock");
-    assert_eq!(
-        std::fs::read_to_string(&lock_path)
-            .expect("lock file should contain owner pid")
-            .trim(),
-        std::process::id().to_string()
-    );
-    let second = acquire_singleton_lock(&socket_path).expect("contended probe should not error");
-    assert!(second.is_none(), "second daemon must not acquire the lock");
-
-    drop(first);
-    let third = crate::test_paths::after_close(|| {
-        acquire_singleton_lock(&socket_path).expect("post-release acquisition should not error")
-    });
-
-    drop(third);
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]

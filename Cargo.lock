@@ -2584,6 +2584,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214"
 
 [[package]]
+name = "sky-cua-ax"
+version = "0.3.1"
+dependencies = [
+ "libc",
+ "objc2-app-kit",
+ "objc2-application-services",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "serde_json",
+ "sky-cua-macos-core",
+ "sky-cua-platform",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sky-cua-browser"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64",
+ "chrono",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sky-cua-macos-core",
+ "sky-cua-platform",
+ "tokio",
+ "tracing",
+ "uuid",
+ "webp",
+]
+
+[[package]]
 name = "sky-cua-capture"
 version = "0.3.1"
 dependencies = [
@@ -2603,16 +2640,14 @@ dependencies = [
  "chrono",
  "image",
  "libc",
- "qrcode",
  "serde",
  "serde_json",
  "sky-cua-capture",
- "sky-cua-model-client",
+ "sky-cua-mcp",
  "sky-cua-platform",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "url",
  "uuid",
  "zbus",
 ]
@@ -2681,19 +2716,57 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
- "objc2-application-services",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation",
  "objc2-screen-capture-kit",
- "serde",
  "serde_json",
+ "sky-cua-ax",
  "sky-cua-capture",
+ "sky-cua-macos-core",
  "sky-cua-platform",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "sky-cua-macos-core"
+version = "0.3.1"
+dependencies = [
+ "image",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-application-services",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "sky-cua-platform",
+ "tokio",
+]
+
+[[package]]
+name = "sky-cua-mcp"
+version = "0.3.1"
+dependencies = [
+ "anyhow",
+ "base64",
+ "chrono",
+ "image",
+ "libc",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "sky-cua-model-client",
+ "sky-cua-platform",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2728,6 +2801,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "sky-cua-phone"
+version = "0.3.1"
+dependencies = [
+ "async-trait",
+ "base64",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hmac",
+ "if-addrs",
+ "image",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sky-cua-capture",
+ "sky-cua-overlay-host",
+ "sky-cua-platform",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "sky-cua-platform"
 version = "0.3.1"
 dependencies = [
@@ -2751,22 +2848,19 @@ dependencies = [
  "base64",
  "chrono",
  "futures-util",
- "getrandom 0.4.3",
- "hmac",
- "if-addrs",
  "image",
  "libc",
  "serde",
  "serde_json",
  "sha2",
- "sky-cua-capture",
+ "sky-cua-browser",
  "sky-cua-linux",
  "sky-cua-macos",
  "sky-cua-overlay-host",
+ "sky-cua-phone",
  "sky-cua-platform",
  "sky-cua-windows",
  "tokio",
- "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "uuid",

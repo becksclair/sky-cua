@@ -1,0 +1,30 @@
+[package]
+name = "sky-cua-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sky-cua-platform = { path = "../sky-cua-platform" }
+
+[target.'cfg(unix)'.dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+image.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net", "process", "signal"] }
+tracing.workspace = true
+uuid.workspace = true
+webp.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sky-cua-macos-core = { path = "../sky-cua-macos-core" }
+
+[target.'cfg(unix)'.dev-dependencies]
+sky-cua-platform = { path = "../sky-cua-platform", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

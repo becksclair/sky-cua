@@ -62,7 +62,7 @@ present.
 
 - Rust request/response DTOs: `crates/sky-cua-platform/src/model/phone/sms.rs`
 - Named profile resolution: `crates/sky-cua-platform/src/config.rs`
-- Strict host routing: `crates/sky-cua-service/src/phone/manager/mod.rs`
+- Strict host routing: `crates/sky-cua-phone/src/manager/mod.rs`
 - Android direct dispatch and provider reader:
   `android/phone-companion/app/src/main/java/com/skycua/phonecompanion/direct/DirectDispatcher.kt`,
   `android/phone-companion/app/src/main/java/com/skycua/phonecompanion/service/SmsController.kt`

@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
+use sky_cua_mcp::{DaemonClient, McpService};
 use sky_cua_platform::config::{
     BrowserControlMode as PlatformBrowserControlMode, resolved_agent_surface_policy_with_env,
     resolved_browser_control_config_with_env,
@@ -101,6 +102,28 @@ pub struct ServiceClient {
     /// client exits. Meaningful only when `isolated` is `Some`.
     #[cfg(unix)]
     isolated_lifecycle: Lifecycle,
+}
+
+impl McpService for ServiceClient {
+    fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        ServiceClient::call(self, request)
+    }
+
+    fn is_isolated(&self) -> bool {
+        ServiceClient::is_isolated(self)
+    }
+}
+
+impl DaemonClient for ServiceClient {
+    #[cfg(target_os = "macos")]
+    fn call_mcp_action(
+        &self,
+        request: &ServiceRequest,
+        cancel: Arc<sky_cua_platform::model::CuaCancellation>,
+        required_capabilities: &[&str],
+    ) -> Result<ServiceResponse> {
+        ServiceClient::call_mcp_action(self, request, cancel, required_capabilities)
+    }
 }
 
 impl ServiceClient {
@@ -3032,7 +3055,7 @@ mod tests {
                 "__BROWSER_PATHS__",
                 &json(serde_json::json!(browser_health_paths(env))),
             );
-        crate::test_support::write_executable(path, &script);
+        sky_cua_platform::test_support::write_executable(path, &script);
     }
 
     const FAKE_SERVICE: &str = r#"#!/usr/bin/env python3

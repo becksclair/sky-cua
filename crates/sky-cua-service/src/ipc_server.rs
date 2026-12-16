@@ -15,7 +15,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tracing::{info, warn};
 
 #[cfg(unix)]
-use crate::codex_browser_compat::{
+use crate::browser::codex_browser_compat::{
     CodexBrowserBackend, CodexBrowserCompatListener, accept_configured as accept_codex_browser,
 };
 use crate::daemon::ServiceDaemon;
@@ -86,16 +86,17 @@ pub async fn run_service() -> Result<()> {
     // an orphaned daemon's shutdown deletes the current owner's socket file,
     // leaving windows where new clients fail to connect and hosts lose the
     // whole tool surface for a turn.
-    let singleton_lock = match acquire_singleton_lock(&socket_path)? {
-        Some(lock) => lock,
-        None => {
-            info!(
-                "another sky-cua-service instance owns {}; exiting so clients use it",
-                socket_path.display()
-            );
-            return Ok(());
-        }
-    };
+    let singleton_lock =
+        match sky_cua_platform::singleton_lock::acquire_singleton_lock(&socket_path)? {
+            Some(lock) => lock,
+            None => {
+                info!(
+                    "another sky-cua-service instance owns {}; exiting so clients use it",
+                    socket_path.display()
+                );
+                return Ok(());
+            }
+        };
 
     if socket_path.exists() {
         let _ = tokio::fs::remove_file(&socket_path).await;
@@ -261,7 +262,9 @@ async fn spawn_codex_browser_handler(
     let backend = backend.clone();
     connections.register().await;
     tokio::spawn(async move {
-        if let Err(error) = crate::codex_browser_compat::serve_connection(stream, backend).await {
+        if let Err(error) =
+            crate::browser::codex_browser_compat::serve_connection(stream, backend).await
+        {
             warn!("Codex browser compatibility connection error: {error:#}");
         }
         connections.unregister().await;
@@ -305,74 +308,6 @@ async fn drain_pending_connections(
         }
     }
     drained
-}
-
-/// Try to take the exclusive daemon lock next to the socket path.
-///
-/// Returns `Ok(None)` when another live daemon holds the lock. The lock file
-/// is intentionally never removed: unlinking it would let a third daemon
-/// acquire a fresh lock on the recreated path while the old lock holder still
-/// runs, which is the stomping bug this guard exists to prevent.
-#[cfg(unix)]
-pub(crate) fn acquire_singleton_lock(
-    socket_path: &std::path::Path,
-) -> Result<Option<std::fs::File>> {
-    use std::io::Write;
-    use std::os::unix::io::AsRawFd;
-
-    let mut lock_name = socket_path
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("service.sock"));
-    lock_name.push(".lock");
-    let lock_path = socket_path.with_file_name(lock_name);
-    let lock_file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)?;
-    match nonblocking_flock_outcome(|| {
-        let result = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
-    })? {
-        FlockOutcome::Acquired => {
-            lock_file.set_len(0)?;
-            (&lock_file).write_all(std::process::id().to_string().as_bytes())?;
-            Ok(Some(lock_file))
-        }
-        FlockOutcome::Held => Ok(None),
-    }
-}
-
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-enum FlockOutcome {
-    Acquired,
-    Held,
-}
-
-/// Drive a non-blocking flock attempt to a terminal outcome, retrying EINTR:
-/// a signal can interrupt even `LOCK_NB`, and that must not abort daemon
-/// startup.
-#[cfg(unix)]
-fn nonblocking_flock_outcome(
-    mut attempt: impl FnMut() -> std::io::Result<()>,
-) -> Result<FlockOutcome> {
-    loop {
-        match attempt() {
-            Ok(()) => return Ok(FlockOutcome::Acquired),
-            Err(error) => match error.raw_os_error() {
-                Some(libc::EWOULDBLOCK) => return Ok(FlockOutcome::Held),
-                Some(libc::EINTR) => continue,
-                _ => return Err(error.into()),
-            },
-        }
-    }
 }
 
 #[cfg(unix)]

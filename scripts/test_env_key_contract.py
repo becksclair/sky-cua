@@ -103,9 +103,9 @@ KNOWN_PYTHON_ONLY: dict[str, str] = {
 # plan exists to create.
 KNOWN_NOT_FORWARDED: dict[str, str] = {
     "SKY_CUA_BROWSER": "retired selector recognized only for an actionable migration error",
-    "SKY_CUA_AX_PROBE_APPS": "test-only knob of the ignored macOS live probes (sky-cua-macos ax/live_tests.rs)",
-    "SKY_CUA_AX_PROBE_PID": "test-only knob of the ignored macOS live probes (sky-cua-macos ax/live_tests.rs)",
-    "SKY_CUA_AX_PROBE_ROOT": "test-only knob of the ignored macOS live probes (sky-cua-macos ax/live_tests.rs)",
+    "SKY_CUA_AX_PROBE_APPS": "test-only knob of the ignored macOS live probes (sky-cua-ax live_tests.rs)",
+    "SKY_CUA_AX_PROBE_PID": "test-only knob of the ignored macOS live probes (sky-cua-ax live_tests.rs)",
+    "SKY_CUA_AX_PROBE_ROOT": "test-only knob of the ignored macOS live probes (sky-cua-ax live_tests.rs)",
     "SKY_CUA_CAPTURE_DIR": "overlay-host motion/gesture capture-harness dev knob (renderer/motion_capture.rs, renderer/shaders.rs), not an operator toggle",
     "SKY_CUA_CAPTURE_GESTURES": "overlay-host gesture capture-harness dev knob (renderer/shaders.rs), not an operator toggle",
     "SKY_CUA_CAPTURE_MOTION": "overlay-host motion capture-harness dev knob (renderer/motion_capture.rs), not an operator toggle",

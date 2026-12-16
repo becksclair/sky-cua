@@ -176,7 +176,7 @@ def daemon(*, model_width: int | None = None) -> Iterator[Desktop]:
             SKY_CUA_SERVICE_SOCKET_PATH=str(socket),
             SKY_CUA_OVERLAY_HOST_PATH=str(BUILD / "sky-cua-overlay-host"),
             SKY_CUA_PHONE_DIRECT="0",
-            RUST_LOG="info,sky_cua_macos::ax=debug",
+            RUST_LOG="info,sky_cua_ax=debug",
         )
         if model_width is not None:
             env["SKY_CUA_MODEL_SCREENSHOT_MAX_WIDTH"] = str(model_width)

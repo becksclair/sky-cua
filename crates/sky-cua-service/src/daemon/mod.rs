@@ -301,11 +301,13 @@ impl ServiceDaemon {
     #[cfg(unix)]
     pub(crate) fn codex_browser_backend(
         &self,
-    ) -> std::sync::Arc<dyn crate::codex_browser_compat::CodexBrowserBackend> {
+    ) -> std::sync::Arc<dyn crate::browser::codex_browser_compat::CodexBrowserBackend> {
         if let Some(runtime) = &self.browser_control_runtime {
             return runtime.clone();
         }
-        std::sync::Arc::new(crate::codex_browser_compat::UnavailableCodexBrowserBackend::new())
+        std::sync::Arc::new(
+            crate::browser::codex_browser_compat::UnavailableCodexBrowserBackend::new(),
+        )
     }
 
     /// Spawn a background task that asks the service-owned overlay controller

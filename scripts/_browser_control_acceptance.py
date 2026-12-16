@@ -206,7 +206,7 @@ class BrowserControlHarness(AbstractContextManager["BrowserControlHarness"]):
         binary = self.runtime_dir / "browse"
         shutil.copyfile(
             self.repo_root
-            / "crates/sky-cua-service/src/browser/control_plane/integration/browse/fixture.py",
+            / "crates/sky-cua-browser/src/control_plane/integration/browse/fixture.py",
             binary,
         )
         binary.chmod(0o700)
@@ -239,7 +239,7 @@ class BrowserControlHarness(AbstractContextManager["BrowserControlHarness"]):
                 "SKY_CUA_CONFIG_PATH": str(self.runtime_dir / "machine-config.toml"),
                 "XDG_RUNTIME_DIR": str(self.runtime_dir),
                 "XDG_STATE_HOME": str(self.state_home),
-                "RUST_LOG": "sky_cua_service=debug",
+                "RUST_LOG": "sky_cua_service=debug,sky_cua_browser=debug",
             }
         )
         self._stderr = self.stderr_path.open("ab")

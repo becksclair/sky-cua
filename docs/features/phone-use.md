@@ -288,7 +288,7 @@ behavior is unchanged.
 ## Source paths
 
 - [Platform model](../../crates/sky-cua-platform/src/model/phone/)
-- [Phone manager](../../crates/sky-cua-service/src/phone/manager/)
+- [Phone manager](../../crates/sky-cua-phone/src/manager/)
 - [Companion transport](../runtime/phone-control-v2.md)
 - Packaging: `scripts/build_plugin.py`, `scripts/_plugin_bundle.py`.
 - Bundled skill: `skills/phone-use/`.

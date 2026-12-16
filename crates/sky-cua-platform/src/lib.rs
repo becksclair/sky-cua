@@ -13,7 +13,11 @@ pub mod overlay_spec_generated;
 pub mod paths;
 pub mod process;
 pub mod request_scope;
+#[cfg(unix)]
+pub mod singleton_lock;
 pub mod snapshot;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use overlay_spec_generated::overlay_spec;
 

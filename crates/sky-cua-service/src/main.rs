@@ -1,13 +1,6 @@
 mod action_router;
 mod approval_store;
 mod backend_factory;
-#[cfg(unix)]
-mod browser;
-#[cfg(not(unix))]
-#[path = "browser/unsupported.rs"]
-mod browser;
-#[cfg(unix)]
-mod codex_browser_compat;
 mod daemon;
 mod diagnostics;
 mod element_resolver;
@@ -16,17 +9,12 @@ mod fd_budget;
 mod ipc_server;
 mod log_writer;
 mod overlay;
-#[cfg(unix)]
-mod phone;
-#[cfg(not(unix))]
-#[path = "phone/unsupported.rs"]
-mod phone;
 mod session_store;
 mod snapshot_manager;
-#[cfg(test)]
-mod test_paths;
 
 use anyhow::Result;
+use sky_cua_browser as browser;
+use sky_cua_phone as phone;
 use sky_cua_platform::model::{SessionPresenceAction, SessionPresenceIntent};
 
 fn main() -> Result<()> {

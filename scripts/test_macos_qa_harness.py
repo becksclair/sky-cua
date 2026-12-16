@@ -19,7 +19,7 @@ from macos_qa import background_only, presence, probes
 
 SOURCES = Path(__file__).parent / "macos_qa"
 DAEMON = {"sky-cua-client", "sky-cua-service", "sky-cua-overlay-host"}
-TESTS = {"tests/sky-cua-macos"}
+TESTS = {"tests/sky-cua-macos-core", "tests/sky-cua-ax", "tests/sky-cua-macos"}
 BOTH = TESTS | DAEMON | {"Fixture", "CompactContext", "Revisions"}
 
 # Stand-ins for the Apple and Rust toolchains. Every call is logged.
@@ -48,7 +48,7 @@ echo "cargo $*" >>calls.log
 mkdir -p target/debug
 if [[ $1 == nextest ]]; then
     rows=
-    for name in sky_cua_macos sky-cua-service; do
+    for name in sky_cua_macos_core sky_cua_ax sky_cua_macos sky-cua-service; do
         [[ " $* " == *" ${name//_/-} "* ]] || continue
         install -m 755 /dev/null "target/debug/$name-1234"
         rows+=',"'$name'":{"binary-name":"'$name'","binary-path":"target/debug/'$name'-1234"}'
