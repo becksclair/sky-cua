@@ -44,9 +44,6 @@ pub enum Scope {
 struct Grant {
     generation: u64,
     expires: Instant,
-    /// Cancelled when the grant ends, so whatever relies on it ends without
-    /// the session loop.
-    ended: CuaCancellation,
 }
 
 struct Running {
@@ -111,8 +108,6 @@ pub struct Machine {
     reading: Option<(u64, CuaCancellation)>,
     draft: Option<Draft>,
     reads: u64,
-    /// The grant and the read that the last preview was opened for.
-    previewed: Option<(u64, u64)>,
     running: Option<Running>,
     last_command: u64,
     idle_at: Instant,
@@ -134,7 +129,6 @@ impl Machine {
             reading: None,
             draft: None,
             reads: 0,
-            previewed: None,
             running: None,
             last_command: 0,
             idle_at: now + IDLE,
@@ -172,19 +166,14 @@ impl Machine {
             .map(|grant| grant.generation)
     }
 
-    /// Renews a live grant. One that has already expired ends first.
     pub fn authorize(&mut self, scope: Scope, ttl: Duration, now: Instant) {
-        self.expire(now);
         if self.over() {
             return;
         }
         self.generation += 1;
-        let grant = &mut self.grants[scope as usize];
-        let ended = grant.take().map(|grant| grant.ended).unwrap_or_default();
-        *grant = Some(Grant {
+        self.grants[scope as usize] = Some(Grant {
             generation: self.generation,
             expires: now + ttl,
-            ended,
         });
         self.touch(now);
         if scope == Scope::Mutation && self.phase == Phase::Stopped {
@@ -199,16 +188,8 @@ impl Machine {
     }
 
     fn withdraw(&mut self, scope: Scope, cause: Cause) {
-        let Some(grant) = self.grants[scope as usize].take() else {
-            return;
-        };
-        grant.ended.cancel();
-        if scope == Scope::Preview {
-            // Nothing can confirm an early plan now.
-            self.refuse_held();
-            self.draft = None;
-        }
-        if scope != Scope::Mutation || self.over() {
+        let held = self.grants[scope as usize].take().is_some();
+        if !held || scope != Scope::Mutation || self.over() {
             return;
         }
         self.invalidate();
@@ -252,9 +233,6 @@ impl Machine {
             return;
         }
         self.invalidate();
-        for grant in self.grants.iter().flatten() {
-            grant.ended.cancel();
-        }
         self.phase = Phase::Closing(reason);
         self.settle();
     }
@@ -429,19 +407,6 @@ impl Machine {
         matches!(&self.reading, Some((number, _)) if *number == ticket)
     }
 
-    /// Call while no preview is open. Returns what ends the preview to open.
-    /// Due once for each grant and each read, so one that ended is replaced
-    /// and one that cannot open is not retried in a loop.
-    pub fn begin_preview(&mut self, now: Instant) -> Option<CuaCancellation> {
-        let due = Some((self.grant(Scope::Preview, now)?, self.reads));
-        if self.previewed == due {
-            return None;
-        }
-        self.previewed = due;
-        let grant = self.grants[Scope::Preview as usize].as_ref();
-        grant.map(|grant| grant.ended.clone())
-    }
-
     /// The Accessibility part of a read. A repeated read replaces it.
     pub fn drafted(&mut self, ticket: u64, snapshot_id: &str, controls: ControlMap) {
         if !self.is_reading(ticket) {
@@ -479,10 +444,8 @@ impl Machine {
                 return None;
             }
         };
-        let previewed = self.grant(Scope::Preview, now).is_some();
         let confirmed = self.draft.as_ref().is_some_and(|draft| {
-            previewed
-                && observation.verified
+            observation.verified
                 && draft.snapshot_id == observation.snapshot_id
                 && draft.controls == observation.controls
         });

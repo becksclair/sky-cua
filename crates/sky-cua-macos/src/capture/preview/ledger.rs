@@ -165,7 +165,7 @@ pub(crate) fn clock() -> Duration {
     now()
 }
 
-/// The previews opened on this backend.
+/// The previews other callers opened on this backend.
 #[derive(Default)]
 pub(crate) struct Registry(Mutex<Vec<Weak<Session>>>);
 

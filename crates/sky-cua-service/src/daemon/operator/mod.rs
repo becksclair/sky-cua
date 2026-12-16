@@ -124,8 +124,6 @@ impl Control {
 impl Consent {
     pub(super) fn authorize(&self, scope: Scope, ttl: Duration) {
         self.0.with(|m| m.authorize(scope, ttl, Instant::now()));
-        // Not every grant has an event, but the session must act on each.
-        self.0.0.latest.send_modify(|_| ());
     }
 
     pub(super) fn resume(&self) -> Result<(), Refusal> {
@@ -271,7 +269,6 @@ impl ServiceDaemon {
         let Some(owner) = caller() else {
             return;
         };
-        let window = control.with(|m| m.window().clone());
         let mut latest = control.0.latest.subscribe();
         let mut intake = Intake::default();
         let mut bytes = [0; 4096];
@@ -279,7 +276,6 @@ impl ServiceDaemon {
         let local = Local::new();
         let mut read: Option<BoxFuture<'_, Option<Job>>> = None;
         let mut work: Option<BoxFuture<'_, ()>> = None;
-        let mut preview: Option<BoxFuture<'_, ()>> = None;
         loop {
             let wake = control.with(|m| m.expire(Instant::now()));
             // A cancelled read still has to drain before the next one.
@@ -290,13 +286,6 @@ impl ServiceDaemon {
                 if let Some(ticket) = control.with(Machine::begin_read) {
                     read = Some(Box::pin(self.read_for_operator(&control, ticket, &local)));
                 }
-            }
-
-            // Nothing waits for a preview to open.
-            if preview.is_none()
-                && let Some(ended) = control.with(|m| m.begin_preview(Instant::now()))
-            {
-                preview = Some(self.backend.hold_preview(&window, ended));
             }
 
             // Fair on purpose. Constant input must not starve cleanup.
@@ -320,7 +309,6 @@ impl ServiceDaemon {
                     }
                 }
                 () = drive(&mut work) => work = None,
-                () = drive(&mut preview) => preview = None,
                 _ = latest.changed() => {}
                 () = tokio::time::sleep_until(wake.unwrap_or_else(Instant::now)), if wake.is_some() => {}
             }

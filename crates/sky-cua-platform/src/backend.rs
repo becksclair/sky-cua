@@ -6,9 +6,9 @@ use crate::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScreenMode, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
     DiagnosticEntry, DisplayInfo, DisplayTarget, DoctorCheck, DoctorReadiness, DoctorReport,
-    EnvironmentInfo, HeuristicMatch, InputBackendKind, LaunchedApplication, MacWindowTarget,
-    ObservationClose, ObservationEvidence, ObservationMark, PortalTokenResetOutcome,
-    SemanticBackendKind, SessionPresenceIntent, SessionPresenceStatus, WindowInfo, WindowTarget,
+    EnvironmentInfo, HeuristicMatch, InputBackendKind, LaunchedApplication, ObservationClose,
+    ObservationEvidence, ObservationMark, PortalTokenResetOutcome, SemanticBackendKind,
+    SessionPresenceIntent, SessionPresenceStatus, WindowInfo, WindowTarget,
     WindowTargetingSetupReport,
 };
 
@@ -291,10 +291,6 @@ pub trait DesktopBackend: Send + Sync {
     ) -> Result<Box<dyn LocalControl>, Interruption> {
         Err(Interruption::Lost)
     }
-    /// Opens a preview of one window and keeps it until `revoked` is cancelled
-    /// or it ends by itself. It returns no pixels. It only lets the window's
-    /// observations be verified. Call only while the user shares a preview.
-    async fn hold_preview(&self, _window: &MacWindowTarget, _revoked: CuaCancellation) {}
     async fn reset_portal_tokens(&self) -> Result<PortalTokenResetOutcome, BackendError> {
         Err(BackendError::new(
             BackendErrorCode::ActionUnsupportedForEnvironment,

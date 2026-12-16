@@ -76,12 +76,9 @@ or button that is still down at the end.
 Limits:
 
 - The click that grants or resumes is followed by pointer movement, which can
-  pause the session at once. #179 must design a resume whose own pointer
-  movement does not pause the session again. It must not weaken the guard to get
-  there.
+  pause the session at once. #179 must decide how a person resumes.
 - Physical input that another agent sends to another window looks like the
-  person's and pauses the session. An Escape sent that way ends it. This is
-  accepted for now, because it fails safe.
+  person's and pauses the session. An Escape sent that way ends it.
 - The session's own presses use Accessibility and create no input events. A
   future command that posts input must go through the guard's `Epoch`, and the
   session must then wait for `Control::wait_idle` before it closes.
@@ -118,44 +115,16 @@ observation
 
 - has the same snapshot and an equal control map
 - is `verified`, so a live preview and a second Accessibility read agreed
-- arrived while the preview grant was live
 - still passes every check in the list above
 
 Anything else refuses the command as `stale` and sends nothing: a changed
 label, a moved window, a new sheet, missing evidence, a repeated read, new
 intent or any interruption.
 
-Otherwise `ready` arrives with a new basis. If it names the same snapshot, the
-host can send the same plan again at once. That command has the evidence that
-every command has today.
-
-## The session's preview
-
-The preview grant opens a preview of the shared window. The mutation grant never
-does. The preview returns no pixels to anyone. It only lets observations be
-`verified`.
-
-- Revoking the grant, its expiry, a close, a stop or a lost session ends the
-  preview directly, without the session loop. It also refuses a plan that waits
-  on it. A new grant does not bring that plan back.
-- A pause keeps the preview, because the grant is still live.
-- Opening runs beside the read. If it fails or hangs, `ready` and every stop go
-  on without it. The session tries once for each grant and once for each read.
-- A moved or resized window ends the preview. The next attempt uses the new
-  frame.
-
-A live preview has costs and limits, measured in the
-[AppShot fence tests](../research/2026-12-macos-appshot-fence.md):
-
-- **Ordinary windows do not qualify.** A window with standard title bar buttons
-  never reached `verified`, in 0 of 20 AppShots. Chromium windows, partial trees
-  and windows with a sheet never qualify either. Their early plans are always
-  refused and have to be sent again.
-- **Reads take longer.** With a preview, a still window took 113.4 ms at the
-  median instead of 52.5 ms, so `ready` comes about 61 ms later. A repaint
-  during a read can repeat it once. Other callers' AppShots of the window pay
-  the same.
-- Its effect on presses has not been measured.
+Without a live preview of the window, no observation is `verified`. `ready`
+then arrives with a new basis and the same snapshot, so the host can send the
+same plan again at once. That command has the evidence that every command has
+today.
 
 ## Phases
 
@@ -205,16 +174,12 @@ recorded warm DeepSeek runs, not measurements of this code.
 Overlap alone does not reach the target. Waiting for AppKit to settle after each
 press takes 549 ms at the median, and this change leaves it alone.
 
-The second row does not depend on a preview. In all 28 runs the read ended
-before the plan arrived, even with the 61 ms that a preview adds. The host can
-therefore send a refused early plan again without waiting for a read, and loses
-only a local round trip. A host that starts planning at `ready` instead pays
-those 61 ms.
-
 Starting steps from a partial plan is left out. It saves 5.6 to 35.3 ms at the
 median and gives up checking the whole plan before the first press.
 
 ## Not built yet
 
 - **Session presence.** The loop does not hold or refresh it.
+- **Preview.** The session does not open one, so early plans are confirmed only
+  while something else previews the window.
 - **Live proof.** Nothing here has run against a real window.
