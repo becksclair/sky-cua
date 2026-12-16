@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import signal
 import subprocess
@@ -36,6 +37,17 @@ INPUTS = {
     for names in (*run_wave.REQUIRED_INPUTS.values(), *run_wave.OPTIONAL_INPUTS.values())
     for name in names
 }
+
+
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+@pytest.fixture(autouse=True)
+def _restore_signals() -> Iterator[None]:
+    before = [signal.getsignal(stop) for stop in STOPS]
+    yield
+    for stop, handler in zip(STOPS, before, strict=True):
+        signal.signal(stop, handler)
 
 
 class FakeBox(SkyBox):
@@ -116,7 +128,7 @@ class FakeBox(SkyBox):
         self.events.append(("consent", grant))
         return self.approves
 
-    def changed(self, tree: Path, inputs: dict[str, dict[str, str]]) -> list[str]:
+    def changed(self, tree: Path, revision: str, inputs: dict[str, dict[str, str]]) -> list[str]:
         return []
 
     def guests(self) -> int:
@@ -461,7 +473,7 @@ def test_measurements_need_a_quiet_host(tmp_path: Path, monkeypatch: pytest.Monk
     assert "cannot tell" in summary["suites"]["sequence"]["reasons"][0]
 
 
-@pytest.mark.parametrize("view", ["brief", "unreadable", "interrupt"])
+@pytest.mark.parametrize("view", ["brief", "unreadable", "interrupt", "unreadable interrupt"])
 def test_a_disturbed_measurement_is_never_recorded_as_passed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str
 ) -> None:
@@ -474,18 +486,20 @@ def test_a_disturbed_measurement_is_never_recorded_as_passed(
         if args[1].suites != ("sequence",):
             return original(*args)
         started.set()
-        assert seen.wait(10)
+        assert (box.stopped if "interrupt" in view else seen).wait(10)
         return original(*args)
 
     def guests() -> int:
-        if started.is_set() and not seen.is_set():
-            seen.set()
-            if view == "unreadable":
-                raise json.JSONDecodeError("not JSON", "", 0)
-            if view == "interrupt":
+        if not started.is_set() or seen.is_set():
+            if view == "unreadable interrupt" and started.is_set():
                 raise KeyboardInterrupt
-            return 2  # It starts and leaves again while the suite runs.
-        return len(box.awake)
+            return len(box.awake)
+        seen.set()
+        if view.startswith("unreadable"):
+            raise json.JSONDecodeError("not JSON", "", 0)
+        if view == "interrupt":
+            raise KeyboardInterrupt
+        return 2  # It starts and leaves again while the suite runs.
 
     real_wait = run_wave.wait
     monkeypatch.setattr(box, "test", test)
@@ -495,7 +509,7 @@ def test_a_disturbed_measurement_is_never_recorded_as_passed(
     assert code == 1 and summary["state"] == "failed"
     assert box.ran()[0] == "sequence"  # It ended because the runner looked, not on a timeout.
     row = summary["suites"]["sequence"]
-    if view == "interrupt":
+    if "interrupt" in view:
         assert summary["errors"] == ["interrupted"] and row["status"] == "planned"
         assert summary["suites"]["effects"]["status"] == "planned"
     else:
@@ -526,6 +540,42 @@ def test_interrupt_releases_the_guests_and_starts_nothing_else(
     code, summary = _wave(_plan(guests=1), box, tmp_path)
     assert code == 1 and summary["errors"] == ["interrupted"]
     assert box.ran() == ["packaging"]
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_stop_during_a_release_still_releases_every_guest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: bool
+) -> None:
+    box = FakeBox(tmp_path)
+    release = box.release
+    calls = []
+
+    def cut_short(tree: Path) -> None:
+        calls.append(tree)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        release(tree)
+        if stuck:
+            raise WaveError("cannot release the guest")
+
+    monkeypatch.setattr(box, "release", cut_short)
+    code, summary = _wave(_plan(only=("sequence", "effects")), box, tmp_path)
+    assert code == 1 and box.ran() == ["sequence"] and len(calls) == 2
+    assert summary["errors"] == ["interrupted", *["cannot release the guest"] * stuck]
+    # A second request cannot cut the cleanup short.
+    signal.raise_signal(signal.SIGINT)
+    assert signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+
+
+def test_record_is_finished_without_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def closed(*_args: Any, **_kwargs: Any) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr("builtins.print", closed)
+    code, summary = _wave(_plan(), FakeBox(tmp_path), tmp_path)
+    assert code == 0 and summary["state"] == "passed"
 
 
 def _baseline(tmp_path: Path, **changes: Any) -> dict[str, Any]:
@@ -650,7 +700,8 @@ def test_result_is_rejected_if_its_inputs_changed_during_the_run(
     box = FakeBox(tmp_path)
     checked = []
 
-    def changed(_tree: Path, inputs: dict[str, Any]) -> list[str]:
+    def changed(_tree: Path, revision: str, inputs: dict[str, Any]) -> list[str]:
+        assert revision == REVISION
         checked.append(set(inputs))
         return ["/inputs/brave"]
 
@@ -801,6 +852,9 @@ def test_sky_box_client_reads_the_documented_contract(
     answer("echo 'sky-box: This worktree has no leased guest' >&2; exit 1")
     assert box.lease(tmp_path) is None
     box.release(tmp_path)
+    answer('ps -o pgid= -p $$ > group; echo \'{"lease_id": "1"}\'')
+    assert box.lease(tmp_path) == "1"
+    assert int((tmp_path / "group").read_text()) != os.getpgrp()  # Ctrl-C cannot reach it.
     answer("""[ "$1" = status ] || exit 1; echo '{"lease_id": "1"}'""")
     assert box.lease(tmp_path) == "1"
     with pytest.raises(WaveError, match="cannot release"):
@@ -829,22 +883,14 @@ def test_sky_box_client_reads_the_documented_contract(
     assert not approver.consent(tmp_path, "screen-recording")
 
 
-@pytest.fixture
-def background_job() -> Iterator[None]:
-    """Start like `run_wave.py &` in a script, then restore this process."""
-    stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    before = [signal.signal(stop, signal.SIG_IGN) for stop in stops]
-    yield
-    for stop, handler in zip(stops, before, strict=True):
-        signal.signal(stop, handler)
-
-
-@pytest.mark.usefixtures("background_job")
 def test_interrupt_stops_the_whole_sky_box_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    for stop in STOPS:  # Like `nohup run_wave.py &` in a script.
+        signal.signal(stop, signal.SIG_IGN)
     run_wave.catch_signals()
     assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     program = tmp_path / "sky-box"
     program.write_text(
         "#!/bin/sh\ntrap 'touch stopped; exit 1' INT\ntouch started\nwhile :; do sleep 0.1; done\n"
@@ -907,10 +953,12 @@ def test_second_lane_is_a_temporary_worktree(
         app = tmp_path / "app"
         app.write_text("1")
         inputs = {"APP": {"path": str(app), "sha256": run_wave.tree_digest(app)}}
-        assert SkyBox(0).changed(tree, inputs) == []
+        assert SkyBox(0).changed(tree, revision, inputs) == []
+        subprocess.run(commit, cwd=tree, check=True)  # Clean again, at another commit.
+        assert SkyBox(0).changed(tree, revision, inputs) == [str(tree)]
         app.write_text("2")
         (tree / "edited").write_text("uncommitted")
-        assert SkyBox(0).changed(tree, inputs) == [str(tree), str(app)]
+        assert SkyBox(0).changed(tree, revision, inputs) == [str(tree), str(app)]
     assert released == [tree] and not tree.exists()
     assert len(run_wave.git(repo, "worktree", "list").splitlines()) == 1
 

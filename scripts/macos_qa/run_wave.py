@@ -288,12 +288,14 @@ class SkyBox:
         with self.guard:
             self.stopped.set()
             for run in self.running:
-                with contextlib.suppress(ProcessLookupError):
+                # macOS refuses the signal if only an ended process is left to receive it.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(run.pid, signal.SIGINT)
 
-    def changed(self, tree: Path, inputs: dict[str, dict[str, str]]) -> list[str]:
+    def changed(self, tree: Path, revision: str, inputs: dict[str, dict[str, str]]) -> list[str]:
         """Which inputs of a finished run no longer match what the wave recorded."""
-        paths = [str(tree)] if git(tree, "status", "--porcelain") else []
+        moved = git(tree, "rev-parse", "HEAD") != revision or git(tree, "status", "--porcelain")
+        paths = [str(tree)] if moved else []
         return paths + [
             row["path"]
             for row in inputs.values()
@@ -303,7 +305,13 @@ class SkyBox:
     def command(self, tree: Path, *args: str) -> subprocess.CompletedProcess[str]:
         """Run a short Sky Box command, after any operation that is still ending."""
         for _ in range(BUSY_TRIES):
-            run = subprocess.run([SKY_BOX, *args], cwd=tree, capture_output=True, text=True)
+            run = subprocess.run(
+                [SKY_BOX, *args],
+                cwd=tree,
+                capture_output=True,
+                text=True,
+                start_new_session=True,  # Ctrl-C must not cut a release short.
+            )
             if not any(reason in run.stderr for reason in BUSY):
                 return run
             self.sleep(2)
@@ -355,8 +363,16 @@ def catch_signals() -> None:
     A shell starts background jobs with SIGINT ignored, and children inherit that. With a
     handler here, a Sky Box run starts with the default action and can be interrupted.
     """
-    for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for stop in (signal.SIGINT, signal.SIGTERM):
         signal.signal(stop, signal.default_int_handler)
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:  # nohup asks to survive it.
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
+
+
+def hold_signals() -> None:
+    """Let the cleanup finish. Ignoring them outright would also deafen every child."""
+    for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, lambda *_: None)
 
 
 def host_conditions() -> dict[str, Any]:
@@ -604,14 +620,19 @@ class Wave:
         with self.lock:
             for suite in suites:
                 self.summary["suites"][suite].update(status=status, reasons=[reason], **facts)
-                print(f"{suite}: {status} ({reason})", file=sys.stderr, flush=True)
             self.save()
+            self.say(f"{', '.join(suites)}: {status} ({reason})")
 
     def error(self, message: str) -> None:
         with self.lock:
             self.summary["errors"].append(message)
-            print(f"error: {message}", file=sys.stderr, flush=True)
             self.save()
+            self.say(f"error: {message}")
+
+    def say(self, message: str) -> None:
+        # The terminal may be gone. The record still has to be finished.
+        with contextlib.suppress(OSError):
+            print(message, file=sys.stderr, flush=True)
 
     def save(self) -> None:
         write_json(self.output / "wave.json", self.summary)
@@ -628,7 +649,7 @@ class Wave:
         inputs = {name: row for name, row in self.inputs.items() if name in declared}
         try:
             report = (self.alone if solo else self.box.test)(tree, job, args, env, log)
-            if changed := self.box.changed(tree, inputs):
+            if changed := self.box.changed(tree, self.summary["revision"], inputs):
                 raise WaveError(f"changed during the run: {', '.join(changed)}")
             results = self.judge(job, report)
         except (*FAILURES, KeyError, TypeError) as error:
@@ -646,17 +667,27 @@ class Wave:
             self.record((suite,), "failed" if problem else "passed", problem or "ran", **facts)
         return not any(problem for problem, _, _ in results.values())
 
+    def halt(self) -> None:
+        hold_signals()
+        self.box.interrupt()
+
     def alone(self, *run: Any) -> dict[str, Any]:
         """Run a measurement and reject it if another guest was awake at any point."""
         peak = 0
+        unreadable = None
         with ThreadPoolExecutor(max_workers=1) as pool:
             test = pool.submit(self.box.test, *run)
             try:
                 while not wait([test], timeout=5).done:
-                    peak = max(peak, self.box.guests())
+                    try:
+                        peak = max(peak, self.box.guests())
+                    except FAILURES as error:
+                        unreadable = error  # Keep waiting here, where a stop request is heard.
             except KeyboardInterrupt:
-                self.box.interrupt()
+                self.halt()
                 raise
+        if unreadable:
+            raise WaveError(f"cannot tell which guests ran beside this: {unreadable}")
         if max(peak, self.box.guests()) > 1:
             raise WaveError("another guest ran beside this measurement")
         return test.result()
@@ -720,6 +751,8 @@ class Wave:
                         continue
                     wanted = [g for g in GRANTS.get(job.suites[0], ()) if g not in granted]
                     for grant in wanted:
+                        if self.box.stopped.is_set():
+                            return
                         if not self.box.consent(tree, grant):
                             break
                         granted.add(grant)
@@ -741,7 +774,7 @@ class Wave:
             try:
                 wait(lanes)
             except KeyboardInterrupt:
-                self.box.interrupt()
+                self.halt()
                 raise
         # Every lane has finished and released its guest here.
         for number, result in enumerate(lanes, 1):
@@ -790,7 +823,13 @@ class Wave:
             self.functional(trees)
             self.timed(main_tree)
         except KeyboardInterrupt:
+            self.halt()
             self.error("interrupted")
+            for tree in {*trees, main_tree}:  # The request may have cut a release short.
+                try:
+                    self.box.release(tree)
+                except FAILURES as error:
+                    self.error(str(error))
         return self.finish()
 
     def finish(self) -> int:
