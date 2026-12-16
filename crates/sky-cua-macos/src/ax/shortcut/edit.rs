@@ -126,8 +126,7 @@ impl AxRuntime {
                 let recipient =
                     || check_recipient(context, guard, &observed.scope.root, focus, process, front);
                 let check_selection = |expected: &Selection| -> Result<(), BackendError> {
-                    let actual = super::selection(focus)?;
-                    // Wrapping can change AXInsertionPointLineNumber without a redirect.
+                    let actual = selection::read(focus, false)?;
                     if actual.range != expected.range || actual.length != expected.length {
                         return Err(stale("editor selection changed"));
                     }
@@ -216,6 +215,7 @@ impl AxRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn only_a_verified_direct_unmodified_letter_can_be_posted() {
         assert!(direct_letter("x", |_| Err(unavailable())).is_err());

@@ -3,6 +3,7 @@
 //! Never activate or replay after attempting a write.
 
 mod edit;
+mod selection;
 
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -306,7 +307,7 @@ fn snapshot(
             .ok()
             .and_then(process_generation)
             .ok_or_else(unsupported)?,
-        selection: selection(&focus)?,
+        selection: selection::read(&focus, true)?,
         focus,
         bindings: bindings(&context.app, guard)?,
     })
@@ -393,38 +394,6 @@ fn check_permissions(status: permissions::PermissionStatus) -> Result<(), Backen
         }
     }
     Ok(())
-}
-
-fn selection(focus: &AxElement) -> Result<Selection, BackendError> {
-    let values = focus
-        .copy_multiple(&cf_strings(&[
-            "AXSelectedTextRange",
-            "AXNumberOfCharacters",
-            "AXInsertionPointLineNumber",
-            "AXSelectedTextRanges",
-        ]))
-        .map_err(|e| ax_error(e, "shortcut selection"))?;
-    let range = slot(&values, 0)?
-        .and_then(as_range)
-        .ok_or_else(unsupported)?;
-    let length = slot(&values, 1)?
-        .and_then(integer)
-        .ok_or_else(unsupported)?;
-    if let Some(ranges) = slot(&values, 3)?
-        && ranges
-            .downcast_ref::<CFArray>()
-            .is_none_or(|items| items.len() != 1)
-    {
-        return Err(unsupported());
-    }
-    if range.0 < 0 || range.1 < 0 || range.0.checked_add(range.1).is_none_or(|end| end > length) {
-        return Err(unsupported());
-    }
-    Ok(Selection {
-        range,
-        length,
-        first_line: slot(&values, 2)?.and_then(integer) == Some(0),
-    })
 }
 
 impl Snapshot {
@@ -579,7 +548,7 @@ impl AxRuntime {
                 if observed.validate(context, guard, Some(focus), None)? != Some(pid)
                     || optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus)
                     || !eligible(focus)?
-                    || selection(focus)? != *before
+                    || selection::read(focus, true)? != *before
                 {
                     return Err(stale("shortcut recipient or selection changed"));
                 }
@@ -609,7 +578,7 @@ impl AxRuntime {
                 if optional_element(&context.app, "AXFocusedUIElement")?.as_ref() != Some(focus) {
                     return Err(unknown());
                 }
-                let after = selection(focus)?;
+                let after = selection::read(focus, true)?;
                 before.verify(&after, destination)?;
                 Ok(Some(verified(message)))
             })
