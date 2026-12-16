@@ -201,12 +201,15 @@ final class Commands: NSObject {
             target.endSheet(old)
             sheet = nil
         }
-        fault = command
+        // An editable control rules out a sequence. Its other controls still work.
+        let editable = command.hasPrefix("editable")
+        fault = editable ? String(command.dropFirst("editable-".count)) : command
         hits.removeAll()
         target.title = initial
         caption.removeFromSuperview()
-        if command == "echo" {
-            caption.stringValue = initial
+        caption.isEditable = editable
+        if command == "echo" || editable {
+            caption.stringValue = editable ? "Notes" : initial
             caption.frame = NSRect(x: 8, y: 275, width: 250, height: 20)
             target.contentView!.addSubview(caption)
         }

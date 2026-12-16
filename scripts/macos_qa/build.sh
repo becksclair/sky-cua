@@ -116,6 +116,7 @@ for suite in "${suites[@]}"; do
             : "${MACOS_QA_ARCHIVE:?Pin the desktop archive for effect replay}"
             need archive Fixture Effects
             ;;
+        fast-actions) need archive Fixture Effects Keypad ReadingList ;;
         display-recovery) need archive DisplayRecovery ;;
         signed-observation) need archive SignedObservation ;;
         exclusion) need archive ExclusionFixture ;;
