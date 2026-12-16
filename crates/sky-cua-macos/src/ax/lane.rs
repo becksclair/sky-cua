@@ -604,6 +604,57 @@ mod tests {
         assert_eq!(queue.try_iter().count(), 1);
     }
 
+    #[tokio::test]
+    async fn effect_lane_skips_expired_queued_input_and_drains_an_admitted_write() {
+        let lanes = Lanes::default();
+        let (entered, started) = oneshot::channel();
+        let (resume, wait) = mpsc::channel();
+        let (drained, cleanup) = oneshot::channel();
+        let cancel = sky_cua_platform::model::CuaCancellation::new();
+        let task = tokio::spawn({
+            let lanes = lanes.clone();
+            let cancel = cancel.clone();
+            async move {
+                crate::backend::cua::Turn::run(
+                    cancel,
+                    lanes.run_effect(
+                        -169,
+                        Instant::now() + Duration::from_secs(3),
+                        move |_, guard| {
+                            guard.begin_write()?;
+                            entered.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                            drained.send(()).unwrap();
+                            guard.ensure_wanted()
+                        },
+                    ),
+                )
+                .await
+            }
+        });
+        started.await.unwrap();
+        cancel.cancel();
+        let late = lanes
+            .run_effect(
+                -169,
+                Instant::now() + Duration::from_millis(10),
+                |_, _| -> Result<(), BackendError> { panic!("expired action reached lane") },
+            )
+            .await;
+        assert!(late.is_err());
+        assert!(!task.is_finished());
+        resume.send(()).unwrap();
+        assert_eq!(
+            task.await.unwrap().unwrap_err().code,
+            "CuaActionOutcomeUnknown"
+        );
+        cleanup.await.unwrap();
+        lanes
+            .run(-169, Duration::from_secs(1), |_, _| Ok(()))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn a_stuck_lane_is_abandoned_and_other_processes_are_unaffected() {
         let lanes = Lanes::default();

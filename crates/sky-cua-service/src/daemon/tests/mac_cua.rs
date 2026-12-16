@@ -135,6 +135,10 @@ impl DesktopBackend for WindowBackend {
         };
         assert_eq!(snapshot.focused_app.as_ref().unwrap().pid, Some(42));
         match operation {
+            MacOperation::Press { element_index: 98 } => {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                Ok(CuaBackendResponse::Window(Box::new(success_outcome())))
+            }
             MacOperation::Press { element_index: 99 } => Err(BackendError::new(
                 BackendErrorCode::PermissionRequired,
                 "Accessibility denied",
@@ -489,3 +493,70 @@ async fn check_drag_pair() {
 
 #[cfg(target_os = "macos")]
 mod preview;
+
+#[tokio::test]
+async fn checked_press_cannot_downgrade_to_dispatch_or_retry() {
+    let backend = WindowBackend::new();
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let mut frame = observe(&daemon).await;
+    for invalid in [
+        json!(null),
+        json!({"kind":"script","expected":"x"}),
+        json!({"kind":"window_title","expected":"x","extra":false}),
+    ] {
+        frame["effect"] = invalid;
+        assert!(serde_json::from_value::<ServiceRequest>(frame.clone()).is_err());
+    }
+    frame["effect"] = json!({"kind":"window_title","expected":"Next"});
+    assert!(matches!(
+        daemon.handle(request(&frame)).await,
+        ServiceResponse::Error { .. }
+    ));
+    frame["operation"] = json!({"kind":"press","element_index":98});
+    frame["effect"]["expected"] = json!("é".repeat(129));
+    assert!(matches!(
+        daemon.handle(request(&frame)).await,
+        ServiceResponse::Error { .. }
+    ));
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+    frame["effect"]["expected"] = json!("Next");
+    refusal(
+        daemon.handle(request(&frame)).await,
+        "SKY_CUA_ACTION_OUTCOME_UNKNOWN",
+    );
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn mac_cua_explicit_dwell_yields_writer_and_next_turn_revalidates() {
+    let backend = WindowBackend::new();
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let mut frame = observe(&daemon).await;
+    frame["post_action_sleep_ms"] = json!(5000);
+    let work = daemon.handle(request(&frame));
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        _=&mut work=>panic!("pacing skipped"),
+        ()=tokio::task::yield_now()=>{}
+    }
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+    drop(
+        daemon
+            .desktop_lane
+            .try_lock()
+            .expect("writer held during dwell"),
+    );
+    let _ = observe(&daemon).await;
+    frame["context"]["turn_id"] = json!("next");
+    refusal(daemon.handle(request(&frame)).await, "SnapshotStale");
+    daemon
+        .handle(ServiceRequest::CancelTurn {
+            session_id: "ours".into(),
+            turn_id: "act".into(),
+            reason: "stop".into(),
+        })
+        .await;
+    refusal(work.await, "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+}

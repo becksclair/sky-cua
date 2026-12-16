@@ -30,6 +30,8 @@ EVENTS = (
     | STAGES
     | {
         "ax_trip",
+        "ax_action_return",
+        "ax_effect_read",
         "attempt",
         "observe",
         "cache_hit",

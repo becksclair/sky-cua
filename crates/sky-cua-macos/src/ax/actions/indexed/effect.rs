@@ -285,11 +285,17 @@ impl Watch<'_> {
             if value == self.target.before {
                 continue;
             }
-            if value == self.target.expected
-                && self
-                    .target
-                    .validate(context, guard, boundary, self.deadline)
-                    .is_ok()
+            if value != self.target.expected {
+                break;
+            }
+            sky_cua_platform::effect_trace::record(
+                0,
+                sky_cua_platform::effect_trace::Event::AxEffectRead,
+            );
+            if self
+                .target
+                .validate(context, guard, boundary, self.deadline)
+                .is_ok()
             {
                 receipt.outcome = MacEffectOutcome::Verified;
             }

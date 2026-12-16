@@ -2020,6 +2020,30 @@ mod tests {
     }
 
     #[test]
+    fn mac_checked_press_requires_an_exact_target_and_typed_effect() {
+        let mac = macos_launch_registry(false);
+        let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+        let name = "desktop_action";
+        let args = json!({"operation":"press", "pid":77, "window_id":"34",
+            "appshot_id":"source", "snapshot_id":"state", "element_index":1,
+            "effect":{"kind":"window_title", "expected":"Next"}});
+        assert!(ordinary.validate_arguments(name, &args).is_err());
+        assert!(mac.validate_arguments(name, &args).is_ok());
+        for key in [
+            "effect",
+            "pid",
+            "window_id",
+            "snapshot_id",
+            "appshot_id",
+            "element_index",
+        ] {
+            let mut action = args.clone();
+            action.as_object_mut().unwrap().remove(key);
+            assert!(mac.validate_arguments(name, &action).is_err(), "{key}");
+        }
+    }
+
+    #[test]
     fn mac_drag_between_requires_two_exact_endpoints() {
         let mac = macos_launch_registry(false);
         let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());

@@ -23,6 +23,8 @@ pub enum Event {
     CopyStart,
     CopyEnd,
     AxTrip,
+    AxActionReturn,
+    AxEffectRead,
     AxStart,
     AxEnd,
     Retry,

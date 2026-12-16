@@ -162,7 +162,7 @@ fn validate_control(
 }
 
 enum ResultKind {
-    Action(ActionOutcome),
+    Acknowledged(String),
     Effect(MacEffectReceipt),
 }
 
@@ -180,7 +180,7 @@ impl AxRuntime {
             .run_indexed(snapshot, window, index, action, None)
             .await?
         {
-            ResultKind::Action(outcome) => Ok(outcome),
+            ResultKind::Acknowledged(message) => Ok(success(message)),
             ResultKind::Effect(_) => Err(unknown()),
         }
     }
@@ -381,19 +381,23 @@ impl AxRuntime {
                             .min(settle.saturating_duration_since(Instant::now())),
                     );
                 }
-                return Ok(ResultKind::Action(success(format!(
+                return Ok(ResultKind::Acknowledged(format!(
                     "Verified UTF-16 selection at offset {} with length {}.",
                     span.location, span.length
-                ))));
+                )));
             }
             element.perform(&name).map_err(|_| unknown())?;
+            sky_cua_platform::effect_trace::record(
+                0,
+                sky_cua_platform::effect_trace::Event::AxActionReturn,
+            );
             if let Some(watch) = watch {
                 return Ok(ResultKind::Effect(watch.verify(context, guard, &boundary)));
             }
-            Ok(ResultKind::Action(success(format!(
+            Ok(ResultKind::Acknowledged(format!(
                 "Accessibility acknowledged {}.",
                 action.names().0
-            ))))
+            )))
         };
         let result = if check.is_some() {
             self.inner.lanes.run_effect(target.pid, deadline, job).await
