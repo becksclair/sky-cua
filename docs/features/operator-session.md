@@ -226,7 +226,8 @@ Its `verified` event then says `after_intent`.
 ## Speed
 
 The target is four verified actions in under 1,000 ms. These are bounds from 28
-recorded warm DeepSeek runs, not measurements of this code.
+recorded warm DeepSeek runs, not measurements of this code. The
+[guest trial](#result) measured it.
 
 | Plan | Median | p95 | Under 1,000 ms |
 | --- | --- | --- | --- |
@@ -292,7 +293,29 @@ never asks for one. It does not show
   nothing from then on, and its thread removes the tap shortly afterwards
 - lock, sleep, user switching or a monitor that the system disables
 
+### Result
+
+The trial passed on 16 December 2026 at `28bf7ead`, on its only run, in a macOS
+26.6.2 guest. The window logged 286 presses, each claimed once and proven once.
+None arrived while the monitor could not arm, after Escape or during the pause.
+
+**The target of 1,000 ms is missed.** Each row is 28 sequences, from the start
+of a read to the fourth proof, with the recorded planning times:
+
+| Planning starts | Median | p95 | Under 1,000 ms |
+| --- | --- | --- | --- |
+| At `ready` | 1,247 ms | 1,420 ms | 0 of 28 |
+| At `planning` | 1,174 ms | 1,356 ms | 0 of 28 |
+
+The early start saved 66 ms at the median of the pairs. The bounds above gave
+1,284 ms and 1,240 ms, for other windows. The median of 1,174 ms is not
+evidence for the 1,161 ms bound, which needs streaming that is not built.
+
+With no planning time at all, the last of four effects came 711 ms after the
+read began, and 584 ms of that lay between the first effect and the last.
+Escape stopped the session after 10.6 ms and the other key paused it after
+0.3 ms, one sample each. The event tap was gone at most 39 ms after `closed`.
+
 ## Not built yet
 
 - **Session presence.** The loop does not hold or refresh it.
-- **Live proof.** The guest trial above has not been run yet.
