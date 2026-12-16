@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 use sha2::{Digest, Sha256};
-use sky_cua_platform::appshot_artifacts_dir;
 use sky_cua_platform::model::{
     AppShotAccessibilityStatus, AppShotActionSnapshot, AppShotApplication, AppShotCapture,
     AppShotCaptureFlags, AppShotCaptureResult, AppShotConsistency, AppShotCoverage,
@@ -15,6 +14,7 @@ use sky_cua_platform::model::{
     ModelImageFormat, ObservationCause, ObservationConfidence, ObservationMark, ObservationStatus,
     SemanticBackendKind, ServiceResponse, WindowInfo, WindowTarget,
 };
+use sky_cua_platform::{appshot_artifacts_dir_with_env, capture_artifacts_dir_with_env};
 
 use super::observation::{Candidate, WindowRead, stale, torn};
 use super::*;
@@ -62,7 +62,7 @@ impl ServiceDaemon {
         frontmost: bool,
         flags: AppShotCaptureFlags,
     ) -> Result<PreparedAppShot<'_>, BackendError> {
-        let deadline = tokio::time::Instant::now() + desktop_request_deadline();
+        let deadline = tokio::time::Instant::now() + self.desktop_request_deadline;
         let cancellation = CuaCancellation::new();
         self.prepare_appshot_until(
             request_id,
@@ -154,11 +154,13 @@ impl ServiceDaemon {
         // A synthesized cursor can replace the source with a sibling image.
         sources.track(&snapshot);
         let status = observed.as_ref().map(|(_, status)| status.clone());
+        let artifacts = appshot_artifacts_dir_with_env(&self.env);
         let (result, snapshot, artifact) = self
             .with_desktop_deadline_until(deadline, async move {
                 tokio::task::spawn_blocking(move || {
                     let _sources = sources;
                     let (result, artifact) = appshot_result(
+                        &artifacts,
                         &request_id,
                         &snapshot,
                         &window,
@@ -276,7 +278,7 @@ impl ServiceDaemon {
                 )
                 .await?
         };
-        let mut sources = CaptureArtifactGuard::default();
+        let mut sources = CaptureArtifactGuard::new(&self.env);
         sources.track(&snapshot);
         let candidate = self.candidate(&snapshot);
         let capture = snapshot.capture.as_ref().ok_or_else(|| {
@@ -392,13 +394,13 @@ pub(crate) fn validate_request_id(request_id: &str) -> Result<(), &'static str> 
 }
 
 pub(crate) fn persist_image(
+    root: &Path,
     request_id: &str,
     source: &Path,
     format: Option<ModelImageFormat>,
 ) -> io::Result<(PathBuf, u64, &'static str)> {
-    let root = appshot_artifacts_dir();
-    create_private_dir(&root)?;
-    cleanup_expired(&root, SystemTime::now());
+    create_private_dir(root)?;
+    cleanup_expired(root, SystemTime::now());
 
     let source_extension = source
         .extension()
@@ -514,6 +516,7 @@ fn cleanup_expired(root: &Path, now: SystemTime) {
 }
 
 fn appshot_result(
+    artifacts: &Path,
     request_id: &str,
     snapshot: &AppStateSnapshot,
     window: &WindowInfo,
@@ -543,6 +546,7 @@ fn appshot_result(
         ax_text.is_some(),
     );
     let (appshot, artifact) = desktop_appshot_envelope(
+        artifacts,
         request_id,
         snapshot,
         window,
@@ -613,6 +617,7 @@ fn appshot_result(
 /// The private artifact is persisted once and referenced by ContentRef; no
 /// second screenshot is taken, keeping pixels and semantics on one snapshot.
 fn desktop_appshot_envelope(
+    artifacts: &Path,
     request_id: &str,
     snapshot: &AppStateSnapshot,
     window: &WindowInfo,
@@ -630,15 +635,18 @@ fn desktop_appshot_envelope(
                 "AppShot capture did not produce an inspection image path",
             )
         })?;
-    let (path, size_bytes, mime_type) =
-        persist_image(request_id, Path::new(source), capture.model_image_format).map_err(
-            |error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!("failed to persist the service-owned AppShot artifact: {error}"),
-                )
-            },
-        )?;
+    let (path, size_bytes, mime_type) = persist_image(
+        artifacts,
+        request_id,
+        Path::new(source),
+        capture.model_image_format,
+    )
+    .map_err(|error| {
+        BackendError::new(
+            BackendErrorCode::Internal,
+            format!("failed to persist the service-owned AppShot artifact: {error}"),
+        )
+    })?;
     let artifact_guard = PersistedArtifactGuard::new(path.clone());
     let content_id = path
         .file_stem()
@@ -755,22 +763,30 @@ fn desktop_appshot_envelope(
     Ok((envelope, artifact_guard))
 }
 
-#[derive(Default)]
-pub(super) struct CaptureArtifactGuard(Vec<PathBuf>);
+pub(super) struct CaptureArtifactGuard {
+    root: PathBuf,
+    paths: Vec<PathBuf>,
+}
 
 impl CaptureArtifactGuard {
+    fn new(env: &Env) -> Self {
+        Self {
+            root: capture_artifacts_dir_with_env(env),
+            paths: Vec::new(),
+        }
+    }
+
     fn track(&mut self, snapshot: &AppStateSnapshot) {
         let Some(capture) = &snapshot.capture else {
             return;
         };
-        let root = sky_cua_platform::capture_artifacts_dir();
         for path in [&capture.screenshot_path, &capture.original_screenshot_path]
             .into_iter()
             .flatten()
         {
             let path = PathBuf::from(path);
-            if path.parent() == Some(&root) && !self.0.contains(&path) {
-                self.0.push(path);
+            if path.parent() == Some(&self.root) && !self.paths.contains(&path) {
+                self.paths.push(path);
             }
         }
     }
@@ -778,7 +794,7 @@ impl CaptureArtifactGuard {
 
 impl Drop for CaptureArtifactGuard {
     fn drop(&mut self) {
-        for path in &self.0 {
+        for path in &self.paths {
             let _ = fs::remove_file(path);
         }
     }
@@ -999,21 +1015,22 @@ mod tests {
 
     #[test]
     fn reused_request_ids_get_distinct_artifacts() {
-        let source = std::env::temp_dir().join(format!(
-            "sky-cua-appshot-source-{}-{}",
+        let dir = std::env::temp_dir().join(format!(
+            "sky-cua-appshot-{}-{}",
             std::process::id(),
             sky_cua_platform::snapshot::new_snapshot_id()
         ));
+        fs::create_dir_all(&dir).expect("create source directory");
+        let source = dir.join("source");
         fs::write(&source, b"same request, new content ref").expect("write source fixture");
-        let first = persist_image("reused-request", &source, None).expect("first artifact");
-        let second = persist_image("reused-request", &source, None).expect("second artifact");
+        let persist = || persist_image(&dir.join("artifacts"), "reused-request", &source, None);
+        let first = persist().expect("first artifact");
+        let second = persist().expect("second artifact");
         assert_ne!(first.0, second.0);
         assert_eq!(
             fs::read(&first.0).expect("first remains"),
             b"same request, new content ref"
         );
-        let _ = fs::remove_file(first.0);
-        let _ = fs::remove_file(second.0);
-        let _ = fs::remove_file(source);
+        let _ = fs::remove_dir_all(dir);
     }
 }

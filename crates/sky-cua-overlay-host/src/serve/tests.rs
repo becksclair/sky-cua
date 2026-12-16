@@ -5,11 +5,13 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sky_cua_overlay_host::{
     OVERLAY_HOST_PROTOCOL_VERSION, OverlayHostMessage, OverlayHostMessageKind, OverlayHostReply,
 };
+use sky_cua_platform::Env;
+use sky_cua_platform::config::OVERLAY_BACKEND_ENV;
 use sky_cua_platform::model::{AgentCursorPoint, AgentCursorState, CoordinateSpace};
 
 use super::{CLIENT_IO_TIMEOUT, ParentWatch, serve_tcp, serve_unix_socket, serve_unix_socket_with};
@@ -29,19 +31,17 @@ fn parent_watch_reports_an_orphan_only_when_the_parent_process_changed() {
 /// Pin the serve loops to the noop backend: these are transport tests and
 /// must never attach to a live desktop backend (the auto-selected KWin
 /// effect on a Plasma host with the sky-cua effect installed, for
-/// example). Safe to set from parallel tests because the value is
-/// identical everywhere.
-fn pin_noop_overlay_backend() {
-    unsafe { std::env::set_var("SKY_CUA_OVERLAY_BACKEND", "noop") };
+/// example).
+fn noop_backend() -> Env {
+    Env::process().with(OVERLAY_BACKEND_ENV, "noop")
 }
 
 #[test]
 fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
-    pin_noop_overlay_backend();
     let dir = unique_temp_dir("socket-no-idle-hide");
     let socket_path = dir.join("agent-cursor.sock");
     let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket_with(server_path));
+    let server = thread::spawn(move || serve_unix_socket_with(server_path, &noop_backend()));
     wait_for_socket(&socket_path);
 
     let set = send(
@@ -101,11 +101,10 @@ fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
 
 #[test]
 fn unix_socket_serve_round_trips_json_lines() {
-    pin_noop_overlay_backend();
     let dir = unique_temp_dir("socket-serve");
     let socket_path = dir.join("agent-cursor.sock");
     let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path));
+    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
     wait_for_socket(&socket_path);
 
     let set = send(
@@ -165,12 +164,11 @@ fn unix_socket_serve_round_trips_json_lines() {
 
 #[test]
 fn tcp_serve_round_trips_json_lines() {
-    pin_noop_overlay_backend();
     let listener = TcpListener::bind("127.0.0.1:0").expect("reserve tcp port");
     let addr = listener.local_addr().expect("read tcp addr").to_string();
     drop(listener);
     let server_addr = addr.clone();
-    let server = thread::spawn(move || serve_tcp(server_addr));
+    let server = thread::spawn(move || serve_tcp(server_addr, &noop_backend()));
     wait_for_tcp(&addr);
 
     let set = send_tcp(
@@ -212,11 +210,10 @@ fn tcp_serve_round_trips_json_lines() {
 /// which must cost that one connection, never the host.
 #[test]
 fn unix_socket_serve_survives_a_client_that_disconnects_before_setup() {
-    pin_noop_overlay_backend();
     let dir = unique_temp_dir("socket-probe");
     let socket_path = dir.join("agent-cursor.sock");
     let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path));
+    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
     wait_for_socket(&socket_path);
 
     drop(UnixStream::connect(&socket_path).expect("connect readiness probe"));
@@ -244,11 +241,10 @@ fn unix_socket_serve_survives_a_client_that_disconnects_before_setup() {
 
 #[test]
 fn unix_socket_serve_drops_idle_client_and_serves_next_request() {
-    pin_noop_overlay_backend();
     let dir = unique_temp_dir("socket-idle-client");
     let socket_path = dir.join("agent-cursor.sock");
     let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path));
+    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
     wait_for_socket(&socket_path);
 
     let idle = UnixStream::connect(&socket_path).expect("connect idle socket client");
@@ -290,12 +286,11 @@ fn unix_socket_serve_drops_idle_client_and_serves_next_request() {
 
 #[test]
 fn tcp_serve_drops_idle_client_and_serves_next_request() {
-    pin_noop_overlay_backend();
     let listener = TcpListener::bind("127.0.0.1:0").expect("reserve tcp port");
     let addr = listener.local_addr().expect("read tcp addr").to_string();
     drop(listener);
     let server_addr = addr.clone();
-    let server = thread::spawn(move || serve_tcp(server_addr));
+    let server = thread::spawn(move || serve_tcp(server_addr, &noop_backend()));
     wait_for_tcp(&addr);
 
     let idle = TcpStream::connect(&addr).expect("connect idle client");
@@ -501,14 +496,15 @@ fn unique_temp_dir(name: &str) -> PathBuf {
     } else {
         std::env::temp_dir()
     };
+    // Two threads can read the same clock value, so a counter tells them apart.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = root.join(format!(
-        "sky-cua-overlay-host-{name}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("current time after unix epoch")
-            .as_nanos()
+        "sky-cua-overlay-host-{name}-{}-{sequence}",
+        std::process::id()
     ));
+    // An aborted run whose pid was reused may have left this path behind.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

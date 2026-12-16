@@ -313,9 +313,9 @@ fn observation_fence_leaves_its_requests_enough_stack() {
 
 async fn observe_changes(guest: Option<Guest>) {
     let Some(guest) = guest else { return };
-    let dir = unique_temp_dir("mac-fence");
-    // SAFETY: nextest runs each test in its own process. Isolate artifacts.
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
+    let captures =
+        || std::fs::read_dir(sky_cua_platform::capture_artifacts_dir()).map_or(0, Iterator::count);
+    let captures_before = captures();
     let backend = Arc::new(MacosDesktopBackend::new());
     let mut scene = Scene {
         daemon: daemon_with_backend(Box::new(Shared(backend.clone()))),
@@ -435,7 +435,6 @@ async fn observe_changes(guest: Option<Guest>) {
     }
     scene.send("untwin").await;
 
-    let raw = std::fs::read_dir(dir.join("sky-cua/captures")).map_or(0, Iterator::count);
+    let raw = captures().saturating_sub(captures_before);
     writeln!(scene.rows, "{}", json!({"phase": "end", "captures": raw})).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
 }

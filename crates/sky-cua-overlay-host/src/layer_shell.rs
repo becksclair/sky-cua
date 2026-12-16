@@ -10,7 +10,7 @@
 use std::ptr::NonNull;
 
 use anyhow::{Context, Result, bail};
-use sky_cua_platform::model::AgentCursorBackendKind;
+use sky_cua_platform::{Env, model::AgentCursorBackendKind};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_layer, delegate_output,
@@ -204,7 +204,7 @@ impl SurfacePlatform for LayerShellPlatform {
     }
 
     fn requested_renderer(&self) -> RendererRequest {
-        requested_renderer()
+        requested_renderer(&Env::process())
     }
 
     fn prime(&mut self) -> Result<()> {
@@ -341,8 +341,9 @@ impl LayerShellState {
     }
 }
 
-fn requested_renderer() -> RendererRequest {
-    match std::env::var(RENDERER_ENV)
+fn requested_renderer(env: &Env) -> RendererRequest {
+    match env
+        .var(RENDERER_ENV)
         .unwrap_or_else(|_| "auto".to_string())
         .trim()
         .to_ascii_lowercase()
@@ -358,21 +359,18 @@ fn requested_renderer() -> RendererRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::{RENDERER_ENV, requested_renderer};
+    use super::{Env, RENDERER_ENV, requested_renderer};
     use crate::surface_host::platform::RendererRequest;
 
     #[test]
     fn layer_shell_renderer_env_selects_wgpu_and_rejects_legacy_shm() {
-        unsafe { std::env::set_var(RENDERER_ENV, "wgpu") };
-        assert_eq!(requested_renderer(), RendererRequest::Wgpu);
-        unsafe { std::env::set_var(RENDERER_ENV, "shm") };
+        let requested = |value: &str| requested_renderer(&Env::empty().with(RENDERER_ENV, value));
+        assert_eq!(requested("wgpu"), RendererRequest::Wgpu);
         assert!(matches!(
-            requested_renderer(),
+            requested("shm"),
             RendererRequest::Unsupported(reason)
                 if reason.contains("SHM visible rendering was retired")
         ));
-        unsafe { std::env::set_var(RENDERER_ENV, "auto") };
-        assert_eq!(requested_renderer(), RendererRequest::Auto);
-        unsafe { std::env::remove_var(RENDERER_ENV) };
+        assert_eq!(requested("auto"), RendererRequest::Auto);
     }
 }

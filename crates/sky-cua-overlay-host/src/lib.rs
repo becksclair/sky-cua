@@ -47,7 +47,7 @@ pub fn run_playground(args: Vec<String>) -> anyhow::Result<()> {
 pub fn run_playground(_args: Vec<String>) -> anyhow::Result<()> {
     anyhow::bail!("sky-cua-overlay-host playground requires a Linux/Wayland session")
 }
-use sky_cua_platform::config::OVERLAY_BACKEND_ENV;
+use sky_cua_platform::{Env, config::OVERLAY_BACKEND_ENV};
 
 pub mod cursor_asset {
     pub const AGENT_CURSOR_PNG: &[u8] = include_bytes!("../assets/cursor-chat.png");
@@ -529,7 +529,14 @@ pub enum OverlayHostBackend {
 impl OverlayHostBackend {
     #[must_use]
     pub fn from_env() -> Self {
-        let mode = std::env::var(OVERLAY_BACKEND_ENV)
+        Self::with_env(&Env::process())
+    }
+
+    /// Select the backend `env` asks for.
+    #[must_use]
+    pub fn with_env(env: &Env) -> Self {
+        let mode = env
+            .var(OVERLAY_BACKEND_ENV)
             .unwrap_or_else(|_| "auto".to_string())
             .trim()
             .to_ascii_lowercase();

@@ -12,6 +12,7 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use sky_cua_overlay_host::OverlayHostBackend;
+use sky_cua_platform::Env;
 
 use super::{ParentWatch, serve_client, shut_down_backend};
 
@@ -19,7 +20,7 @@ use super::{ParentWatch, serve_client, shut_down_backend};
 // armed; every armed period comes from OverlayHostBackend::pointer_tick_interval().
 const SOCKET_LOOP_TICK_INTERVAL: Duration = Duration::from_millis(16);
 
-pub(super) fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
+pub(super) fn run_unix_socket_event_loop(listener: UnixListener, env: &Env) -> Result<()> {
     let mut event_loop: EventLoop<UnixSocketLoopState> =
         EventLoop::try_new().context("failed to create overlay host socket event loop")?;
     let signal = event_loop.get_signal();
@@ -43,7 +44,7 @@ pub(super) fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
 
     let mut state = UnixSocketLoopState {
         listener,
-        backend: OverlayHostBackend::from_env(),
+        backend: OverlayHostBackend::with_env(env),
         signal,
         label: "socket",
         handle: handle.clone(),

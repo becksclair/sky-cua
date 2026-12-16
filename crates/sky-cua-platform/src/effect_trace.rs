@@ -32,29 +32,60 @@ pub enum Event {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn record(_: u64, _: Event) {}
+mod disabled {
+    use super::Event;
+    use crate::Env;
 
+    #[derive(Clone)]
+    pub struct Trace;
+
+    impl Trace {
+        #[must_use]
+        pub fn from_env(_: &Env) -> Self {
+            Self
+        }
+
+        pub fn record(&self, _: u64, _: Event) {}
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub use disabled::Trace;
 #[cfg(target_os = "macos")]
-pub use guest::record;
+pub use guest::Trace;
+
+static PROCESS: std::sync::OnceLock<Trace> = std::sync::OnceLock::new();
+
+/// The trace `SKY_CUA_EFFECT_TRACE` selects for this process.
+pub fn process() -> &'static Trace {
+    PROCESS.get_or_init(|| Trace::from_env(&crate::Env::process()))
+}
+
+pub fn record(call: u64, event: Event) {
+    process().record(call, event);
+}
 
 #[cfg(target_os = "macos")]
 mod guest {
     use super::Event;
+    use crate::Env;
     use std::{
         fs::OpenOptions,
         io::Write,
         os::unix::fs::OpenOptionsExt,
-        sync::{
-            OnceLock,
-            mpsc::{SyncSender, sync_channel},
-        },
+        sync::mpsc::{SyncSender, sync_channel},
     };
 
     type Sample = (u64, Event, u64);
-    static TRACE: OnceLock<Option<SyncSender<Sample>>> = OnceLock::new();
 
-    fn start() -> Option<SyncSender<Sample>> {
-        let path = std::env::var_os("SKY_CUA_EFFECT_TRACE").filter(|p| !p.is_empty())?;
+    /// Writes markers to a file, or drops them when tracing is off.
+    #[derive(Clone)]
+    pub struct Trace(Option<SyncSender<Sample>>);
+
+    fn start(env: &Env) -> Option<SyncSender<Sample>> {
+        let path = env
+            .var_os("SKY_CUA_EFFECT_TRACE")
+            .filter(|p| !p.is_empty())?;
         let (sender, events) = sync_channel::<Sample>(1024);
         std::thread::Builder::new()
             .name("effect-trace".into())
@@ -83,19 +114,26 @@ mod guest {
         Some(sender)
     }
 
-    pub fn record(call: u64, event: Event) {
-        let Some(sender) = TRACE.get_or_init(start) else {
-            return;
-        };
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: the OS writes to a valid timespec. Use the fixture's clock.
-        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } == 0 {
-            let ns = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
-            // A missing marker invalidates the sample. Never wait for the writer.
-            let _ = sender.try_send((call, event, ns));
+    impl Trace {
+        #[must_use]
+        pub fn from_env(env: &Env) -> Self {
+            Self(start(env))
+        }
+
+        pub fn record(&self, call: u64, event: Event) {
+            let Some(sender) = &self.0 else {
+                return;
+            };
+            let mut time = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: the OS writes to a valid timespec. Use the fixture's clock.
+            if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } == 0 {
+                let ns = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
+                // A missing marker invalidates the sample. Never wait for the writer.
+                let _ = sender.try_send((call, event, ns));
+            }
         }
     }
 
@@ -105,15 +143,13 @@ mod guest {
 
         #[test]
         fn disabled_does_not_start_a_writer() {
-            if std::env::var_os("SKY_CUA_EFFECT_TRACE").is_none() {
-                record(0, Event::Queue);
-                let start = std::time::Instant::now();
-                for i in 0..1_000_000 {
-                    record(std::hint::black_box(i), Event::Queue);
-                }
-                eprintln!("one million disabled markers in {:?}", start.elapsed());
-                assert!(matches!(TRACE.get(), Some(None)));
+            let trace = Trace::from_env(&Env::empty());
+            assert!(trace.0.is_none());
+            let start = std::time::Instant::now();
+            for i in 0..1_000_000 {
+                trace.record(std::hint::black_box(i), Event::Queue);
             }
+            eprintln!("one million disabled markers in {:?}", start.elapsed());
         }
     }
 }

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use serde_json::json;
+use sky_cua_platform::Env;
 use sky_cua_platform::model::{
     AppShotActionSnapshot, AppShotBrowserCaptureOutcome, AppShotBrowserCaptureStatus,
     AppShotCapture, AppShotConsistency, AppShotCoverage, AppShotEnvelope, AppShotTrigger,
@@ -26,20 +27,32 @@ use super::{McpService, build_tool_definitions, handle_tool_call};
 use crate::heuristics::HeuristicsRegistry;
 use crate::mcp_server::ModelSessionInfo;
 
-/// Serializes the tests that toggle `SKY_CUA_BROWSER_EVAL`.
-
-#[derive(Default)]
 struct FakeService {
     requests: RefCell<Vec<ServiceRequest>>,
     responses: RefCell<VecDeque<ServiceResponse>>,
+    env: Env,
+}
+
+impl Default for FakeService {
+    fn default() -> Self {
+        Self {
+            requests: RefCell::default(),
+            responses: RefCell::default(),
+            env: Env::empty(),
+        }
+    }
 }
 
 impl FakeService {
     fn with_response(response: ServiceResponse) -> Self {
         Self {
-            requests: RefCell::new(Vec::new()),
             responses: RefCell::new(VecDeque::from([response])),
+            ..Self::default()
         }
+    }
+
+    fn env(self, env: Env) -> Self {
+        Self { env, ..self }
     }
 
     fn take_requests(&self) -> Vec<ServiceRequest> {
@@ -54,6 +67,10 @@ impl McpService for FakeService {
             .borrow_mut()
             .pop_front()
             .ok_or_else(|| anyhow::anyhow!("fake service response queue exhausted"))
+    }
+
+    fn env(&self) -> Env {
+        self.env.clone()
     }
 }
 
@@ -1642,10 +1659,6 @@ fn browser_eval_tool_visibility_follows_the_enabled_flag() {
 
 #[test]
 fn browser_eval_enabled_by_default_routes_to_service() {
-    let _guard = crate::test_env::env_lock();
-    let previous = std::env::var_os(BROWSER_EVAL_ENV);
-    unsafe { std::env::remove_var(BROWSER_EVAL_ENV) };
-
     let service = FakeService::with_response(browser_service_response!(Eval {
         response: BrowserEvalResponse {
             target: BrowserTargetKind::UserChrome,
@@ -1663,20 +1676,13 @@ fn browser_eval_enabled_by_default_routes_to_service() {
     )
     .unwrap();
 
-    if let Some(value) = previous {
-        unsafe { std::env::set_var(BROWSER_EVAL_ENV, value) };
-    }
     assert_eq!(result["isError"], false);
     assert!(!service.take_requests().is_empty());
 }
 
 #[test]
 fn browser_eval_rejected_when_explicitly_disabled() {
-    let _guard = crate::test_env::env_lock();
-    let previous = std::env::var_os(BROWSER_EVAL_ENV);
-    unsafe { std::env::set_var(BROWSER_EVAL_ENV, "off") };
-
-    let service = FakeService::default();
+    let service = FakeService::default().env(Env::empty().with(BROWSER_EVAL_ENV, "off"));
     let result = handle_tool_call(
         &service,
         &HeuristicsRegistry::load_from_repo().expect("heuristics load"),
@@ -1686,10 +1692,6 @@ fn browser_eval_rejected_when_explicitly_disabled() {
     )
     .unwrap();
 
-    match previous {
-        Some(value) => unsafe { std::env::set_var(BROWSER_EVAL_ENV, value) },
-        None => unsafe { std::env::remove_var(BROWSER_EVAL_ENV) },
-    }
     assert_eq!(result["isError"], true);
     assert!(result.to_string().contains("SKY_CUA_BROWSER_EVAL"));
     assert!(service.take_requests().is_empty());
@@ -1697,9 +1699,6 @@ fn browser_eval_rejected_when_explicitly_disabled() {
 
 #[test]
 fn browser_eval_routes_expression_to_service() {
-    let _guard = crate::test_env::env_lock();
-    let previous = std::env::var_os(BROWSER_EVAL_ENV);
-    unsafe { std::env::set_var(BROWSER_EVAL_ENV, "on") };
     let service = FakeService::with_response(browser_service_response!(Eval {
         response: BrowserEvalResponse {
             target: BrowserTargetKind::UserChrome,
@@ -1707,7 +1706,8 @@ fn browser_eval_routes_expression_to_service() {
             value: Some(json!({"ok": true})),
             diagnostics: Vec::new(),
         },
-    }));
+    }))
+    .env(Env::empty().with(BROWSER_EVAL_ENV, "on"));
 
     let result = handle_tool_call(
         &service,
@@ -1718,10 +1718,6 @@ fn browser_eval_routes_expression_to_service() {
     )
     .unwrap();
 
-    match previous {
-        Some(value) => unsafe { std::env::set_var(BROWSER_EVAL_ENV, value) },
-        None => unsafe { std::env::remove_var(BROWSER_EVAL_ENV) },
-    }
     assert_eq!(result["isError"], false);
     assert_eq!(result["structuredContent"]["value"]["ok"], true);
     assert_eq!(

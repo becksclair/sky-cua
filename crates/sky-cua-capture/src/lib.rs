@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use image::ImageEncoder;
+use sky_cua_platform::Env;
 use sky_cua_platform::config::{
     MODEL_SCREENSHOT_FORMAT_ENV, MODEL_SCREENSHOT_JPEG_QUALITY_ENV,
     MODEL_SCREENSHOT_WEBP_QUALITY_ENV,
@@ -105,6 +106,27 @@ impl ModelScreenshotFormat {
     }
 }
 
+/// How a model image is bounded and encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelImageSettings {
+    pub format: ModelScreenshotFormat,
+    /// Largest width and height delivered.
+    pub bounds: (u32, u32),
+    pub quality: u8,
+}
+
+impl ModelImageSettings {
+    /// Read the `SKY_CUA_MODEL_SCREENSHOT_*` settings.
+    pub fn from_env(env: &Env) -> Self {
+        let format = model_screenshot_format(env);
+        Self {
+            format,
+            bounds: model_screenshot_bounds(env),
+            quality: model_screenshot_quality(env, format),
+        }
+    }
+}
+
 /// Resolve the on-disk path for a model image of the given format under
 /// `captures_dir`.
 pub fn model_capture_output_path_for_format(
@@ -121,13 +143,11 @@ pub fn prepare_model_capture(
     snapshot_id: &str,
     source_path: &Path,
 ) -> Result<ModelCaptureImage, BackendError> {
-    prepare_model_capture_with_format(
+    prepare_model_capture_with_settings(
         captures_dir,
         snapshot_id,
         source_path,
-        model_screenshot_format(),
-        model_screenshot_bounds(),
-        None,
+        ModelImageSettings::from_env(&Env::process()),
     )
 }
 
@@ -140,14 +160,26 @@ pub fn prepare_model_capture_from_image(
     source_path: Option<&Path>,
     original_pixel_size: Option<PixelSize>,
 ) -> Result<ModelCaptureImage, BackendError> {
-    let mut model = encode_model_capture(
+    prepare_model_capture_from_image_with_settings(
         captures_dir,
         snapshot_id,
         image,
-        model_screenshot_format(),
-        model_screenshot_bounds(),
-        None,
-    )?;
+        source_path,
+        original_pixel_size,
+        ModelImageSettings::from_env(&Env::process()),
+    )
+}
+
+/// [`prepare_model_capture_from_image`] with explicit settings.
+pub fn prepare_model_capture_from_image_with_settings(
+    captures_dir: &Path,
+    snapshot_id: &str,
+    image: image::DynamicImage,
+    source_path: Option<&Path>,
+    original_pixel_size: Option<PixelSize>,
+    settings: ModelImageSettings,
+) -> Result<ModelCaptureImage, BackendError> {
+    let mut model = encode_model_capture(captures_dir, snapshot_id, image, settings)?;
     model.original_path = source_path.map(Path::to_path_buf);
     model.original_pixel_size = original_pixel_size.or(model.original_pixel_size);
     Ok(model)
@@ -161,6 +193,26 @@ pub fn prepare_model_capture_with_format(
     format: ModelScreenshotFormat,
     bounds: (u32, u32),
     quality_override: Option<u8>,
+) -> Result<ModelCaptureImage, BackendError> {
+    let quality =
+        quality_override.unwrap_or_else(|| model_screenshot_quality(&Env::process(), format));
+    prepare_model_capture_with_settings(
+        captures_dir,
+        snapshot_id,
+        source_path,
+        ModelImageSettings {
+            format,
+            bounds,
+            quality,
+        },
+    )
+}
+
+fn prepare_model_capture_with_settings(
+    captures_dir: &Path,
+    snapshot_id: &str,
+    source_path: &Path,
+    settings: ModelImageSettings,
 ) -> Result<ModelCaptureImage, BackendError> {
     let image = image::ImageReader::open(source_path)
         .map_err(|error| {
@@ -182,14 +234,7 @@ pub fn prepare_model_capture_with_format(
                 ),
             )
         })?;
-    let mut model = encode_model_capture(
-        captures_dir,
-        snapshot_id,
-        image,
-        format,
-        bounds,
-        quality_override,
-    )?;
+    let mut model = encode_model_capture(captures_dir, snapshot_id, image, settings)?;
     model.original_path = Some(source_path.to_owned());
     Ok(model)
 }
@@ -198,11 +243,13 @@ fn encode_model_capture(
     captures_dir: &Path,
     snapshot_id: &str,
     image: image::DynamicImage,
-    format: ModelScreenshotFormat,
-    bounds: (u32, u32),
-    quality_override: Option<u8>,
+    settings: ModelImageSettings,
 ) -> Result<ModelCaptureImage, BackendError> {
-    let quality = quality_override.unwrap_or_else(|| model_screenshot_quality(format));
+    let ModelImageSettings {
+        format,
+        bounds,
+        quality,
+    } = settings;
     let target_path = model_capture_output_path_for_format(captures_dir, snapshot_id, format);
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -319,18 +366,23 @@ pub fn update_model_capture_scale(capture_info: &mut CaptureInfo) {
     }
 }
 
-fn model_screenshot_bounds() -> (u32, u32) {
+fn model_screenshot_bounds(env: &Env) -> (u32, u32) {
     (
-        model_screenshot_bound_from_env(MODEL_SCREENSHOT_MAX_WIDTH_ENV, MODEL_SCREENSHOT_MAX_WIDTH),
         model_screenshot_bound_from_env(
+            env,
+            MODEL_SCREENSHOT_MAX_WIDTH_ENV,
+            MODEL_SCREENSHOT_MAX_WIDTH,
+        ),
+        model_screenshot_bound_from_env(
+            env,
             MODEL_SCREENSHOT_MAX_HEIGHT_ENV,
             MODEL_SCREENSHOT_MAX_HEIGHT,
         ),
     )
 }
 
-fn model_screenshot_bound_from_env(name: &str, default: u32) -> u32 {
-    model_screenshot_bound_from_value(std::env::var(name).ok().as_deref(), default)
+fn model_screenshot_bound_from_env(env: &Env, name: &str, default: u32) -> u32 {
+    model_screenshot_bound_from_value(env.var(name).ok().as_deref(), default)
 }
 
 fn model_screenshot_bound_from_value(value: Option<&str>, default: u32) -> u32 {
@@ -340,8 +392,8 @@ fn model_screenshot_bound_from_value(value: Option<&str>, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-fn model_screenshot_format() -> ModelScreenshotFormat {
-    model_screenshot_format_from_value(std::env::var(MODEL_SCREENSHOT_FORMAT_ENV).ok().as_deref())
+fn model_screenshot_format(env: &Env) -> ModelScreenshotFormat {
+    model_screenshot_format_from_value(env.var(MODEL_SCREENSHOT_FORMAT_ENV).ok().as_deref())
 }
 
 fn model_screenshot_format_from_value(value: Option<&str>) -> ModelScreenshotFormat {
@@ -355,7 +407,7 @@ fn model_screenshot_format_from_value(value: Option<&str>) -> ModelScreenshotFor
     }
 }
 
-fn model_screenshot_quality(format: ModelScreenshotFormat) -> u8 {
+fn model_screenshot_quality(env: &Env, format: ModelScreenshotFormat) -> u8 {
     let (name, default) = match format {
         ModelScreenshotFormat::Jpeg => (
             MODEL_SCREENSHOT_JPEG_QUALITY_ENV,
@@ -366,7 +418,7 @@ fn model_screenshot_quality(format: ModelScreenshotFormat) -> u8 {
             MODEL_SCREENSHOT_WEBP_QUALITY,
         ),
     };
-    model_screenshot_quality_from_value(std::env::var(name).ok().as_deref(), default)
+    model_screenshot_quality_from_value(env.var(name).ok().as_deref(), default)
 }
 
 fn model_screenshot_quality_from_value(value: Option<&str>, default: u8) -> u8 {

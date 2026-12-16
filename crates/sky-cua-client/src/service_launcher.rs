@@ -13,14 +13,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use sky_cua_platform::config::{
-    BrowserControlMode as PlatformBrowserControlMode, resolved_browser_control_config,
+    BrowserControlMode as PlatformBrowserControlMode, resolved_agent_surface_policy_with_env,
+    resolved_browser_control_config_with_env,
 };
 #[cfg(unix)]
 use sky_cua_platform::config::{Lifecycle, ViewerMode, resolve_isolated_desktop_selection};
 #[cfg(target_os = "macos")]
 use sky_cua_platform::process::darwin::MACOS_SERVICE;
 use sky_cua_platform::{
-    CLIENT_CLEARED_SESSION_ENV_KEYS_ENV,
+    CLIENT_CLEARED_SESSION_ENV_KEYS_ENV, Env,
     model::{
         DoctorSessionEnvRepair, ServiceRequest, ServiceResponse,
         browser_control_mode_from_capabilities,
@@ -28,13 +29,17 @@ use sky_cua_platform::{
 };
 use sky_cua_platform::{CLIENT_SESSION_ENV_REPAIRS_ENV, GRAPHICAL_SESSION_ENV_KEYS};
 #[cfg(unix)]
-use sky_cua_platform::{SERVICE_SOCKET_PATH_ENV, service_socket_path};
+use sky_cua_platform::{SERVICE_SOCKET_PATH_ENV, paths::service_socket_path_with_env};
 #[cfg(windows)]
-use sky_cua_platform::{SERVICE_TCP_ADDR_ENV, service_tcp_addr};
+use sky_cua_platform::{SERVICE_TCP_ADDR_ENV, paths::service_tcp_addr_with_env};
 
 #[cfg(unix)]
 use crate::isolated_desktop::IsolatedDesktopHandle;
 use crate::launch_environment::LaunchEnvironment;
+
+/// An established isolated desktop and the settings its client applies to it.
+#[cfg(unix)]
+type IsolatedSession = (Arc<IsolatedDesktopHandle>, ViewerMode, Lifecycle);
 
 /// Cap on a single IPC line (request or response). Must match the daemon's
 /// `MAX_IPC_LINE_BYTES` in `sky-cua-service`: screenshots travel base64-inline
@@ -80,6 +85,7 @@ struct PeerProcess {
 #[derive(Debug, Clone)]
 pub struct ServiceClient {
     endpoint: ServiceEndpoint,
+    env: Env,
     child: Arc<Mutex<Option<Child>>>,
     cached_stream: Arc<Mutex<Option<EitherStream>>>,
     /// Live handle to the private xpra desktop in isolated mode. `None` on the
@@ -153,11 +159,22 @@ impl ServiceClient {
                 unsafe {
                     std::env::set_var(SERVICE_SOCKET_PATH_ENV, handle.socket_path());
                 }
-                Some((std::sync::Arc::new(handle), cfg.viewer, cfg.lifecycle))
+                Some((Arc::new(handle), cfg.viewer, cfg.lifecycle))
             }
             None => None,
         };
 
+        Self::connect_or_spawn_with_env(
+            Env::process(),
+            #[cfg(unix)]
+            isolated,
+        )
+    }
+
+    fn connect_or_spawn_with_env(
+        env: Env,
+        #[cfg(unix)] isolated: Option<IsolatedSession>,
+    ) -> Result<Self> {
         // In isolated mode the daemon's health-equality expectations must be the
         // sandbox graphical session, not the client's host (Wayland) session;
         // otherwise the sandboxed daemon (DISPLAY=:N, XDG_SESSION_TYPE=x11, no
@@ -168,20 +185,20 @@ impl ServiceClient {
             Some((handle, _, _)) => {
                 LaunchEnvironment::for_isolated_daemon(&handle.spawn_env(), &handle.removed_env())
             }
-            None => LaunchEnvironment::probe(),
+            None => LaunchEnvironment::probe(&env),
         };
         #[cfg(not(unix))]
-        let launch_environment = LaunchEnvironment::probe();
+        let launch_environment = LaunchEnvironment::probe(&env);
         // Resolve policy before touching an existing singleton. A malformed
         // per-process override must fail this client, never classify a healthy
         // shared daemon as stale and replace it.
-        if sky_cua_platform::config::resolved_agent_surface_policy()
+        if resolved_agent_surface_policy_with_env(&env)
             .map_err(anyhow::Error::msg)?
             .browser
         {
-            resolved_browser_control_config().map_err(anyhow::Error::msg)?;
+            resolved_browser_control_config_with_env(&env).map_err(anyhow::Error::msg)?;
         }
-        let client = Self::new(&launch_environment)?;
+        let client = Self::new(&launch_environment, env)?;
         #[cfg(unix)]
         let client = match &isolated {
             Some((handle, _, lifecycle)) => {
@@ -215,7 +232,7 @@ impl ServiceClient {
                         // The CLI prints only the outer error. For an installed app,
                         // the launch failure explains how to recover from a missing socket.
                         #[cfg(target_os = "macos")]
-                        if service_path().ends_with(MACOS_SERVICE) {
+                        if service_path(&client.env).ends_with(MACOS_SERVICE) {
                             return anyhow!("{failure:#}");
                         }
                         failure.context(format!("after initial startup health failed: {error:#}"))
@@ -251,7 +268,7 @@ impl ServiceClient {
             remaining.min(STARTUP_HEALTH_WRITE_TIMEOUT),
             deadline,
         )?;
-        if sky_cua_platform::config::resolved_agent_surface_policy()
+        if resolved_agent_surface_policy_with_env(&self.env)
             .map_err(anyhow::Error::msg)?
             .browser
         {
@@ -274,6 +291,7 @@ impl ServiceClient {
                 &response,
                 launch_environment.repaired_desktop_var("XDG_RUNTIME_DIR"),
                 self.is_isolated(),
+                &self.env,
             )
             .map_err(|error| {
                 anyhow!(SharedDaemonConflict {
@@ -281,7 +299,7 @@ impl ServiceClient {
                 })
             })?;
         }
-        if let Err(error) = launch_environment.ensure_startup_health(&response, true) {
+        if let Err(error) = launch_environment.ensure_startup_health(&response, true, &self.env) {
             // Desktop session staleness (DISPLAY rotation, XDG_RUNTIME_DIR change, etc.)
             // must self-heal via restart even for persistent browser daemons.
             // The browser daemon is unusable with a stale display; leaving it
@@ -297,7 +315,9 @@ impl ServiceClient {
         #[cfg(target_os = "macos")]
         if let Some(detail) = owner
             .and_then(|owner| owner.generation)
-            .and_then(|generation| service_binary_rebuilt_detail(&service_path(), &generation))
+            .and_then(|generation| {
+                service_binary_rebuilt_detail(&service_path(&self.env), &generation)
+            })
         {
             return Err(anyhow!(StaleStartupService { detail, owner }));
         }
@@ -480,7 +500,7 @@ impl ServiceClient {
                 &handle.removed_env(),
             );
         }
-        LaunchEnvironment::probe()
+        LaunchEnvironment::probe(&self.env)
     }
 
     fn take_cached_stream(&self) -> Option<EitherStream> {
@@ -567,7 +587,7 @@ impl ServiceClient {
     fn check_installed_peer(&self, stream: &EitherStream, startup: bool) -> Result<()> {
         use sky_cua_platform::process::darwin;
 
-        let service = service_path();
+        let service = service_path(&self.env);
         if !service.ends_with(MACOS_SERVICE) {
             return Ok(());
         }
@@ -678,9 +698,10 @@ impl ServiceClient {
         Ok((response, stream, owner))
     }
 
-    fn new(launch_environment: &LaunchEnvironment) -> Result<Self> {
+    fn new(launch_environment: &LaunchEnvironment, env: Env) -> Result<Self> {
         Ok(Self {
-            endpoint: ServiceEndpoint::new(launch_environment)?,
+            endpoint: ServiceEndpoint::new(launch_environment, &env)?,
+            env,
             child: Arc::new(Mutex::new(None)),
             cached_stream: Arc::new(Mutex::new(None)),
             #[cfg(unix)]
@@ -720,14 +741,16 @@ impl ServiceClient {
         // spawning a new one so we don't write to a dead socket.
         self.clear_cached_stream();
 
-        let service_path = service_path();
+        let service_path = service_path(&self.env);
         let log_stem = self.endpoint.daemon_log_stem();
         let mut command = service_command(&service_path);
         command
             .arg("daemon")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(crate::daemon_log::daemon_stderr_destination(&log_stem));
+            .stderr(crate::daemon_log::daemon_stderr_destination(
+                &log_stem, &self.env,
+            ));
 
         // Tell the daemon where its per-endpoint log lives so it can size-cap
         // and rotate its own tracing output at runtime, instead of appending
@@ -736,7 +759,7 @@ impl ServiceClient {
         // at the live log across rotations (unix), so panics follow it too; the
         // daemon routes steady-state tracing to this path via its self-rotating
         // writer. Absent this var, the daemon falls back to plain stderr.
-        if let Some(log_path) = crate::daemon_log::daemon_log_path(&log_stem) {
+        if let Some(log_path) = crate::daemon_log::daemon_log_path(&log_stem, &self.env) {
             command.env(sky_cua_platform::DAEMON_LOG_PATH_ENV, log_path);
         }
 
@@ -975,17 +998,18 @@ enum ServiceEndpoint {
 }
 
 impl ServiceEndpoint {
-    fn new(launch_environment: &LaunchEnvironment) -> Result<Self> {
+    fn new(launch_environment: &LaunchEnvironment, env: &Env) -> Result<Self> {
         #[cfg(unix)]
         {
             Ok(Self::Unix(service_socket_path_for_launch_environment(
                 launch_environment,
+                env,
             )))
         }
         #[cfg(windows)]
         {
             let _ = launch_environment;
-            Ok(Self::Tcp(resolve_service_tcp_addr()?))
+            Ok(Self::Tcp(resolve_service_tcp_addr(env)?))
         }
     }
 
@@ -1177,12 +1201,17 @@ fn stale_owner_without_exact_generation_error(endpoint: &ServiceEndpoint) -> any
 }
 
 #[cfg(unix)]
-fn service_socket_path_for_launch_environment(launch_environment: &LaunchEnvironment) -> PathBuf {
-    if std::env::var_os(SERVICE_SOCKET_PATH_ENV).is_some() {
-        return service_socket_path();
+fn service_socket_path_for_launch_environment(
+    launch_environment: &LaunchEnvironment,
+    env: &Env,
+) -> PathBuf {
+    if env.var_os(SERVICE_SOCKET_PATH_ENV).is_some() {
+        return service_socket_path_with_env(env);
     }
 
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|value| value.is_empty())
+    if env
+        .var_os("XDG_RUNTIME_DIR")
+        .is_none_or(|value| value.is_empty())
         && let Some(runtime_dir) = launch_environment.repaired_desktop_var("XDG_RUNTIME_DIR")
     {
         return PathBuf::from(runtime_dir)
@@ -1190,7 +1219,7 @@ fn service_socket_path_for_launch_environment(launch_environment: &LaunchEnviron
             .join("service.sock");
     }
 
-    service_socket_path()
+    service_socket_path_with_env(env)
 }
 
 #[cfg(target_os = "linux")]
@@ -1811,8 +1840,8 @@ fn service_command(path: &std::path::Path) -> Command {
     Command::new(path)
 }
 
-fn service_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("SKY_CUA_SERVICE_PATH") {
+fn service_path(env: &Env) -> PathBuf {
+    if let Some(path) = env.var_os("SKY_CUA_SERVICE_PATH") {
         return PathBuf::from(path);
     }
     if let Ok(exe_path) = std::env::current_exe()
@@ -1829,7 +1858,8 @@ fn service_path() -> PathBuf {
             return sibling;
         }
     }
-    let repo_root = std::env::var_os("SKY_CUA_REPO_ROOT")
+    let repo_root = env
+        .var_os("SKY_CUA_REPO_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     repo_root.join("bin").join(service_binary_name())
@@ -1844,14 +1874,17 @@ fn service_binary_name() -> &'static str {
 }
 
 #[cfg(windows)]
-fn resolve_service_tcp_addr() -> Result<String> {
+fn resolve_service_tcp_addr(env: &Env) -> Result<String> {
     use std::net::TcpListener;
 
-    if std::env::var_os(SERVICE_TCP_ADDR_ENV).is_some_and(|value| !value.is_empty()) {
-        return Ok(service_tcp_addr());
+    if env
+        .var_os(SERVICE_TCP_ADDR_ENV)
+        .is_some_and(|value| !value.is_empty())
+    {
+        return Ok(service_tcp_addr_with_env(env));
     }
 
-    let configured = service_tcp_addr();
+    let configured = service_tcp_addr_with_env(env);
     let bind_addr = configured
         .rsplit_once(':')
         .map(|(host, _)| format!("{host}:0"))
@@ -1870,10 +1903,10 @@ fn resolve_service_tcp_addr() -> Result<String> {
 mod tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
 
+    use sky_cua_platform::config::{BROWSER_CONTROL_MODE_ENV, MACHINE_CONFIG_PATH_ENV};
     use sky_cua_platform::{
         CLIENT_CLEARED_SESSION_ENV_KEYS_ENV, CLIENT_SESSION_ENV_REPAIRS_ENV,
         SERVICE_SOCKET_PATH_ENV,
@@ -1891,7 +1924,7 @@ mod tests {
         let (reader, writer) = std::io::pipe().unwrap();
         assert!(!output_closed(writer.as_raw_fd()));
         drop(reader);
-        assert!(output_closed(writer.as_raw_fd()));
+        crate::test_support::wait_for_close(|| output_closed(writer.as_raw_fd()));
     }
 
     #[test]
@@ -2095,22 +2128,14 @@ mod tests {
 
     #[test]
     fn unix_service_endpoint_uses_repaired_runtime_dir_before_cache_fallback() {
-        let _guard = crate::test_env::env_lock();
-        let old_socket_path = std::env::var_os(SERVICE_SOCKET_PATH_ENV);
-        let old_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::remove_var(SERVICE_SOCKET_PATH_ENV);
-            std::env::remove_var("XDG_RUNTIME_DIR");
-        }
         let launch_environment = LaunchEnvironment::from_repaired_desktop_vars_for_tests(vec![(
             "XDG_RUNTIME_DIR".to_string(),
             "/run/user/1000".to_string(),
         )]);
 
-        let endpoint = ServiceEndpoint::new(&launch_environment).expect("endpoint should resolve");
+        let endpoint = ServiceEndpoint::new(&launch_environment, &Env::empty())
+            .expect("endpoint should resolve");
 
-        restore_env(SERVICE_SOCKET_PATH_ENV, old_socket_path);
-        restore_env("XDG_RUNTIME_DIR", old_runtime_dir);
         match endpoint {
             ServiceEndpoint::Unix(path) => {
                 assert_eq!(path, PathBuf::from("/run/user/1000/sky-cua/service.sock"));
@@ -2120,22 +2145,15 @@ mod tests {
 
     #[test]
     fn unix_service_endpoint_treats_empty_runtime_dir_as_missing() {
-        let _guard = crate::test_env::env_lock();
-        let old_socket_path = std::env::var_os(SERVICE_SOCKET_PATH_ENV);
-        let old_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::remove_var(SERVICE_SOCKET_PATH_ENV);
-            std::env::set_var("XDG_RUNTIME_DIR", "");
-        }
+        let env = Env::empty().with("XDG_RUNTIME_DIR", "");
         let launch_environment = LaunchEnvironment::from_repaired_desktop_vars_for_tests(vec![(
             "XDG_RUNTIME_DIR".to_string(),
             "/run/user/1000".to_string(),
         )]);
 
-        let endpoint = ServiceEndpoint::new(&launch_environment).expect("endpoint should resolve");
+        let endpoint =
+            ServiceEndpoint::new(&launch_environment, &env).expect("endpoint should resolve");
 
-        restore_env(SERVICE_SOCKET_PATH_ENV, old_socket_path);
-        restore_env("XDG_RUNTIME_DIR", old_runtime_dir);
         match endpoint {
             ServiceEndpoint::Unix(path) => {
                 assert_eq!(path, PathBuf::from("/run/user/1000/sky-cua/service.sock"));
@@ -2145,22 +2163,15 @@ mod tests {
 
     #[test]
     fn unix_service_endpoint_preserves_explicit_socket_override() {
-        let _guard = crate::test_env::env_lock();
-        let old_socket_path = std::env::var_os(SERVICE_SOCKET_PATH_ENV);
-        let old_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::set_var(SERVICE_SOCKET_PATH_ENV, "/tmp/sky-cua-explicit.sock");
-            std::env::remove_var("XDG_RUNTIME_DIR");
-        }
+        let env = Env::empty().with(SERVICE_SOCKET_PATH_ENV, "/tmp/sky-cua-explicit.sock");
         let launch_environment = LaunchEnvironment::from_repaired_desktop_vars_for_tests(vec![(
             "XDG_RUNTIME_DIR".to_string(),
             "/run/user/1000".to_string(),
         )]);
 
-        let endpoint = ServiceEndpoint::new(&launch_environment).expect("endpoint should resolve");
+        let endpoint =
+            ServiceEndpoint::new(&launch_environment, &env).expect("endpoint should resolve");
 
-        restore_env(SERVICE_SOCKET_PATH_ENV, old_socket_path);
-        restore_env("XDG_RUNTIME_DIR", old_runtime_dir);
         match endpoint {
             ServiceEndpoint::Unix(path) => {
                 assert_eq!(path, PathBuf::from("/tmp/sky-cua-explicit.sock"));
@@ -2483,14 +2494,6 @@ mod tests {
 
     #[test]
     fn owner_change_is_reprobed_and_healthy_successor_wins() {
-        let _guard = crate::test_env::env_lock();
-        let old_browser_control_mode =
-            std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        let old_browser = std::env::var_os("SKY_CUA_CONFIG_PATH");
-        unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-            std::env::set_var("SKY_CUA_CONFIG_PATH", "/current/config.toml");
-        }
         let temp_dir = test_temp_dir("owner-race-successor");
         let socket_path = temp_dir.join("service.sock");
         fs::write(
@@ -2501,7 +2504,7 @@ mod tests {
         let mut successor_desktop_env = HealthEnv::new();
         successor_desktop_env.insert("DISPLAY".to_string(), ":test".to_string());
         // A pre-control-plane service lacks a mode on every platform.
-        let successor_browser_env = sky_cua_platform::config::browser_health_paths(None).unwrap();
+        let successor_browser_env = browser_health_paths(&browse_env());
         let server = spawn_health_sequence(
             socket_path.clone(),
             vec![
@@ -2528,11 +2531,6 @@ mod tests {
 
         assert!(client.child.lock().expect("child mutex").is_none());
         server.join().expect("health server should stop");
-        restore_env(
-            sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
-            old_browser_control_mode,
-        );
-        restore_env("SKY_CUA_CONFIG_PATH", old_browser);
         let _ = fs::remove_dir_all(temp_dir);
     }
 
@@ -2557,14 +2555,6 @@ mod tests {
             return;
         }
 
-        let _guard = crate::test_env::env_lock();
-        let old_browser_control_mode =
-            std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        let old_browser = std::env::var_os("SKY_CUA_CONFIG_PATH");
-        unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-            std::env::set_var("SKY_CUA_CONFIG_PATH", "/current/config.toml");
-        }
         let temp_dir = test_temp_dir("waiter-generation-fence");
         let socket_path = temp_dir.join("service.sock");
         let lease = crate::daemon_singleton::LifecycleLease::try_acquire(&socket_path)
@@ -2614,11 +2604,6 @@ mod tests {
         );
         owner_b.kill().expect("stop second stale owner");
         owner_b.wait().expect("reap second stale owner");
-        restore_env(
-            sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
-            old_browser_control_mode,
-        );
-        restore_env("SKY_CUA_CONFIG_PATH", old_browser);
         let _ = fs::remove_dir_all(temp_dir);
     }
 
@@ -2639,12 +2624,6 @@ mod tests {
 
     #[test]
     fn transient_refused_socket_waiter_converges_to_winner() {
-        let _guard = crate::test_env::env_lock();
-        let old_browser_control_mode =
-            std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-        }
         let temp_dir = test_temp_dir("transient-refused");
         let socket_path = temp_dir.join("service.sock");
         let stale_listener = UnixListener::bind(&socket_path).expect("bind stale socket");
@@ -2671,21 +2650,11 @@ mod tests {
             .expect("waiter should converge through fresh connects");
         server.join().expect("health server should stop");
         drop(lease);
-        restore_env(
-            sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
-            old_browser_control_mode,
-        );
         let _ = fs::remove_dir_all(temp_dir);
     }
 
     #[test]
     fn persistent_browser_conflict_neither_signals_nor_spawns() {
-        let _guard = crate::test_env::env_lock();
-        let old_browser_control_mode =
-            std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        unsafe {
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-        }
         let temp_dir = test_temp_dir("browser-conflict");
         let socket_path = temp_dir.join("service.sock");
         let server = spawn_health_sequence(
@@ -2708,10 +2677,6 @@ mod tests {
         assert!(error.downcast_ref::<SharedDaemonConflict>().is_some());
         assert!(client.child.lock().expect("child mutex").is_none());
         server.join().expect("health server should stop");
-        restore_env(
-            sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
-            old_browser_control_mode,
-        );
         let _ = fs::remove_dir_all(temp_dir);
     }
 
@@ -2728,7 +2693,12 @@ mod tests {
             );
             fs::write(&ready_path, b"ready").expect("announce cold-start helper readiness");
             wait_for_test_path(&release_path, Duration::from_secs(5));
-            let client = test_client(PathBuf::from(socket_path));
+            let service_path = std::env::var_os("SKY_CUA_COLD_START_HELPER_SERVICE")
+                .expect("cold-start helper service path");
+            let client = ServiceClient {
+                env: browse_env().with("SKY_CUA_SERVICE_PATH", service_path),
+                ..test_client(PathBuf::from(socket_path))
+            };
             client
                 .ensure_service_healthy(
                     &test_launch_environment(),
@@ -2738,31 +2708,19 @@ mod tests {
             return;
         }
 
-        let _guard = crate::test_env::env_lock();
         let temp_dir = test_temp_dir("concurrent-cold-start");
         let service_script = temp_dir.join("sky-cua-service");
         let socket_path = temp_dir.join("service.sock");
         let spawn_count_path = temp_dir.join("spawn-count");
         let release_path = temp_dir.join("release");
-        fs::write(&service_script, fake_service()).expect("write fake service script");
-        fs::set_permissions(&service_script, fs::Permissions::from_mode(0o755))
-            .expect("make fake service executable");
-        let old_service_path = std::env::var_os("SKY_CUA_SERVICE_PATH");
-        let old_count_path = std::env::var_os("SKY_CUA_TEST_SPAWN_COUNT_PATH");
-        let old_browser_control_mode =
-            std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        let old_owner_pid = std::env::var_os(FAKE_SERVICE_OWNER_PID_ENV);
-        unsafe {
-            std::env::set_var("SKY_CUA_SERVICE_PATH", &service_script);
-            std::env::set_var("SKY_CUA_TEST_SPAWN_COUNT_PATH", &spawn_count_path);
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-            std::env::set_var(FAKE_SERVICE_OWNER_PID_ENV, std::process::id().to_string());
-        }
+        write_fake_service(&service_script, &browse_env(), Some(&spawn_count_path));
 
         let ready_paths = [temp_dir.join("ready-0"), temp_dir.join("ready-1")];
         let clients = ready_paths
             .iter()
-            .map(|ready_path| spawn_cold_start_helper(&socket_path, ready_path, &release_path))
+            .map(|ready_path| {
+                spawn_cold_start_helper(&service_script, &socket_path, ready_path, &release_path)
+            })
             .collect::<Vec<_>>();
         for ready_path in &ready_paths {
             wait_for_test_path(ready_path, Duration::from_secs(2));
@@ -2792,59 +2750,32 @@ mod tests {
             let result = unsafe { libc::kill(owner_pid as libc::pid_t, libc::SIGTERM) };
             assert_eq!(result, 0, "terminate fake daemon");
         }
-        restore_env(FAKE_SERVICE_OWNER_PID_ENV, old_owner_pid);
-        restore_env("SKY_CUA_SERVICE_PATH", old_service_path);
-        restore_env("SKY_CUA_TEST_SPAWN_COUNT_PATH", old_count_path);
-        restore_env(
-            sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
-            old_browser_control_mode,
-        );
         let _ = fs::remove_dir_all(temp_dir);
     }
 
     #[test]
     fn respawns_service_after_child_exits() {
-        let _guard = crate::test_env::env_lock();
-        let temp_dir = std::env::temp_dir().join(format!(
-            "sky-cua-client-respawn-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&temp_dir);
-        fs::create_dir_all(&temp_dir).expect("create test temp dir");
+        let temp_dir = test_temp_dir("respawn");
         let service_script = temp_dir.join("fake-sky-cua-service");
         let socket_path = temp_dir.join("service.sock");
-        fs::write(&service_script, fake_service()).expect("write fake service script");
-        fs::set_permissions(&service_script, fs::Permissions::from_mode(0o755))
-            .expect("make fake service executable");
+        // The spawned daemon inherits the real session, so the client must see it too.
+        let env = Env::process()
+            .with(MACHINE_CONFIG_PATH_ENV, TEST_CONFIG_PATH)
+            .with(BROWSER_CONTROL_MODE_ENV, "browse")
+            .with("SKY_CUA_SERVICE_PATH", &service_script)
+            .with(SERVICE_SOCKET_PATH_ENV, &socket_path)
+            .with("XDG_STATE_HOME", &temp_dir);
+        write_fake_service(&service_script, &env, None);
 
-        let old_service_path = std::env::var_os("SKY_CUA_SERVICE_PATH");
-        let old_socket_path = std::env::var_os(SERVICE_SOCKET_PATH_ENV);
-        let old_browser_control_mode =
-            std::env::var_os(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV);
-        let old_owner_pid = std::env::var_os(FAKE_SERVICE_OWNER_PID_ENV);
-        unsafe {
-            std::env::set_var("SKY_CUA_SERVICE_PATH", &service_script);
-            std::env::set_var(SERVICE_SOCKET_PATH_ENV, &socket_path);
-            std::env::set_var(sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV, "browse");
-            std::env::set_var(FAKE_SERVICE_OWNER_PID_ENV, std::process::id().to_string());
-        }
+        let result = run_respawn_test(env);
 
-        let result = run_respawn_test();
-
-        restore_env(FAKE_SERVICE_OWNER_PID_ENV, old_owner_pid);
-        restore_env("SKY_CUA_SERVICE_PATH", old_service_path);
-        restore_env(SERVICE_SOCKET_PATH_ENV, old_socket_path);
-        restore_env(
-            sky_cua_platform::config::BROWSER_CONTROL_MODE_ENV,
-            old_browser_control_mode,
-        );
         let _ = fs::remove_dir_all(&temp_dir);
 
         result.expect("service client should respawn exited child");
     }
 
-    fn run_respawn_test() -> Result<()> {
-        let client = ServiceClient::connect_or_spawn()?;
+    fn run_respawn_test(env: Env) -> Result<()> {
+        let client = ServiceClient::connect_or_spawn_with_env(env, None)?;
         let first_child_id = child_id(&client)?;
         anyhow::ensure!(
             matches!(
@@ -2889,9 +2820,22 @@ mod tests {
         LaunchEnvironment::from_repaired_desktop_vars_and_detached_for_tests(Vec::new(), true)
     }
 
+    const TEST_CONFIG_PATH: &str = "/current/config.toml";
+
+    fn browse_env() -> Env {
+        Env::empty()
+            .with(MACHINE_CONFIG_PATH_ENV, TEST_CONFIG_PATH)
+            .with(BROWSER_CONTROL_MODE_ENV, "browse")
+    }
+
+    fn browser_health_paths(env: &Env) -> HealthEnv {
+        sky_cua_platform::config::browser_health_paths_with_env(None, env).unwrap()
+    }
+
     fn test_client(socket_path: PathBuf) -> ServiceClient {
         ServiceClient {
             endpoint: ServiceEndpoint::Unix(socket_path),
+            env: browse_env(),
             child: Arc::new(Mutex::new(None)),
             cached_stream: Arc::new(Mutex::new(None)),
             isolated: None,
@@ -2912,7 +2856,7 @@ mod tests {
                 (
                     sky_cua_platform::model::browser_control_mode_capability(mode),
                     Default::default(),
-                    sky_cua_platform::config::browser_health_paths(None).unwrap()
+                    browser_health_paths(&browse_env())
                 );
                 requests
             ],
@@ -2947,6 +2891,7 @@ mod tests {
     }
 
     fn spawn_cold_start_helper(
+        service_path: &std::path::Path,
         socket_path: &std::path::Path,
         ready_path: &std::path::Path,
         release_path: &std::path::Path,
@@ -2956,6 +2901,7 @@ mod tests {
                 "--exact",
                 "service_launcher::tests::concurrent_cold_start_converges_to_one_spawned_daemon",
             ])
+            .env("SKY_CUA_COLD_START_HELPER_SERVICE", service_path)
             .env("SKY_CUA_COLD_START_HELPER_SOCKET", socket_path)
             .env("SKY_CUA_COLD_START_HELPER_READY", ready_path)
             .env("SKY_CUA_COLD_START_HELPER_RELEASE", release_path)
@@ -3068,23 +3014,25 @@ mod tests {
         Ok(())
     }
 
-    fn restore_env(key: &str, old_value: Option<std::ffi::OsString>) {
-        unsafe {
-            if let Some(value) = old_value {
-                std::env::set_var(key, value);
-            } else {
-                std::env::remove_var(key);
-            }
-        }
-    }
-
-    /// The fake daemon exits once this pid is gone, so a failed test never
-    /// leaves it serving a deleted temp directory forever.
-    const FAKE_SERVICE_OWNER_PID_ENV: &str = "SKY_CUA_TEST_FAKE_SERVICE_OWNER_PID";
-
-    fn fake_service() -> String {
-        let paths = sky_cua_platform::config::browser_health_paths(None).unwrap();
-        FAKE_SERVICE.replace("__BROWSER_PATHS__", &serde_json::to_string(&paths).unwrap())
+    /// The fake daemon exits once this test process is gone, so a failed test
+    /// never leaves it serving a deleted temp directory forever.
+    fn write_fake_service(
+        path: &std::path::Path,
+        env: &Env,
+        spawn_count_path: Option<&std::path::Path>,
+    ) {
+        let json = |value: serde_json::Value| value.to_string();
+        let script = FAKE_SERVICE
+            .replace("__OWNER_PID__", &std::process::id().to_string())
+            .replace(
+                "__SPAWN_COUNT_PATH__",
+                &json(spawn_count_path.unwrap_or("".as_ref()).to_str().into()),
+            )
+            .replace(
+                "__BROWSER_PATHS__",
+                &json(serde_json::json!(browser_health_paths(env))),
+            );
+        crate::test_support::write_executable(path, &script);
     }
 
     const FAKE_SERVICE: &str = r#"#!/usr/bin/env python3
@@ -3096,16 +3044,14 @@ import sys
 import threading
 import time
 
-owner_pid = os.environ.get("SKY_CUA_TEST_FAKE_SERVICE_OWNER_PID")
-if owner_pid:
-    def exit_with_owner():
-        while True:
-            try:
-                os.kill(int(owner_pid), 0)
-            except ProcessLookupError:
-                os._exit(0)
-            time.sleep(0.2)
-    threading.Thread(target=exit_with_owner, daemon=True).start()
+def exit_with_owner():
+    while True:
+        try:
+            os.kill(__OWNER_PID__, 0)
+        except ProcessLookupError:
+            os._exit(0)
+        time.sleep(0.2)
+threading.Thread(target=exit_with_owner, daemon=True).start()
 
 if len(sys.argv) < 2 or sys.argv[1] != "daemon":
     raise SystemExit("expected daemon mode")
@@ -3120,8 +3066,9 @@ lock.seek(0)
 lock.truncate()
 lock.write(str(os.getpid()) + "\n")
 lock.flush()
-if os.environ.get("SKY_CUA_TEST_SPAWN_COUNT_PATH"):
-    with open(os.environ["SKY_CUA_TEST_SPAWN_COUNT_PATH"], "a") as count:
+spawn_count_path = __SPAWN_COUNT_PATH__
+if spawn_count_path:
+    with open(spawn_count_path, "a") as count:
         count.write("spawn\n")
 try:
     os.unlink(path)

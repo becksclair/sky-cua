@@ -3,6 +3,7 @@ pub mod backend;
 pub mod config;
 pub mod diagnostics;
 pub mod effect_trace;
+pub mod env;
 pub mod fd_hygiene;
 pub mod log_rotation;
 pub mod model;
@@ -74,11 +75,16 @@ pub use backend::{
     InputBackend, SemanticBackend,
 };
 pub use diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
+pub use env::Env;
 pub use model::*;
 pub use paths::{
     OVERLAY_HOST_TCP_ADDR_ENV, SERVICE_SOCKET_PATH_ENV, SERVICE_TCP_ADDR_ENV, approvals_path,
-    appshot_artifacts_dir, capture_artifacts_dir, overlay_host_tcp_addr, phone_direct_state_path,
-    portal_tokens_path, service_socket_path, service_tcp_addr, sky_cua_state_dir,
+    approvals_path_with_env, appshot_artifacts_dir, appshot_artifacts_dir_with_env,
+    capture_artifacts_dir, capture_artifacts_dir_with_env, overlay_host_tcp_addr,
+    overlay_host_tcp_addr_with_env, phone_direct_state_path, phone_direct_state_path_with_env,
+    portal_tokens_path, portal_tokens_path_with_env, service_socket_path,
+    service_socket_path_with_env, service_tcp_addr, service_tcp_addr_with_env, sky_cua_state_dir,
+    sky_cua_state_dir_with_env,
 };
 pub use snapshot::new_snapshot_id;
 

@@ -1,4 +1,5 @@
 use super::*;
+use sky_cua_platform::Env;
 
 impl BrowserControlRuntime {
     pub(crate) fn profile_changed(&self) -> bool {
@@ -10,19 +11,19 @@ impl BrowserControlRuntime {
 
     #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
-        Self::new_with_mode(crate::browser::BrowserControlMode::Browse)
+        Self::new_with_mode(crate::browser::BrowserControlMode::Browse, Env::process())
     }
 
-    pub(crate) fn new_with_mode(_: crate::browser::BrowserControlMode) -> Arc<Self> {
-        Self::with_status_timeout(browse::CONNECT_TIMEOUT)
+    pub(crate) fn new_with_mode(_: crate::browser::BrowserControlMode, env: Env) -> Arc<Self> {
+        Self::with_status_timeout(browse::CONNECT_TIMEOUT, env)
     }
 
-    pub(crate) fn with_status_timeout(status_timeout: Duration) -> Arc<Self> {
+    pub(crate) fn with_status_timeout(status_timeout: Duration, env: Env) -> Arc<Self> {
         let runtime = Self::with_recovery(default_recovery_path(), status_timeout);
         let _ = runtime
             .shared
             .browse
-            .set(browse::Adapter::configured(&runtime));
+            .set(browse::Adapter::configured(&runtime, env));
         runtime
     }
 

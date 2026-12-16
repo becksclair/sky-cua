@@ -30,7 +30,17 @@ where
     Fut: std::future::Future<Output = Result<DoctorReport, BackendError>>,
 {
     let _ = session_env::hydrate_session_env();
+    setup_accessibility_report_hydrated(doctor_fn).await
+}
 
+/// [`setup_accessibility_report`] once the process has its session variables.
+async fn setup_accessibility_report_hydrated<F, Fut>(
+    doctor_fn: F,
+) -> Result<AccessibilitySetupReport, BackendError>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<DoctorReport, BackendError>>,
+{
     let before = doctor_fn().await?;
     let before_accessibility = before.accessibility.as_ref();
     let was_ready = before_accessibility.is_some_and(doctor::can_build_accessibility_tree);
@@ -539,7 +549,7 @@ mod tests {
 
     #[tokio::test]
     async fn setup_accessibility_skips_gsettings_when_already_enabled() {
-        let report = setup_accessibility_report(|| async {
+        let report = setup_accessibility_report_hydrated(|| async {
             Ok(doctor_report_with_accessibility(accessibility_ready()))
         })
         .await
@@ -559,7 +569,7 @@ mod tests {
 
     #[tokio::test]
     async fn setup_accessibility_runs_gsettings_when_not_enabled() {
-        let report = setup_accessibility_report(|| async {
+        let report = setup_accessibility_report_hydrated(|| async {
             Ok(doctor_report_with_accessibility(accessibility_not_ready()))
         })
         .await

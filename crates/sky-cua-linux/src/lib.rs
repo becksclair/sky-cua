@@ -17,6 +17,8 @@ pub mod portal;
 pub mod session_env;
 pub mod session_presence;
 pub mod setup;
+#[cfg(test)]
+mod test_dir;
 pub mod virtual_input;
 pub mod windowing;
 pub mod x11;

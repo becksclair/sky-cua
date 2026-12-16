@@ -525,7 +525,6 @@ mod tests {
     #[cfg(unix)]
     impl Fixture {
         fn new(body: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let temporary = PrivateDirectory::new().unwrap();
             write_private(&temporary.0.join("auth.json"), b"{\"dummy\":true}").unwrap();
             write_private(
@@ -553,8 +552,7 @@ cat > "$0.prompt"
 {body}
 "#
             );
-            write_private(&executable, script.as_bytes()).unwrap();
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_support::write_executable(&executable, &script);
             Self {
                 temporary,
                 executable,

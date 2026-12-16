@@ -10,14 +10,15 @@ use tokio::{
 
 impl BrowserControlRuntime {
     pub(crate) async fn setup_browse() -> Result<()> {
-        let config = load_machine_config()
+        let env = Env::process();
+        let config = load_machine_config_with_env(&env)
             .map_err(|_| anyhow::anyhow!("Invalid Browse machine configuration"))?
             .browser_control;
         ensure!(
             config.browse_id.is_none() && config.browse_name.is_none(),
             "Remove both browse_id and browse_name before setting up Brave Default"
         );
-        let path = profile::binding_path(None)?;
+        let path = profile::binding_path(None, &env)?;
         ensure!(
             !path.try_exists()?,
             "Brave Default is already bound. Verify the pairing and move the old Sky binding aside before setting up a replacement"
@@ -81,7 +82,7 @@ fn launch_brave(executable: PathBuf, url: &str) -> Result<tokio::process::Child>
 }
 
 async fn prove_default(binary: &str) -> Result<profile::Pin> {
-    let mut client = Client::connect(binary).await?;
+    let mut client = Client::connect(&InstalledCli, binary).await?;
     let initial = client.call("status", json!({}), false).await?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let path = format!("/{}", Uuid::new_v4().simple());
@@ -101,14 +102,17 @@ async fn prove_default(binary: &str) -> Result<profile::Pin> {
         sleep(Duration::from_millis(400)).await;
         let status = client.call("status", json!({}), false).await?;
         if let Some((id, target)) = loan(&initial, &status, &url, &title)? {
-            let (_, pin) = profile::identify(binary, &status, id, None).await?;
+            let (_, pin) = profile::identify(&InstalledCli, binary, &status, id, None).await?;
             let confirmed = client.call("status", json!({}), false).await?;
             ensure!(
                 loan(&initial, &confirmed, &url, &title)? == Some((id, target)),
                 "Browse setup tab changed. Close it and retry setup-browse"
             );
             ensure!(
-                profile::identify(binary, &confirmed, id, None).await?.1 == pin,
+                profile::identify(&InstalledCli, binary, &confirmed, id, None)
+                    .await?
+                    .1
+                    == pin,
                 "Browse pairing changed. Check the pairing and retry setup-browse"
             );
             return Ok(pin);
@@ -266,29 +270,26 @@ async fn setup_page_can_only_be_fetched_once() {
     server.await.unwrap().unwrap();
     assert!(response.contains("<title>nonce</title>"));
     assert!(response.contains("Cache-Control: no-store"));
-    assert!(tokio::net::TcpStream::connect(address).await.is_err());
+    crate::test_paths::after_close(|| std::net::TcpStream::connect(address).err());
 }
 
 #[tokio::test]
 async fn cancelling_setup_cannot_interrupt_the_browser() {
-    use std::{fs, os::unix::fs::PermissionsExt};
     let launcher = std::env::temp_dir().join(format!("launcher-{}", Uuid::new_v4()));
-    fs::write(
+    crate::test_paths::write_executable(
         &launcher,
         r#"#!/usr/bin/env python3
 import os, sys
 assert sys.argv[1:] == ["--profile-directory=Default", "marker"]
 assert os.getpgrp() == os.getpid()
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let result = launch_brave(launcher.clone(), "marker")
         .unwrap()
         .wait()
         .await
         .unwrap();
-    fs::remove_file(launcher).unwrap();
+    std::fs::remove_file(launcher).unwrap();
     assert!(
         result.success(),
         "launcher shares the setup terminal's process group"

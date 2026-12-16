@@ -3,7 +3,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sky_cua_platform::DESKTOP_LAUNCH_ENV_KEYS;
 use sky_cua_platform::backend::DesktopBackend;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
@@ -16,6 +15,7 @@ use sky_cua_platform::model::{
     ServiceResponse, SessionPresenceAction, SessionPresenceIntent, WindowInfo, WindowTarget,
     browser_control_mode_capability,
 };
+use sky_cua_platform::{DESKTOP_LAUNCH_ENV_KEYS, Env};
 use tracing::debug;
 
 use crate::action_router::route_action;
@@ -36,15 +36,12 @@ use crate::snapshot_manager::SnapshotManager;
 /// exercise the timeout path without waiting out the production default.
 /// Kept below the MCP host's own patience (~15s per call, but hosts retry)
 /// and the Rust client's socket read timeout (60s, `service_launcher.rs`).
-fn desktop_request_deadline() -> Duration {
-    static DEADLINE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *DEADLINE.get_or_init(|| {
-        std::env::var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(Duration::from_secs(50))
-    })
+fn desktop_request_deadline(env: &Env) -> Duration {
+    env.var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(50))
 }
 
 /// Cap on how long the elapsed-deadline recovery path (dropping cached
@@ -94,6 +91,8 @@ fn health_capability_refresh_delay(consecutive_degraded: u32) -> Duration {
 }
 
 pub struct ServiceDaemon {
+    env: Env,
+    desktop_request_deadline: Duration,
     backend: Box<dyn DesktopBackend>,
     sessions: SessionStore,
     snapshots: tokio::sync::Mutex<SnapshotManager>,
@@ -184,6 +183,7 @@ mod tests;
 
 impl ServiceDaemon {
     pub async fn new(socket_path: PathBuf) -> std::io::Result<Self> {
+        let env = Env::process();
         ApprovalStore::initialize()?;
         let backend = create_backend();
         if let Err(error) = backend.prepare_automation_permissions().await {
@@ -193,12 +193,11 @@ impl ServiceDaemon {
                 "desktop backend automation permission preparation did not complete"
             );
         }
-        let browser_control_mode = crate::browser::browser_control_mode();
-        let browser_control_runtime = browser_control_mode
-            .as_ref()
-            .ok()
-            .copied()
-            .map(crate::browser::BrowserControlRuntime::new_with_mode);
+        let browser_control_mode = crate::browser::browser_control_mode(&env);
+        let browser_control_runtime =
+            browser_control_mode.as_ref().ok().copied().map(|mode| {
+                crate::browser::BrowserControlRuntime::new_with_mode(mode, env.clone())
+            });
         #[cfg(unix)]
         let (phone, phone_direct) = {
             let phone_selection = sky_cua_platform::config::resolved_phone_selection()
@@ -213,6 +212,8 @@ impl ServiceDaemon {
         #[cfg(not(unix))]
         let phone = crate::phone::PhoneManager::new();
         Ok(Self {
+            desktop_request_deadline: desktop_request_deadline(&env),
+            env,
             backend,
             sessions: SessionStore::new(),
             snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
@@ -463,32 +464,6 @@ impl ServiceDaemon {
                     );
                 }
             }
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_tests() -> std::io::Result<Self> {
-        Ok(Self {
-            backend: crate::backend_factory::create_backend(),
-            sessions: SessionStore::new(),
-            snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
-            overlay: OverlayController::new_for_tests().into(),
-            phone: tokio::sync::Mutex::new(crate::phone::PhoneManager::new()),
-            #[cfg(unix)]
-            phone_direct: tokio::sync::Mutex::new(None),
-            last_phone_request_context: std::sync::Mutex::new(None),
-            session_presence_config: SessionPresenceConfig::disabled(),
-            session_presence_held: Default::default(),
-            session_presence_activity: Default::default(),
-            desktop_lane: tokio::sync::Mutex::new(()),
-            socket_path: PathBuf::from("/tmp/sky-cua-test.sock"),
-            cua_cancellations: std::sync::Mutex::new(HashMap::new()),
-            cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
-            browser_health_paths: Default::default(),
-            browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),
-            browser_control_runtime: None,
-            browser_control_startup_diagnostics: std::sync::Mutex::new(Vec::new()),
-            health_capability_snapshot: std::sync::RwLock::new(HealthCapabilitySnapshot::default()),
         })
     }
 
@@ -1324,7 +1299,7 @@ impl ServiceDaemon {
         }
     }
 
-    /// Bound a single desktop backend call to [`desktop_request_deadline`]
+    /// Bound a single desktop backend call to [`Self::desktop_request_deadline`]
     /// while `desktop_lane` is held.
     ///
     /// Cancel-safety: this wraps only the leaf backend future via
@@ -1353,7 +1328,7 @@ impl ServiceDaemon {
         future: impl std::future::Future<Output = Result<T, BackendError>>,
     ) -> Result<T, BackendError> {
         self.with_desktop_deadline_until(
-            tokio::time::Instant::now() + desktop_request_deadline(),
+            tokio::time::Instant::now() + self.desktop_request_deadline,
             future,
         )
         .await
@@ -1379,7 +1354,7 @@ impl ServiceDaemon {
                     BackendErrorCode::DesktopRequestDeadlineExceeded,
                     format!(
                         "desktop request exceeded the {:?} deadline and was abandoned; backend session state was reset so the next request starts clean",
-                        desktop_request_deadline()
+                        self.desktop_request_deadline
                     ),
                 ))
             }
@@ -1671,13 +1646,9 @@ mod screenshot_conversion_tests {
     use super::screenshot_bytes_as_webp;
 
     fn temporary_path(extension: &str) -> std::path::PathBuf {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock should be after the Unix epoch")
-            .as_nanos();
         std::env::temp_dir().join(format!(
-            "sky-cua-screenshot-{}-{unique}.{extension}",
-            std::process::id()
+            "sky-cua-screenshot-{}.{extension}",
+            uuid::Uuid::new_v4()
         ))
     }
 

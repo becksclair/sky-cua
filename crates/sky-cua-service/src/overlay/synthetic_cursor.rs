@@ -320,6 +320,7 @@ mod tests {
     };
 
     use super::{compose_synthetic_cursor, compose_synthetic_cursor_with_size};
+    use crate::test_paths::unique_temp_dir;
 
     #[test]
     fn composites_chrome_cursor_asset_into_png_screenshot_near_requested_point() {
@@ -530,15 +531,5 @@ mod tests {
             model_image_bytes: None,
             model_image_encode_ms: None,
         }
-    }
-
-    fn unique_temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "sky-cua-agent-cursor-{name}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
     }
 }

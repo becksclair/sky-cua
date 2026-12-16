@@ -22,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use image::ImageFormat;
+use sky_cua_capture::ModelImageSettings;
 use sky_cua_platform::model::{
     DiagnosticEntry, PhoneBackendCapabilities, PhoneBackendKind, PhoneCapabilityProfile,
     PhoneCapabilityRefreshState, PhoneImage, PhoneObserveRequest, PhoneObserveResponse, PhonePoint,
@@ -227,6 +228,7 @@ impl PhoneManager {
                     Ok(bytes) => {
                         let serial = ctx.serial.clone();
                         let snapshot_id = value.appshot_id.clone();
+                        let model_image = self.model_image;
                         match tokio::task::spawn_blocking(move || {
                             let image = image::load_from_memory(&bytes)
                                 .map_err(|error| error.to_string())?;
@@ -238,7 +240,7 @@ impl PhoneManager {
                                 bytes,
                                 Some(image),
                                 None,
-                                true,
+                                Some(model_image),
                                 device_size,
                                 &serial,
                                 &snapshot_id,
@@ -434,7 +436,7 @@ pub(crate) fn assemble_capture(
     mut png: Vec<u8>,
     mut decoded_image: Option<image::DynamicImage>,
     cursor_point: Option<PhonePoint>,
-    include_image: bool,
+    model_image: Option<ModelImageSettings>,
     device_size: PixelSize,
     serial: &str,
     snapshot_id: &str,
@@ -451,19 +453,25 @@ pub(crate) fn assemble_capture(
         }
     }
 
-    if !include_image {
+    let Some(settings) = model_image else {
         return CaptureAssembly {
             png,
             inline_image: None,
             delivered_size: device_size,
             diagnostics,
         };
-    }
+    };
 
     let (inline_image, delivered_size) = match decoded_image.or_else(|| decode_capture(&png).ok()) {
         Some(image) => {
-            let (built, size, mut prep_diagnostics) =
-                prepare_inline_image(serial, snapshot_id, image, device_size.clone(), &png);
+            let (built, size, mut prep_diagnostics) = prepare_inline_image(
+                serial,
+                snapshot_id,
+                image,
+                device_size.clone(),
+                &png,
+                settings,
+            );
             diagnostics.append(&mut prep_diagnostics);
             (built, size)
         }
@@ -515,14 +523,16 @@ pub(crate) fn prepare_inline_image(
     image: image::DynamicImage,
     device_size: PixelSize,
     png: &[u8],
+    settings: ModelImageSettings,
 ) -> (PhoneImage, PixelSize, Vec<DiagnosticEntry>) {
     let dir = phone_model_captures_dir();
-    let prepared = sky_cua_capture::prepare_model_capture_from_image(
+    let prepared = sky_cua_capture::prepare_model_capture_from_image_with_settings(
         &dir,
         snapshot_id,
         image,
         None,
         Some(device_size.clone()),
+        settings,
     );
     match prepared {
         Ok(prepared) => match std::fs::read(&prepared.path) {

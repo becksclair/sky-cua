@@ -121,6 +121,17 @@ pub fn buffer(
     }
 }
 
+/// These tests share the encoder gate and the process-wide stream limit, so one
+/// runs at a time. Take this before `share`, so that it is dropped last.
+async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let turn = TURN.lock().await;
+    super::super::tests::released().await;
+    *GATE.lock().unwrap() = None;
+    ENTERED.store(0, Ordering::SeqCst);
+    turn
+}
+
 /// The production reader over synthetic buffers. Its ownership checks always
 /// succeed, so each test decides what goes wrong and when.
 fn share() -> (RegionPreview, Arc<Session>, Arc<AtomicUsize>) {
@@ -213,6 +224,7 @@ async fn encoder_holds(checks: &AtomicUsize) {
 
 #[tokio::test]
 async fn a_small_change_crosses_the_preview_as_one_patch() {
+    let _turn = turn().await;
     let (mut preview, session, _) = share();
     let mut canvas = Canvas::default();
     present(&session, 40);
@@ -251,6 +263,7 @@ async fn a_small_change_crosses_the_preview_as_one_patch() {
 
 #[tokio::test]
 async fn losing_the_share_during_encoding_discards_the_update() {
+    let _turn = turn().await;
     let (mut preview, session, checks) = share();
     present(&session, 40);
     let held = preview
@@ -280,6 +293,7 @@ async fn losing_the_share_during_encoding_discards_the_update() {
 
 #[tokio::test]
 async fn a_pause_during_encoding_keeps_the_previous_revision_usable() {
+    let _turn = turn().await;
     let (mut preview, session, checks) = share();
     present(&session, 40);
     let full = preview.next(Request::Composite(None)).await.unwrap();
@@ -303,6 +317,7 @@ async fn a_pause_during_encoding_keeps_the_previous_revision_usable() {
 
 #[tokio::test]
 async fn a_slow_encoder_never_delivers_an_old_frame() {
+    let _turn = turn().await;
     let (mut preview, session, checks) = share();
     present(&session, 40);
     let release = hold_encoder();
@@ -316,6 +331,7 @@ async fn a_slow_encoder_never_delivers_an_old_frame() {
 
 #[tokio::test]
 async fn an_abandoned_call_keeps_the_only_encoder_until_it_notices() {
+    let _turn = turn().await;
     let (mut preview, session, checks) = share();
     present(&session, 40);
     let release = hold_encoder();

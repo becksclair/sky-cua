@@ -16,17 +16,18 @@ struct WindowBackend {
 
 impl WindowBackend {
     fn new() -> Self {
-        let dir = unique_temp_dir("mac-cua");
-        // SAFETY: nextest runs each test in its own process. Isolate artifacts.
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
         Self {
-            dir,
+            dir: unique_temp_dir("mac-cua"),
             writes: Arc::default(),
             releases: Arc::default(),
             down: Arc::default(),
             samples: Arc::default(),
             fault: None,
         }
+    }
+
+    fn daemon(&self) -> ServiceDaemon {
+        daemon_with_backend(Box::new(self.clone())).with_artifacts_in(&self.dir)
     }
 
     fn image(&self) -> AppStateSnapshot {
@@ -247,7 +248,7 @@ fn refusal(reply: ServiceResponse, expected: &str) {
 #[tokio::test]
 async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
     let backend = WindowBackend::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let ServiceResponse::Health { capabilities, .. } = daemon.handle(ServiceRequest::Health).await
     else {
         panic!()
@@ -307,7 +308,7 @@ async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
     refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
     denied["background_only"] = json!(true);
     refusal(daemon.handle(request(&denied)).await, "PermissionRequired");
-    let restarted = daemon_with_backend(Box::new(backend.clone()));
+    let restarted = backend.daemon();
     refusal(restarted.handle(request(&current)).await, "SnapshotStale");
     assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
     assert!(
@@ -320,7 +321,7 @@ async fn mac_cua_only_dispatches_a_current_exact_session_observation() {
 #[tokio::test]
 async fn mac_cua_cancellation_and_deadline_cover_queue_and_release() {
     let backend = WindowBackend::new();
-    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let daemon = Arc::new(backend.daemon());
     let mut frame = observe(&daemon).await;
     frame["operation"] = json!({"kind":"drag","from_x":1,"from_y":3,"to_x":4,"to_y":6});
     let cancel = || ServiceRequest::CancelTurn {
@@ -374,7 +375,7 @@ async fn mac_cua_cancellation_and_deadline_cover_queue_and_release() {
 async fn disconnect_kernel(queued: bool, indexed: bool) {
     use tokio::io::AsyncWriteExt;
     let backend = WindowBackend::new();
-    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let daemon = Arc::new(backend.daemon());
     let mut frame = observe(&daemon).await;
     frame["context"]["deadline_ms"] = json!(5000);
     if indexed {
@@ -471,7 +472,7 @@ async fn cross_window_requires_two_owned_consecutive_observations_and_consumes_t
 
 async fn check_drag_pair() {
     let backend = WindowBackend::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let foreign = pair(&daemon, "other").await;
     refusal(daemon.handle(request(&foreign)).await, "SnapshotStale");
     let intervened = pair(&daemon, "ours").await;
@@ -507,7 +508,7 @@ async fn check_drag_pair() {
         .scope(Some((15, 2)), Box::pin(daemon.handle(request(&valid))))
         .await;
     refusal(other, "SnapshotStale");
-    let fresh = daemon_with_backend(Box::new(backend.clone()));
+    let fresh = backend.daemon();
     refusal(fresh.handle(request(&valid)).await, "SnapshotStale");
     assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
     let response = daemon.handle(request(&valid)).await;
@@ -527,7 +528,7 @@ mod preview;
 #[tokio::test]
 async fn checked_press_cannot_downgrade_to_dispatch_or_retry() {
     let backend = WindowBackend::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let mut frame = observe(&daemon).await;
     for invalid in [
         json!(null),
@@ -560,7 +561,7 @@ async fn checked_press_cannot_downgrade_to_dispatch_or_retry() {
 #[tokio::test]
 async fn mac_cua_explicit_dwell_yields_writer_and_next_turn_revalidates() {
     let backend = WindowBackend::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let mut frame = observe(&daemon).await;
     frame["post_action_sleep_ms"] = json!(5000);
     let work = daemon.handle(request(&frame));

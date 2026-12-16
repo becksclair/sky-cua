@@ -1,16 +1,14 @@
 //! Browse's public id is a reusable slug. Bind it to the paired extension's
 //! non-secret UUID from the CLI, without opening any browser or relay files.
 use super::*;
-use sky_cua_platform::config::machine_config_path;
+use sky_cua_platform::config::machine_config_path_with_env;
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    process::Stdio,
     sync::OnceLock,
 };
-use tokio::process::Command;
 
 const ALIAS: &str = "Another Browse profile name matches the selected id. Give that profile a distinct Browse name before retrying";
 const SETUP: &str = "Run sky-cua-service setup-browse for Brave Default or configure both browse_id and browse_name, then restart Sky";
@@ -48,8 +46,8 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-pub(super) fn binding_path(explicit: Option<&str>) -> Result<PathBuf> {
-    let mut name = machine_config_path()
+pub(super) fn binding_path(explicit: Option<&str>, env: &Env) -> Result<PathBuf> {
+    let mut name = machine_config_path_with_env(env)
         .context("Set SKY_CUA_CONFIG_PATH for Browse")?
         .into_os_string();
     name.push(".browse-");
@@ -114,19 +112,19 @@ impl Selection {
             && self.path == other.path
     }
 
-    pub fn load() -> Result<Self> {
-        let config = load_machine_config()
+    pub fn load(env: &Env) -> Result<Self> {
+        let config = load_machine_config_with_env(env)
             .map_err(|_| anyhow::anyhow!("Invalid Browse machine configuration"))?
             .browser_control;
         let binary = binary(&config)?.to_owned();
         let (id, path, expected) = match (&config.browse_id, &config.browse_name) {
             (Some(id), Some(name)) if valid_id(id) && !name.trim().is_empty() => {
-                let path = binding_path(Some(id))?;
+                let path = binding_path(Some(id), env)?;
                 let expected = read_pin(&path)?;
                 (id.clone(), path, expected)
             }
             (None, None) => {
-                let path = binding_path(None)?;
+                let path = binding_path(None, env)?;
                 let pin = read_pin(&path)?.context(SETUP)?;
                 (pin.id.clone(), path, Some(pin))
             }
@@ -143,8 +141,14 @@ impl Selection {
         })
     }
 
-    pub async fn verify<'a>(&self, status: &'a Value, persist: bool) -> Result<(&'a Value, Pin)> {
+    pub async fn verify<'a>(
+        &self,
+        cli: &dyn Cli,
+        status: &'a Value,
+        persist: bool,
+    ) -> Result<(&'a Value, Pin)> {
         let (profile, pin) = identify(
+            cli,
             &self.binary,
             status,
             &self.id,
@@ -168,6 +172,7 @@ impl Selection {
 }
 
 pub(super) async fn identify<'a>(
+    cli: &dyn Cli,
     binary: &str,
     status: &'a Value,
     id: &str,
@@ -216,19 +221,8 @@ pub(super) async fn identify<'a>(
             && field(&status["relay"], "version")?.starts_with("0.4."),
         "Incompatible Browse relay or extension. Use Browse 0.4.x"
     );
-    let output = Command::new(binary)
-        .args(["pair", "--list"])
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .context("Cannot list Browse pairings. Check browse_binary")?;
-    ensure!(
-        output.status.success(),
-        "Cannot verify profile. Check browse pair --list"
-    );
-    Ok((profile, paired(&output.stdout, id, name)?))
+    let pairings = cli.pairings(binary).await?;
+    Ok((profile, paired(&pairings, id, name)?))
 }
 
 // v0.4 prints one unindented heading followed by profile, paired and

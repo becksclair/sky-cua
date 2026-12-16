@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use sky_cua_platform::{
-    effect_trace::{Event, record},
+    effect_trace::{self, Event, Trace},
     model::CuaCancellation,
 };
 use tokio::sync::{Mutex, MutexGuard, oneshot, watch};
@@ -41,6 +41,7 @@ pub(crate) struct ActionVisuals {
     command_lane: Arc<Mutex<()>>,
     calls: AtomicU64,
     dropped: Arc<AtomicU64>,
+    trace: Trace,
 }
 
 impl From<OverlayController> for ActionVisuals {
@@ -52,6 +53,7 @@ impl From<OverlayController> for ActionVisuals {
             command_lane: Arc::default(),
             calls: AtomicU64::new(0),
             dropped: Arc::default(),
+            trace: effect_trace::process().clone(),
         }
     }
 }
@@ -103,7 +105,7 @@ impl ActionVisuals {
         if self.enabled {
             visual.target = mac_target(request);
             if let Some(state) = visual.target.clone() {
-                record(call, Event::CursorPublish);
+                self.trace.record(call, Event::CursorPublish);
                 self.publish(Update {
                     publication: Publication::Target,
                     inherit_point: false,
@@ -113,7 +115,7 @@ impl ActionVisuals {
                 });
             }
         }
-        record(call, Event::Dispatch);
+        self.trace.record(call, Event::Dispatch);
         visual
     }
 
@@ -151,7 +153,7 @@ impl ActionVisuals {
                     if old.call == new.call && new.state.is_some() {
                         new.publication = Publication::Target;
                     } else {
-                        record(old.call, Event::Lost);
+                        self.trace.record(old.call, Event::Lost);
                     }
                 }
                 queue.pop_back();
@@ -418,7 +420,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn unavailable_host_preserves_synthetic_point_and_withdraws_refused_target() {
-        let missing = super::super::tests::unique_temp_dir("missing-action-host");
+        let missing = crate::test_paths::unique_temp_dir("missing-action-host");
         let visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
             missing.join("absent"),
             missing.join("absent.sock"),
@@ -441,7 +443,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn host_cannot_echo_a_withdrawn_point_on_status_show_or_key() {
-        let dir = super::super::tests::unique_temp_dir("withdraw");
+        let dir = crate::test_paths::unique_temp_dir("withdraw");
         let binary = dir.join("overlay");
         test_support::write_fake_overlay_host(&binary);
         let visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
@@ -542,16 +544,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn coalescing_feedback_does_not_report_a_second_target_outcome() {
-        let dir = super::super::tests::unique_temp_dir("cursor-trace");
+        let dir = crate::test_paths::unique_temp_dir("cursor-trace");
         let trace = dir.join("events");
-        // SAFETY: nextest runs each test in its own process. No worker has started.
-        unsafe { std::env::set_var("SKY_CUA_EFFECT_TRACE", &trace) };
         let binary = dir.join("overlay");
         test_support::write_fake_overlay_host(&binary);
-        let visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
+        let mut visuals = ActionVisuals::from(OverlayController::new_for_tests_with_host(
             binary,
             dir.join("cursor.sock"),
         ));
+        visuals.trace =
+            Trace::from_env(&sky_cua_platform::Env::empty().with("SKY_CUA_EFFECT_TRACE", &trace));
         let request = click();
         let sent = visuals.begin(&request);
         let mut controller = visuals.lock().await;

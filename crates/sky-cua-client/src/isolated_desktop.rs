@@ -49,6 +49,7 @@ use probe::{
     parse_xpra_info_dbus_address, parse_xpra_info_xauthority, read_x_lock_names,
     xpra_list_has_live_display,
 };
+use sky_cua_platform::Env;
 use sky_cua_platform::config::{
     CODEX_BROWSER_SOCKET_PATH_ENV, Lifecycle, ResolvedIsolatedDesktop, ViewerMode,
 };
@@ -109,6 +110,7 @@ impl IsolatedDesktopHandle {
     /// a free display number, persisting the choice to
     /// `$XDG_RUNTIME_DIR/sky-cua/isolated-display` so later calls reuse it.
     pub fn ensure(cfg: &ResolvedIsolatedDesktop) -> Result<Self> {
+        let env = &Env::process();
         // Name the missing dependency up front so the fail-closed error in the
         // spine is actionable, instead of a generic spawn failure surfacing from
         // deep inside `start_xpra_desktop`/`xpra_session_is_healthy`.
@@ -129,7 +131,7 @@ impl IsolatedDesktopHandle {
         let display_number = parse_display_number(&display)
             .ok_or_else(|| anyhow!("invalid isolated desktop display string: {display}"))?;
         let _lifecycle_lease = IsolatedDesktopLifecycleLease::acquire(display_number)?;
-        let socket_path = isolated_socket_path(display_number)?;
+        let socket_path = isolated_socket_path(display_number, env)?;
 
         // Size the virtual display. An explicit `"<w>x<h>"` is used verbatim;
         // `"auto"` (the default) becomes three-quarters of the largest connected
@@ -150,7 +152,7 @@ impl IsolatedDesktopHandle {
             let (xpra_dbus_address, xauthority) = xpra_info_environment(&display)?;
             let dbus_address = match xpra_dbus_address.clone() {
                 Some(address) => address,
-                None => recover_owned_bus(display_number).ok_or_else(|| {
+                None => recover_owned_bus(display_number, env).ok_or_else(|| {
                     anyhow!(
                         "reused xpra session {display} reports no sandbox \
                          {XPRA_INFO_DBUS_ADDRESS_KEY} and no live client-owned sandbox \
@@ -166,7 +168,7 @@ impl IsolatedDesktopHandle {
             // record is left as it was.
             #[cfg(target_os = "linux")]
             if let Err(error) =
-                xpra_ownership::record_session(display_number, xpra_dbus_address.as_deref())
+                xpra_ownership::record_session(display_number, xpra_dbus_address.as_deref(), env)
             {
                 // `display` is shadowed inside tracing's macros; bind it first.
                 let xpra_display = display.as_str();
@@ -203,7 +205,7 @@ impl IsolatedDesktopHandle {
         // The session was just found unhealthy, so skip the health probe that
         // `heal_recorded_orphan` would repeat.
         #[cfg(target_os = "linux")]
-        if xpra_ownership::has_record(display_number) {
+        if xpra_ownership::has_record(display_number, env) {
             clean_up_recorded_orphan(display_number)?;
         }
 
@@ -230,7 +232,7 @@ impl IsolatedDesktopHandle {
         // xpra-provided bus needs no record — it is re-read from `xpra info` on
         // reuse.
         if owns_bus && let Some(pid) = bus_child.as_ref().map(Child::id) {
-            persist_owned_bus(display_number, &dbus_address, pid);
+            persist_owned_bus(display_number, &dbus_address, pid, env);
         }
 
         // AT-SPI is isolated-desktop readiness, not a daemon-side repair. Bring
@@ -470,7 +472,7 @@ pub fn stop(cfg: &ResolvedIsolatedDesktop) -> Result<String> {
         let _lifecycle_lease = IsolatedDesktopLifecycleLease::acquire(number)?;
         #[cfg(target_os = "linux")]
         terminate_atspi_session(number);
-        let socket_path = isolated_socket_path(number)?;
+        let socket_path = isolated_socket_path(number, &Env::process())?;
         stop_locked(&display, number, &socket_path)?;
         return Ok(display);
     }
@@ -483,6 +485,7 @@ pub fn stop(cfg: &ResolvedIsolatedDesktop) -> Result<String> {
 /// lease. AT-SPI termination intentionally happens in the caller first, while
 /// both private buses are reachable.
 fn stop_locked(display: &str, display_number: u32, socket_path: &Path) -> Result<()> {
+    let env = &Env::process();
     // Every step runs even when an earlier one fails, so one stuck process does
     // not strand the rest; the failures are reported together.
     let mut errors = Vec::new();
@@ -492,10 +495,10 @@ fn stop_locked(display: &str, display_number: u32, socket_path: &Path) -> Result
     // `xpra stop` cannot reach a session whose server already died; stop the
     // recorded roots directly.
     #[cfg(target_os = "linux")]
-    if let Err(error) = xpra_ownership::teardown_recorded(display_number) {
+    if let Err(error) = xpra_ownership::teardown_recorded(display_number, env) {
         errors.push(format!("{error:#}"));
     }
-    if let Err(error) = reap_persisted_owned_bus(display_number) {
+    if let Err(error) = reap_persisted_owned_bus(display_number, env) {
         errors.push(format!("{error:#}"));
     }
     terminate_isolated_daemon(socket_path);
@@ -514,7 +517,7 @@ fn stop_locked(display: &str, display_number: u32, socket_path: &Path) -> Result
 /// the display's lifecycle lease.
 #[cfg(target_os = "linux")]
 fn heal_recorded_orphan(display_number: u32) -> Result<()> {
-    if !xpra_ownership::has_record(display_number)
+    if !xpra_ownership::has_record(display_number, &Env::process())
         || xpra_session_is_healthy(&format!(":{display_number}"))?
     {
         return Ok(());
@@ -546,7 +549,7 @@ fn clean_up_recorded_orphan(display_number: u32) -> Result<()> {
     stop_locked(
         &display,
         display_number,
-        &isolated_socket_path(display_number)?,
+        &isolated_socket_path(display_number, &Env::process())?,
     )
     .with_context(|| {
         format!("cannot reuse {display}: its previous session could not be cleaned up")
@@ -674,13 +677,13 @@ fn first_available_display_number(lock_names: &BTreeSet<String>) -> u32 {
 /// `$XDG_RUNTIME_DIR/sky-cua/isolated-display`, where the chosen `auto` display
 /// number is persisted, or `None` when no runtime dir is available.
 fn isolated_display_state_path() -> Option<PathBuf> {
-    sky_cua_runtime_dir().map(|dir| dir.join("isolated-display"))
+    sky_cua_runtime_dir(&Env::process()).map(|dir| dir.join("isolated-display"))
 }
 
 /// The isolated daemon socket path for display number `N`:
 /// `$XDG_RUNTIME_DIR/sky-cua/service-isolated-<N>.sock`.
-fn isolated_socket_path(display_number: u32) -> Result<PathBuf> {
-    let dir = sky_cua_runtime_dir().ok_or_else(|| {
+fn isolated_socket_path(display_number: u32, env: &Env) -> Result<PathBuf> {
+    let dir = sky_cua_runtime_dir(env).ok_or_else(|| {
         anyhow!(
             "cannot resolve an isolated desktop socket path because XDG_RUNTIME_DIR \
              is not set"
@@ -690,8 +693,8 @@ fn isolated_socket_path(display_number: u32) -> Result<PathBuf> {
 }
 
 /// `$XDG_RUNTIME_DIR/sky-cua`, or `None` when `XDG_RUNTIME_DIR` is unset/empty.
-fn sky_cua_runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR")
+fn sky_cua_runtime_dir(env: &Env) -> Option<PathBuf> {
+    env.var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(|dir| PathBuf::from(dir).join("sky-cua"))
 }
@@ -803,7 +806,7 @@ fn finish_session_bringup(
     // Record the X server the moment it answers, before any further step can
     // fail or the client can die, so teardown can always reach it.
     #[cfg(target_os = "linux")]
-    xpra_ownership::record_session(display_number, None)?;
+    xpra_ownership::record_session(display_number, None, &Env::process())?;
     #[cfg(not(target_os = "linux"))]
     let _ = display_number;
     let geometry = read_settled_geometry(display, expected)?;
@@ -814,7 +817,7 @@ fn finish_session_bringup(
     let (dbus_address, owns_bus, bus_child) = match xpra_dbus_address {
         Some(address) => {
             #[cfg(target_os = "linux")]
-            xpra_ownership::record_session(display_number, Some(&address))?;
+            xpra_ownership::record_session(display_number, Some(&address), &Env::process())?;
             (address, false, None)
         }
         None => {

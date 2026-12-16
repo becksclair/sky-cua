@@ -189,6 +189,8 @@ fn contended_rotation_drops_events_past_the_hard_cap() {
     assert!(std::fs::metadata(&path).unwrap().len() <= cap * HARD_CAP_ROTATIONS + 10);
     assert!(!old_path_for(&path).exists());
 
+    // Closing alone leaves the lock held by any child mid-fork in another test.
+    holder.unlock().unwrap();
     drop(holder);
     log.inner.lock().unwrap().rotate_retry_at = None;
     write(&log, b"after\n");
@@ -214,6 +216,8 @@ fn failed_rotation_is_retried_at_most_once_per_interval() {
         "a contended rotation must arm the throttle"
     );
 
+    // Closing alone leaves the lock held by any child mid-fork in another test.
+    holder.unlock().unwrap();
     drop(holder);
     write(&log, b"c\n");
     assert!(

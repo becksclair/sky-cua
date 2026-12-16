@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -504,6 +504,14 @@ impl std::fmt::Debug for RepairLock {
     }
 }
 
+impl Drop for RepairLock {
+    /// Closing the file is not enough: a subprocess forked by another thread
+    /// keeps a copy of the descriptor, and with it the lock, until it execs.
+    fn drop(&mut self) {
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 fn acquire_repair_lock(authority: &ValidatedAuthority) -> Result<RepairLock, String> {
     let repair_dir = authority.runtime_dir.join("sky-cua");
     match fs::create_dir(&repair_dir) {
@@ -623,11 +631,10 @@ fn write_last_attempt(lock: &mut RepairLock, now: i64) -> Result<(), String> {
 mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    static TEST_ID: AtomicU64 = AtomicU64::new(0);
+    use crate::test_dir::TestDir;
 
     #[derive(Clone)]
     struct FakeClock {
@@ -683,11 +690,8 @@ mod tests {
         })
     }
 
-    fn test_authority() -> (PathBuf, UnixListener) {
-        let id = TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let runtime =
-            std::env::temp_dir().join(format!("sky-cua-atspi-repair-{}-{id}", std::process::id()));
-        fs::create_dir(&runtime).unwrap();
+    fn test_authority() -> (TestDir, UnixListener) {
+        let runtime = TestDir::new("atspi-repair");
         let listener = UnixListener::bind(runtime.join("bus")).unwrap();
         (runtime, listener)
     }
@@ -786,7 +790,7 @@ mod tests {
         let repair = RepairCoordinator {
             authority: Some(RepairAuthority {
                 bus_address: "unix:path=/tmp/custom-bus".to_string(),
-                ..RepairAuthority::for_test(runtime, unsafe { libc::geteuid() })
+                ..RepairAuthority::for_test(runtime.to_path_buf(), unsafe { libc::geteuid() })
             }),
             runner: runner.clone(),
             clock: Arc::new(FakeClock { now: 10_000 }),
@@ -905,7 +909,7 @@ mod tests {
         .unwrap();
 
         let later = RepairCoordinator::for_test(
-            runtime,
+            runtime.to_path_buf(),
             unsafe { libc::geteuid() },
             runner.clone(),
             Arc::new(FakeClock {

@@ -236,6 +236,7 @@ mod tests {
 
     use super::OverlayHostConnection;
     use super::lifecycle::{ManagedOverlayHost, TcpEndpoint};
+    use crate::test_paths::unique_temp_dir;
 
     #[test]
     fn disabled_host_without_reporting_acknowledges_request() {
@@ -355,8 +356,7 @@ mod tests {
         // Hold the reservation through setup and release it only now, immediately
         // before send() spawns the child that rebinds the port, so nothing can
         // claim it during test setup. The child's SO_REUSEADDR retry covers the
-        // unavoidable handoff window; nextest serializes overlay tests so no
-        // sibling test competes for the port.
+        // unavoidable handoff window.
         drop(port_reservation);
         let diagnostic = host
             .send(capabilities_message())
@@ -376,16 +376,6 @@ mod tests {
             reason: None,
             arrival_wait: None,
         }
-    }
-
-    fn unique_temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = crate::test_paths::socket_temp_root().join(format!(
-            "sky-cua-agent-cursor-{name}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
     }
 
     /// Reserve an ephemeral local TCP port, returning the bound listener so the
@@ -466,13 +456,6 @@ while True:
 
     #[cfg(unix)]
     fn write_bad_reply_overlay_host(path: &std::path::Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::write(path, script).expect("write bad overlay host");
-        let mut permissions = std::fs::metadata(path)
-            .expect("bad host metadata")
-            .permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(path, permissions).expect("chmod bad overlay host");
+        crate::test_paths::write_executable(path, script);
     }
 }
