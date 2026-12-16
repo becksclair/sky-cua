@@ -457,7 +457,7 @@ async fn direct_phone_content_describe_and_release_dispatch_to_companion() {
     responder.await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_epoch_supersession_replaces_old_manager_session() {
     let (mut manager, _runner) = adb_only_manager();
     let direct = DirectRuntimeHandle::new();
@@ -879,7 +879,7 @@ async fn direct_observe_registers_its_appshot_as_an_actionable_phone_snapshot() 
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_list_and_connect_do_not_require_adb_or_fake_a_serial() {
     let (mut manager, runner) = adb_only_manager();
     let direct = DirectRuntimeHandle::new();
@@ -927,7 +927,7 @@ async fn direct_list_and_connect_do_not_require_adb_or_fake_a_serial() {
     assert_eq!(runner.recorded_calls().len(), before_connect);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_observe_invalidation_does_not_treat_missing_adb_serial_as_disconnect() {
     let (mut manager, runner) = adb_only_manager();
     let direct = DirectRuntimeHandle::new();
@@ -1140,7 +1140,7 @@ async fn direct_press_key_dispatches_current_epoch_without_adb_or_replay() {
     responder.await.expect("responder task");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_appshot_identity_mismatch_fence_rejects_session_device_and_epoch() {
     let (mut manager, _runner) = adb_only_manager();
     let direct = DirectRuntimeHandle::new();
@@ -1182,7 +1182,7 @@ async fn direct_appshot_identity_mismatch_fence_rejects_session_device_and_epoch
     assert!(!manager.appshot_matches(&wrong_session, "missing-session"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn direct_missing_appshot_rejects_grouped_mutation_without_dispatch() {
     let (mut manager, _runner) = adb_only_manager();
     let direct = DirectRuntimeHandle::new();

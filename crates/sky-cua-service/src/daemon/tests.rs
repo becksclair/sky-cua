@@ -2026,9 +2026,12 @@ async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
 #[tokio::test]
 async fn browse_status_uses_request_deadline() {
     let dir = unique_temp_dir("status-browse");
-    let daemon = daemon_with_browse(&dir, STALLED_BROWSE);
+    let mut daemon = daemon_with_browse(&dir, STALLED_BROWSE);
+    daemon.browser_control_runtime = Some(
+        crate::browser::BrowserControlRuntime::with_status_timeout(Duration::from_millis(100)),
+    );
     let response = tokio::time::timeout(
-        Duration::from_secs(7),
+        Duration::from_secs(1),
         daemon.handle(browser_status_request()),
     )
     .await;

@@ -228,15 +228,15 @@ fn global_timeout_also_bounds_reading_the_response_body() {
     // Leave time for the initial loopback connection even on a busy runner.
     // The body arrives after the assertion deadline so a successful read or
     // an unbounded read cannot satisfy the test.
-    reply.body_delay = Duration::from_millis(1500);
+    reply.body_delay = Duration::from_millis(800);
     let server = Server::start(vec![reply]);
-    let client = ModelClient::new(Duration::from_millis(500), 1024).unwrap();
+    let client = ModelClient::new(Duration::from_millis(300), 1024).unwrap();
     let started = Instant::now();
     let error = client
         .post_json(&server.endpoint, &[], &json!({}))
         .unwrap_err();
     assert_eq!(error, ModelError::Transport);
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_millis(700));
     let (requests, _) = server.finish();
     assert_eq!(requests.len(), 1);
 }

@@ -63,6 +63,7 @@ export interface RuntimeManagerOptions {
   env?: NodeJS.ProcessEnv;
   allowHostNode?: boolean;
   defaultTimeoutMs?: number;
+  sigtermGraceMs?: number;
   onStderr?: (text: string) => void;
   onElicitation?: (
     request: Record<string, unknown>,
@@ -445,6 +446,9 @@ export class RuntimeManager {
         this.authenticatedFetch(input, init, signal),
       onConfig: (operation, payload, signal) =>
         this.configBridge(operation, payload, signal),
+      ...(this.options.sigtermGraceMs === undefined
+        ? {}
+        : { sigtermGraceMs: this.options.sigtermGraceMs }),
       ...(this.options.onStderr === undefined
         ? {}
         : { onStderr: this.options.onStderr }),

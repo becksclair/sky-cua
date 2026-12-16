@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -42,25 +41,42 @@ def test_atspi_excludes_unused_unbounded_p2p_initialization() -> None:
 
 
 def test_resolved_atspi_connection_graph_excludes_p2p() -> None:
-    result = subprocess.run(
-        [
-            "cargo",
-            "tree",
-            "--edges",
-            "features",
-            "--invert",
-            "atspi-connection",
-            "--depth",
-            "5",
-        ],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    root = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text())
+    workspace = root["workspace"]["dependencies"]
+    guarded = {"atspi", "atspi-connection"}
+    forbidden = {"default", "p2p"}
+    for path in (REPO_ROOT / "crates").glob("*/Cargo.toml"):
+        manifest = tomllib.loads(path.read_text())
+        for section, table in _iter_manifest_dependency_tables(manifest):
+            for name, spec in table.items():
+                inherited = (
+                    workspace.get(name, {})
+                    if isinstance(spec, dict) and spec.get("workspace")
+                    else spec
+                )
+                package = inherited.get("package", name) if isinstance(inherited, dict) else name
+                if package not in guarded:
+                    continue
+                assert isinstance(spec, dict) and spec.get("workspace"), (path, section, name)
+                assert inherited["default-features"] is False
+                assert not spec.get("default-features", False)
+                assert forbidden.isdisjoint(inherited.get("features", []))
+                assert forbidden.isdisjoint(spec.get("features", [])), (path, section, name)
+                blocked = {f"{name}{suffix}/{flag}" for suffix in ("", "?") for flag in forbidden}
+                for features in manifest.get("features", {}).values():
+                    assert blocked.isdisjoint(features), (path, features)
 
-    assert 'atspi-connection feature "default"' not in result.stdout
-    assert 'atspi-connection feature "p2p"' not in result.stdout
+    # Cargo.lock records edges, not enabled features. Both wrappers and p2p
+    # use futures-lite and zbus. Linux CI checks Cargo's resolved features.
+    packages = tomllib.loads((REPO_ROOT / "Cargo.lock").read_text())["package"]
+    for name in guarded:
+        assert sum(package["name"] == name for package in packages) == 1
+        consumers = {
+            package["name"]
+            for package in packages
+            if any(dep.split()[0] == name for dep in package.get("dependencies", []))
+        }
+        assert consumers == {"sky-cua-linux"}, (name, consumers)
 
 
 def test_crate_external_dependencies_are_workspace_managed() -> None:

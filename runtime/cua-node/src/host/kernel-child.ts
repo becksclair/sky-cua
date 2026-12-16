@@ -16,6 +16,8 @@ import {
 
 export interface KernelChildOptions {
   nodePath: string;
+  sigtermGraceMs?: number;
+  sigkillGraceMs?: number;
   cwd: string;
   env: NodeJS.ProcessEnv;
   onStderr?: (text: string) => void;
@@ -509,13 +511,17 @@ export class KernelChild {
   ): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill("SIGTERM");
-    const exitedAfterTerm = await waitForExit(child, SIGTERM_EXIT_DEADLINE_MS);
+    const exitedAfterTerm = await waitForExit(
+      child,
+      this.options.sigtermGraceMs ?? SIGTERM_EXIT_DEADLINE_MS,
+    );
     if (exitedAfterTerm) return;
     child.kill("SIGKILL");
-    const exitedAfterKill = await waitForExit(child, SIGKILL_EXIT_DEADLINE_MS);
+    const deadline = this.options.sigkillGraceMs ?? SIGKILL_EXIT_DEADLINE_MS;
+    const exitedAfterKill = await waitForExit(child, deadline);
     if (!exitedAfterKill)
       throw new Error(
-        `node_repl kernel did not exit within ${SIGKILL_EXIT_DEADLINE_MS}ms after SIGKILL`,
+        `node_repl kernel did not exit within ${deadline}ms after SIGKILL`,
       );
   }
 }

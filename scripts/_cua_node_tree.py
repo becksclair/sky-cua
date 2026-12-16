@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import cast
 
@@ -70,15 +71,18 @@ def _files(root: Path) -> list[Path]:
 
 def _file_manifest(root: Path, *, excluded: Iterable[str] = ()) -> list[dict[str, object]]:
     excluded_set = set(excluded)
-    return [
-        {
+
+    def entry(path: Path) -> dict[str, object]:
+        return {
             "path": path.relative_to(root).as_posix(),
             "sha256": sha256_file(path),
             "size_bytes": path.stat().st_size,
         }
-        for path in _files(root)
-        if path.relative_to(root).as_posix() not in excluded_set
-    ]
+
+    paths = [path for path in _files(root) if path.relative_to(root).as_posix() not in excluded_set]
+    # map preserves the sorted order used by _tree_hash.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(entry, paths))
 
 
 def _tree_hash(root: Path) -> tuple[str, int, int]:
@@ -89,12 +93,8 @@ def _tree_hash(root: Path) -> tuple[str, int, int]:
 
 def _fsync_tree(root: Path) -> None:
     directories = [root]
-    for path in _files(root):
-        descriptor = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+    # Rebuildable artifacts are hash-verified before publication. Flush directory
+    # entries without forcing a separate disk barrier for every file.
     directories.extend(
         path for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()) if path.is_dir()
     )
