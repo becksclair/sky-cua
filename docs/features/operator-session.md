@@ -242,13 +242,15 @@ median and gives up checking the whole plan before the first press.
 
 ## Guest trial
 
-`just verify-macos-smokes operator` runs five sessions, one after another,
+`just verify-macos-smokes operator` runs seven sessions, one after another,
 against a synthetic AppKit window in a disposable Sky Box guest. It uses the
 real backend, a scripted planner and no model. Every command is sent once.
 
 | Session | What happens | Ended by |
 | --- | --- | --- |
+| `unmonitored` | The window turns on secure input, so macOS lets nothing listen and the monitor cannot arm. Then a resume and one sequence | a `stop` message |
 | `runs` | Eleven sequences of four verified presses | a `stop` message |
+| `delays` | 28 pairs of sequences. The planner waits the recorded planning time of a model run, once from the early read and once from `ready` | a `stop` message |
 | `escape` | Escape while the third press is being checked | Escape |
 | `activity` | Another key during a read, then a resume and one sequence | the transport closing |
 | `dropped` | One sequence | dropping the server task |
@@ -260,24 +262,32 @@ posts the keys. `live_operator_session` records the daemon's claims, and
 trial fails if
 
 - a press is missing, happens twice, or falls outside its command and its proof
+- the next read of the window's title does not count every press
 - a command ends as anything but the expected event
+- a command runs before the monitor is armed, or while it cannot arm
 - anything reaches the window after Escape or during the pause, for one second
 - the paused read is used, or an old plan is accepted after the resume
 - an event tap exists before consent, is missing while the session runs, or is
   still there one second after `closed`
+- a key, button or process is left over
 - the window logs input that the trial did not send
 
-`evidence/operator.json` holds the times: the first sequence alone, and the
-median and p95 of the other ten. They describe one unoptimized build in one
-guest with no model. Keep them apart from the bounds above.
+`evidence/operator.json` holds the times of a release build in one guest. No
+model runs. `observe_plan_act` covers a read, a recorded planning time and four
+proven presses, so it can stand beside the bounds above. It is still not a model
+run, and the window is a different one.
 
-The trial does not show
+The trial runs in the test binary `live_operator_session`, with the grants that
+the guest image already gives `tart-guest-agent`. It reads their status and
+never asks for one. It does not show
 
+- the installed service's permissions or how it would start a session. Both
+  belong to #179
 - input from a physical keyboard. The keys are posted at the HID level by
   another process, as in the [local takeover](local-takeover.md) trial
 - a stop while a press is on its way to the app. Both interruptions are placed
   where the result is certain
-- the daemon as installed, its socket, or any caller other than this test
+- the daemon's socket, or any caller other than this test
 - that the monitor's tap is gone when `closed` arrives. The monitor can stop
   nothing from then on, and its thread removes the tap shortly afterwards
 - lock, sleep, user switching or a monitor that the system disables
