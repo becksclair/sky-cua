@@ -145,7 +145,7 @@ cargo nextest run --workspace   # install once: cargo install cargo-nextest
 uv sync --dev
 uv run ruff format scripts
 uv run ruff check scripts
-uv run basedpyright
+uv run ty check scripts
 uv run pytest
 ```
 

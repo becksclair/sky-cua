@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1633,7 +1634,7 @@ def wait_for_remote_process(
         return returncode, f"remote process timed out after {timeout:g}s"
 
 
-def write_host_summary(path: Path, summary: dict[str, object]) -> None:
+def write_host_summary(path: Path, summary: Mapping[str, object]) -> None:
     path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

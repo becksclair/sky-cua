@@ -136,7 +136,7 @@ Python harness:
 ```powershell
 uv run ruff format --check scripts
 uv run ruff check scripts
-uv run basedpyright
+uv run ty check scripts
 uv run pytest
 ```
 

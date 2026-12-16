@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -836,16 +837,16 @@ def test_generic_mcp_config_pins_canonical_launch_policy(
     monkeypatch.setenv("SKY_CUA_SURFACES", "browser")
 
     config = install_mcp_server.generate_mcp_config(client_path, target_dir, launch_policy=policy)
-    server = config["mcpServers"]["computer-use"]  # type: ignore[index]
+    server = cast(dict[str, Any], config["mcpServers"])["computer-use"]
 
-    assert "SKY_CUA_MCP_TOOL_PROFILE" not in server["env"]  # type: ignore[operator]
-    assert server["env"][install_mcp_server.MCP_BROWSER_EVAL_ENV] == "on"  # type: ignore[index]
-    assert server["env"][install_mcp_server.MCP_MODEL_SUPPORTS_IMAGES_ENV] == "false"  # type: ignore[index]
-    assert server["env"][install_mcp_server.MCP_PRESENCE_ENABLED_ENV] == "1"  # type: ignore[index]
-    assert "SKY_CUA_SURFACES" not in server["env"]  # type: ignore[operator]
-    assert "SKY_CUA_SURFACES" in server["env_vars"]  # type: ignore[operator]
+    assert "SKY_CUA_MCP_TOOL_PROFILE" not in server["env"]
+    assert server["env"][install_mcp_server.MCP_BROWSER_EVAL_ENV] == "on"
+    assert server["env"][install_mcp_server.MCP_MODEL_SUPPORTS_IMAGES_ENV] == "false"
+    assert server["env"][install_mcp_server.MCP_PRESENCE_ENABLED_ENV] == "1"
+    assert "SKY_CUA_SURFACES" not in server["env"]
+    assert "SKY_CUA_SURFACES" in server["env_vars"]
     for name in install_mcp_server.RECOGNIZED_MCP_LAUNCH_ENV:
-        assert name in server["env_vars"]  # type: ignore[operator]
+        assert name in server["env_vars"]
 
 
 def test_pi_wrapper_exports_canonical_launch_policy(
@@ -886,8 +887,8 @@ def test_host_adapters_do_not_forward_caller_provenance(
     env_name = install_mcp_server.MCP_CALLER_PROVENANCE_ENV
 
     generic = install_mcp_server.generate_mcp_config(client_path, target_dir)
-    generic_env = generic["mcpServers"]["computer-use"]["env"]  # type: ignore[index]
-    assert env_name not in generic_env  # type: ignore[index]
+    generic_env = cast(dict[str, Any], generic["mcpServers"])["computer-use"]["env"]
+    assert env_name not in generic_env
 
     opencode_path = install_mcp_server.install_opencode(target_dir, client_path)
     opencode_env = json.loads(opencode_path.read_text(encoding="utf-8"))["mcp"]["sky_cua"][
@@ -982,11 +983,12 @@ def test_browser_control_runtime_env_is_optional_forwarded_and_idempotent(
         monkeypatch.delenv(name, raising=False)
 
     default_direct = install_mcp_server.generate_mcp_config(client_path, target_dir)
-    default_direct_env = default_direct["mcpServers"]["computer-use"]["env"]  # type: ignore[index]
+    default_direct_server = cast(dict[str, Any], default_direct["mcpServers"])["computer-use"]
+    default_direct_env = default_direct_server["env"]
     assert control_mode not in default_direct_env
     assert socket_path not in default_direct_env
-    assert control_mode in default_direct["mcpServers"]["computer-use"]["env_vars"]  # type: ignore[index]
-    assert socket_path in default_direct["mcpServers"]["computer-use"]["env_vars"]  # type: ignore[index]
+    assert control_mode in default_direct_server["env_vars"]
+    assert socket_path in default_direct_server["env_vars"]
 
     default_opencode_path = install_mcp_server.install_opencode(target_dir, client_path)
     default_opencode_env = json.loads(default_opencode_path.read_text(encoding="utf-8"))["mcp"][
@@ -1008,9 +1010,9 @@ def test_browser_control_runtime_env_is_optional_forwarded_and_idempotent(
     monkeypatch.setenv("DISPLAY", "   ")
 
     direct = install_mcp_server.generate_mcp_config(client_path, target_dir)
-    direct_env = direct["mcpServers"]["computer-use"]["env"]  # type: ignore[index]
-    assert direct_env[control_mode] == "browse"  # type: ignore[index]
-    assert direct_env[socket_path] == "/run/user/1000/sky cua/codex-browser.sock"  # type: ignore[index]
+    direct_env = cast(dict[str, Any], direct["mcpServers"])["computer-use"]["env"]
+    assert direct_env[control_mode] == "browse"
+    assert direct_env[socket_path] == "/run/user/1000/sky cua/codex-browser.sock"
 
     opencode_path = install_mcp_server.install_opencode(target_dir, client_path)
     first_opencode = opencode_path.read_bytes()

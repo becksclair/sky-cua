@@ -37,6 +37,12 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-js-${{ runner.os }}-${{ hashFiles('packages/**/bun.lock', 'runtime/cua-node/bun.lock') }}
+          restore-keys: bun-js-${{ runner.os }}-
+
       # runtime/cua-node and browser-use tests spawn `node`; match the
       # engines pin in packages/browser-use/package.json.
       - uses: actions/setup-node@v7

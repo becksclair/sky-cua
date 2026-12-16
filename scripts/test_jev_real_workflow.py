@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -221,7 +221,7 @@ def test_full_flow_proves_bytes_and_private_profiles(
 ) -> None:
     folder = tmp_path / "flow"
     desktop = FakeDesktop(folder)
-    result = workflow.run_flow(desktop, None, folder, "baseline", dry=True)  # type: ignore[arg-type]
+    result = workflow.run_flow(cast(Any, desktop), None, folder, "baseline", dry=True)
     assert result["success"]
     assert result["wrong_targets"] == 0
     assert result["total_ms"] > 0
@@ -242,7 +242,7 @@ def test_wrong_target_is_counted_persisted_and_never_acted_on(
 ) -> None:
     folder = tmp_path / "wrong"
     desktop = FakeDesktop(folder, wrong=True)
-    result = workflow.run_flow(desktop, Judges(choice="e2"), folder, "hybrid")  # type: ignore[arg-type]
+    result = workflow.run_flow(cast(Any, desktop), Judges(choice="e2"), folder, "hybrid")
     assert not result["success"]
     assert result["wrong_targets"] == 1
     assert len(desktop.action_checkpoints) == 0
@@ -258,7 +258,7 @@ def test_action_error_preserves_attempted_step_before_exception(
 ) -> None:
     folder = tmp_path / "error"
     result = workflow.run_flow(
-        FakeDesktop(folder, action_error=True),  # type: ignore[arg-type]
+        cast(Any, FakeDesktop(folder, action_error=True)),
         None,
         folder,
         "baseline",
@@ -394,7 +394,7 @@ def test_provider_error_keeps_pending_step_and_attempt_count(
 
     folder = tmp_path / "provider-error"
     desktop = FakeDesktop(folder)
-    result = workflow.run_flow(desktop, FailingJudges(), folder, "hybrid")  # type: ignore[arg-type]
+    result = workflow.run_flow(cast(Any, desktop), FailingJudges(), folder, "hybrid")
     assert not result["success"]
     assert result["jev_calls"] == 1 and result["terra_calls"] == 0
     assert result["steps"][0]["pending_model"] == "jev"

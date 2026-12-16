@@ -10,6 +10,7 @@ import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -193,7 +194,7 @@ def test_build_and_stage_builds_and_stages(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(
         _companion, "stage_companion_artifacts", lambda **_k: staged.__setitem__("called", True)
     )
-    recorded: dict[str, object] = {}
+    recorded: dict[str, Any] = {}
 
     def runner(command: list[str], env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
         recorded["command"] = command
@@ -203,7 +204,7 @@ def test_build_and_stage_builds_and_stages(monkeypatch: pytest.MonkeyPatch) -> N
     outcome = _companion.build_and_stage_companion(runner=runner, echo=lambda _m: None)
     assert outcome.status == "built"
     assert staged.get("called")
-    assert ":app:assembleDebug" in recorded["command"]  # type: ignore[operator]
+    assert ":app:assembleDebug" in recorded["command"]
     assert recorded["env"] == {"JAVA_HOME": "/opt/jdk21", "ANDROID_SDK_ROOT": "/opt/android-sdk"}
 
 

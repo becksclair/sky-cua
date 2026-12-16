@@ -11,10 +11,13 @@ on:
       - 'uv.lock'
       - 'install.py'
       - 'justfile'
+      # Contract tests read these trees (model docs, plugin/standalone packaging,
+      # env-key parity, workspace dep contracts, overlay spec/fixtures, agent guides).
       - 'packages/**'
       - 'runtime/**'
       - 'skills/**'
       - 'resources/**'
+      - 'opencode/.mcp.json'
       - 'opencode/resources/app-instructions/**'
       - 'goals/**'
       - 'specs/**'
@@ -23,18 +26,19 @@ on:
       - 'archive/plans/**'
       - 'assets/**'
       - 'bin/**'
-      - 'android/**'
+      - 'android/phone-companion/app/src/main/java/com/skycua/phonecompanion/**'
+      - 'android/phone-companion/app/src/test/resources/overlay/**'
+      - 'android/phone-companion/**/*.kts'
       - 'docs/**'
       - 'plans/**'
       - '.agents/**'
       - '.config/**'
-      - '.github/**'
+      - '.github/workflows/*.yml'
       - '.mcp.json'
       - '.codex-plugin/**'
       - '.claude-plugin/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'rust-toolchain.toml'
       - 'crates/**'
       - '*.md'
       - '**/AGENTS.md'
@@ -61,7 +65,7 @@ jobs:
         id: uv
         with:
           version: 0.13.13
-          cache-suffix: build-wheels-v2
+          cache-suffix: build-wheels-v3
           cache-dependency-glob: |
             pyproject.toml
             uv.lock
@@ -75,7 +79,7 @@ jobs:
           uv sync --dev --offline
           uv run --no-sync python -c 'import cairo; from gi.repository import GLib'
 
-      # pygobject and pycairo (pulled in by the pygobject-stubs dev
+      # pygobject and pycairo (pulled in by the Linux-only pygobject-stubs dev
       # dependency) ship only sdists on Linux and build against these.
       - name: Install system packages
         if: steps.cached-sync.outcome != 'success'
@@ -88,9 +92,15 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-browser-use-${{ runner.os }}-${{ hashFiles('packages/browser-use/bun.lock') }}
+          restore-keys: bun-browser-use-${{ runner.os }}-
+
       - uses: extractions/setup-just@v4
 
-      # The Python tests read the built Browser Use client.
+      # test_standalone_release.py reads packages/browser-use/build/{browser-client,sky-enhancements}.mjs.
       - name: Build Browser Use client
         working-directory: packages/browser-use
         run: |

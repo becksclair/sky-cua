@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -96,7 +97,7 @@ def test_every_invalid_fixture_has_named_validator_error() -> None:
 
 
 def test_hmac_transcript_is_stable_and_replay_fields_are_bound() -> None:
-    fields = {
+    fields: dict[str, Any] = {
         "protocol": "phone-control.v2",
         "device_id": "00000000-0000-4000-8000-000000000001",
         "server_nonce": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -117,8 +118,9 @@ def test_hmac_transcript_is_stable_and_replay_fields_are_bound() -> None:
     assert not verify_proof(secret, proof, **{**fields, "link_epoch": 5})
     assert not verify_proof(secret, proof, **{**fields, "client_nonce": "replay"})
     assert not verify_proof(secret, proof, **{**fields, "role": "saga"})
+    invalid_role_fields: dict[str, Any] = {**fields, "role": "unknown"}
     with pytest.raises(ValueError, match="role"):
-        auth_transcript(**{**fields, "role": "unknown"})
+        auth_transcript(**invalid_role_fields)
 
 
 def test_enrollment_is_single_use_and_expires_at_boundary() -> None:
@@ -136,7 +138,7 @@ def test_enrollment_is_single_use_and_expires_at_boundary() -> None:
 
 def test_enrollment_ack_transcript_matches_cross_language_fixture() -> None:
     fixture = json.loads((FIXTURES / "enrollment_ack_transcript.json").read_text())
-    fields = {
+    fields: dict[str, Any] = {
         "protocol": fixture["protocol"],
         "enrollment_id": fixture["enrollment_id"],
         "device_id": fixture["device_id"],

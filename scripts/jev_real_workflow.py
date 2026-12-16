@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 THRESHOLD = 0.8
 PAIR_COUNT = 3
 MIN_SAVINGS = 0.2
-STEPS = [
+STEPS: list[dict[str, Any]] = [
     {
         "id": "editor",
         "intent": "Replace the text of the current document in the main editing area.",

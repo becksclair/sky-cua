@@ -8,12 +8,12 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-    "basedpyright>=1.31.4",
     "pillow>=12.3.0",
-    "pygobject-stubs>=2.17.0",
+    "pygobject-stubs>=2.17.0; sys_platform == 'linux'",
     "pytest>=8.4.2",
     "pytest-xdist>=3.8.0",
     "ruff>=0.14.0",
+    "ty>=1.3.0",
 ]
 
 # pygobject-stubs picks its Gtk stub flavor at build time; the repo's only
@@ -57,7 +57,11 @@ known-first-party = [
 testpaths = ["scripts"]
 python_files = ["test_*.py", "*_test.py"]
 
-[tool.basedpyright]
+[tool.ty.environment]
+python-version = "3.12"
+root = ["scripts"]
+
+[tool.ty.src]
 include = ["scripts"]
 exclude = [
     "**/__pycache__",
@@ -66,18 +70,30 @@ exclude = [
     "dist",
     "target",
 ]
-pythonVersion = "3.12"
-typeCheckingMode = "standard"
-reportAny = false
-reportExplicitAny = false
-reportMissingImports = false
-# gi.repository modules are generated at runtime; pygobject-stubs is the only
-# resolvable form, so stub-without-source is expected, not a defect.
-reportMissingModuleSource = false
-reportMissingTypeStubs = false
-reportUnknownArgumentType = false
-reportUnknownMemberType = false
-reportUnknownVariableType = false
-reportUnknownParameterType = false
-reportUnknownLambdaType = false
-reportUnannotatedClassAttribute = false
+
+[tool.ty.rules]
+# Typeshed deprecates `@contextmanager -> Iterator[...]` in favor of
+# `Generator[...]`; keep check output focused on type errors.
+deprecated = "ignore"
+
+# Linux-only GTK / DBus helpers import `gi`, which is provided by
+# `pygobject-stubs` on Linux only.
+[[tool.ty.overrides]]
+include = [
+    "scripts/_kde_screencast.py",
+    "scripts/gtk_pointer_smoke_fixture.py",
+    "scripts/testing-vm/preauthorize_*.py",
+]
+
+[tool.ty.overrides.rules]
+import-not-found = "ignore"
+
+# Temporary while W3-C owns scripts/macos_qa/sequence.py; remove once its
+# untyped `call` and `row` dicts are annotated as `Payload`.
+[[tool.ty.overrides]]
+include = ["scripts/macos_qa/sequence.py"]
+
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+not-subscriptable = "ignore"
+unsupported-operator = "ignore"

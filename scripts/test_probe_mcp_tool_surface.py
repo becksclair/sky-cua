@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -79,7 +80,7 @@ def test_make_client_pins_the_macos_launch_policy(
     monkeypatch.setattr(probe, "McpClient", FakeClient)
     monkeypatch.setattr(probe, "resolve_client", lambda _installed, _home: tmp_path / "client")
     monkeypatch.setenv("SKY_CUA_MACOS_APP_LAUNCH", "1")
-    common = {
+    common: dict[str, Any] = {
         "installed": False,
         "phone_enabled": False,
         "codex_home": tmp_path,
@@ -211,7 +212,7 @@ def test_grouped_error_payload_requires_structured_error_code() -> None:
 
 
 def test_require_grouped_action_shape_rejects_vague_action_tools() -> None:
-    base_tools = [
+    base_tools: list[dict[str, Any]] = [
         {
             "name": "doctor",
             "annotations": {"readOnlyHint": True},

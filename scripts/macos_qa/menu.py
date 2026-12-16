@@ -128,7 +128,7 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             raw = reply["result"]["appshot"]
             assert raw["window_id"] == window["window_id"]
             assert raw["action_snapshot"]["session_id"] == "menu"
-            shot = {
+            shot: Payload = {
                 **raw,
                 "window": window,
                 "elements": raw["semantic_projection"]["elements"],
