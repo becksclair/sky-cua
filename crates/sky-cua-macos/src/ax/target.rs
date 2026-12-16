@@ -3,11 +3,12 @@
 use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
-use sky_cua_platform::model::{ActionRequest, ElementNode};
+use sky_cua_platform::model::{ActionName, ActionRequest, ElementNode};
 
 use super::element::{AxElement, as_string, cf_string};
 use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Inventory, Scope, descends_from, inspect, optional_element};
+use super::scroll::{Rect, frame, same_frame};
 use super::{AxRuntime, window};
 use crate::types::MacWindow;
 use crate::{permissions, windows};
@@ -34,6 +35,52 @@ pub(super) fn stale(reason: &str) -> BackendError {
         BackendErrorCode::SnapshotStale,
         format!("macOS {reason}; observe again"),
     )
+}
+
+enum SurfaceCheck {
+    Physical,
+    Keyboard,
+    ScrollBeforeActivation(Rect),
+}
+
+struct ValidatedSurface {
+    recipient: Option<i32>,
+    cover: Option<AxElement>,
+}
+
+// The server inventory is front to back and already restricted to the app.
+// Never skip an unverified surface in search of a more convenient sibling.
+fn covering_window(rows: &[MacWindow], target: &MacWindow, point: (f64, f64)) -> Option<u32> {
+    if !window::contains(&target.bounds, point) {
+        return None;
+    }
+    let first = rows
+        .iter()
+        .find(|row| window::contains(&row.bounds, point))?;
+    (first.window_id != target.window_id).then_some(first.window_id)
+}
+
+impl SurfaceCheck {
+    // A hit in another verified window of the same app is expected when
+    // scrolling a covered pane. This is only a preflight: before a physical
+    // wheel the activated window must pass the regular hit test.
+    fn allows_cover(
+        &self,
+        cover: Option<&AxElement>,
+        element: &AxElement,
+        hit: &AxElement,
+        guard: &JobGuard<'_>,
+    ) -> Result<bool, BackendError> {
+        let (Self::ScrollBeforeActivation(expected), Some(root)) = (self, cover) else {
+            return Ok(false);
+        };
+        if !same_frame(frame(element), Some(*expected)) {
+            return Err(stale("scroll target moved or changed"));
+        }
+        // AppKit can return the covering window itself for empty content.
+        // Its AXWindow is absent. The parent walk also matches the root.
+        descends_from(hit, root, guard)
+    }
 }
 
 /// Retained only for the lifetime of a single keyboard operation.
@@ -227,9 +274,37 @@ impl AxRuntime {
         drag_end: Option<(f64, f64)>,
         fallback_keys: Option<&[String]>,
     ) -> Result<Option<i32>, BackendError> {
-        self.validate_surface(request, point, drag_end, fallback_keys, false)
-            .await
-            .map(|(pid, _)| pid)
+        self.validate_surface(
+            request,
+            point,
+            drag_end,
+            fallback_keys,
+            SurfaceCheck::Physical,
+        )
+        .await
+        .map(|(pid, _)| pid)
+    }
+
+    pub(crate) async fn validate_before_activation(
+        &self,
+        request: &ActionRequest,
+        point: Option<(f64, f64)>,
+        drag_end: Option<(f64, f64)>,
+    ) -> Result<(), BackendError> {
+        let check = if request.action == ActionName::Scroll
+            && let Some(bounds) = request
+                .resolved_element
+                .as_ref()
+                .and_then(|e| e.bounds.as_ref())
+        {
+            let rect = crate::backend::actions::element_desktop_rect(request, bounds)?;
+            SurfaceCheck::ScrollBeforeActivation([rect.x, rect.y, rect.width, rect.height])
+        } else {
+            SurfaceCheck::Physical
+        };
+        self.validate_surface(request, point, drag_end, None, check)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn keyboard_recipient(
@@ -238,7 +313,7 @@ impl AxRuntime {
         fallback_keys: Option<&[String]>,
     ) -> Result<KeyboardRecipient, BackendError> {
         let (_, focused) = self
-            .validate_surface(request, None, None, fallback_keys, true)
+            .validate_surface(request, None, None, fallback_keys, SurfaceCheck::Keyboard)
             .await?;
         focused.ok_or_else(|| stale("window lost keyboard focus"))
     }
@@ -250,8 +325,9 @@ impl AxRuntime {
         point: Option<(f64, f64)>,
         drag_end: Option<(f64, f64)>,
         fallback_keys: Option<&[String]>,
-        keyboard: bool,
+        check: SurfaceCheck,
     ) -> Result<(Option<i32>, Option<KeyboardRecipient>), BackendError> {
+        let keyboard = matches!(check, SurfaceCheck::Keyboard);
         let retained = |node: Option<&ElementNode>| {
             node.and_then(|e| e.backend_ref.as_deref())
                 .and_then(super::refs::AxRef::parse)
@@ -307,8 +383,12 @@ impl AxRuntime {
                     Duration::ZERO
                 },
                 move |context, guard| {
-                    let recipient =
-                        observed.validate(context, guard, target.as_ref().map(|t| &t.0), point)?;
+                    let ValidatedSurface { recipient, cover } = observed.validated_surface(
+                        context,
+                        guard,
+                        target.as_ref().map(|t| &t.0),
+                        point,
+                    )?;
                     for (bound, at) in [(target.as_ref(), point), (destination.as_ref(), drag_end)]
                     {
                         let Some((element, stamp, owner)) = bound else {
@@ -326,7 +406,9 @@ impl AxRuntime {
                             let hit = context.app.element_at_position(x, y).map_err(|_| {
                                 stale("cannot confirm the target at the observed point")
                             })?;
-                            if !descends_from(&hit, element, guard)? {
+                            if !descends_from(&hit, element, guard)?
+                                && !check.allows_cover(cover.as_ref(), element, &hit, guard)?
+                            {
                                 return Err(stale(
                                     "another element now occupies the observed point",
                                 ));
@@ -398,6 +480,18 @@ impl Observation {
         target: Option<&AxElement>,
         point: Option<(f64, f64)>,
     ) -> Result<Option<i32>, BackendError> {
+        Ok(self
+            .validated_surface(context, guard, target, point)?
+            .recipient)
+    }
+
+    fn validated_surface(
+        &self,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        target: Option<&AxElement>,
+        point: Option<(f64, f64)>,
+    ) -> Result<ValidatedSurface, BackendError> {
         let id = self.window.window_id;
         if context.pid != self.window.pid {
             return Err(stale("element belongs to another process"));
@@ -460,7 +554,15 @@ impl Observation {
                 self.check_dialog_point(context, guard, point)?;
             }
         }
-        Ok((app.focus == Some(id)).then_some(pid))
+        let cover = point
+            .and_then(|at| covering_window(&rows, &self.window, at))
+            .and_then(|id| app.scopes.remove(&id))
+            .filter(|s| !s.blocked && !s.modal && s.attached.is_none())
+            .map(|s| s.root);
+        Ok(ValidatedSurface {
+            recipient: (app.focus == Some(id)).then_some(context.pid),
+            cover,
+        })
     }
 
     fn check_dialog_point(
@@ -498,6 +600,43 @@ fn blocked() -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coords::desktop_rect;
+
+    #[test]
+    fn only_the_frontmost_sibling_over_the_target_point_can_explain_a_missed_hit() {
+        let target = MacWindow {
+            window_id: 1,
+            pid: 7,
+            owner_name: "App".into(),
+            bundle_id: None,
+            executable: None,
+            title: None,
+            bounds: desktop_rect(100.0, 458.0, 450.0, 312.0),
+            layer: 0,
+            on_screen: true,
+            focused: false,
+            z_index: 2,
+        };
+        let peer = MacWindow {
+            window_id: 2,
+            z_index: 1,
+            bounds: desktop_rect(135.0, 433.0, 450.0, 312.0),
+            ..target.clone()
+        };
+        let front = MacWindow {
+            window_id: 3,
+            z_index: 0,
+            bounds: desktop_rect(450.0, 550.0, 50.0, 50.0),
+            ..target.clone()
+        };
+        let rows = [front, peer, target];
+        let target = &rows[2];
+        assert_eq!(covering_window(&rows, target, (471.0, 570.0)), Some(3));
+        assert_eq!(covering_window(&rows, target, (290.0, 582.5)), Some(2));
+        assert_eq!(covering_window(&rows, target, (110.0, 570.0)), None);
+        assert_eq!(covering_window(&rows, target, (551.0, 570.0)), None);
+        assert_eq!(covering_window(&rows, &rows[0], (471.0, 570.0)), None);
+    }
 
     #[test]
     fn denied_accessibility_requires_a_grant_instead_of_another_snapshot() {
