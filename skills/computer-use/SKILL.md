@@ -17,8 +17,12 @@ Screen Recording controls images. Accessibility controls the tree and input.
 Choose a specific window by exact PID and window ID with
 `observe(surface="desktop")`. For named controls, prefer `desktop_action` with
 `operation="press"` by `element_index` and an expected `effect`
-(`window_title`, `value`, or `selected`); when the expected effect is not known
-or not one of those kinds, use `operation="activate"` or
+(`window_title`, `value`, or `selected`); when all controls are already visible,
+every step is reversible, and each result is known, pass `steps` (up to four
+presses, with `reversible=true` for 2 to 4 steps) in one call—otherwise send
+one press and read the returned observation. Never include approvals,
+submission, deletion, purchases, or controls not yet seen. When the expected
+effect is not known or not one of those kinds, use `operation="activate"` or
 `operation="perform_action"`. Reserve `desktop_pointer` image pixels for
 canvases, unlabeled controls, partial trees, secondary clicks, and drags.
 State-changing macOS MCP actions return fresh `appshot_id`, `snapshot_id`, and

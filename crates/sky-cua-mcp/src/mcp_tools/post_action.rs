@@ -73,7 +73,7 @@ impl DesktopObservationCache {
         self.insert(entry);
     }
 
-    fn lookup(
+    pub(super) fn lookup(
         &self,
         appshot_id: &str,
         snapshot_id: Option<&str>,
@@ -111,12 +111,12 @@ impl DesktopObservationCache {
 }
 
 #[derive(Debug, Clone)]
-struct RecordedDesktopObservation {
-    appshot_id: String,
-    snapshot_id: String,
-    session_id: Option<String>,
-    pid: Option<u32>,
-    window_id: String,
+pub(super) struct RecordedDesktopObservation {
+    pub(super) appshot_id: String,
+    pub(super) snapshot_id: String,
+    pub(super) session_id: Option<String>,
+    pub(super) pid: Option<u32>,
+    pub(super) window_id: String,
     app_id: String,
     title: Option<String>,
     image_sha256: Option<String>,
@@ -124,7 +124,148 @@ struct RecordedDesktopObservation {
     total_semantic_nodes: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ControlLocator {
+    role: String,
+    name: String,
+    /// Ancestor `(role, name)` from immediate parent up to root.
+    /// Root window omits its title because a press may change the window title.
+    ancestors: Vec<(String, Option<String>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ControlMatchFailure {
+    Missing,
+    Unnamed,
+    Ambiguous,
+    Disabled,
+    HiddenText,
+}
+
+impl ControlMatchFailure {
+    pub(super) fn stop_reason(self) -> &'static str {
+        match self {
+            Self::Missing => "control_not_found",
+            Self::Unnamed => "control_unnamed",
+            Self::Ambiguous => "control_ambiguous",
+            Self::Disabled => "control_disabled",
+            Self::HiddenText => "control_hidden_text",
+        }
+    }
+
+    pub(super) fn describe(self, subject: &str) -> String {
+        match self {
+            Self::Missing => format!("{subject} was not found in the observation"),
+            Self::Unnamed => format!("{subject} has no name and cannot be matched after step 1"),
+            Self::Ambiguous => format!("{subject} matched multiple controls; refusing to guess"),
+            Self::Disabled => format!("{subject} is disabled"),
+            Self::HiddenText => format!("{subject} contains hidden or password-protected text"),
+        }
+    }
+}
+
 impl RecordedDesktopObservation {
+    fn control_at(&self, element_index: usize) -> Option<&ControlEntry> {
+        self.controls
+            .iter()
+            .find(|control| control.element_index == element_index)
+    }
+
+    pub(super) fn control_has_hidden_text(&self, element_index: usize) -> bool {
+        self.control_at(element_index)
+            .is_some_and(|control| control.content_suppressed)
+    }
+
+    fn ancestor_chain(&self, control: &ControlEntry) -> Vec<(String, Option<String>)> {
+        const MAX_ANCESTOR_DEPTH: usize = 64;
+        let mut chain = Vec::new();
+        let mut visited = vec![control.element_index];
+        let mut current = control.parent_index;
+        while let Some(parent_index) = current {
+            if chain.len() >= MAX_ANCESTOR_DEPTH || visited.contains(&parent_index) {
+                chain.push(("__cycle".to_string(), None));
+                break;
+            }
+            visited.push(parent_index);
+            let Some(parent) = self.control_at(parent_index) else {
+                chain.push(("__missing_parent".to_string(), None));
+                break;
+            };
+            let parent_name = if (parent.role == "window" && parent.parent_index.is_none())
+                || parent.content_suppressed
+            {
+                None
+            } else {
+                parent.raw_name.clone()
+            };
+            chain.push((parent.role.clone(), parent_name));
+            current = parent.parent_index;
+        }
+        chain
+    }
+
+    fn count_matches(&self, locator: &ControlLocator) -> usize {
+        self.controls
+            .iter()
+            .filter(|control| {
+                control.role == locator.role
+                    && control.raw_name.as_deref() == Some(locator.name.as_str())
+                    && self.ancestor_chain(control) == locator.ancestors
+            })
+            .count()
+    }
+
+    pub(super) fn unique_locator_for_index(
+        &self,
+        element_index: usize,
+    ) -> Result<ControlLocator, ControlMatchFailure> {
+        let control = self
+            .control_at(element_index)
+            .ok_or(ControlMatchFailure::Missing)?;
+        if control.content_suppressed {
+            return Err(ControlMatchFailure::HiddenText);
+        }
+        let Some(name) = control.raw_name.clone() else {
+            return Err(ControlMatchFailure::Unnamed);
+        };
+        let locator = ControlLocator {
+            role: control.role.clone(),
+            name,
+            ancestors: self.ancestor_chain(control),
+        };
+        if self.count_matches(&locator) != 1 {
+            return Err(ControlMatchFailure::Ambiguous);
+        }
+        Ok(locator)
+    }
+
+    pub(super) fn resolve_unique_control(
+        &self,
+        locator: &ControlLocator,
+        require_enabled: bool,
+    ) -> Result<usize, ControlMatchFailure> {
+        let mut matched: Option<&ControlEntry> = None;
+        for control in &self.controls {
+            if control.role == locator.role
+                && control.raw_name.as_deref() == Some(locator.name.as_str())
+                && self.ancestor_chain(control) == locator.ancestors
+            {
+                if matched.is_some() {
+                    return Err(ControlMatchFailure::Ambiguous);
+                }
+                matched = Some(control);
+            }
+        }
+        let control = matched.ok_or(ControlMatchFailure::Missing)?;
+        if control.content_suppressed {
+            return Err(ControlMatchFailure::HiddenText);
+        }
+        if control.disabled || (require_enabled && !control.enabled) {
+            return Err(ControlMatchFailure::Disabled);
+        }
+        Ok(control.element_index)
+    }
+
     fn from_appshot(appshot: &AppShotEnvelope, pid_hint: Option<u32>) -> Option<Self> {
         let AppShotCapture::Desktop {
             app_id,
@@ -167,8 +308,12 @@ struct ControlEntry {
     element_index: usize,
     role: String,
     name: Option<String>,
+    /// Full trimmed name used for exact control matching across steps.
+    raw_name: Option<String>,
     value: Option<String>,
     state_flags: Vec<String>,
+    enabled: bool,
+    disabled: bool,
     content_suppressed: bool,
     description_key: Option<String>,
     truncated: bool,
@@ -306,20 +451,20 @@ struct WaitStats {
     captures: usize,
 }
 
-struct CaptureWindowSpec<'a> {
-    session_id: &'a str,
-    expected_pid: Option<u32>,
-    window_id: &'a str,
-    require_session_scoped: bool,
-    background_only: bool,
+pub(super) struct CaptureWindowSpec<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) expected_pid: Option<u32>,
+    pub(super) window_id: &'a str,
+    pub(super) require_session_scoped: bool,
+    pub(super) background_only: bool,
 }
 
-struct CapturedWindow {
-    after: RecordedDesktopObservation,
-    capture_result: Box<AppShotCaptureResult>,
+pub(super) struct CapturedWindow {
+    pub(super) after: RecordedDesktopObservation,
+    pub(super) capture_result: Box<AppShotCaptureResult>,
 }
 
-enum SingleCaptureOutcome {
+pub(super) enum SingleCaptureOutcome {
     Captured(Box<CapturedWindow>),
     Cancelled,
     Unavailable {
@@ -335,6 +480,36 @@ struct UpdateContext<'a> {
     before: Option<&'a RecordedDesktopObservation>,
     wait_stats: WaitStats,
     cross_window_note: Option<&'a str>,
+}
+
+pub(super) fn attach_captured_observation(
+    result: &mut Value,
+    model: &ModelSessionInfo,
+    before: Option<&RecordedDesktopObservation>,
+    captured: &CapturedWindow,
+    waited_ms: u64,
+    captures: usize,
+) {
+    let comparison = compare_observations(before, &captured.after);
+    let ctx = UpdateContext {
+        model,
+        before,
+        wait_stats: WaitStats {
+            waited_ms,
+            captures,
+        },
+        cross_window_note: None,
+    };
+    apply_successful_update(result, &ctx, captured, &comparison);
+}
+
+pub(super) fn attach_unavailable_observation(
+    result: &mut Value,
+    reason: &str,
+    code: Option<&str>,
+    note: &str,
+) {
+    apply_unavailable_note(result, reason, code, note, None);
 }
 
 /// Captures a fresh exact-window AppShot on macOS after an action returns,
@@ -465,7 +640,7 @@ pub(crate) fn attach_post_action_observation(
     result
 }
 
-fn capture_exact_window(
+pub(super) fn capture_exact_window(
     service: &impl McpService,
     spec: &CaptureWindowSpec<'_>,
     deadline_ms: u32,
@@ -1525,6 +1700,12 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     let has_password_flag = raw_states
         .iter()
         .any(|flag| flag.eq_ignore_ascii_case("password"));
+    let enabled = raw_states
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("enabled"));
+    let disabled = raw_states
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("disabled"));
     let role_lower = role.to_ascii_lowercase();
     let is_password_role = role_lower.contains("password") || role_lower.contains("secure");
     let description_is_secure = element
@@ -1568,16 +1749,17 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     }
 
     let mut truncated = false;
-    let name = element
+    let raw_name = element
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(|raw| {
-            let (short, cut) = truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES);
-            truncated |= cut;
-            short
-        });
+        .map(ToOwned::to_owned);
+    let name = raw_name.as_deref().map(|raw| {
+        let (short, cut) = truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES);
+        truncated |= cut;
+        short
+    });
 
     let value = if content_suppressed {
         None
@@ -1604,8 +1786,11 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
         element_index,
         role,
         name,
+        raw_name,
         value,
         state_flags,
+        enabled,
+        disabled,
         content_suppressed,
         description_key,
         truncated,

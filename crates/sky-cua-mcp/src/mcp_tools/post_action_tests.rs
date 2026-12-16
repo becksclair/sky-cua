@@ -30,6 +30,7 @@ struct FakeMacService {
     sleeps_ms: RefCell<Vec<u64>>,
     call_durations_ms: RefCell<VecDeque<u64>>,
     cancel_on_sleep: Cell<Option<usize>>,
+    cancel_after_call: Cell<Option<usize>>,
 }
 
 impl FakeMacService {
@@ -44,6 +45,7 @@ impl FakeMacService {
             sleeps_ms: RefCell::new(Vec::new()),
             call_durations_ms: RefCell::new(VecDeque::new()),
             cancel_on_sleep: Cell::new(None),
+            cancel_after_call: Cell::new(None),
         }
     }
 
@@ -58,6 +60,7 @@ impl FakeMacService {
             sleeps_ms: RefCell::new(Vec::new()),
             call_durations_ms: RefCell::new(VecDeque::new()),
             cancel_on_sleep: Cell::new(None),
+            cancel_after_call: Cell::new(None),
         }
     }
 
@@ -68,6 +71,11 @@ impl FakeMacService {
 
     fn cancel_during_sleep(self, sleep_index: usize) -> Self {
         self.cancel_on_sleep.set(Some(sleep_index));
+        self
+    }
+
+    fn cancel_after_request(self, request_index: usize) -> Self {
+        self.cancel_after_call.set(Some(request_index));
         self
     }
 
@@ -82,6 +90,7 @@ impl FakeMacService {
 
 impl McpService for FakeMacService {
     fn call(&self, request: &ServiceRequest) -> anyhow::Result<ServiceResponse> {
+        let call_index = self.requests.borrow().len();
         self.requests.borrow_mut().push(request.clone());
         let cost = self.call_durations_ms.borrow_mut().pop_front().unwrap_or(0);
         self.clock_ms.set(self.clock_ms.get().saturating_add(cost));
@@ -113,6 +122,9 @@ impl McpService for FakeMacService {
             if resp_snapshot.is_empty() {
                 *resp_snapshot = snapshot_id.clone();
             }
+        }
+        if self.cancel_after_call.get() == Some(call_index) {
+            self.cancelled.set(true);
         }
         Ok(response)
     }
@@ -2553,4 +2565,1011 @@ fn follow_up_phase_shrinks_capture_deadlines_and_enforces_five_second_limit() {
         &requests[3],
         ServiceRequest::MacAppShot { context, .. } if context.deadline_ms == Some(4_600)
     ));
+}
+
+fn verified_mac_action(message: &str, revision: u64) -> ServiceResponse {
+    ServiceResponse::MacAction {
+        session_id: String::new(),
+        turn_id: String::new(),
+        snapshot_id: String::new(),
+        outcome: Box::new(completed_outcome(message)),
+        effect: Some(MacEffectReceipt {
+            outcome: MacEffectOutcome::Verified,
+            possible_write: true,
+            revision,
+            reads: 1,
+            fallback_reads: 0,
+        }),
+    }
+}
+
+fn unknown_mac_action(message: &str) -> ServiceResponse {
+    ServiceResponse::MacAction {
+        session_id: String::new(),
+        turn_id: String::new(),
+        snapshot_id: String::new(),
+        outcome: Box::new(ActionOutcome {
+            success: false,
+            message: message.into(),
+            code: "SKY_CUA_ACTION_OUTCOME_UNKNOWN".into(),
+            diagnostics: Vec::new(),
+            agent_cursor: None,
+        }),
+        effect: Some(MacEffectReceipt {
+            outcome: MacEffectOutcome::Unknown,
+            possible_write: true,
+            revision: 0,
+            reads: 1,
+            fallback_reads: 0,
+        }),
+    }
+}
+
+#[test]
+fn press_steps_all_verified_attaches_one_final_observation_against_original_baseline() {
+    let img = TempImage::new(b"png");
+    let elements_initial = json!([
+        {"element_index": 0, "parent_index": null, "role": "window", "name": "Step 0", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": 0, "role": "button", "name": "First", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": 0, "role": "button", "name": "Second", "state_flags": ["enabled"]},
+        {"element_index": 3, "parent_index": 0, "role": "static_text", "name": "Status", "value": "Init", "state_flags": ["enabled"]}
+    ]);
+    let elements_after_1 = json!([
+        {"element_index": 0, "parent_index": null, "role": "window", "name": "Step 1", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": 0, "role": "button", "name": "First", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": 0, "role": "button", "name": "Second", "state_flags": ["enabled"]},
+        {"element_index": 3, "parent_index": 0, "role": "static_text", "name": "Status", "value": "Mid", "state_flags": ["enabled"]}
+    ]);
+    let elements_final = json!([
+        {"element_index": 0, "parent_index": null, "role": "window", "name": "Step 2", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": 0, "role": "button", "name": "First", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": 0, "role": "button", "name": "Second", "state_flags": ["enabled"]},
+        {"element_index": 3, "parent_index": 0, "role": "static_text", "name": "Status", "value": "Done", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Step 0",
+                sha256: "s0",
+            },
+            img.path(),
+            elements_initial,
+        )),
+        Ok(verified_mac_action("Pressed First", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "Step 1",
+                sha256: "s1",
+            },
+            img.path(),
+            elements_after_1,
+        )),
+        Ok(verified_mac_action("Pressed Second", 3)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "Step 2",
+                sha256: "s2",
+            },
+            img.path(),
+            elements_final,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "Step 1"}},
+                {"element_index": 2, "effect": {"kind": "value", "element_index": 3, "expected": "Done"}}
+            ]
+        }),
+    )
+    .expect("press steps");
+
+    assert_eq!(result["isError"], false);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["all_verified"], true);
+    assert_eq!(body["verified_count"], 2);
+    assert_eq!(body["total_steps"], 2);
+    assert_eq!(body["stop_reason"], "all_verified");
+    assert_eq!(body["steps"][0]["status"], "verified");
+    assert_eq!(body["steps"][1]["status"], "verified");
+
+    // Final observation compares against original baseline ("Step 0", Status="Init").
+    let update = &body["observation_update"];
+    assert_eq!(update["available"], true);
+    assert_eq!(update["appshot_id"], "shot-3");
+    assert_eq!(update["snapshot_id"], "snap-3");
+    assert_eq!(update["title"], "Step 2");
+    assert_eq!(update["previous_title"], "Step 0");
+    let status_change = update["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "Status")
+        .expect("Status change");
+    assert_eq!(status_change["previous_value"], "Init");
+    assert_eq!(status_change["value"], "Done");
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 5);
+    assert!(matches!(requests[0], ServiceRequest::MacAppShot { .. }));
+    assert!(matches!(
+        &requests[1],
+        ServiceRequest::MacAction {
+            snapshot_id,
+            operation: sky_cua_platform::model::MacOperation::Press { element_index: 1 },
+            ..
+        } if snapshot_id == "snap-1"
+    ));
+    assert!(matches!(requests[2], ServiceRequest::MacAppShot { .. }));
+    assert!(matches!(
+        &requests[3],
+        ServiceRequest::MacAction {
+            snapshot_id,
+            operation: sky_cua_platform::model::MacOperation::Press { element_index: 2 },
+            effect: Some(sky_cua_platform::model::MacEffect::Value { element_index: 3, expected }),
+            ..
+        } if snapshot_id == "snap-2" && expected == "Done"
+    ));
+    assert!(matches!(requests[4], ServiceRequest::MacAppShot { .. }));
+}
+
+#[test]
+fn press_steps_stops_on_unknown_second_press_and_never_sends_third() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "button", "name": "One", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": null, "role": "button", "name": "Two", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": null, "role": "button", "name": "Three", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(verified_mac_action("Pressed One", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "After One",
+                sha256: "s1",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(unknown_mac_action("Effect readback timed out")),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "After One",
+                sha256: "s2",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "After One"}},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "After Two"}},
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "After Three"}}
+            ]
+        }),
+    )
+    .expect("unknown second step");
+
+    assert_eq!(result["isError"], true);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Do not repeat the verified step(s)"));
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["all_verified"], false);
+    assert_eq!(body["verified_count"], 1);
+    assert_eq!(body["stop_reason"], "step_unknown");
+    assert_eq!(body["steps"][0]["status"], "verified");
+    assert_eq!(body["steps"][1]["status"], "unknown");
+    assert_eq!(body["steps"][2]["status"], "not_started");
+    assert_eq!(body["observation_update"]["appshot_id"], "shot-3");
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 5, "third press must never be sent");
+    let presses: Vec<usize> = requests
+        .iter()
+        .filter_map(|req| match req {
+            ServiceRequest::MacAction {
+                operation: sky_cua_platform::model::MacOperation::Press { element_index },
+                ..
+            } => Some(*element_index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(presses, [0, 1]);
+}
+
+#[test]
+fn press_steps_relocates_moved_control_and_effect_target_by_role_name_and_hierarchy() {
+    let img = TempImage::new(b"png");
+    let before_elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "window", "name": "Wizard 1", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": 0, "role": "group", "name": "Toolbar", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": 1, "role": "button", "name": "Step A", "state_flags": ["enabled"]},
+        {"element_index": 3, "parent_index": 1, "role": "button", "name": "Apply", "state_flags": ["enabled"]},
+        {"element_index": 4, "parent_index": 0, "role": "group", "name": "Footer", "state_flags": ["enabled"]},
+        {"element_index": 5, "parent_index": 4, "role": "button", "name": "Apply", "state_flags": ["enabled"]},
+        {"element_index": 6, "parent_index": 4, "role": "check_box", "name": "Ready", "state_flags": ["enabled"]}
+    ]);
+    // After step 1, a banner inserts at index 1, shifting Toolbar Apply 3 -> 4 and Footer Ready 6 -> 7.
+    let shifted_elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "window", "name": "Wizard 2", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": 0, "role": "static_text", "name": "Banner", "value": "Notice", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": 0, "role": "group", "name": "Toolbar", "state_flags": ["enabled"]},
+        {"element_index": 3, "parent_index": 2, "role": "button", "name": "Step A", "state_flags": ["enabled"]},
+        {"element_index": 4, "parent_index": 2, "role": "button", "name": "Apply", "state_flags": ["enabled"]},
+        {"element_index": 5, "parent_index": 0, "role": "group", "name": "Footer", "state_flags": ["enabled"]},
+        {"element_index": 6, "parent_index": 5, "role": "button", "name": "Apply", "state_flags": ["enabled"]},
+        {"element_index": 7, "parent_index": 5, "role": "check_box", "name": "Ready", "state_flags": ["enabled"]}
+    ]);
+    let final_elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "window", "name": "Wizard 2", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": 0, "role": "static_text", "name": "Banner", "value": "Notice", "state_flags": ["enabled"]},
+        {"element_index": 2, "parent_index": 0, "role": "group", "name": "Toolbar", "state_flags": ["enabled"]},
+        {"element_index": 3, "parent_index": 2, "role": "button", "name": "Step A", "state_flags": ["enabled"]},
+        {"element_index": 4, "parent_index": 2, "role": "button", "name": "Apply", "state_flags": ["enabled"]},
+        {"element_index": 5, "parent_index": 0, "role": "group", "name": "Footer", "state_flags": ["enabled"]},
+        {"element_index": 6, "parent_index": 5, "role": "button", "name": "Apply", "state_flags": ["enabled"]},
+        {"element_index": 7, "parent_index": 5, "role": "check_box", "name": "Ready", "state_flags": ["enabled", "selected"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Wizard 1",
+                sha256: "s0",
+            },
+            img.path(),
+            before_elements,
+        )),
+        Ok(verified_mac_action("Pressed Step A", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "Wizard 2",
+                sha256: "s1",
+            },
+            img.path(),
+            shifted_elements,
+        )),
+        Ok(verified_mac_action("Pressed Toolbar Apply", 3)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "Wizard 2",
+                sha256: "s2",
+            },
+            img.path(),
+            final_elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 2, "effect": {"kind": "window_title", "expected": "Wizard 2"}},
+                {"element_index": 3, "effect": {"kind": "selected", "element_index": 6, "expected": true}}
+            ]
+        }),
+    )
+    .expect("relocated control");
+
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["result"]["verified_count"], 2);
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 5);
+    assert!(matches!(
+        &requests[3],
+        ServiceRequest::MacAction {
+            snapshot_id,
+            operation: sky_cua_platform::model::MacOperation::Press { element_index: 4 },
+            effect: Some(sky_cua_platform::model::MacEffect::Selected { element_index: 7, expected: true }),
+            ..
+        } if snapshot_id == "snap-2"
+    ));
+}
+
+#[test]
+fn press_steps_duplicate_missing_unnamed_or_disabled_stops_before_input() {
+    let img = TempImage::new(b"png");
+    let (registry, model, heuristics) = mac_registry(true);
+
+    // 1) Duplicate control in original observation stops before step 1 (zero presses sent).
+    let dup_service = FakeMacService::macos([Ok(make_appshot(
+        ShotSpec {
+            appshot_id: "shot-1",
+            snapshot_id: "snap-1",
+            pid: 42,
+            window_id: "100",
+            title: "App",
+            sha256: "s0",
+        },
+        img.path(),
+        json!([
+            {"element_index": 0, "parent_index": null, "role": "button", "name": "Start", "state_flags": ["enabled"]},
+            {"element_index": 1, "parent_index": null, "role": "button", "name": "Next", "state_flags": ["enabled"]},
+            {"element_index": 2, "parent_index": null, "role": "button", "name": "Next", "state_flags": ["enabled"]}
+        ]),
+    ))]);
+    observe_window(&dup_service, &registry, &model, &heuristics, 42, "100");
+    let dup = handle_session_tool_call(
+        &dup_service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+            ]
+        }),
+    )
+    .expect("duplicate");
+    assert_eq!(dup["isError"], true);
+    assert_eq!(
+        dup["structuredContent"]["result"]["stop_reason"],
+        "control_ambiguous"
+    );
+    assert_eq!(dup["structuredContent"]["result"]["verified_count"], 0);
+    assert_eq!(
+        dup_service.take_requests().len(),
+        1,
+        "only initial observe; zero presses sent"
+    );
+
+    // 2) Unnamed control for step 2 stops before step 1 (zero presses sent).
+    let unnamed_service = FakeMacService::macos([Ok(make_appshot(
+        ShotSpec {
+            appshot_id: "shot-1",
+            snapshot_id: "snap-1",
+            pid: 42,
+            window_id: "100",
+            title: "App",
+            sha256: "s0",
+        },
+        img.path(),
+        json!([
+            {"element_index": 0, "parent_index": null, "role": "button", "name": "Start", "state_flags": ["enabled"]},
+            {"element_index": 1, "parent_index": null, "role": "button", "state_flags": ["enabled"]}
+        ]),
+    ))]);
+    observe_window(&unnamed_service, &registry, &model, &heuristics, 42, "100");
+    let unnamed = handle_session_tool_call(
+        &unnamed_service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+            ]
+        }),
+    )
+    .expect("unnamed");
+    assert_eq!(unnamed["isError"], true);
+    assert_eq!(
+        unnamed["structuredContent"]["result"]["stop_reason"],
+        "control_unnamed"
+    );
+    assert_eq!(unnamed_service.take_requests().len(), 1);
+
+    // 3) Missing or disabled control in fresh capture after step 1 stops before step 2.
+    for (label, after_elements, expected_reason) in [
+        (
+            "missing",
+            json!([
+                {"element_index": 0, "parent_index": null, "role": "button", "name": "Start", "state_flags": ["enabled"]}
+            ]),
+            "control_not_found",
+        ),
+        (
+            "disabled",
+            json!([
+                {"element_index": 0, "parent_index": null, "role": "button", "name": "Start", "state_flags": ["enabled"]},
+                {"element_index": 1, "parent_index": null, "role": "button", "name": "Next", "state_flags": ["disabled"]}
+            ]),
+            "control_disabled",
+        ),
+    ] {
+        let svc = FakeMacService::macos([
+            Ok(make_appshot(
+                ShotSpec {
+                    appshot_id: "shot-1",
+                    snapshot_id: "snap-1",
+                    pid: 42,
+                    window_id: "100",
+                    title: "App",
+                    sha256: "s0",
+                },
+                img.path(),
+                json!([
+                    {"element_index": 0, "parent_index": null, "role": "button", "name": "Start", "state_flags": ["enabled"]},
+                    {"element_index": 1, "parent_index": null, "role": "button", "name": "Next", "state_flags": ["enabled"]}
+                ]),
+            )),
+            Ok(verified_mac_action("Pressed Start", 2)),
+            Ok(make_appshot(
+                ShotSpec {
+                    appshot_id: "shot-2",
+                    snapshot_id: "snap-2",
+                    pid: 42,
+                    window_id: "100",
+                    title: "A",
+                    sha256: "s1",
+                },
+                img.path(),
+                after_elements,
+            )),
+        ]);
+        observe_window(&svc, &registry, &model, &heuristics, 42, "100");
+        let res = handle_session_tool_call(
+            &svc,
+            &heuristics,
+            &model,
+            &registry,
+            "desktop_action",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "reversible": true,
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                    {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+                ]
+            }),
+        )
+        .expect(label);
+        assert_eq!(res["isError"], true, "{label}");
+        let body = &res["structuredContent"]["result"];
+        assert_eq!(body["verified_count"], 1, "{label}");
+        assert_eq!(body["stop_reason"], expected_reason, "{label}");
+        assert_eq!(body["steps"][0]["status"], "verified", "{label}");
+        assert_eq!(body["steps"][1]["status"], "refused", "{label}");
+        assert_eq!(
+            body["observation_update"]["appshot_id"], "shot-2",
+            "{label}"
+        );
+        assert_eq!(
+            svc.take_requests().len(),
+            3,
+            "{label}: observe + step 1 + between-step capture only"
+        );
+    }
+}
+
+#[test]
+fn press_steps_refuses_missing_reversible_mixed_forms_bad_counts_and_background_only() {
+    let service = FakeMacService::macos([]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    for (label, args) in [
+        (
+            "missing_reversible",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                    {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+                ]
+            }),
+        ),
+        (
+            "reversible_false",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "reversible": false,
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                    {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+                ]
+            }),
+        ),
+        (
+            "background_only",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "background_only": true,
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}}
+                ]
+            }),
+        ),
+        (
+            "mixed_forms",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "element_index": 0,
+                "effect": {"kind": "window_title", "expected": "A"},
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}}
+                ]
+            }),
+        ),
+        (
+            "empty_steps",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "steps": []
+            }),
+        ),
+        (
+            "too_many_steps",
+            json!({
+                "operation": "press",
+                "pid": 42,
+                "window_id": "100",
+                "appshot_id": "shot-1",
+                "snapshot_id": "snap-1",
+                "reversible": true,
+                "steps": [
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "1"}},
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "2"}},
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "3"}},
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "4"}},
+                    {"element_index": 0, "effect": {"kind": "window_title", "expected": "5"}}
+                ]
+            }),
+        ),
+    ] {
+        let res = handle_session_tool_call(
+            &service,
+            &heuristics,
+            &model,
+            &registry,
+            "desktop_action",
+            args,
+        )
+        .expect(label);
+        assert_eq!(res["isError"], true, "{label} must fail");
+    }
+    assert!(
+        service.take_requests().is_empty(),
+        "invalid press step calls must send zero service requests"
+    );
+}
+
+#[test]
+fn press_steps_stops_on_cancellation_between_steps() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "button", "name": "One", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": null, "role": "button", "name": "Two", "state_flags": ["enabled"]}
+    ]);
+    // Request 0 is observe; request 1 is step 1 MacAction -> cancel immediately after request 1.
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements,
+        )),
+        Ok(verified_mac_action("Pressed One", 2)),
+    ])
+    .cancel_after_request(1);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+            ]
+        }),
+    )
+    .expect("cancelled between steps");
+
+    assert_eq!(result["isError"], true);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["verified_count"], 1);
+    assert_eq!(body["stop_reason"], "cancelled");
+    assert_eq!(body["steps"][0]["status"], "verified");
+    assert_eq!(body["steps"][1]["status"], "not_started");
+    assert!(body.get("observation_update").is_none());
+    assert_eq!(service.take_requests().len(), 2);
+}
+
+#[test]
+fn press_steps_stops_when_window_is_replaced_between_steps() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "button", "name": "One", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": null, "role": "button", "name": "Two", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(verified_mac_action("Pressed One", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "200",
+                title: "Other",
+                sha256: "s1",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+            ]
+        }),
+    )
+    .expect("window replaced");
+
+    assert_eq!(result["isError"], true);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["verified_count"], 1);
+    assert_eq!(body["stop_reason"], "different_window");
+    assert_eq!(body["steps"][0]["status"], "verified");
+    assert_eq!(body["steps"][1]["status"], "not_started");
+    assert_eq!(body["observation_update"]["available"], false);
+    assert_eq!(body["observation_update"]["reason"], "different_window");
+    assert_eq!(
+        service.take_requests().len(),
+        3,
+        "step 2 must not run after window replacement"
+    );
+}
+
+#[test]
+fn press_steps_stops_before_starting_a_press_without_enough_time_remaining() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "parent_index": null, "role": "button", "name": "One", "state_flags": ["enabled"]},
+        {"element_index": 1, "parent_index": null, "role": "button", "name": "Two", "state_flags": ["enabled"]}
+    ]);
+    // observe(0ms), step 1 MacAction(8600ms -> only 1400ms left < 1500ms press deadline), final observe(0ms).
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Start",
+                sha256: "s0",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(verified_mac_action("Pressed One", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "A",
+                sha256: "s1",
+            },
+            img.path(),
+            elements,
+        )),
+    ])
+    .with_call_durations([0, 8_600, 0]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "B"}}
+            ]
+        }),
+    )
+    .expect("time limit");
+
+    assert_eq!(result["isError"], true);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["verified_count"], 1);
+    assert_eq!(body["stop_reason"], "time_limit");
+    assert_eq!(body["steps"][0]["status"], "verified");
+    assert_eq!(body["steps"][1]["status"], "not_started");
+    assert_eq!(body["observation_update"]["appshot_id"], "shot-2");
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 3);
+    assert!(matches!(requests[1], ServiceRequest::MacAction { .. }));
+    assert!(matches!(requests[2], ServiceRequest::MacAppShot { .. }));
+}
+
+#[test]
+fn press_steps_refuses_hidden_text_controls_and_never_leaks_secret_values() {
+    let img = TempImage::new(b"png");
+    let service = FakeMacService::macos([Ok(make_appshot(
+        ShotSpec {
+            appshot_id: "shot-1",
+            snapshot_id: "snap-1",
+            pid: 42,
+            window_id: "100",
+            title: "Login",
+            sha256: "s0",
+        },
+        img.path(),
+        json!([
+            {"element_index": 0, "parent_index": null, "role": "button", "name": "Reveal", "state_flags": ["enabled"]},
+            {
+                "element_index": 1,
+                "parent_index": null,
+                "role": "text_field",
+                "name": "Passcode",
+                "value": "top-secret-passcode",
+                "state_flags": ["enabled", "password"],
+                "text": {"character_count": 19, "content": "top-secret-passcode", "content_suppressed": true}
+            }
+        ]),
+    ))]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "Next"}},
+                {"element_index": 0, "effect": {"kind": "value", "element_index": 1, "expected": "shown"}}
+            ]
+        }),
+    )
+    .expect("hidden text refusal");
+
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["structuredContent"]["result"]["stop_reason"],
+        "control_hidden_text"
+    );
+    assert!(!result.to_string().contains("top-secret-passcode"));
+    assert_eq!(service.take_requests().len(), 1);
+}
+
+#[test]
+fn single_press_reply_shape_stays_unchanged_alongside_steps_support() {
+    let img = TempImage::new(b"png");
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Step 0",
+                sha256: "s0",
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "Go", "state_flags": ["enabled"]}]),
+        )),
+        Ok(verified_mac_action("Pressed Go", 2)),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "Step 1",
+                sha256: "s1",
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "Go", "state_flags": ["enabled"]}]),
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0,
+            "effect": {"kind": "window_title", "expected": "Step 1"}
+        }),
+    )
+    .expect("single press");
+
+    assert_eq!(result["isError"], false);
+    let body = &result["structuredContent"]["result"];
+    assert_eq!(body["outcome"]["code"], "Completed");
+    assert_eq!(body["effect"]["outcome"], "verified");
+    assert_eq!(body["observation_update"]["appshot_id"], "shot-2");
+    assert!(body.get("steps").is_none());
+    assert!(body.get("all_verified").is_none());
+    assert!(body.get("route").is_none());
 }

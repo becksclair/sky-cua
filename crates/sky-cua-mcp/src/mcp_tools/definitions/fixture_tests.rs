@@ -1594,6 +1594,9 @@ fn macos_surface_prefers_checked_press_and_advertises_observation_opt_out() {
     assert!(mac_action_desc.contains("operation=\"press\""));
     assert!(mac_action_desc.contains("element_index"));
     assert!(mac_action_desc.contains("window_title, value, or selected"));
+    assert!(mac_action_desc.contains("steps"));
+    assert!(mac_action_desc.contains("reversible=true"));
+    assert!(mac_action_desc.contains("approvals, submission, deletion, purchases"));
     assert!(mac_action_desc.contains("operation=\"activate\""));
     assert!(mac_action_desc.contains("operation=\"perform_action\""));
     assert!(mac_action_desc.contains("include_observation=false"));
@@ -1739,6 +1742,102 @@ fn macos_surface_prefers_checked_press_and_advertises_observation_opt_out() {
         assert_eq!(
             advertised, &expected,
             "mac {name} advertised schema drifted from validation schema"
+        );
+    }
+
+    // macOS press steps schema: accepts 1..=4 steps, rejects mixed forms, empty/overlong, unknown fields, and off-macOS.
+    let valid_steps = json!({
+        "operation": "press",
+        "pid": 42,
+        "window_id": "100",
+        "appshot_id": "shot-1",
+        "snapshot_id": "snap-1",
+        "reversible": true,
+        "steps": [
+            {"element_index": 0, "effect": {"kind": "window_title", "expected": "Step 1"}},
+            {"element_index": 1, "effect": {"kind": "value", "element_index": 2, "expected": "Done"}}
+        ]
+    });
+    assert!(
+        mac.validate_arguments("desktop_action", &valid_steps)
+            .is_ok()
+    );
+    assert!(
+        ordinary
+            .validate_arguments("desktop_action", &valid_steps)
+            .is_err(),
+        "steps must not be accepted off macOS"
+    );
+    assert!(
+        find_tool(&ordinary, "desktop_action")["inputSchema"]["properties"]
+            .get("steps")
+            .is_none()
+    );
+    assert!(
+        find_tool(&ordinary, "desktop_action")["inputSchema"]["properties"]
+            .get("reversible")
+            .is_none()
+    );
+    for invalid in [
+        // Mixed single + steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0,
+            "effect": {"kind": "window_title", "expected": "Step 1"},
+            "steps": [{"element_index": 0, "effect": {"kind": "window_title", "expected": "Step 1"}}]
+        }),
+        // Empty steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "steps": []
+        }),
+        // Five steps (> 4)
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "1"}},
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "2"}},
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "3"}},
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "4"}},
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "5"}}
+            ]
+        }),
+        // Unknown field inside step
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "steps": [{"element_index": 0, "effect": {"kind": "window_title", "expected": "1"}, "extra": true}]
+        }),
+        // Unknown top-level field
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "steps": [{"element_index": 0, "effect": {"kind": "window_title", "expected": "1"}}],
+            "unknown": 1
+        }),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_action", &invalid).is_err(),
+            "must reject invalid press steps: {invalid}"
         );
     }
 }

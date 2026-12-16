@@ -112,3 +112,35 @@ The update runs in the MCP client over the existing service wire contract:
   above. If an application updates even later, `observation_update` reports
   that nothing visible changed along with how long it waited; call
   `observe(surface="desktop")` when a slower update is expected.
+
+## Multi-Step Checked Presses (`steps`)
+
+On macOS, `desktop_action(operation="press")` accepts either a single
+`element_index` + `effect` or `steps`: an ordered array of 1 to 4 objects, each
+with `element_index` and `effect` referencing the single observation named by
+`appshot_id` and `snapshot_id`.
+
+- **Reversibility gate.** Sending 2 to 4 steps requires `reversible: true`,
+  attesting that every step is reversible and needs no further approval. Never
+  include approvals, submission, deletion, purchases, or controls not yet seen.
+  Single-press calls and 1-step `steps` calls do not require `reversible`.
+- **No mixed or invalid forms.** Mixing top-level `element_index`/`effect` with
+  `steps`, passing 0 or more than 4 steps, passing unknown fields, or setting
+  `background_only: true` refuses before any input.
+- **Unambiguous re-matching between steps.** When running separate checked
+  presses, the client takes a fresh exact-window capture before each subsequent
+  step and matches the next pressed control (and any control referenced by a
+  `value` or `selected` effect) by exact role, name, and hierarchy (unique in
+  both the original and fresh observations). Unnamed controls cannot be used
+  after step 1. Missing, duplicated, disabled, or hidden-text controls stop
+  before that press.
+- **Stop on first non-verified step.** The call stops immediately on any
+  `unknown`, `refused`, cancellation, closed/replaced window, or 10-second
+  budget exhaustion (never starting a press without enough time left for its
+  1.5-second deadline). Verified steps are never repeated or undone.
+- **Reply and observation.** `isError` is `false` only when all steps verify;
+  otherwise `isError` is `true` and the reply lists every step's status
+  (`verified`, `unknown`, `refused`, or `not_started`), `verified_count`, and
+  `stop_reason` so verified steps are not repeated. One final
+  `observation_update` (compared against the original baseline) is attached
+  when `include_observation` is `true`. Single-press replies stay unchanged.
