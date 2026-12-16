@@ -131,6 +131,7 @@ KNOWN_NOT_FORWARDED: dict[str, str] = {
     # rendezvous that never appears in an operator environment.
     "SKY_CUA_COLD_START_HELPER_READY": "test-only IPC (service_launcher.rs #[cfg(test)])",
     "SKY_CUA_COLD_START_HELPER_RELEASE": "test-only IPC (service_launcher.rs #[cfg(test)])",
+    "SKY_CUA_COLD_START_HELPER_SERVICE": "test-only IPC path (service_launcher.rs #[cfg(test)])",
     "SKY_CUA_COLD_START_HELPER_SOCKET": "test-only IPC socket (service_launcher.rs #[cfg(test)])",
     "SKY_CUA_IDENTITY_SLEEPER": "test-only helper-mode switch (service_launcher/tests/macos_lifecycle.rs)",
     "SKY_CUA_LIFECYCLE_LEASE_HELPER_EXPECT": "test-only IPC (daemon_singleton.rs #[cfg(test)])",
@@ -139,8 +140,6 @@ KNOWN_NOT_FORWARDED: dict[str, str] = {
     "SKY_CUA_STALE_SERVER_OBSERVED": "test-only IPC path (service_launcher.rs #[cfg(test)])",
     "SKY_CUA_STALE_SERVER_READY": "test-only IPC path (service_launcher.rs #[cfg(test)])",
     "SKY_CUA_STALE_SERVER_SOCKET": "test-only IPC socket (service_launcher.rs #[cfg(test)])",
-    "SKY_CUA_TEST_FAKE_SERVICE_OWNER_PID": "test-only fake-daemon watchdog pid (service_launcher.rs #[cfg(test)])",
-    "SKY_CUA_TEST_SPAWN_COUNT_PATH": "test-only IPC path (service_launcher.rs #[cfg(test)])",
 }
 
 
