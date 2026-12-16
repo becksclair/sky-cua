@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa import cancellation, presence
-from macos_qa.app_launch import service_pid
+from macos_qa.app_launch import INSTALL, LAUNCHER, RUNTIME, service_pid
 from macos_qa.delivery import Desktop, Payload, coordinates, save, window_state
 from macos_qa.gestures import verify_sampling
 from macos_qa.overlay import lines
-from macos_qa.packaging import Cell
+from macos_qa.packaging import Cell, executable, installed_repl
 from macos_qa.probes import CONTROL, EVIDENCE, sample, wait_for
 
 REFUSAL = "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE"
@@ -194,3 +197,61 @@ class Session:
         else:
             assert result.get("success"), result
         return record
+
+
+class ReplDisconnected(Exception):
+    """The test closed its disposable client during an installed call."""
+
+
+def process_gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@contextmanager
+def disposable_repl(env: dict[str, str], label: str) -> Iterator[tuple[Cell, Callable[[], None]]]:
+    """Kill only the owned launcher and require its installed kernel to exit too."""
+    hosts: list[subprocess.Popen[str]] = []
+    node = INSTALL / "bin/node"
+    stopped = False
+    try:
+        with installed_repl(
+            LAUNCHER.parent / "node_repl", node, RUNTIME, env, on_start=hosts.append
+        ) as cell:
+            (host,) = hosts
+
+            def stop() -> None:
+                nonlocal stopped
+                (kernel,) = map(
+                    int,
+                    subprocess.check_output(["pgrep", "-P", str(host.pid)], text=True).splitlines(),
+                )
+                assert executable(kernel) == executable(host.pid) == node.resolve()
+                host.kill()
+                assert host.wait(timeout=5) == -9
+                wait_for(lambda: process_gone(kernel), "installed JavaScript kernel exit")
+                stopped = True
+                save(
+                    f"repl-exit-{host.pid}",
+                    {
+                        "trial": label,
+                        "exitedAt": time.time(),
+                        "host": host.pid,
+                        "kernel": kernel,
+                        "executable": str(node.resolve()),
+                        "hostExited": True,
+                        "kernelExited": True,
+                    },
+                )
+                raise ReplDisconnected
+
+            yield cell, stop
+            if stopped:
+                # The killed process cannot complete installed_repl's normal shutdown.
+                raise ReplDisconnected
+    except ReplDisconnected:
+        if not stopped:
+            raise

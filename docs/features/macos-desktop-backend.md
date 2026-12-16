@@ -205,8 +205,8 @@ The image lifetime does not extend the validity of an action snapshot.
 **Background-only actions.** Pass `background_only: true` on a desktop MCP or
 Darwin JavaScript action to require `mac.background_only.v1` on the dispatch
 connection. For inactive AppKit windows the installed suite covers both
-callers on writable numeric sliders, vertical scroll panes and the four
-editor shortcuts below. Use
+callers on writable numeric sliders, vertical scroll panes, editor shortcuts
+and text insertion. Use
 `desktop_scroll` with the pane's `element_index`, or JavaScript `scroll`
 with image coordinates in one unambiguous pane. A direct scroll requires
 one measurable document and a writable vertical AX scroll bar. Sky checks
@@ -223,11 +223,29 @@ sides. Give JavaScript a point near the start of the text within every
 row’s width. Sky reveals a clipped row and
 verifies the direction of movement against the sampled visible rows.
 Ambiguous columns, clipped regions, unconfirmed edges, whole pages,
-typing and other actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
+and unsupported actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
 before input. Background-only actions neither request nor extend automatic
 sleep prevention. Sky verifies the AX value, but an app can react independently.
 The [JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)
 describes the readback and window-order limits.
+
+**Typing under cover.** In an inactive AppKit window, both desktop MCP
+(`desktop_keyboard`) and Darwin JavaScript can use `type_text` for short
+plain text and `press_key` for one unmodified lowercase ASCII letter. The
+app's key window must already have the observed, writable, unprotected
+text area focused. Sky reads the current text and selection through
+Accessibility. It accepts editors of at most 4,096 UTF-16 units and up to
+12 text segments of at most 20 units each, keeping surrogate pairs intact.
+Control characters, line separators and AppKit function keys are refused.
+A letter must map to its own unmodified key on the active layout.
+
+Each segment is a single process-targeted key pair. Sky checks the
+recipient, protection, text and selection between pairs. The installed
+AppKit fixture covered wrapping and replacement of a selection on both
+clients. A changed responder, a new key window or protection after the
+first insertion stopped the suffix. Cancellation or a lost client can
+also leave a prefix in the editor. After an uncertain result, observe
+again before deciding how to continue. Never replay the original request.
 
 **Actions.** By default Sky tries semantic AX actions first, including focus, press, toggle,
 expand and collapse, select, value writes, the context-menu action, and named
@@ -280,6 +298,18 @@ uses a process key pair and requires the same inactive key editor throughout.
 Missing or ambiguous bindings, protected editors and cases needing activation
 refuse before input. Changed observations remain stale. After a possible
 write, an interrupted or unverified selection has an unknown outcome.
+
+For background-only typing and selection shortcuts, the editor must expose
+exactly one range in `AXSelectedTextRanges` matching `AXSelectedTextRange`.
+Sky checks this at observation, before input or a no-op, and at readback.
+In an AppKit fixture, the singular range alone hid a second selection.
+An empty or malformed list cannot establish one selection. These reads
+are separate, so they cannot make an edit atomic.
+
+Ordinary shortcuts still accept a consistent singular range when the
+editor explicitly reports the list attribute as unsupported. In that case
+Sky cannot detect a hidden second selection. A missing value for the list
+is ambiguous and blocks both shortcut paths.
 
 An ordinary AppKit text view can mark its content as protected without
 changing its role. The shortcut path checks `AXContainsProtectedContent`

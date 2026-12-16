@@ -464,7 +464,7 @@ fn add_background_policy(schema: &mut Value) {
     if schema["additionalProperties"] == false {
         schema["properties"]["background_only"] = json!({
             "type": "boolean",
-            "description": "macOS only. Require a verified inactive-window route. Use a writable numeric slider, vertical scrolling on an observed pane with a writable AX scroll bar or a fully visible named region of web text rows, or verified Command+A/Down/Up and Control+A in the existing AppKit text editor. Other actions fail before input."
+            "description": "macOS only. Require a verified inactive-window route. Use a writable numeric slider or vertical scrolling on a pane with a writable AX scroll bar or a fully visible named region of web text rows. In an existing, unprotected AppKit text editor, use Command+A/Down/Up, Control+A, short plain text or one unmodified lowercase ASCII letter on a matching layout. Other actions fail before input."
         });
     }
     for key in ["allOf", "oneOf"] {

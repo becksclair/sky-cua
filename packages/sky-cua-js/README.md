@@ -89,11 +89,23 @@ AppKit scroll pane. The pane needs a writable vertical bar and one measurable
 document. Sky checks movement of both and sends nothing at a confirmed edge.
 
 Use `press_key` in the existing focused, unprotected AppKit text area of
-the inactive app's key window. A unique enabled standard menu binding
+the inactive app's key window. For background-only shortcuts and typing,
+the editor must expose a list containing exactly one selection that matches
+its current range. A unique enabled standard menu binding
 permits `Cmd+A`, `Cmd+Down` from a caret or `Cmd+Up`. These set and verify
 the selection directly. `Ctrl+A` posts a process key pair only from a
 first-line caret with no matching menu binding. Both installed callers
 matched the foreground selection for each chord in the AppKit fixture.
+
+In the same writable text area, use `type_text` for short plain text or
+`press_key` for one unmodified lowercase ASCII letter whose direct key
+matches the current layout. Both installed clients verified the text and
+selection in the AppKit fixture. The editor must expose up to 4,096 UTF-16
+units of text. A request can insert up to 12 segments of 20 units each,
+without splitting surrogate pairs. Omit control characters, line separators
+and function keys. Sky checks the recipient and insertion between pairs.
+Interruption or redirection can leave a prefix. Observe again before
+continuing and never replay a request whose outcome is unknown.
 
 Both ordinary and background-only shortcuts require a reliable check
 for protected editor content. A WebKit text area can return an empty
@@ -109,7 +121,7 @@ clipped row through Accessibility and checks that the row became visible,
 the sampled rows moved in the requested direction and the region stayed
 put. At a confirmed edge it sends nothing. Both installed clients passed
 up and down in both fixtures.
-Page scrolling, partly clipped regions, activation and text writes
+Page scrolling, partly clipped regions, activation and pointer gestures
 are refused before input with
 `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
 observation errors still apply. Never retry a refusal without the policy.
