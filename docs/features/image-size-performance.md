@@ -8,7 +8,7 @@ On a `2560x1440` desktop this produces an aspect-preserved `1440x810` WebP for m
 
 This preparation is shared by the Linux portal backend and the Windows GDI backend through the `sky-cua-capture` crate, so the bounded model image — cap, no-upscale rule, default format, and the `logical_to_pixel_scale` coordinate derivation — is identical regardless of platform.
 
-This document covers desktop captures only. Browser (CDP) screenshots are prepared by a separate path in `sky-cua-service` (`browser/model_image.rs`); it reads the same `SKY_CUA_MODEL_SCREENSHOT_FORMAT`/quality variables and shares the WebP default, but unlike the desktop path it intentionally upscales to preserve the CSS-pixel pointer coordinate space.
+This document covers saved desktop captures only. Window preview updates are encoded in memory with the same size, format and quality settings, see [changed regions](../research/2026-12-macos-changed-regions.md). Browser (CDP) screenshots are prepared by a separate path in `sky-cua-service` (`browser/model_image.rs`); it reads the same `SKY_CUA_MODEL_SCREENSHOT_FORMAT`/quality variables and shares the WebP default, but unlike the desktop path it intentionally upscales to preserve the CSS-pixel pointer coordinate space.
 
 The raw capture contract is unchanged:
 
