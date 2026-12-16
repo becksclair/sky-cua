@@ -152,6 +152,24 @@ final class Editor: NSTextView {
         return saved
     }
     override func isAccessibilityEnabled() -> Bool { isEditable }
+    var rangeFault = ""
+    var rangeReads: [[Int]] = []
+    var rangeWritten = false
+    override func accessibilitySelectedTextRanges() -> [NSValue]? {
+        let saved = super.accessibilitySelectedTextRanges()
+        guard !rangeFault.isEmpty, rangeFault.hasSuffix("-after") == rangeWritten else {
+            return saved
+        }
+        let current = selectedRange()
+        rangeReads.append([current.location, current.length])
+        let changed = NSRange(location: 7, length: 0)
+        if rangeFault.hasPrefix("move-") {
+            // Return the previous singleton while the actual caret moves inside the getter.
+            setSelectedRange(changed)
+            return saved
+        }
+        return [NSValue(range: changed)]
+    }
     override func setAccessibilitySelectedTextRange(_ range: NSRange) {
         emit("range", window!, identifierNumber)
         if deferred {
@@ -163,6 +181,7 @@ final class Editor: NSTextView {
             return
         }
         super.setAccessibilitySelectedTextRange(range)
+        rangeWritten = true
         if drift { setSelectedRange(NSRange(location: 0, length: 0)) }
     }
 }
@@ -286,6 +305,7 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
             "sameEditor": owner.firstResponder === editors[2],
             "changedWindow": app.changedWindow?.windowNumber ?? 0,
             "changedReads": app.changedReads,
+            "rangeReads": editors[2].rangeReads,
             "sensitive": editors[2].sensitive,
             "attribute": NSAccessibility.Attribute.containsProtectedContent.rawValue,
             "secure": protected.allSatisfy { $0.stringValue == "synthetic" },
@@ -317,6 +337,8 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         editors[2].redirect = editors[3]
     case "protect-during": editors[2].protectOnRead = true
     case "window-during": editors[2].switchOnRead = true
+    case "move-before", "move-after", "contradict-before", "contradict-after":
+        editors[2].rangeFault = op
     case "deferred-window":
         editors[2].deferred = true
         editors[2].switchOnPublish = true
@@ -335,6 +357,9 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         sheet = nil
     default:
         clear.removeFromSuperview()
+        editors[2].rangeFault = ""
+        editors[2].rangeReads = []
+        editors[2].rangeWritten = false
         editors[2].publishLater = false
         editors[2].delayWrite = false
         editors[2].withdraw = false

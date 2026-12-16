@@ -324,15 +324,27 @@ pub(crate) fn as_elements(value: &CFType, cap: usize) -> Vec<AxElement> {
     as_elements_capped(value, cap).0
 }
 
+/// AX arrays contain Core Foundation objects. Check each element's type at use.
+pub(super) fn as_array(value: &CFType) -> Option<&CFArray<CFType>> {
+    let array = value.downcast_ref::<CFArray>()?;
+    // SAFETY: CFArray<Opaque> and CFArray<CFType> have the same layout.
+    Some(unsafe { &*ptr::from_ref(array).cast::<CFArray<CFType>>() })
+}
+
+/// Decode one AX range. The caller checks its bounds against the editor.
+pub(super) fn as_single_range(value: &CFType) -> Option<(isize, isize)> {
+    as_array(value)
+        .filter(|ranges| ranges.len() == 1)
+        .and_then(|ranges| ranges.get(0))
+        .and_then(|value| as_range(&value))
+}
+
 /// The AX elements of an array value, at most `cap` of them, and whether the
 /// array held more than `cap` items.
 pub(crate) fn as_elements_capped(value: &CFType, cap: usize) -> (Vec<AxElement>, bool) {
-    let Some(array) = value.downcast_ref::<CFArray>() else {
+    let Some(array) = as_array(value) else {
         return (Vec::new(), true);
     };
-    // SAFETY: CFArray<Opaque> and CFArray<CFType> have the same layout; every
-    // element of a CF array is a CFType.
-    let array: &CFArray<CFType> = unsafe { &*ptr::from_ref(array).cast::<CFArray<CFType>>() };
     let (items, dropped) = take_at_most(array.iter(), cap);
     let expected = items.len();
     let elements: Vec<_> = items
