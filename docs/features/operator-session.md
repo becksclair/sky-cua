@@ -268,8 +268,8 @@ trial fails if
 - a command runs before the monitor is armed, or while it cannot arm
 - anything reaches the window after Escape or during the pause, for one second
 - the paused read is used, or an old plan is accepted after the resume
-- an event tap exists before consent, is missing while the session runs, or is
-  still there one second after `closed`
+- an event tap exists before consent, is missing at a session's first
+  observation, or is still there one second after `closed`
 - a key, button or process is left over
 - the window logs input that the trial did not send
 
