@@ -10,7 +10,7 @@ once with the cover and sibling still above the target.
 ## Reproduce in a disposable guest
 
 Run from the checkout on Apple Silicon with Sky Box, Xcode Command Line
-Tools, cargo-nextest and a uv-managed Python 3.12. Supply a local Chromium
+Tools and a uv-managed Python 3.12. Supply a local Chromium
 browser bundle and a Darwin arm64 Electron distribution archive. The run
 used Brave 159.1.101.63 and Electron 45.4.1 on macOS 26.6.2 with one
 1440 × 900 display at 1×. The guest already had all three grants.
@@ -24,8 +24,11 @@ just verify-macos-smokes all
 ~/.agents/skills/sky-box/scripts/sky-box release --lease "$LEASE_ID"
 ```
 
-The [adapter](../../.sky-box.toml) stages a nextest archive, debug binaries,
-a Swift fixture and the [runner](../../scripts/macos_desktop_smoke.py).
+The [adapter](../../.sky-box.toml) stages the [runner](../../scripts/macos_desktop_smoke.py)
+and only the test executables, debug binaries and fixtures that the suite uses.
+One guest session can run several suites, such as
+`just verify-macos-smokes "compact-context ax-revisions"`. Each then gets its own
+evidence folder, and `suites.json` holds the results.
 `probes` and `native` work without either app distribution. Use `chromium`,
 `electron` or `engines` to run a subset with the corresponding binaries.
 Each app gets a new profile and a local page. The client and daemon use a

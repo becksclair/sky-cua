@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -10,7 +9,7 @@ import threading
 from contextlib import ExitStack
 
 from macos_qa.overlay import lines
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, probe, process, wait_for
+from macos_qa.probes import BUILD, CONTROL, EVIDENCE, probe, probe_digests, process, wait_for
 
 STAGE = str(BUILD / "RegionStage")
 
@@ -30,8 +29,7 @@ def preview_regions() -> None:
     command = CONTROL / "region-stage"
     log = EVIDENCE / "stage.log"
     print(subprocess.check_output(["sw_vers"], text=True), flush=True)
-    with (BUILD / "probes.tar.zst").open("rb") as archive:
-        print("archive", hashlib.file_digest(archive, "sha256").hexdigest(), flush=True)
+    print("tests", json.dumps(probe_digests()), flush=True)
     print(subprocess.check_output([str(BUILD / "RegionTransfer")], text=True), flush=True)
     with ExitStack() as stack:
         pid = stack.enter_context(process("stage", [STAGE, "stage", str(command)]))

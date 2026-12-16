@@ -28,21 +28,15 @@ func visibleWindows() -> [[String: Any]] {
 }
 
 // Independent of both the daemon's window list and its notion of focus.
-if args[1] == "sample" || args[1] == "front" {
-    if args[1] == "front" {
-        let pid = Int32(args[2])!
-        guard let target = NSRunningApplication(processIdentifier: pid),
-              target.bundleIdentifier == "org.sky-cua.qa." + args[3] else { exit(3) }
-        let status = AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid),
-                                                  kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        emit(["activation": status.rawValue])
-        exit(0)
-    }
+func sample(at point: [Float]) -> [String: Any] {
+    // NSScreen never notices a new display in a process without an NSApplication.
+    var displays: UInt32 = 0
+    CGGetActiveDisplayList(0, nil, &displays)
     var sample: [String: Any] = [
         "buttons": NSEvent.pressedMouseButtons,
         "modifiers": NSEvent.modifierFlags.intersection([.command, .control, .shift, .option]).rawValue,
         "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
-        "displays": NSScreen.screens.count,
+        "displays": displays,
         "windows": visibleWindows().map { row -> [String: Any] in
             return ["id": row["kCGWindowNumber"]!, "pid": row["kCGWindowOwnerPID"]!,
                     "alpha": row["kCGWindowAlpha"] ?? -1, "owner": row["kCGWindowOwnerName"] ?? "", "layer": row["kCGWindowLayer"]!,
@@ -52,10 +46,10 @@ if args[1] == "sample" || args[1] == "front" {
     if let point = CGEvent(source: nil)?.location {
         sample["pointer"] = [point.x, point.y]
     }
-    if args.count == 4, AXIsProcessTrusted() {
+    if point.count == 2, AXIsProcessTrusted() {
         var hit: AXUIElement?
         let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),
-                                                      Float(args[2])!, Float(args[3])!, &hit)
+                                                      point[0], point[1], &hit)
         sample["hitStatus"] = status.rawValue
         if let hit = hit {
             var pid: pid_t = 0
@@ -63,7 +57,30 @@ if args[1] == "sample" || args[1] == "front" {
             sample["hit"] = pid
         }
     }
-    emit(sample)
+    return sample
+}
+
+if args[1] == "front" {
+    let pid = Int32(args[2])!
+    guard let target = NSRunningApplication(processIdentifier: pid),
+          target.bundleIdentifier == "org.sky-cua.qa." + args[3] else { exit(3) }
+    let status = AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid),
+                                              kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    emit(["activation": status.rawValue])
+    exit(0)
+}
+if args[1] == "sample" {
+    emit(sample(at: args.dropFirst(2).map { Float($0)! }))
+    exit(0)
+}
+// One JSON line for each request line, which is empty or "x y". Ends at EOF.
+if args[1] == "sample-serve" {
+    while let line = readLine() {
+        // NSWorkspace keeps its last answer until the run loop delivers the
+        // changes that happened since the previous request.
+        while CFRunLoopRunInMode(.defaultMode, 0, true) == .handledSource {}
+        emit(autoreleasepool { sample(at: line.split(separator: " ").map { Float($0)! }) })
+    }
     exit(0)
 }
 

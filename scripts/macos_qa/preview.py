@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
 import subprocess
@@ -12,7 +11,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from macos_qa.overlay import HOST, command, lines, request, show
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, probe, process, wait_for
+from macos_qa.probes import BUILD, CONTROL, EVIDENCE, probe, probe_digests, process, wait_for
 from macos_qa.scanout import CURSOR, measure, shown
 
 STAGE = str(BUILD / "ExclusionFixture")
@@ -33,8 +32,7 @@ def preview() -> None:
     withdraw = CONTROL / "withdraw-stage"
     log = EVIDENCE / "stage.log"
     print(subprocess.check_output(["sw_vers"], text=True), flush=True)
-    with (BUILD / "probes.tar.zst").open("rb") as archive:
-        print("archive", hashlib.file_digest(archive, "sha256").hexdigest(), flush=True)
+    print("tests", json.dumps(probe_digests()), flush=True)
     with ExitStack() as stack:
         pid = stack.enter_context(process("stage", [STAGE, "stage", str(withdraw)]))
         wait_for(lambda: bool(lines(log)), "independent 20 Hz marker")
