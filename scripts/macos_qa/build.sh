@@ -65,6 +65,9 @@ elif [[ $suite != browse && $suite != packaging && $suite != panel-recovery ]]; 
     if [[ $suite == ax-revisions || $suite == dialogs ]]; then
         xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 scripts/macos_qa/Revisions.swift -o "$stage/Revisions"
     fi
+    if [[ $suite == compact-context ]]; then
+        xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 scripts/macos_qa/CompactContext.swift -o "$stage/CompactContext"
+    fi
     cargo nextest archive --locked -p sky-cua-macos --lib --archive-file "$stage/probes.tar.zst"
     cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
     cargo build --locked -p sky-cua-client -p sky-cua-service -p sky-cua-overlay-host

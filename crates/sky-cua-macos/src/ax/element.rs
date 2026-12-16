@@ -11,7 +11,7 @@ use objc2_application_services::{
     AXCopyMultipleAttributeOptions, AXError, AXUIElement, AXValue, AXValueType,
 };
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
 
 /// An AX error code as returned by the C API.
@@ -27,6 +27,8 @@ impl AxErr {
     pub(crate) const NOT_IMPLEMENTED: Self = Self(AXError::NotImplemented.0);
     pub(crate) const API_DISABLED: Self = Self(AXError::APIDisabled.0);
     pub(crate) const NO_VALUE: Self = Self(AXError::NoValue.0);
+    pub(crate) const PARAMETERIZED_ATTRIBUTE_UNSUPPORTED: Self =
+        Self(AXError::ParameterizedAttributeUnsupported.0);
 
     /// The messaging timeout expired or the target stopped answering.
     pub(crate) fn is_timeout(self) -> bool {
@@ -159,6 +161,24 @@ impl AxElement {
         retained(value).ok_or(AxErr::NO_VALUE)
     }
 
+    pub(crate) fn copy_parameterized_attribute(
+        &self,
+        attribute: &CFString,
+        parameter: &CFType,
+    ) -> Result<CFRetained<CFType>, AxErr> {
+        let mut value: *const CFType = ptr::null();
+        // SAFETY: `value` is a valid out-pointer; on success it holds a +1
+        // reference that we take ownership of.
+        check(unsafe {
+            self.0.copy_parameterized_attribute_value(
+                attribute,
+                parameter,
+                NonNull::from(&mut value),
+            )
+        })?;
+        retained(value).ok_or(AxErr::NO_VALUE)
+    }
+
     /// Reads several attributes in one round trip. Each slot is `Ok(value)`
     /// or the per-attribute error.
     pub(crate) fn copy_multiple(
@@ -284,6 +304,10 @@ pub(crate) fn as_f64(value: &CFType) -> Option<f64> {
     value.downcast_ref::<CFNumber>().and_then(CFNumber::as_f64)
 }
 
+pub(crate) fn as_i64(value: &CFType) -> Option<i64> {
+    value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64)
+}
+
 /// True when the value is a `CFNumber` (sliders, steppers, progress bars).
 pub(crate) fn is_number(value: &CFType) -> bool {
     value.downcast_ref::<CFNumber>().is_some()
@@ -306,6 +330,16 @@ pub(crate) fn as_range(value: &CFType) -> Option<(isize, isize)> {
     let mut range = CFRange::new(0, 0);
     decode_ax_value(value, AXValueType::CFRange, &mut range)
         .then_some((range.location, range.length))
+}
+
+pub(crate) fn as_rect(value: &CFType) -> Option<(f64, f64, f64, f64)> {
+    let mut rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
+    decode_ax_value(value, AXValueType::CGRect, &mut rect).then_some((
+        rect.origin.x,
+        rect.origin.y,
+        rect.size.width,
+        rect.size.height,
+    ))
 }
 
 fn decode_ax_value<T>(value: &CFType, kind: AXValueType, out: &mut T) -> bool {
@@ -375,6 +409,16 @@ pub(crate) fn cf_string(value: &str) -> CFRetained<CFString> {
 
 pub(crate) fn cf_number(value: f64) -> CFRetained<CFNumber> {
     CFNumber::new_f64(value)
+}
+
+pub(crate) fn cf_i64(value: i64) -> CFRetained<CFNumber> {
+    CFNumber::new_i64(value)
+}
+
+pub(crate) fn cf_range(location: isize, length: isize) -> Option<CFRetained<CFType>> {
+    let mut range = CFRange::new(location, length);
+    // SAFETY: AXValue copies the matching CFRange during creation.
+    unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast()) }.map(Into::into)
 }
 
 pub(crate) fn cf_strings(values: &[&str]) -> CFRetained<CFArray<CFString>> {

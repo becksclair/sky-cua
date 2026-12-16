@@ -213,6 +213,58 @@ impl Stamp {
         self.verify_live(&current, enabled)
     }
 
+    /// Read-only live identity verification for targeted detail reads: checks
+    /// role, subrole, identifier, title, description, and any recycled-row
+    /// ancestry path without requiring the control to be enabled for input.
+    pub(super) fn verify_read_only(
+        &self,
+        element: &AxElement,
+        deadline: Instant,
+    ) -> Result<usize, BackendError> {
+        let mut round_trips = 0usize;
+        if self.needs_path() {
+            let names = Names::new();
+            let deadline = deadline.min(Instant::now() + Duration::from_millis(150));
+            let mut stats = WalkStats::default();
+            let ok = self.matches_path(element, deadline, |handle| {
+                let (attrs, children, capped) =
+                    tree::read_element(&names, handle, deadline, &mut stats).ok()?;
+                (!capped && !stats.incomplete && !stats.identity_gap)
+                    .then(|| (Stamp::from_attrs(&attrs), children))
+            });
+            round_trips += stats.round_trips;
+            ok.ok_or_else(|| stale("cannot verify a recycled ancestor of the target"))?;
+        }
+        round_trips += 1;
+        let values = element
+            .copy_multiple(&cf_strings(&[
+                "AXRole",
+                "AXSubrole",
+                "AXIdentifier",
+                "AXTitle",
+                "AXDescription",
+            ]))
+            .map_err(|_| stale("cannot confirm retained element"))?;
+        let get = |i: usize| values.get(i).and_then(|v| v.as_deref().ok());
+        let current = Self {
+            virtualized_parent: self.virtualized_parent,
+            path: self.path.clone(),
+            row: self.row.clone(),
+            role: get(0).and_then(as_string),
+            subrole: get(1).and_then(as_string),
+            identifier: get(2).and_then(as_string),
+            title: get(3).and_then(as_string),
+            description: get(4).and_then(as_string),
+        };
+        if self.needs_path() && self.path.is_none() {
+            return Err(stale("cannot verify a recycled ancestor of the target"));
+        }
+        if self.role.is_none() || self != &current {
+            return Err(stale("retained element changed"));
+        }
+        Ok(round_trips)
+    }
+
     fn verify_live(
         &self,
         current: &Self,
