@@ -614,6 +614,7 @@ async fn live_preview_regions() {
         "region-control",
         display,
         sky_cua_platform::model::CaptureScope::Window,
+        None,
     )
     .await
     .unwrap();
