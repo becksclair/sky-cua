@@ -59,7 +59,9 @@ impl ServiceDaemon {
         &self,
         bundle_id: String,
     ) -> ServiceResponse {
-        if let Err(message) = sky_cua_platform::config::resolved_macos_app_launch() {
+        if let Err(message) =
+            sky_cua_platform::config::resolved_macos_app_launch_with_env(&self.env)
+        {
             return error_response("MacosAppLaunchDisabled", message);
         }
         if let Err(message) = validate_bundle_identifier(&bundle_id) {
@@ -78,7 +80,9 @@ impl ServiceDaemon {
             );
         };
         // An opt-out that arrived while this request waited for the lane wins.
-        if let Err(message) = sky_cua_platform::config::resolved_macos_app_launch() {
+        if let Err(message) =
+            sky_cua_platform::config::resolved_macos_app_launch_with_env(&self.env)
+        {
             return error_response("MacosAppLaunchDisabled", message);
         }
         debug!(bundle_id, "handling launch_installed_application request");

@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
+use sky_cua_platform::Env;
 use sky_cua_platform::model::{
     ActionName, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureScreenMode, DisplayTarget, DoctorDisplayTopologyReport, DoctorInputReport, DoctorReport,
@@ -57,6 +58,10 @@ pub(crate) trait McpService {
     /// Defaults to `false` so non-isolated harnesses need not override it.
     fn is_isolated(&self) -> bool {
         false
+    }
+    /// The environment that per-call policy checks read.
+    fn env(&self) -> Env {
+        Env::process()
     }
 }
 
@@ -1487,6 +1492,7 @@ mod tests {
 
     use chrono::Utc;
     use serde_json::{Value, json};
+    use sky_cua_platform::Env;
     use sky_cua_platform::model::{
         AccessibilitySetupReport, ActionName, ActionOutcome, ActionRequest, AgentCursorPoint,
         AgentCursorState, AppInfo, AppShotAccessibilityStatus, AppShotActionSnapshot,
@@ -1525,11 +1531,17 @@ mod tests {
 
     const SNAPSHOT_TEXT_TEST_ELEMENT_COUNT: usize = 123;
 
-    #[derive(Default)]
     struct FakeService {
         requests: RefCell<Vec<ServiceRequest>>,
         responses: RefCell<VecDeque<ServiceResponse>>,
         isolated: bool,
+        env: Env,
+    }
+
+    impl Default for FakeService {
+        fn default() -> Self {
+            Self::with_responses([])
+        }
     }
 
     impl FakeService {
@@ -1542,7 +1554,12 @@ mod tests {
                 requests: RefCell::new(Vec::new()),
                 responses: RefCell::new(responses.into_iter().collect()),
                 isolated: false,
+                env: Env::empty(),
             }
+        }
+
+        fn env(self, env: Env) -> Self {
+            Self { env, ..self }
         }
 
         /// Mark this fake as driving the private isolated desktop so
@@ -1568,6 +1585,10 @@ mod tests {
 
         fn is_isolated(&self) -> bool {
             self.isolated
+        }
+
+        fn env(&self) -> Env {
+            self.env.clone()
         }
     }
 
@@ -1740,19 +1761,15 @@ mod tests {
         let service = FakeService::default();
         let heuristics = HeuristicsRegistry::load_from_repo().expect("heuristics");
         let model = ModelSessionInfo::default();
-        // nextest runs each test in its own process.
-        unsafe {
-            std::env::set_var("SKY_CUA_CONFIG_PATH", "");
-            std::env::set_var("SKY_CUA_SURFACES", "browser");
-            std::env::set_var("SKY_CUA_BROWSER_RANKING", "1");
-            std::env::set_var("SKY_CUA_BROWSER_EVAL", "1");
-            std::env::remove_var("SKY_CUA_BROWSER_CONTROL_MODE");
-        }
-        for mode in [None, Some("browse")] {
-            if let Some(value) = mode {
-                unsafe { std::env::set_var("SKY_CUA_BROWSER_CONTROL_MODE", value) };
-            }
-            let process = super::definitions::mcp_process_config_from_env().unwrap();
+        let env = Env::empty()
+            .with("SKY_CUA_SURFACES", "browser")
+            .with("SKY_CUA_BROWSER_RANKING", "1")
+            .with("SKY_CUA_BROWSER_EVAL", "1");
+        for env in [
+            env.clone(),
+            env.with("SKY_CUA_BROWSER_CONTROL_MODE", "browse"),
+        ] {
+            let process = super::definitions::mcp_process_config_with_env(&env).unwrap();
             let registry = build_tool_registry(&process, &model);
             assert!(registry.contains("browser_input"));
             for tool in ["browser_move_mouse", "browser_rank", "browser_eval"] {
@@ -1922,18 +1939,27 @@ mod tests {
         }
     }
 
-    /// Points this test process at a machine config with the given opt-in.
-    /// Nextest runs each test in its own process, so the variable is private.
-    fn write_macos_opt_in(enabled: bool) {
-        let path = std::env::temp_dir().join(format!(
-            "sky-cua-macos-launch-{}-{enabled}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, format!("macos_app_launch = {enabled}\n")).expect("config");
-        // SAFETY: each nextest test runs in its own process.
-        unsafe {
-            std::env::set_var(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV, &path);
-            std::env::remove_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV);
+    /// A machine config file with the given macOS launch opt-in, removed on drop.
+    struct MacosOptIn(std::path::PathBuf);
+
+    impl MacosOptIn {
+        fn new(enabled: bool) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "sky-cua-macos-launch-{}.toml",
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::write(&path, format!("macos_app_launch = {enabled}\n")).expect("config");
+            Self(path)
+        }
+
+        fn env(&self) -> Env {
+            Env::empty().with(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV, &self.0)
+        }
+    }
+
+    impl Drop for MacosOptIn {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
         }
     }
 
@@ -2140,7 +2166,7 @@ mod tests {
 
     #[test]
     fn macos_desktop_launch_app_sends_one_bundle_request_and_reports_identity() {
-        write_macos_opt_in(true);
+        let opt_in = MacosOptIn::new(true);
         let service = FakeService::with_response(ServiceResponse::LaunchApplication {
             pid: 5150,
             destination_appshot: None,
@@ -2151,7 +2177,8 @@ mod tests {
             }],
             reused_running_instance: true,
             frontmost: Some(false),
-        });
+        })
+        .env(opt_in.env());
         let result = call_desktop_launch(
             &service,
             &macos_launch_registry(true),
@@ -2180,8 +2207,8 @@ mod tests {
     fn macos_desktop_launch_app_rechecks_this_process_policy_on_each_call() {
         // The session advertised the tool, then this machine opted out.
         let registry = macos_launch_registry(true);
-        write_macos_opt_in(false);
-        let service = FakeService::default();
+        let opted_out = MacosOptIn::new(false);
+        let service = FakeService::default().env(opted_out.env());
         let result = call_desktop_launch(
             &service,
             &registry,
@@ -2194,10 +2221,11 @@ mod tests {
         );
         assert!(service.take_requests().is_empty());
 
-        // SAFETY: each nextest test runs in its own process.
-        unsafe { std::env::set_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV, "0") };
-        write_macos_opt_in(true);
-        unsafe { std::env::set_var(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV, "0") };
+        let opted_in = MacosOptIn::new(true);
+        let vetoed = opted_in
+            .env()
+            .with(sky_cua_platform::config::MACOS_APP_LAUNCH_ENV, "0");
+        let service = FakeService::default().env(vetoed);
         let result = call_desktop_launch(
             &service,
             &registry,
@@ -2212,7 +2240,7 @@ mod tests {
 
     #[test]
     fn macos_desktop_launch_app_surfaces_a_service_side_opt_out() {
-        write_macos_opt_in(true);
+        let opt_in = MacosOptIn::new(true);
         // A session that advertised the tool before an opt-out still reaches
         // the service, which refuses; the client reports that refusal as-is.
         let service = FakeService::with_response(ServiceResponse::Error {
@@ -2222,7 +2250,8 @@ mod tests {
             session_id: None,
             turn_id: None,
             retry: None,
-        });
+        })
+        .env(opt_in.env());
         let result = call_desktop_launch(
             &service,
             &macos_launch_registry(true),
@@ -2268,8 +2297,6 @@ mod tests {
 
     #[test]
     fn browser_eval_dispatch_uses_frozen_session_policy() {
-        let _guard = crate::test_env::env_lock();
-        unsafe { std::env::remove_var("SKY_CUA_BROWSER_EVAL") };
         let service = FakeService::with_response(ServiceResponse::Browser {
             response: BrowserResponse::Eval {
                 response: BrowserEvalResponse {

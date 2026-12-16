@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use sky_cua_overlay_host::{OverlayHostBackend, OverlayHostMessage, OverlayHostMessageKind};
+use sky_cua_platform::Env;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -38,10 +39,11 @@ const CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(500);
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 pub(crate) fn serve_from_args(args: Vec<String>) -> Result<()> {
+    let env = Env::process();
     match OverlayHostServeMode::from_args(args)? {
         OverlayHostServeMode::JsonLines => serve_json_lines(),
-        OverlayHostServeMode::UnixSocket(path) => serve_unix_socket(path),
-        OverlayHostServeMode::Tcp(addr) => serve_tcp(addr),
+        OverlayHostServeMode::UnixSocket(path) => serve_unix_socket(path, &env),
+        OverlayHostServeMode::Tcp(addr) => serve_tcp(addr, &env),
     }
 }
 
@@ -190,26 +192,26 @@ fn turn_native_loop(backend: &mut OverlayHostBackend) {
     let _ = backend;
 }
 
-fn serve_tcp(addr: String) -> Result<()> {
-    serve_tcp_with(addr)
+fn serve_tcp(addr: String, env: &Env) -> Result<()> {
+    serve_tcp_with(addr, env)
 }
 
-fn serve_tcp_with(addr: String) -> Result<()> {
+fn serve_tcp_with(addr: String, env: &Env) -> Result<()> {
     let listener = TcpListener::bind(&addr)
         .with_context(|| format!("failed to bind overlay host TCP listener {addr}"))?;
     listener
         .set_nonblocking(true)
         .context("failed to make overlay host TCP listener non-blocking")?;
-    run_accept_loop(|| listener.accept().map(|(stream, _)| stream), "TCP")
+    run_accept_loop(|| listener.accept().map(|(stream, _)| stream), "TCP", env)
 }
 
 #[cfg(unix)]
-fn serve_unix_socket(path: PathBuf) -> Result<()> {
-    serve_unix_socket_with(path)
+fn serve_unix_socket(path: PathBuf, env: &Env) -> Result<()> {
+    serve_unix_socket_with(path, env)
 }
 
 #[cfg(unix)]
-fn serve_unix_socket_with(path: PathBuf) -> Result<()> {
+fn serve_unix_socket_with(path: PathBuf, env: &Env) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
             format!(
@@ -231,7 +233,7 @@ fn serve_unix_socket_with(path: PathBuf) -> Result<()> {
     listener
         .set_nonblocking(true)
         .context("failed to make overlay host socket listener non-blocking")?;
-    let result = run_unix_socket_event_loop(listener);
+    let result = run_unix_socket_event_loop(listener, env);
     let _ = std::fs::remove_file(&path);
     result
 }
@@ -240,8 +242,12 @@ fn serve_unix_socket_with(path: PathBuf) -> Result<()> {
 /// socket endpoint uses the shared polling accept loop. The backend there is
 /// the no-op overlay, which reports its own unsupported capabilities.
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
-    run_accept_loop(|| listener.accept().map(|(stream, _)| stream), "socket")
+fn run_unix_socket_event_loop(listener: UnixListener, env: &Env) -> Result<()> {
+    run_accept_loop(
+        || listener.accept().map(|(stream, _)| stream),
+        "socket",
+        env,
+    )
 }
 
 /// Shared serve loop for socket-style endpoints: poll a non-blocking listener
@@ -256,8 +262,9 @@ fn run_unix_socket_event_loop(listener: UnixListener) -> Result<()> {
 fn run_accept_loop<S: ClientStream>(
     mut accept: impl FnMut() -> io::Result<S>,
     label: &str,
+    env: &Env,
 ) -> Result<()> {
-    let mut backend = OverlayHostBackend::from_env();
+    let mut backend = OverlayHostBackend::with_env(env);
     #[cfg(unix)]
     let parent = ParentWatch::new();
     loop {
@@ -357,7 +364,7 @@ impl ClientStream for std::os::unix::net::UnixStream {
 }
 
 #[cfg(not(unix))]
-fn serve_unix_socket(_path: PathBuf) -> Result<()> {
+fn serve_unix_socket(_path: PathBuf, _env: &Env) -> Result<()> {
     anyhow::bail!("overlay host socket mode is not implemented on this platform yet")
 }
 

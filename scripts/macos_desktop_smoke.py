@@ -3,87 +3,108 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import re
 import shutil
 import sys
+import time
+import traceback
+from functools import cache
 from pathlib import Path
+from typing import Any
 
 from macos_qa.delivery import run_delivery
 from macos_qa.dialogs import recycled_row, run_dialogs
 from macos_qa.menu import run_menu
 from macos_qa.observation import observation
 from macos_qa.overlay import stacking
-from macos_qa.probes import CONTROL, EVIDENCE, ROOT, Results, bring_forward, fixture, probe, probes
+from macos_qa.probes import (
+    CONTROL,
+    EVIDENCE,
+    ROOT,
+    Results,
+    bring_forward,
+    fixture,
+    probe,
+    probes,
+    sampler_tracks_changes,
+)
 from macos_qa.scroll import run_scroll
 
+SUITES = (
+    "browse",
+    "packaging",
+    "upgrade",
+    "upgrade-denied",
+    "presence",
+    "preflight",
+    "dialogs",
+    "dialogs-installed",
+    "display-recovery",
+    "probes",
+    "sampler",
+    "preview",
+    "preview-regions",
+    "native",
+    "appshot",
+    "appshot-fence",
+    "ax-revisions",
+    "compact-context",
+    "observation",
+    "signed-observation",
+    "engines",
+    "gestures",
+    "native-timing",
+    "cross-drag",
+    "background_only",
+    "background_editor",
+    "background_typing",
+    "background_web",
+    "background_pointer",
+    "chromium",
+    "electron",
+    "effects",
+    "checked-effects",
+    "sequence",
+    "overlay",
+    "menu",
+    "cold",
+    "scroll",
+    "shortcuts",
+    "launch",
+    "cua",
+    "indexed",
+    "cua-cancellation",
+    "takeover",
+    "operator",
+    "cua-denied",
+    "cua-screen-only",
+    "exclusion",
+    "panel-recovery",
+    "all",
+)
 
-def main() -> None:
-    run_id = os.environ.get("SKY_BOX_RUN_ID")
-    if not (
-        __debug__
-        and os.environ.get("SKY_BOX") == "1"
-        and ROOT.parent == Path("/Users/admin/sky-box")
-        and run_id == ROOT.name
-    ):
-        sys.exit("Run this check through sky-box test, never on a personal desktop")
+
+@cache
+def missing_grants() -> frozenset[str]:
+    """The guest's grants cannot change during a run, so every suite shares one read."""
+    output = probe("status_reads_without_prompting")
+    status = dict(re.findall(r"(accessibility|screen_capture|post_event): (true|false)", output))
+    assert len(status) == 3, output
+    print(status, flush=True)
+    return frozenset(key for key, value in status.items() if value == "false")
+
+
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "suite",
-        nargs="?",
-        choices=(
-            "browse",
-            "packaging",
-            "upgrade",
-            "upgrade-denied",
-            "presence",
-            "preflight",
-            "dialogs",
-            "dialogs-installed",
-            "display-recovery",
-            "probes",
-            "preview",
-            "preview-regions",
-            "native",
-            "appshot",
-            "appshot-fence",
-            "ax-revisions",
-            "compact-context",
-            "observation",
-            "signed-observation",
-            "engines",
-            "gestures",
-            "native-timing",
-            "cross-drag",
-            "background_only",
-            "background_editor",
-            "background_typing",
-            "background_web",
-            "background_pointer",
-            "chromium",
-            "electron",
-            "effects",
-            "checked-effects",
-            "sequence",
-            "overlay",
-            "menu",
-            "cold",
-            "scroll",
-            "shortcuts",
-            "launch",
-            "cua",
-            "indexed",
-            "cua-cancellation",
-            "takeover",
-            "operator",
-            "cua-denied",
-            "cua-screen-only",
-            "exclusion",
-            "panel-recovery",
-            "all",
-        ),
-        default="all",
+        "suites",
+        nargs="*",
+        metavar="suite",
+        help="Suites to run in order, separated by spaces or commas. "
+        f"Default: all. One of: {', '.join(SUITES)}",
     )
     parser.add_argument(
         "--steal-focus",
@@ -100,23 +121,94 @@ def main() -> None:
     parser.add_argument("--paired", action="store_true")
     parser.add_argument("--trace-stages", action="store_true")
     parser.add_argument("--repetitions", type=int, default=3)
-    args = parser.parse_args()
-    if args.manual_lock and args.suite != "display-recovery":
+    args = parser.parse_args(argv)
+
+    # build.sh splits MACOS_QA_SUITE the same way, so one quoted list works for both.
+    names = " ".join(args.suites).replace(",", " ").split()
+    args.suites = list(dict.fromkeys(names)) or ["all"]
+    for suite in args.suites:
+        if suite not in SUITES:
+            parser.error(f"unknown suite {suite!r} (choose from {', '.join(SUITES)})")
+    if args.manual_lock and "display-recovery" not in args.suites:
         parser.error("--manual-lock requires display-recovery")
-    suite = args.suite
-    if args.steal_focus and suite != "cua-screen-only":
+    if args.steal_focus and "cua-screen-only" not in args.suites:
         parser.error("--steal-focus requires cua-screen-only")
+    if args.repetitions < 1 and "sequence" in args.suites:
+        parser.error("sequence needs at least one warm repetition")
+    if (args.repetitions < 1 or args.block < 0) and "effects" in args.suites:
+        parser.error("effects needs a nonnegative block and at least one warm repetition")
     if args.phase:
         from macos_qa.panel_guest import select
 
-        if suite != "panel-recovery":
+        if "panel-recovery" not in args.suites:
             parser.error("--phase requires panel-recovery")
         try:
             select(args.phase)
         except ValueError as error:
             parser.error(str(error))
+    return args
+
+
+def main() -> None:
+    run_id = os.environ.get("SKY_BOX_RUN_ID")
+    if not (
+        __debug__
+        and os.environ.get("SKY_BOX") == "1"
+        and ROOT.parent == Path("/Users/admin/sky-box")
+        and run_id == ROOT.name
+    ):
+        sys.exit("Run this check through sky-box test, never on a personal desktop")
+    args = parse()
     EVIDENCE.mkdir(mode=0o700)
     print(platform.platform(), sys.version, flush=True)
+    if len(args.suites) == 1:
+        run_suite(args.suites[0], args)
+    elif failed := run_batch(args):
+        sys.exit(f"Failed suites: {', '.join(failed)}")
+
+
+def run_batch(args: argparse.Namespace) -> list[str]:
+    """Run every suite even after a failure, each with its own CONTROL and evidence."""
+    from macos_qa import background_only, presence
+
+    results: dict[str, dict[str, Any]] = {}
+    for suite in args.suites:
+        # These modules collect rows for a whole process.
+        background_only.report.results.clear()
+        presence.steps.clear()
+        print(f"== {suite}", flush=True)
+        started = time.monotonic()
+        status = "PASS"
+        try:
+            run_suite(suite, args)
+        except SystemExit as stop:
+            if stop.code:
+                status = f"FAIL {stop.code}"
+        except Exception as error:
+            (EVIDENCE / "suite.error").write_text(traceback.format_exc())
+            status = f"FAIL {str(error)[:300]}"
+        results[suite] = {"status": status, "seconds": round(time.monotonic() - started, 3)}
+        print(f"== {suite}: {status}", flush=True)
+        file_evidence(suite, list(results)[:-1])
+        (EVIDENCE / "suites.json").write_text(json.dumps(results, indent=2))
+    return [suite for suite, result in results.items() if result["status"] != "PASS"]
+
+
+def file_evidence(suite: str, earlier: list[str]) -> None:
+    """Move what the suite wrote into a folder of its own, beside the earlier ones.
+
+    Suites write fixed names such as results.json directly under EVIDENCE.
+    """
+    written = EVIDENCE.with_name("evidence-pending")
+    EVIDENCE.rename(written)
+    EVIDENCE.mkdir(mode=0o700)
+    for name in earlier:
+        (written / name).rename(EVIDENCE / name)
+    (written / "suites.json").unlink(missing_ok=True)
+    written.rename(EVIDENCE / suite)
+
+
+def run_suite(suite: str, args: argparse.Namespace) -> None:
     if suite == "native-timing":
         from macos_qa.timing import run_timing
 
@@ -193,8 +285,6 @@ def main() -> None:
     if suite == "sequence":
         from macos_qa.sequence import run_sequence
 
-        if args.repetitions < 1:
-            parser.error("sequence needs at least one warm repetition")
         CONTROL.mkdir(mode=0o700)
         try:
             run_sequence(args.repetitions, stages=args.trace_stages)
@@ -204,8 +294,6 @@ def main() -> None:
     if suite == "effects":
         from macos_qa.effects import run_effects
 
-        if args.repetitions < 1 or args.block < 0:
-            parser.error("effects needs a nonnegative block and at least one warm repetition")
         CONTROL.mkdir(mode=0o700)
         try:
             run_effects(
@@ -305,12 +393,8 @@ def main() -> None:
         verify_presence()
         return
     report = Results()
-    output = probe("status_reads_without_prompting")
-    status = dict(re.findall(r"(accessibility|screen_capture|post_event): (true|false)", output))
-    assert len(status) == 3, output
+    missing = set(missing_grants())
     report.record("status_reads_without_prompting", "PASS")
-    print(status, flush=True)
-    missing = {key for key, value in status.items() if value == "false"}
     if suite == "preflight":
         if missing:
             sys.exit(f"Missing guest grants: {', '.join(sorted(missing))}")
@@ -351,6 +435,8 @@ def main() -> None:
             from macos_qa.shortcuts import run_shortcuts
 
             report.check("shortcuts", run_shortcuts, ", ".join(sorted(missing)))
+        elif suite == "sampler":
+            report.check("sampler", sampler_tracks_changes, ", ".join(sorted(missing)))
         elif suite == "menu":
             report.check("menu", run_menu)
         elif suite == "cold":

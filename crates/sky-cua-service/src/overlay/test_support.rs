@@ -12,8 +12,6 @@ pub(crate) fn write_stalled_overlay_host(path: &std::path::Path) {
 
 #[cfg(unix)]
 fn write_overlay_host(path: &std::path::Path, wait_delay_seconds: f64, reply_to_wait: bool) {
-    use std::os::unix::fs::PermissionsExt;
-
     use sky_cua_overlay_host::OVERLAY_HOST_PROTOCOL_VERSION;
 
     let script = format!(
@@ -139,10 +137,5 @@ except FileNotFoundError:
         wait_delay_seconds = wait_delay_seconds,
         reply_to_wait = if reply_to_wait { "True" } else { "False" },
     );
-    std::fs::write(path, script).expect("write fake overlay host");
-    let mut permissions = std::fs::metadata(path)
-        .expect("fake host metadata")
-        .permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(path, permissions).expect("chmod fake overlay host");
+    crate::test_paths::write_executable(path, &script);
 }

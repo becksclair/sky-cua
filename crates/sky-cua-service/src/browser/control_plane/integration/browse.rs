@@ -5,7 +5,8 @@ use super::*;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use sky_cua_platform::{
-    config::{BrowserControlConfig, load_machine_config},
+    Env,
+    config::{BrowserControlConfig, load_machine_config_with_env},
     model::*,
 };
 use std::{
@@ -21,7 +22,7 @@ mod page;
 mod profile;
 mod setup;
 
-use mcp::Client;
+use mcp::{Cli, Client, InstalledCli};
 use page::Observation;
 
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,6 +37,8 @@ static MATRIX: LazyLock<Value> = LazyLock::new(|| {
 
 pub(super) struct Adapter {
     runtime: Weak<BrowserControlRuntime>,
+    env: Env,
+    cli: Arc<dyn Cli>,
     config: Result<profile::Selection, String>,
     bindings: Mutex<HashMap<String, Binding>>,
 }
@@ -110,11 +113,11 @@ fn supported(client: &Client, surface: &str) -> Vec<String> {
 }
 
 impl Session {
-    async fn connect(config: &profile::Selection, persist: bool) -> Result<Self> {
+    async fn connect(cli: &dyn Cli, config: &profile::Selection, persist: bool) -> Result<Self> {
         let started = Instant::now();
-        let mut client = Client::connect(&config.binary).await?;
+        let mut client = Client::connect(cli, &config.binary).await?;
         let status = client.call("status", json!({}), false).await?;
-        let (profile, pin) = config.verify(&status, persist).await?;
+        let (profile, pin) = config.verify(cli, &status, persist).await?;
         let browser = field(profile, "id")?.to_owned();
         let name = field(profile, "name")?.to_owned();
         let version = field(profile, "version")?.to_owned();
@@ -243,16 +246,22 @@ impl Tab {
 }
 
 impl Adapter {
-    pub(super) fn configured(runtime: &Arc<BrowserControlRuntime>) -> Self {
+    pub(super) fn configured(runtime: &Arc<BrowserControlRuntime>, env: Env) -> Self {
+        Self::with_cli(runtime, env, Arc::new(InstalledCli))
+    }
+
+    fn with_cli(runtime: &Arc<BrowserControlRuntime>, env: Env, cli: Arc<dyn Cli>) -> Self {
         Self {
             runtime: Arc::downgrade(runtime),
-            config: profile::Selection::load().map_err(|error| error.to_string()),
+            config: profile::Selection::load(&env).map_err(|error| error.to_string()),
+            env,
+            cli,
             bindings: Mutex::default(),
         }
     }
 
     pub(super) fn profile_changed(&self) -> bool {
-        match (&self.config, profile::Selection::load()) {
+        match (&self.config, profile::Selection::load(&self.env)) {
             (Ok(startup), Ok(current)) => !startup.same_profile(&current),
             (Err(_), Err(_)) => false,
             _ => true,
@@ -317,7 +326,11 @@ impl Adapter {
     async fn connect_for(&self, class: OperationClass) -> Result<Session> {
         tokio::time::timeout(
             CONNECT_TIMEOUT,
-            Session::connect(self.config()?, class != OperationClass::ReadOnly),
+            Session::connect(
+                &*self.cli,
+                self.config()?,
+                class != OperationClass::ReadOnly,
+            ),
         )
         .await
         .context("Browse status timed out")?
@@ -326,7 +339,7 @@ impl Adapter {
     // The runtime bounds this probe and its control-plane snapshot together.
     pub(super) async fn probe_status(&self) -> BrowserStatusReport {
         let result = match self.config() {
-            Ok(config) => Session::connect(config, false).await,
+            Ok(config) => Session::connect(&*self.cli, config, false).await,
             Err(error) => Err(error),
         };
         let mut diagnostics = Vec::new();

@@ -9,13 +9,13 @@
 //! the process lifecycle around it; the parent ([`super`]) drives it from
 //! `ensure`/`stop`. The parent is `#[cfg(unix)]` (declared in `main.rs`), so this
 //! submodule inherits that gate. The owned-bus unit tests live in the parent's
-//! test module next to the socket-path tests; all of them serialize
-//! `XDG_RUNTIME_DIR` mutation through `crate::test_env::env_lock()`.
+//! test module next to the socket-path tests.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
+use sky_cua_platform::Env;
 
 use super::owned_process::{self, Liveness, ProcessIdentity};
 use super::sky_cua_runtime_dir;
@@ -58,14 +58,14 @@ pub(super) fn start_owned_session_bus() -> Result<(String, Child)> {
 /// (xpra reported no session bus), so a later client can recover the bus on reuse
 /// — its address is not otherwise discoverable from `xpra info` — and so teardown
 /// can reap it without the originating handle. `None` when no runtime dir exists.
-fn isolated_bus_state_path(display_number: u32) -> Option<PathBuf> {
-    sky_cua_runtime_dir().map(|dir| dir.join(format!("isolated-bus-{display_number}")))
+fn isolated_bus_state_path(display_number: u32, env: &Env) -> Option<PathBuf> {
+    sky_cua_runtime_dir(env).map(|dir| dir.join(format!("isolated-bus-{display_number}")))
 }
 
 /// Persist a client-owned sandbox bus's address and process generation.
 /// Best-effort: a failure only costs a later reuse falling back to a fresh start.
-pub(super) fn persist_owned_bus(display_number: u32, address: &str, pid: u32) {
-    let Some(path) = isolated_bus_state_path(display_number) else {
+pub(super) fn persist_owned_bus(display_number: u32, address: &str, pid: u32, env: &Env) {
+    let Some(path) = isolated_bus_state_path(display_number, env) else {
         return;
     };
     let Ok(identity) = owned_process::identify(pid) else {
@@ -96,14 +96,14 @@ pub(super) fn parse_owned_bus(raw: &str) -> Option<(String, ProcessIdentity)> {
 }
 
 /// Read a persisted client-owned sandbox bus record, if present and well-formed.
-pub(super) fn read_owned_bus(display_number: u32) -> Option<(String, ProcessIdentity)> {
-    let path = isolated_bus_state_path(display_number)?;
+pub(super) fn read_owned_bus(display_number: u32, env: &Env) -> Option<(String, ProcessIdentity)> {
+    let path = isolated_bus_state_path(display_number, env)?;
     parse_owned_bus(&std::fs::read_to_string(&path).ok()?)
 }
 
 /// Remove the persisted client-owned sandbox bus record for `display_number`.
-pub(super) fn remove_owned_bus_state(display_number: u32) {
-    if let Some(path) = isolated_bus_state_path(display_number) {
+pub(super) fn remove_owned_bus_state(display_number: u32, env: &Env) {
+    if let Some(path) = isolated_bus_state_path(display_number, env) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -112,13 +112,13 @@ pub(super) fn remove_owned_bus_state(display_number: u32) {
 /// address only when the recorded `dbus-daemon` generation is still running; a
 /// record for an exited bus is removed and `None` returned so the caller restarts
 /// rather than pointing the daemon at a dead bus.
-pub(super) fn recover_owned_bus(display_number: u32) -> Option<String> {
-    let (address, identity) = read_owned_bus(display_number)?;
+pub(super) fn recover_owned_bus(display_number: u32, env: &Env) -> Option<String> {
+    let (address, identity) = read_owned_bus(display_number, env)?;
     match owned_process::liveness(&identity) {
         Liveness::Alive if pid_is_dbus_daemon(identity.pid) => Some(address),
         Liveness::Unknown => None,
         _ => {
-            remove_owned_bus_state(display_number);
+            remove_owned_bus_state(display_number, env);
             None
         }
     }
@@ -128,8 +128,8 @@ pub(super) fn recover_owned_bus(display_number: u32) -> Option<String> {
 /// Only the exact recorded generation is signalled, and the record is kept when
 /// that generation cannot be verified or does not exit, so a retry can finish
 /// the job. Safe when no owned bus was persisted.
-pub(super) fn reap_persisted_owned_bus(display_number: u32) -> Result<()> {
-    let Some(path) = isolated_bus_state_path(display_number) else {
+pub(super) fn reap_persisted_owned_bus(display_number: u32, env: &Env) -> Result<()> {
+    let Some(path) = isolated_bus_state_path(display_number, env) else {
         return Ok(());
     };
     let Ok(raw) = std::fs::read_to_string(&path) else {
@@ -137,7 +137,7 @@ pub(super) fn reap_persisted_owned_bus(display_number: u32) -> Result<()> {
     };
     let Some((_, identity)) = parse_owned_bus(&raw) else {
         // Not a verifiable record: never signal on it, but do not let it linger.
-        remove_owned_bus_state(display_number);
+        remove_owned_bus_state(display_number, env);
         return Ok(());
     };
     match owned_process::liveness(&identity) {
@@ -158,7 +158,7 @@ pub(super) fn reap_persisted_owned_bus(display_number: u32) -> Result<()> {
                 .context("failed to stop the client-owned sandbox bus")?;
         }
     }
-    remove_owned_bus_state(display_number);
+    remove_owned_bus_state(display_number, env);
     Ok(())
 }
 

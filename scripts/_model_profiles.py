@@ -61,8 +61,9 @@ def _load_harnesses() -> dict[str, dict[str, object]]:
             raise ValueError(
                 f"{MODEL_PROFILES_PATH}: harnesses.{name} must define exactly one of model or candidates"
             )
+        validated_profile: dict[str, object]
         if has_model:
-            validated_profile: dict[str, object] = {
+            validated_profile = {
                 "model": _nonempty_string(profile["model"], field=f"harnesses.{name}.model")
             }
             effort = profile.get("reasoning_effort")

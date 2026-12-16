@@ -5,16 +5,67 @@ use std::{collections::HashSet, process::Stdio, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    process::Command,
 };
 
 const MAX_LINE: u64 = 20 * 1024 * 1024;
 
+/// The two Browse CLI invocations Sky depends on.
+#[async_trait::async_trait]
+pub(super) trait Cli: Send + Sync {
+    /// Start `browse mcp --tools all`.
+    fn mcp(&self, binary: &str) -> Result<Connection>;
+
+    /// Standard output of `browse pair --list`.
+    async fn pairings(&self, binary: &str) -> Result<Vec<u8>>;
+}
+
+/// A running MCP peer. Dropping it stops the peer.
+pub(super) struct Connection {
+    pub input: Box<dyn AsyncWrite + Send + Sync + Unpin>,
+    pub output: Box<dyn AsyncRead + Send + Sync + Unpin>,
+    pub peer: Box<dyn Send + Sync>,
+}
+
+pub(super) struct InstalledCli;
+
+#[async_trait::async_trait]
+impl Cli for InstalledCli {
+    fn mcp(&self, binary: &str) -> Result<Connection> {
+        let mut child = Command::new(binary)
+            .args(["mcp", "--tools", "all"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .kill_on_drop(true).spawn()
+            .context("Cannot start Browse. Install OpenCode Browse or set [browser_control].browse_binary to its absolute path")?;
+        Ok(Connection {
+            input: Box::new(child.stdin.take().unwrap()),
+            output: Box::new(child.stdout.take().unwrap()),
+            peer: Box::new(child),
+        })
+    }
+
+    async fn pairings(&self, binary: &str) -> Result<Vec<u8>> {
+        let output = Command::new(binary)
+            .args(["pair", "--list"])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .await
+            .context("Cannot list Browse pairings. Check browse_binary")?;
+        ensure!(
+            output.status.success(),
+            "Cannot verify profile. Check browse pair --list"
+        );
+        Ok(output.stdout)
+    }
+}
+
 pub(super) struct Client {
-    _child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    _peer: Box<dyn Send + Sync>,
+    input: Box<dyn AsyncWrite + Send + Sync + Unpin>,
+    output: BufReader<Box<dyn AsyncRead + Send + Sync + Unpin>>,
     sequence: u64,
     pub tools: HashSet<String>,
     locator_count: bool,
@@ -24,16 +75,12 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub async fn connect(binary: &str) -> Result<Self> {
-        let mut child = Command::new(binary)
-            .args(["mcp", "--tools", "all"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .kill_on_drop(true).spawn()
-            .context("Cannot start Browse. Install OpenCode Browse or set [browser_control].browse_binary to its absolute path")?;
+    pub async fn connect(cli: &dyn Cli, binary: &str) -> Result<Self> {
+        let connection = cli.mcp(binary)?;
         let mut client = Self {
-            input: child.stdin.take().unwrap(),
-            output: BufReader::new(child.stdout.take().unwrap()),
-            _child: child,
+            input: connection.input,
+            output: BufReader::new(connection.output),
+            _peer: connection.peer,
             sequence: 0,
             tools: HashSet::new(),
             locator_count: false,

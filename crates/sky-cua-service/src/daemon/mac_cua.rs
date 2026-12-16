@@ -123,7 +123,7 @@ impl ServiceDaemon {
         // Finish restoring the overlay even if the caller cancelled mid-read.
         let deadline = turn
             .deadline
-            .min(tokio::time::Instant::now() + desktop_request_deadline());
+            .min(tokio::time::Instant::now() + self.desktop_request_deadline);
         let capture = self
             .prepare_appshot_until(
                 request_id,

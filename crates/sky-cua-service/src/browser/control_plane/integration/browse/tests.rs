@@ -1,10 +1,18 @@
 use super::*;
 use crate::browser::protocol::{read_frame, write_frame};
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use fake::FakeBrowse;
+use sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV;
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 use tokio::net::UnixStream;
 
 struct Fixture {
     root: PathBuf,
+    env: Env,
+    browse: Arc<FakeBrowse>,
     runtime: Arc<BrowserControlRuntime>,
 }
 
@@ -15,50 +23,50 @@ impl Drop for Fixture {
     }
 }
 
+fn write_config(path: &Path, binary: &str, keys: &str) {
+    fs::write(
+        path,
+        format!("[browser_control]\nbrowse_binary = {binary:?}\n{keys}"),
+    )
+    .unwrap();
+}
+
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("browse-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
-        let binary = root.join("browse");
-        fs::write(&binary, include_str!("fixture.py")).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let runtime = BrowserControlRuntime::new_with_recovery_path(root.join("recovery.json"));
         let config = root.join("sky.toml");
-        fs::write(&config, format!("[browser_control]\nbrowse_binary = {binary:?}\nbrowse_id = 'test'\nbrowse_name = 'Fixture'\n")).unwrap();
-        // nextest gives each fixture its own process.
-        unsafe { std::env::set_var("SKY_CUA_CONFIG_PATH", config) };
-        let adapter = Adapter::configured(&runtime);
-        assert!(runtime.shared.browse.set(adapter).is_ok());
-        let fixture = Self { root, runtime };
-        fixture.save(json!({"tabs":[], "relay":"initial"}));
-        fixture
+        write_config(
+            &config,
+            "/fake/browse",
+            "browse_id = 'test'\nbrowse_name = 'Fixture'\n",
+        );
+        let env = Env::empty().with(MACHINE_CONFIG_PATH_ENV, config);
+        let browse = FakeBrowse::new(json!({"tabs":[], "relay":"initial"}));
+        Self {
+            runtime: start(&root, &env, &browse),
+            root,
+            env,
+            browse,
+        }
     }
 
     fn restart(&mut self) {
         self.runtime.control.flush_persistence();
-        let restarted =
-            BrowserControlRuntime::new_with_recovery_path(self.root.join("recovery.json"));
-        assert!(
-            restarted
-                .shared
-                .browse
-                .set(Adapter::configured(&restarted))
-                .is_ok()
-        );
-        self.runtime = restarted;
+        self.runtime = start(&self.root, &self.env, &self.browse);
     }
 
     fn state(&self) -> Value {
-        serde_json::from_slice(&fs::read(self.root.join("state")).unwrap()).unwrap()
+        self.browse.state()
     }
     fn save(&self, v: Value) {
-        fs::write(self.root.join("state"), v.to_string()).unwrap();
+        self.browse.save(v);
     }
     fn calls(&self, tool: &str) -> usize {
-        fs::read_to_string(self.root.join("calls"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| *line == tool)
+        self.browse
+            .calls()
+            .iter()
+            .filter(|call| *call == tool)
             .count()
     }
     fn connect(&self, session: &str) -> Caller {
@@ -74,6 +82,14 @@ impl Fixture {
         }
     }
 }
+
+fn start(root: &Path, env: &Env, browse: &Arc<FakeBrowse>) -> Arc<BrowserControlRuntime> {
+    let runtime = BrowserControlRuntime::new_with_recovery_path(root.join("recovery.json"));
+    let adapter = Adapter::with_cli(&runtime, env.clone(), Arc::new(browse.clone()));
+    assert!(runtime.shared.browse.set(adapter).is_ok());
+    runtime
+}
+
 struct Caller {
     client: UnixStream,
     session: String,
@@ -347,14 +363,9 @@ async fn browse_mcp_resolves_and_revalidates_refs_before_click_and_type() {
 
     // Browse focuses the target inside type(ref, text). A separate click or
     // a bare type would risk sending the text to the previously focused field.
-    let trace = fs::read_to_string(fixture.root.join("inputs")).unwrap();
-    let calls: Vec<Value> = trace
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
     let snapshot = json!(["snapshot", {"tab":handle}]);
     assert_eq!(
-        calls,
+        fixture.browse.inputs(),
         [
             json!([snapshot, "click", {"tab":handle, "ref":"e1", "button":"left", "clickCount":1}]),
             json!([snapshot, "type", {"tab":handle, "ref":"e17", "text":" Q "}]),
@@ -519,13 +530,11 @@ impl Fixture {
     }
 
     async fn wait_held(&self) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !self.root.join("held").exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let mut held = self.browse.held.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), held.wait_for(|held| *held))
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -792,7 +801,7 @@ async fn browse_detached_open_commits_membership() {
         .await
         .unwrap();
     assert!(task.await.unwrap().is_err());
-    fs::write(f.root.join("released"), "").unwrap();
+    f.browse.released.send_replace(true);
     let list = f
         .runtime
         .high_level(BrowserRequest::ListTabs { target: None }, context("a"))
@@ -832,7 +841,7 @@ async fn browse_disconnected_js_open_is_owned_on_reconnect() {
     })
     .await
     .unwrap();
-    fs::write(f.root.join("released"), "").unwrap();
+    f.browse.released.send_replace(true);
     let mut a = f.connect("a");
     let list = a.call("getTabs", json!({"type":"list_tabs"})).await;
     let id = &list["result"][0]["id"];
@@ -980,4 +989,6 @@ async fn browse_unknown_create_or_cleanup_is_not_replayed() {
     }
 }
 
+mod fake;
+mod process;
 mod profiles;

@@ -203,15 +203,15 @@ async fn macos_observe_failed_artifact_preserves_previous_snapshot() {
 async fn macos_observe_private_artifact_and_empty_tree() {
     use std::os::unix::fs::PermissionsExt;
     let dir = unique_temp_dir("macos-private");
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
-    let sources = sky_cua_platform::capture_artifacts_dir();
+    let env = Env::process().with("XDG_RUNTIME_DIR", &dir);
+    let sources = sky_cua_platform::capture_artifacts_dir_with_env(&env);
     std::fs::create_dir_all(&sources).unwrap();
     let source = sources.join("window.png");
     std::fs::write(&source, b"fixture").unwrap();
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut state = mac_snapshot(&source, false, Some(0.75));
     state.elements.clear();
-    let daemon = daemon_with(state, success_outcome());
+    let daemon = daemon_with(state, success_outcome()).with_env(env.clone());
     let ServiceResponse::AppShotCapture { result } = daemon.handle(appshot_request(42, true)).await
     else {
         panic!("missing AppShot");
@@ -233,7 +233,7 @@ async fn macos_observe_private_artifact_and_empty_tree() {
     let path = Path::new(&result.image.path);
     assert_eq!(
         path.parent(),
-        Some(sky_cua_platform::appshot_artifacts_dir().as_path())
+        Some(sky_cua_platform::appshot_artifacts_dir_with_env(&env).as_path())
     );
     for (item, expected) in [(path, 0o600), (path.parent().unwrap(), 0o700)] {
         assert_eq!(
@@ -246,14 +246,14 @@ async fn macos_observe_private_artifact_and_empty_tree() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn macos_observe_restores_visible_overlay_after_error_and_deadline() {
-    unsafe { std::env::set_var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS", "50") };
     let dir = unique_temp_dir("guard");
     let host = dir.join("overlay.py");
     crate::overlay::test_support::write_fake_overlay_host(&host);
     let daemon = daemon_with_backend_and_overlay(
         Box::new(HangingBackend::default()),
         start_arrival_test_overlay(host, dir.join("overlay.sock")),
-    );
+    )
+    .with_env(Env::process().with(DEADLINE_ENV, "50"));
     daemon.overlay.lock().await.set_state(AgentCursorState {
         window_handle: None,
         visible: true,

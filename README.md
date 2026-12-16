@@ -145,19 +145,19 @@ cargo nextest run --workspace   # install once: cargo install cargo-nextest
 uv sync --dev
 uv run ruff format scripts
 uv run ruff check scripts
-uv run basedpyright
+uv run ty check scripts
 uv run pytest
 ```
 
 `just verify` runs the full headless suite in one command (Rust + Python +
 Kotlin-when-JDK-present).
 
-Rust tests run under [`cargo-nextest`](https://nexte.st), not `cargo test`:
-some `sky-cua-service` tests mutate process-global environment variables and
-bind OS sockets, which race under `cargo test`'s single-process threading.
-nextest isolates each test in its own process and serializes the heavy
-integration tests via `.config/nextest.toml`. Doctests (none today) still run
-with `cargo test --doc`.
+Rust tests run under [`cargo-nextest`](https://nexte.st), which isolates each
+test in its own process and serializes the heavy integration tests via
+`.config/nextest.toml`. Unit tests never change the process environment, so
+plain `cargo test` also runs them safely. The `sky-cua-linux` integration tests
+do change it and need nextest. Doctests (none today) run with
+`cargo test --doc`.
 
 Run the runtime pieces directly:
 

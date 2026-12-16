@@ -312,12 +312,9 @@ impl TryFrom<HyprlandClient> for LinuxWindowInfo {
 
 #[cfg(test)]
 mod tests {
-    use serial_test::serial;
-
     use super::{cached_target_instance, clear_target_instance_cache, store_target_instance};
 
     #[test]
-    #[serial]
     fn target_instance_cache_updates_when_wayland_display_changes() {
         clear_target_instance_cache();
 

@@ -415,7 +415,9 @@ def run_rich_app_server_turn(
     policy = policy or AppServerHarnessPolicy()
     codex_home = prepare_chatgpt_plugin_test_home(artifact_dir=artifact_dir)
     # Tasks with their own tool instructions still need the prepared plugin id.
-    prompt = prompt(codex_home) if callable(prompt) else with_plugin_mention(prompt, codex_home)
+    prompt_text = (
+        with_plugin_mention(prompt, codex_home) if isinstance(prompt, str) else prompt(codex_home)
+    )
     service_socket_path = (artifact_dir / "service.sock").resolve()
     if service_socket_path.exists():
         service_socket_path.unlink()
@@ -431,7 +433,7 @@ def run_rich_app_server_turn(
     timing_path = artifact_dir / "timing.jsonl"
     timing_summary_path = artifact_dir / "timing-summary.json"
     prompt_path = artifact_dir / "prompt.txt"
-    prompt_path.write_text(prompt)
+    prompt_path.write_text(prompt_text)
     transcript_path.write_text("")
     request_log_path.write_text("")
     timing_path.write_text("")
@@ -659,7 +661,7 @@ def run_rich_app_server_turn(
             "turn/start",
             {
                 "threadId": thread_id,
-                "input": [{"type": "text", "text": prompt, "textElements": []}],
+                "input": [{"type": "text", "text": prompt_text, "textElements": []}],
                 "model": model,
                 "serviceTier": FAST_SERVICE_TIER,
                 "effort": reasoning_effort,

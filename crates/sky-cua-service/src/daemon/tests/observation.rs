@@ -13,6 +13,7 @@ use sky_cua_platform::model::{
     ObservationEvidence as Evidence, ObservationMark, ObservationReuse as Reuse, ObservationStatus,
     ObservationSurface,
 };
+use sky_cua_platform::{appshot_artifacts_dir_with_env, capture_artifacts_dir_with_env};
 
 use super::*;
 
@@ -69,6 +70,7 @@ impl World {
 struct Faulty {
     world: Arc<Mutex<World>>,
     dir: PathBuf,
+    env: Env,
 }
 
 fn rect(x: f64) -> RectF {
@@ -109,10 +111,10 @@ fn mark(pid: u32, window_id: u32) -> ObservationMark {
 impl Faulty {
     fn new() -> Self {
         let dir = unique_temp_dir("observation");
-        // SAFETY: nextest runs each test in its own process. Isolate artifacts.
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
-        std::fs::create_dir_all(sky_cua_platform::capture_artifacts_dir()).unwrap();
+        let env = Env::process().with("XDG_RUNTIME_DIR", &dir);
+        std::fs::create_dir_all(capture_artifacts_dir_with_env(&env)).unwrap();
         Self {
+            env,
             world: Arc::new(Mutex::new(World {
                 marks: [mark(42, 34), mark(43, 35)],
                 gone: false,
@@ -135,6 +137,10 @@ impl Faulty {
         }
     }
 
+    fn daemon(&self) -> ServiceDaemon {
+        daemon_with_backend(Box::new(self.clone())).with_env(self.env.clone())
+    }
+
     fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap()
     }
@@ -155,8 +161,8 @@ impl Faulty {
 
     fn artifacts(&self) -> usize {
         let count = |dir: PathBuf| std::fs::read_dir(dir).map_or(0, |entries| entries.count());
-        count(sky_cua_platform::capture_artifacts_dir())
-            + count(sky_cua_platform::appshot_artifacts_dir())
+        count(capture_artifacts_dir_with_env(&self.env))
+            + count(appshot_artifacts_dir_with_env(&self.env))
     }
 }
 
@@ -247,7 +253,7 @@ impl DesktopBackend for Faulty {
         tokio::time::sleep(half).await;
 
         let id = sky_cua_platform::snapshot::new_snapshot_id();
-        let path = sky_cua_platform::capture_artifacts_dir().join(format!("{id}.jpg"));
+        let path = capture_artifacts_dir_with_env(&self.env).join(format!("{id}.jpg"));
         std::fs::write(&path, visual.to_string()).unwrap();
         let mut capture = capture_with_path(&path);
         capture.capture_scope = CaptureScope::Window;
@@ -450,7 +456,7 @@ fn identity_changes() -> Vec<(Cause, Change)> {
 #[tokio::test(start_paused = true)]
 async fn a_steady_window_is_verified_and_says_so_once() {
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let shot = observe(&daemon, EXACT).await;
     assert_eq!(
         status(&shot),
@@ -490,7 +496,7 @@ async fn an_identity_change_discards_the_read_and_repeats_only_the_read() {
     for (cause, change) in identity_changes() {
         for fault in [Fault::Before(change), Fault::Between(change)] {
             let backend = Faulty::new();
-            let daemon = daemon_with_backend(Box::new(backend.clone()));
+            let daemon = backend.daemon();
             backend.fault(fault);
             let shot = observe(&daemon, EXACT).await;
             assert_eq!(status(&shot).rejected, [cause]);
@@ -511,7 +517,7 @@ async fn an_identity_change_discards_the_read_and_repeats_only_the_read() {
 #[tokio::test(start_paused = true)]
 async fn repeated_failures_leave_no_trace_and_cannot_evict_a_drag_pair() {
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let caller = Some((15, 1));
     crate::snapshot_manager::DRAG_CALLER
         .scope(caller, async {
@@ -573,7 +579,7 @@ async fn repeated_failures_leave_no_trace_and_cannot_evict_a_drag_pair() {
 async fn either_drag_endpoint_losing_authority_refuses_the_drag() {
     for lost in [0, 1] {
         let backend = Faulty::new();
-        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        let daemon = backend.daemon();
         crate::snapshot_manager::DRAG_CALLER
             .scope(Some((15, 1)), async {
                 let source = observe(&daemon, EXACT).await;
@@ -628,7 +634,7 @@ async fn independent_channel_changes_never_publish_a_verified_pair() {
     ];
     for (fault, cause, reads) in cases {
         let backend = Faulty::new();
-        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        let daemon = backend.daemon();
         for _ in 0..2 {
             backend.fault(fault.clone());
         }
@@ -654,7 +660,7 @@ async fn independent_channel_changes_never_publish_a_verified_pair() {
 
     // Semantics that settle on a new state are verified only after a repeat.
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     backend.fault(Fault::Around(speak, speak));
     let shot = observe(&daemon, EXACT).await;
     let AppShotCapture::Desktop {
@@ -671,7 +677,7 @@ async fn independent_channel_changes_never_publish_a_verified_pair() {
 #[tokio::test(start_paused = true)]
 async fn a_delayed_effect_is_never_hidden_by_agreeing_old_channels() {
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     backend.world().effect_pending = true;
     let shot = observe(&daemon, EXACT).await;
     assert_eq!(status(&shot).confidence, Confidence::Unverified);
@@ -685,7 +691,7 @@ async fn a_delayed_effect_is_never_hidden_by_agreeing_old_channels() {
 async fn a_focus_switch_rejects_frontmost_but_only_notes_an_exact_target() {
     let switch: Change = |w| w.marks[0].focused = false;
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     backend.fault(Fault::Between(switch));
     let shot = observe(&daemon, None).await;
     assert_eq!(status(&shot).rejected, [Cause::FocusChanged]);
@@ -700,11 +706,10 @@ async fn a_focus_switch_rejects_frontmost_but_only_notes_an_exact_target() {
 
 #[tokio::test(start_paused = true)]
 async fn repeats_stop_before_the_request_deadline() {
-    // SAFETY: nextest runs each test in its own process.
-    unsafe { std::env::set_var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS", "1000") };
-    let backend = Faulty::new();
+    let mut backend = Faulty::new();
+    backend.env = backend.env.with(DEADLINE_ENV, "1000");
     backend.world().read_time = Duration::from_millis(400);
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     for _ in 0..3 {
         backend.fault(Fault::Between(|w| w.marks[0].started_at += 1));
     }
@@ -726,7 +731,7 @@ async fn repeats_stop_before_the_request_deadline() {
 #[tokio::test(start_paused = true)]
 async fn a_failed_capture_repeats_only_when_the_window_changed() {
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let valid = observe(&daemon, EXACT).await;
     let (_, sheet) = identity_changes().pop().unwrap();
 
@@ -755,7 +760,7 @@ async fn both_callers_refuse_an_observation_whose_authority_is_lost() {
         .chain([(Cause::WindowChanged, gone)]);
     for (cause, change) in lost {
         let backend = Faulty::new();
-        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        let daemon = backend.daemon();
         let shot = observe(&daemon, EXACT).await;
         change(&mut backend.world());
         assert_eq!(refusal(&daemon.handle(click(&shot)).await), "SnapshotStale");
@@ -777,7 +782,7 @@ async fn both_callers_refuse_an_observation_whose_authority_is_lost() {
 async fn both_callers_refuse_an_observation_without_accessibility() {
     let backend = Faulty::new();
     backend.world().marks[0].authority.accessibility = false;
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let shot = observe(&daemon, EXACT).await;
     assert_eq!(status(&shot).reuse, Reuse::ReadOnly);
     for request in [click(&shot), mcp_click(&shot)] {
@@ -790,7 +795,7 @@ async fn both_callers_refuse_an_observation_without_accessibility() {
 #[tokio::test(start_paused = true)]
 async fn a_missing_mark_is_refused_but_an_unscoped_snapshot_never_had_one() {
     let backend = Faulty::new();
-    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let daemon = backend.daemon();
     let shot = observe(&daemon, EXACT).await;
     let id = shot.action_snapshot.snapshot_id.clone();
     daemon.check_observation(&id).await.unwrap();
@@ -814,7 +819,7 @@ async fn a_missing_mark_is_refused_but_an_unscoped_snapshot_never_had_one() {
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_read_leaves_the_last_valid_snapshot_current() {
     let backend = Faulty::new();
-    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let daemon = Arc::new(backend.daemon());
     let valid = observe(&daemon, EXACT).await;
     let reading = tokio::spawn({
         let daemon = daemon.clone();
@@ -849,7 +854,7 @@ async fn a_cancelled_request_starts_no_further_read() {
     let restart: Change = |w| w.marks[0].started_at += 1;
     for fault in [Fault::Between(restart), Fault::Between(World::paint)] {
         let backend = Faulty::new();
-        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        let daemon = backend.daemon();
         for _ in 0..3 {
             backend.fault(fault.clone());
         }
@@ -897,7 +902,7 @@ async fn a_raise_is_reported_once_by_the_next_published_read() {
     for (faults, on_sample, cancelled, expected, reads) in cases {
         let case = format!("{faults:?} {cancelled} {expected:?}");
         let backend = Faulty::new();
-        let daemon = daemon_with_backend(Box::new(backend.clone()));
+        let daemon = backend.daemon();
         {
             let mut world = backend.world();
             world.faults = faults.into();

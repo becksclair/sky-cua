@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use sky_cua_platform::Env;
 
 use super::atspi::bus_daemon_pid;
 use super::owned_bus::pid_is_dbus_daemon;
@@ -40,13 +41,13 @@ pub(super) struct XpraSessionState {
     pub(super) session_bus: Option<RecordedProcess>,
 }
 
-fn state_path(display_number: u32) -> Option<PathBuf> {
-    sky_cua_runtime_dir().map(|dir| dir.join(format!("isolated-xpra-{display_number}.json")))
+fn state_path(display_number: u32, env: &Env) -> Option<PathBuf> {
+    sky_cua_runtime_dir(env).map(|dir| dir.join(format!("isolated-xpra-{display_number}.json")))
 }
 
 /// Whether a recorded xpra session exists for `display_number`.
-pub(super) fn has_record(display_number: u32) -> bool {
-    state_path(display_number).is_some_and(|path| path.exists())
+pub(super) fn has_record(display_number: u32, env: &Env) -> bool {
+    state_path(display_number, env).is_some_and(|path| path.exists())
 }
 
 /// The pid in an X server lock file: ten space-padded digits and a newline.
@@ -115,8 +116,8 @@ pub(super) fn xpra_server_running(display_number: u32) -> bool {
     })
 }
 
-fn xdg_runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR")
+fn xdg_runtime_dir(env: &Env) -> Option<PathBuf> {
+    env.var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -134,8 +135,12 @@ fn recorded_exe(pid: u32) -> Result<PathBuf> {
 /// Record the lane's X server and, when xpra launched it, its session bus.
 /// Called as soon as the display answers, and again once the bus is known, so a
 /// client that dies mid bring-up still leaves a record teardown can act on.
-pub(super) fn record_session(display_number: u32, session_bus: Option<&str>) -> Result<()> {
-    let path = state_path(display_number).ok_or_else(|| {
+pub(super) fn record_session(
+    display_number: u32,
+    session_bus: Option<&str>,
+    env: &Env,
+) -> Result<()> {
+    let path = state_path(display_number, env).ok_or_else(|| {
         anyhow!("cannot record the xpra session because XDG_RUNTIME_DIR is unset")
     })?;
     let lock_path = format!("/tmp/.X{display_number}-lock");
@@ -143,7 +148,7 @@ pub(super) fn record_session(display_number: u32, session_bus: Option<&str>) -> 
         fs::read_to_string(&lock_path).with_context(|| format!("cannot read {lock_path}"))?;
     let pid = parse_x_lock_pid(&lock).ok_or_else(|| anyhow!("{lock_path} holds no valid pid"))?;
     let args = owned_process::cmdline_args(pid)?;
-    if !x_server_args_match(&args, display_number, xdg_runtime_dir().as_deref()) {
+    if !x_server_args_match(&args, display_number, xdg_runtime_dir(env).as_deref()) {
         bail!(
             "the X server pid {pid} in {lock_path} does not belong to xpra display :{display_number}"
         );
@@ -208,8 +213,8 @@ fn persist(path: &Path, state: &XpraSessionState) -> Result<()> {
 /// this display); otherwise, or when it cannot be verified or does not exit,
 /// the record is kept and an error returned so the failure is visible and a
 /// retry can finish. Safe when no record exists.
-pub(super) fn teardown_recorded(display_number: u32) -> Result<()> {
-    let Some(path) = state_path(display_number) else {
+pub(super) fn teardown_recorded(display_number: u32, env: &Env) -> Result<()> {
+    let Some(path) = state_path(display_number, env) else {
         return Ok(());
     };
     let raw = match fs::read(&path) {
@@ -226,7 +231,7 @@ pub(super) fn teardown_recorded(display_number: u32) -> Result<()> {
             return Ok(());
         }
     };
-    let runtime_dir = xdg_runtime_dir();
+    let runtime_dir = xdg_runtime_dir(env);
     let mut errors = Vec::new();
     let mut roots = vec![("X server", &state.x_server, true)];
     if let Some(bus) = &state.session_bus {
@@ -368,19 +373,11 @@ mod tests {
         );
     }
 
-    fn with_runtime_dir<T>(name: &str, body: impl FnOnce(&Path) -> T) -> T {
-        let _guard = crate::test_env::env_lock();
-        let old = std::env::var_os("XDG_RUNTIME_DIR");
+    fn with_runtime_dir<T>(name: &str, body: impl FnOnce(&Path, &Env) -> T) -> T {
         let temp = std::env::temp_dir().join(format!("sky-cua-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp);
         fs::create_dir_all(temp.join("sky-cua")).unwrap();
-        // SAFETY: serialized by the crate-wide test env lock; restored below.
-        unsafe { std::env::set_var("XDG_RUNTIME_DIR", &temp) };
-        let result = body(&temp);
-        match old {
-            Some(value) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", value) },
-            None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
-        }
+        let result = body(&temp, &Env::empty().with("XDG_RUNTIME_DIR", &temp));
         let _ = fs::remove_dir_all(&temp);
         result
     }
@@ -425,28 +422,28 @@ mod tests {
 
     #[test]
     fn teardown_stops_a_recorded_x_server_and_forgets_it() {
-        with_runtime_dir("xpra-teardown", |runtime| {
+        with_runtime_dir("xpra-teardown", |runtime, env| {
             let (mut child, recorded) = spawn_fake_x_server();
             write_state(runtime, recorded);
-            teardown_recorded(997).expect("the recorded server should stop");
+            teardown_recorded(997, env).expect("the recorded server should stop");
             assert!(child.wait().unwrap().signal().is_some());
-            assert!(!has_record(997));
+            assert!(!has_record(997, env));
         });
     }
 
     #[test]
     fn teardown_never_signals_a_mismatched_x_server_and_keeps_the_record() {
-        with_runtime_dir("xpra-mismatch", |runtime| {
+        with_runtime_dir("xpra-mismatch", |runtime, env| {
             let (mut child, mut recorded) = spawn_fake_x_server();
             recorded.exe = PathBuf::from("/usr/lib/Xorg");
             write_state(runtime, recorded);
-            let error = teardown_recorded(997).expect_err("an exe mismatch must refuse");
+            let error = teardown_recorded(997, env).expect_err("an exe mismatch must refuse");
             assert!(format!("{error:#}").contains("refusing to signal"));
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "a mismatched process was signalled"
             );
-            assert!(has_record(997));
+            assert!(has_record(997, env));
             child.kill().unwrap();
             child.wait().unwrap();
         });
@@ -454,16 +451,16 @@ mod tests {
 
     #[test]
     fn teardown_of_an_exited_generation_needs_no_signal() {
-        with_runtime_dir("xpra-exited", |runtime| {
+        with_runtime_dir("xpra-exited", |runtime, env| {
             let (mut child, mut recorded) = spawn_fake_x_server();
             recorded.identity.start_ticks += 1;
             write_state(runtime, recorded);
-            teardown_recorded(997).expect("an exited generation is already gone");
+            teardown_recorded(997, env).expect("an exited generation is already gone");
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "a different generation was signalled"
             );
-            assert!(!has_record(997));
+            assert!(!has_record(997, env));
             child.kill().unwrap();
             child.wait().unwrap();
         });

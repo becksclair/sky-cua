@@ -29,7 +29,7 @@ pub use browser::{
     BrowserOperationIdentity, BrowserProvenanceSource, BrowserRequest, BrowserRequestContext,
     BrowserResponse, BrowserScreenshotResponse, BrowserSessionIdentity, BrowserSnapshotResponse,
     BrowserStatusReport, BrowserTab, BrowserTargetAvailability, BrowserTargetKind,
-    browser_diagnostic_is_error_code, browser_eval_enabled,
+    browser_diagnostic_is_error_code, browser_eval_enabled, browser_eval_enabled_with_env,
     is_valid_browser_appshot_capture_timeout_ms, normalize_browser_open_url,
 };
 pub use browser_control::{

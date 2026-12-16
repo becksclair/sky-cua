@@ -195,16 +195,18 @@ def overlap(rows: list[Row]) -> Row:
 
 
 def processes() -> dict[int, str]:
-    """Everything that came from this run's folder or its test archive."""
+    """Everything that came from this run's folder."""
     listed = subprocess.check_output(["ps", "-axo", "pid=,command="], text=True).splitlines()
     rows = [line.strip().split(maxsplit=1) for line in listed]
-    ours = (str(ROOT), "nextest", "sky-cua")
+    ours = (str(ROOT), "sky-cua")
     return {int(pid): name for pid, name in rows if any(part in name for part in ours)}
 
 
 def run_operator() -> None:
     # Let the fresh guest finish login before launching the synthetic app.
     time.sleep(10)
+    # The sampler that this starts outlives the trial, so it counts as present before it.
+    sample()
     before = processes()
     log, records = EVIDENCE / "Operator.log", EVIDENCE / "operator-rows.jsonl"
     with fixture("Operator", binary="Operator") as pid:

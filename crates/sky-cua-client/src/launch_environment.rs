@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 use sky_cua_platform::{
-    DESKTOP_LAUNCH_ENV_KEYS, GRAPHICAL_SESSION_ENV_KEYS, model::ServiceResponse, x11_display_number,
+    DESKTOP_LAUNCH_ENV_KEYS, Env, GRAPHICAL_SESSION_ENV_KEYS, model::ServiceResponse,
+    x11_display_number,
 };
 
 const DEFAULT_PATH_DIRS: &[&str] = &[
@@ -22,10 +23,10 @@ pub(crate) struct LaunchEnvironment {
 }
 
 impl LaunchEnvironment {
-    pub(crate) fn probe() -> Self {
-        let detached_graphical_env = remote_or_detached_launch();
+    pub(crate) fn probe(env: &Env) -> Self {
+        let detached_graphical_env = remote_or_detached_launch(env);
         Self {
-            repaired_desktop_vars: probe_desktop_env_vars(detached_graphical_env),
+            repaired_desktop_vars: probe_desktop_env_vars(detached_graphical_env, env),
             detached_graphical_env,
         }
     }
@@ -50,12 +51,14 @@ impl LaunchEnvironment {
         &self,
         response: &ServiceResponse,
         require_desktop_match: bool,
+        env: &Env,
     ) -> Result<()> {
         if require_desktop_match {
             ensure_health_satisfies_desktop_env(
                 response,
                 &self.repaired_desktop_vars,
                 !self.detached_graphical_env,
+                env,
             )?;
         }
         Ok(())
@@ -119,7 +122,7 @@ impl LaunchEnvironment {
 /// the service backends cannot initialize. This function attempts to
 /// reconstruct the missing values from common well-known sources.
 #[must_use]
-fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
+fn probe_desktop_env_vars(remote_or_detached: bool, env: &Env) -> Vec<(String, String)> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
@@ -129,15 +132,15 @@ fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
     // wayland-0 to wayland-1 after re-login) must be repaired like a missing
     // one; the daemon heals it anyway, so trusting it makes health never match.
     let should_repair = |key: &str| {
-        env_missing_or_empty(key)
+        env_missing_or_empty(key, env)
             || (remote_or_detached && GRAPHICAL_SESSION_ENV_KEYS.contains(&key))
-            || env_value_is_dead(key)
+            || env_value_is_dead(key, env)
     };
 
     if let Some(session_env) =
         graphical_session_environment().or_else(graphical_process_environment)
     {
-        let replacing_display = (remote_or_detached || env_value_is_dead("DISPLAY"))
+        let replacing_display = (remote_or_detached || env_value_is_dead("DISPLAY", env))
             && session_env
                 .get("DISPLAY")
                 .is_some_and(|value| !value.trim().is_empty());
@@ -147,7 +150,7 @@ fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
             }
             if (should_repair(key) || (*key == "XAUTHORITY" && replacing_display))
                 && let Some(value) = session_env.get(*key).filter(|value| {
-                    !value.trim().is_empty() && !graphical_value_is_dead(key, value)
+                    !value.trim().is_empty() && !graphical_value_is_dead(key, value, env)
                 })
             {
                 push_repaired_var(&mut found, *key, value.clone());
@@ -173,7 +176,7 @@ fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
             .iter()
             .find(|(k, _)| k == "XDG_RUNTIME_DIR")
             .map(|(_, v)| PathBuf::from(v))
-            .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+            .or_else(|| env.var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
     {
         let socket = runtime_dir.join("bus");
         if socket.exists() {
@@ -191,7 +194,7 @@ fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
             .iter()
             .find(|(k, _)| k == "XDG_RUNTIME_DIR")
             .map(|(_, v)| PathBuf::from(v))
-            .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+            .or_else(|| env.var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
     {
         for name in &["wayland-0", "wayland-1", "wayland-2"] {
             if runtime_dir.join(name).exists() {
@@ -226,8 +229,8 @@ fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
     }
 
     if should_repair("XDG_SESSION_TYPE") && !has_repaired_var(&found, "XDG_SESSION_TYPE") {
-        let wayland_present = repaired_or_env_present(&found, "WAYLAND_DISPLAY");
-        let display_present = repaired_or_env_present(&found, "DISPLAY");
+        let wayland_present = repaired_or_env_present(&found, "WAYLAND_DISPLAY", env);
+        let display_present = repaired_or_env_present(&found, "DISPLAY", env);
 
         if wayland_present {
             push_repaired_var(&mut found, "XDG_SESSION_TYPE", "wayland");
@@ -253,7 +256,7 @@ fn probe_desktop_env_vars(remote_or_detached: bool) -> Vec<(String, String)> {
         }
     }
 
-    if let Some(path) = normalized_path() {
+    if let Some(path) = normalized_path(env) {
         found.push(("PATH".to_string(), path));
     }
 
@@ -285,27 +288,32 @@ fn has_repaired_var(found: &[(String, String)], key: &str) -> bool {
     found.iter().any(|(found_key, _)| found_key == key)
 }
 
-fn repaired_or_env_present(found: &[(String, String)], key: &str) -> bool {
-    has_repaired_var(found, key) || !env_missing_or_empty(key)
+fn repaired_or_env_present(found: &[(String, String)], key: &str, env: &Env) -> bool {
+    has_repaired_var(found, key) || !env_missing_or_empty(key, env)
 }
 
-fn remote_or_detached_launch() -> bool {
-    std::env::var_os("SSH_CONNECTION").is_some()
-        || std::env::var_os("SSH_TTY").is_some()
-        || std::env::var_os("TMUX").is_some()
-        || std::env::var("XDG_SESSION_TYPE")
+fn remote_or_detached_launch(env: &Env) -> bool {
+    env.var_os("SSH_CONNECTION").is_some()
+        || env.var_os("SSH_TTY").is_some()
+        || env.var_os("TMUX").is_some()
+        || env
+            .var("XDG_SESSION_TYPE")
             .is_ok_and(|value| matches!(value.as_str(), "tty" | "unspecified"))
-        || std::env::var("DISPLAY").is_ok_and(|value| forwarded_x11_display(&value))
-        || env_missing_or_empty("XDG_RUNTIME_DIR")
-        || (env_missing_or_empty("DISPLAY") && env_missing_or_empty("WAYLAND_DISPLAY"))
+        || env
+            .var("DISPLAY")
+            .is_ok_and(|value| forwarded_x11_display(&value))
+        || env_missing_or_empty("XDG_RUNTIME_DIR", env)
+        || (env_missing_or_empty("DISPLAY", env) && env_missing_or_empty("WAYLAND_DISPLAY", env))
 }
 
-fn env_value_is_dead(key: &str) -> bool {
-    std::env::var(key).is_ok_and(|value| graphical_value_is_dead(key, &value))
+fn env_value_is_dead(key: &str, env: &Env) -> bool {
+    env.var(key)
+        .is_ok_and(|value| graphical_value_is_dead(key, &value, env))
 }
 
-fn graphical_value_is_dead(key: &str, value: &str) -> bool {
-    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+fn graphical_value_is_dead(key: &str, value: &str, env: &Env) -> bool {
+    let runtime_dir = env
+        .var_os("XDG_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
     graphical_value_is_dead_in(
@@ -335,8 +343,8 @@ fn graphical_value_is_dead_in(
     }
 }
 
-fn env_missing_or_empty(key: &str) -> bool {
-    std::env::var_os(key).is_none_or(|value| value.is_empty())
+fn env_missing_or_empty(key: &str, env: &Env) -> bool {
+    env.var_os(key).is_none_or(|value| value.is_empty())
 }
 
 fn forwarded_x11_display(value: &str) -> bool {
@@ -701,8 +709,8 @@ fn systemctl_path() -> &'static str {
     }
 }
 
-fn normalized_path() -> Option<String> {
-    let original = std::env::var_os("PATH");
+fn normalized_path(env: &Env) -> Option<String> {
+    let original = env.var_os("PATH");
     let mut paths = Vec::<PathBuf>::new();
     if let Some(path) = original.as_ref() {
         for entry in std::env::split_paths(path) {
@@ -750,6 +758,7 @@ fn ensure_health_satisfies_desktop_env(
     response: &ServiceResponse,
     desktop_vars: &[(String, String)],
     trust_client_graphical_env: bool,
+    env: &Env,
 ) -> Result<()> {
     if !cfg!(target_os = "linux") {
         return Ok(());
@@ -760,9 +769,9 @@ fn ensure_health_satisfies_desktop_env(
             .iter()
             .copied()
             .filter_map(|key| {
-                std::env::var(key)
+                env.var(key)
                     .ok()
-                    .filter(|value| !value.is_empty() && !graphical_value_is_dead(key, value))
+                    .filter(|value| !value.is_empty() && !graphical_value_is_dead(key, value, env))
                     .map(|value| (key, value))
             })
             .collect::<Vec<_>>()
@@ -807,6 +816,7 @@ pub(crate) fn ensure_health_satisfies_browser_env(
     response: &ServiceResponse,
     runtime_dir: Option<&str>,
     isolated: bool,
+    env: &Env,
 ) -> Result<()> {
     let ServiceResponse::Health {
         browser_env,
@@ -821,8 +831,8 @@ pub(crate) fn ensure_health_satisfies_browser_env(
             "Browse selection changed. Restart Sky before using the browser."
         ));
     }
-    let mut desired =
-        sky_cua_platform::config::browser_health_paths(runtime_dir).map_err(anyhow::Error::msg)?;
+    let mut desired = sky_cua_platform::config::browser_health_paths_with_env(runtime_dir, env)
+        .map_err(anyhow::Error::msg)?;
     if isolated {
         desired.insert(
             sky_cua_platform::config::CODEX_BROWSER_SOCKET_PATH_ENV.to_owned(),
@@ -1006,14 +1016,10 @@ mod tests {
     fn startup_health_ignores_repaired_path_differences() {
         // PATH is launch-spawn repair material; hosts have divergent PATHs,
         // so a daemon spawned by one host must stay healthy for the others.
-        let _guard = crate::test_env::env_lock();
+        let env = Env::process();
         let mut desktop_env = GRAPHICAL_SESSION_ENV_KEYS
             .iter()
-            .filter_map(|key| {
-                std::env::var(key)
-                    .ok()
-                    .map(|value| ((*key).to_string(), value))
-            })
+            .filter_map(|key| env.var(key).ok().map(|value| ((*key).to_string(), value)))
             .collect::<BTreeMap<_, _>>();
         desktop_env.insert(
             "PATH".to_string(),
@@ -1033,7 +1039,7 @@ mod tests {
             "/client/specific/path:/usr/bin".to_string(),
         )];
 
-        assert!(ensure_health_satisfies_desktop_env(&response, &desktop_vars, true).is_ok());
+        assert!(ensure_health_satisfies_desktop_env(&response, &desktop_vars, true, &env).is_ok());
     }
 
     // Desktop-env health comparison is Linux-only (see ensure_health_satisfies_desktop_env).
@@ -1054,8 +1060,9 @@ mod tests {
             ("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string()),
         ];
 
-        let error = ensure_health_satisfies_desktop_env(&response, &desktop_vars, true)
-            .expect_err("stale service env should be rejected");
+        let error =
+            ensure_health_satisfies_desktop_env(&response, &desktop_vars, true, &Env::empty())
+                .expect_err("stale service env should be rejected");
 
         assert!(error.to_string().contains("XDG_RUNTIME_DIR"));
     }
@@ -1083,8 +1090,9 @@ mod tests {
             ("ACCESSIBILITY_ENABLED".to_string(), "1".to_string()),
         ];
 
-        let error = ensure_health_satisfies_desktop_env(&response, &desktop_vars, false)
-            .expect_err("daemon missing spawn-only repairs should be rejected");
+        let error =
+            ensure_health_satisfies_desktop_env(&response, &desktop_vars, false, &Env::empty())
+                .expect_err("daemon missing spawn-only repairs should be rejected");
 
         let detail = error.to_string();
         assert!(detail.contains("XAUTHORITY"));
@@ -1110,23 +1118,14 @@ mod tests {
             ":99".to_string(),
         )]);
 
-        assert!(launch.ensure_startup_health(&response, false).is_ok());
-        assert!(launch.ensure_startup_health(&response, true).is_err());
+        let env = Env::empty();
+        assert!(launch.ensure_startup_health(&response, false, &env).is_ok());
+        assert!(launch.ensure_startup_health(&response, true, &env).is_err());
     }
 
     #[test]
     fn startup_health_prefers_repaired_graphical_session_over_remote_display() {
-        let _guard = crate::test_env::env_lock();
-        let old_values = GRAPHICAL_SESSION_ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect::<Vec<_>>();
-        unsafe {
-            for key in GRAPHICAL_SESSION_ENV_KEYS {
-                std::env::remove_var(key);
-            }
-            std::env::set_var("DISPLAY", "localhost:10.0");
-        }
+        let env = Env::empty().with("DISPLAY", "localhost:10.0");
         let response = ServiceResponse::Health {
             ok: true,
             service_socket: "/tmp/sky-cua/service.sock".to_string(),
@@ -1138,11 +1137,8 @@ mod tests {
         };
         let desktop_vars = vec![("DISPLAY".to_string(), ":0".to_string())];
 
-        let result = ensure_health_satisfies_desktop_env(&response, &desktop_vars, false);
+        let result = ensure_health_satisfies_desktop_env(&response, &desktop_vars, false, &env);
 
-        for (key, value) in old_values {
-            restore_env(key, value);
-        }
         assert!(
             result.is_ok(),
             "selected graphical session should override the remote shell DISPLAY"
@@ -1151,17 +1147,7 @@ mod tests {
 
     #[test]
     fn detached_startup_health_does_not_require_unrepaired_inherited_display() {
-        let _guard = crate::test_env::env_lock();
-        let old_values = GRAPHICAL_SESSION_ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect::<Vec<_>>();
-        unsafe {
-            for key in GRAPHICAL_SESSION_ENV_KEYS {
-                std::env::remove_var(key);
-            }
-            std::env::set_var("DISPLAY", "localhost:10.0");
-        }
+        let env = Env::empty().with("DISPLAY", "localhost:10.0");
         let response = ServiceResponse::Health {
             ok: true,
             service_socket: "/tmp/sky-cua/service.sock".to_string(),
@@ -1176,11 +1162,8 @@ mod tests {
         };
         let desktop_vars = vec![("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string())];
 
-        let result = ensure_health_satisfies_desktop_env(&response, &desktop_vars, false);
+        let result = ensure_health_satisfies_desktop_env(&response, &desktop_vars, false, &env);
 
-        for (key, value) in old_values {
-            restore_env(key, value);
-        }
         assert!(
             result.is_ok(),
             "detached health should ignore stale inherited display when it was not repaired"
@@ -1189,54 +1172,24 @@ mod tests {
 
     #[test]
     fn empty_graphical_env_values_are_treated_as_detached() {
-        let _guard = crate::test_env::env_lock();
-        let old_values = GRAPHICAL_SESSION_ENV_KEYS
+        let env = GRAPHICAL_SESSION_ENV_KEYS
             .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect::<Vec<_>>();
-        unsafe {
-            for key in GRAPHICAL_SESSION_ENV_KEYS {
-                std::env::set_var(key, "");
-            }
-        }
+            .fold(Env::empty(), |env, key| env.with(*key, ""));
 
-        let detached = remote_or_detached_launch();
+        let detached = remote_or_detached_launch(&env);
 
-        for (key, value) in old_values {
-            restore_env(key, value);
-        }
         assert!(detached, "empty forwarded env vars should be repaired");
     }
 
     #[test]
     fn missing_session_bus_alone_does_not_make_graphical_identity_untrusted() {
-        let _guard = crate::test_env::env_lock();
-        let old_values = GRAPHICAL_SESSION_ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect::<Vec<_>>();
-        let old_tmux = std::env::var_os("TMUX");
-        let old_ssh_connection = std::env::var_os("SSH_CONNECTION");
-        let old_ssh_tty = std::env::var_os("SSH_TTY");
-        unsafe {
-            std::env::remove_var("TMUX");
-            std::env::remove_var("SSH_CONNECTION");
-            std::env::remove_var("SSH_TTY");
-            std::env::remove_var("DBUS_SESSION_BUS_ADDRESS");
-            std::env::set_var("DISPLAY", ":55");
-            std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-            std::env::set_var("XDG_SESSION_TYPE", "x11");
-            std::env::remove_var("WAYLAND_DISPLAY");
-        }
+        let env = Env::empty()
+            .with("DISPLAY", ":55")
+            .with("XDG_RUNTIME_DIR", "/run/user/1000")
+            .with("XDG_SESSION_TYPE", "x11");
 
-        let detached = remote_or_detached_launch();
+        let detached = remote_or_detached_launch(&env);
 
-        for (key, value) in old_values {
-            restore_env(key, value);
-        }
-        restore_env("TMUX", old_tmux);
-        restore_env("SSH_CONNECTION", old_ssh_connection);
-        restore_env("SSH_TTY", old_ssh_tty);
         assert!(
             !detached,
             "a missing session bus should repair only the bus, not override a valid display"
@@ -1245,32 +1198,12 @@ mod tests {
 
     #[test]
     fn forwarded_x11_display_is_treated_as_detached_without_ssh_hints() {
-        let _guard = crate::test_env::env_lock();
-        let old_values = GRAPHICAL_SESSION_ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect::<Vec<_>>();
-        let old_tmux = std::env::var_os("TMUX");
-        let old_ssh_connection = std::env::var_os("SSH_CONNECTION");
-        let old_ssh_tty = std::env::var_os("SSH_TTY");
-        unsafe {
-            std::env::remove_var("TMUX");
-            std::env::remove_var("SSH_CONNECTION");
-            std::env::remove_var("SSH_TTY");
-            std::env::set_var("DISPLAY", "localhost:10.0");
-            std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-            std::env::remove_var("XDG_SESSION_TYPE");
-            std::env::remove_var("WAYLAND_DISPLAY");
-        }
+        let env = Env::empty()
+            .with("DISPLAY", "localhost:10.0")
+            .with("XDG_RUNTIME_DIR", "/run/user/1000");
 
-        let detached = remote_or_detached_launch();
+        let detached = remote_or_detached_launch(&env);
 
-        for (key, value) in old_values {
-            restore_env(key, value);
-        }
-        restore_env("TMUX", old_tmux);
-        restore_env("SSH_CONNECTION", old_ssh_connection);
-        restore_env("SSH_TTY", old_ssh_tty);
         assert!(
             detached,
             "loopback X11 forwarding should be repaired even when SSH hints are stripped"
@@ -1279,32 +1212,15 @@ mod tests {
 
     #[test]
     fn tmux_launch_is_treated_as_detached_even_with_full_graphical_env() {
-        let _guard = crate::test_env::env_lock();
-        let old_values = GRAPHICAL_SESSION_ENV_KEYS
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect::<Vec<_>>();
-        let old_tmux = std::env::var_os("TMUX");
-        let old_ssh_connection = std::env::var_os("SSH_CONNECTION");
-        let old_ssh_tty = std::env::var_os("SSH_TTY");
-        unsafe {
-            std::env::remove_var("SSH_CONNECTION");
-            std::env::remove_var("SSH_TTY");
-            std::env::set_var("TMUX", "/tmp/tmux-1000/default,123,0");
-            std::env::set_var("DISPLAY", ":55");
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-55");
-            std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-            std::env::set_var("XDG_SESSION_TYPE", "wayland");
-        }
+        let env = Env::empty()
+            .with("TMUX", "/tmp/tmux-1000/default,123,0")
+            .with("DISPLAY", ":55")
+            .with("WAYLAND_DISPLAY", "wayland-55")
+            .with("XDG_RUNTIME_DIR", "/run/user/1000")
+            .with("XDG_SESSION_TYPE", "wayland");
 
-        let detached = remote_or_detached_launch();
+        let detached = remote_or_detached_launch(&env);
 
-        for (key, value) in old_values {
-            restore_env(key, value);
-        }
-        restore_env("TMUX", old_tmux);
-        restore_env("SSH_CONNECTION", old_ssh_connection);
-        restore_env("SSH_TTY", old_ssh_tty);
         assert!(
             detached,
             "tmux panes can retain stale graphical identity from a previous desktop session"
@@ -1323,17 +1239,15 @@ mod tests {
 
     #[test]
     fn repaired_or_env_present_treats_empty_env_as_missing() {
-        let _guard = crate::test_env::env_lock();
-        let old_display = std::env::var_os("DISPLAY");
-        unsafe {
-            std::env::set_var("DISPLAY", "");
-        }
+        let env = Env::empty().with("DISPLAY", "");
 
-        let present_without_repair = repaired_or_env_present(&[], "DISPLAY");
-        let present_with_repair =
-            repaired_or_env_present(&[("DISPLAY".to_string(), ":0".to_string())], "DISPLAY");
+        let present_without_repair = repaired_or_env_present(&[], "DISPLAY", &env);
+        let present_with_repair = repaired_or_env_present(
+            &[("DISPLAY".to_string(), ":0".to_string())],
+            "DISPLAY",
+            &env,
+        );
 
-        restore_env("DISPLAY", old_display);
         assert!(
             !present_without_repair,
             "empty display env should not infer a session type"
@@ -1343,15 +1257,10 @@ mod tests {
 
     #[test]
     fn normalized_path_preserves_order_and_appends_defaults() {
-        let _guard = crate::test_env::env_lock();
-        let old_path = std::env::var_os("PATH");
-        unsafe {
-            std::env::set_var("PATH", "/tmp:/usr/bin:/tmp");
-        }
+        let env = Env::empty().with("PATH", "/tmp:/usr/bin:/tmp");
 
-        let path = normalized_path().expect("PATH should need normalization");
+        let path = normalized_path(&env).expect("PATH should need normalization");
 
-        restore_env("PATH", old_path);
         let parts = std::env::split_paths(&path).collect::<Vec<_>>();
         assert_eq!(parts[0], PathBuf::from("/tmp"));
         assert_eq!(
@@ -1369,11 +1278,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn startup_health_rejects_service_missing_client_desktop_env() {
-        let _guard = crate::test_env::env_lock();
-        let old_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-        }
+        let env = Env::empty().with("XDG_RUNTIME_DIR", "/run/user/1000");
         let response = ServiceResponse::Health {
             ok: true,
             service_socket: "/tmp/sky-cua/service.sock".to_string(),
@@ -1384,16 +1289,14 @@ mod tests {
             capabilities: Vec::new(),
         };
 
-        let result = ensure_health_satisfies_desktop_env(&response, &[], true);
+        let result = ensure_health_satisfies_desktop_env(&response, &[], true, &env);
 
-        restore_env("XDG_RUNTIME_DIR", old_runtime_dir);
         let error = result.expect_err("stale service env should be rejected");
         assert!(error.to_string().contains("XDG_RUNTIME_DIR"));
     }
 
     #[test]
     fn startup_health_accepts_daemon_that_healed_dead_pinned_wayland_display() {
-        let _guard = crate::test_env::env_lock();
         let runtime = std::env::temp_dir().join(format!(
             "sky-cua-dead-wayland-health-{}-{}",
             std::process::id(),
@@ -1404,16 +1307,13 @@ mod tests {
         ));
         fs::create_dir_all(&runtime).expect("runtime dir");
         fs::write(runtime.join("wayland-1"), b"").expect("live wayland socket");
-        let old_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        let old_wayland = std::env::var_os("WAYLAND_DISPLAY");
-        unsafe {
-            std::env::set_var("XDG_RUNTIME_DIR", &runtime);
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-        }
+        let env = Env::empty()
+            .with("XDG_RUNTIME_DIR", &runtime)
+            .with("WAYLAND_DISPLAY", "wayland-0");
         let mut desktop_env = GRAPHICAL_SESSION_ENV_KEYS
             .iter()
             .filter_map(|key| {
-                std::env::var(key)
+                env.var(key)
                     .ok()
                     .filter(|value| !value.is_empty())
                     .map(|value| ((*key).to_string(), value))
@@ -1430,10 +1330,8 @@ mod tests {
             capabilities: Vec::new(),
         };
 
-        let result = ensure_health_satisfies_desktop_env(&response, &[], true);
+        let result = ensure_health_satisfies_desktop_env(&response, &[], true, &env);
 
-        restore_env("XDG_RUNTIME_DIR", old_runtime_dir);
-        restore_env("WAYLAND_DISPLAY", old_wayland);
         fs::remove_dir_all(&runtime).ok();
         result.expect("a dead pinned WAYLAND_DISPLAY must not make the healed daemon stale");
     }
@@ -1442,11 +1340,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn startup_health_rejects_service_with_stale_desktop_env_value() {
-        let _guard = crate::test_env::env_lock();
-        let old_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::set_var("XDG_RUNTIME_DIR", "/run/user/1000");
-        }
+        let env = Env::empty().with("XDG_RUNTIME_DIR", "/run/user/1000");
         let response = ServiceResponse::Health {
             ok: true,
             service_socket: "/tmp/sky-cua/service.sock".to_string(),
@@ -1460,17 +1354,17 @@ mod tests {
             capabilities: Vec::new(),
         };
 
-        let result = ensure_health_satisfies_desktop_env(&response, &[], true);
+        let result = ensure_health_satisfies_desktop_env(&response, &[], true, &env);
 
-        restore_env("XDG_RUNTIME_DIR", old_runtime_dir);
         let error = result.expect_err("stale service env value should be rejected");
         assert!(error.to_string().contains("XDG_RUNTIME_DIR"));
     }
 
     #[test]
     fn browser_health_compares_the_effective_listener_and_allows_the_isolated_socket() {
-        let _guard = crate::test_env::env_lock();
-        let mut paths = sky_cua_platform::config::browser_health_paths(None).unwrap();
+        let env = Env::empty();
+        let mut paths =
+            sky_cua_platform::config::browser_health_paths_with_env(None, &env).unwrap();
         paths.insert(
             "SKY_CUA_CODEX_BROWSER_SOCKET_PATH".into(),
             "/tmp/isolated.codex-browser.sock".into(),
@@ -1484,51 +1378,52 @@ mod tests {
             service_version: "test".into(),
             capabilities: Vec::new(),
         };
-        let error = ensure_health_satisfies_browser_env(&response, None, false).unwrap_err();
+        let error = ensure_health_satisfies_browser_env(&response, None, false, &env).unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("SKY_CUA_CODEX_BROWSER_SOCKET_PATH")
         );
-        ensure_health_satisfies_browser_env(&response, None, true).unwrap();
+        ensure_health_satisfies_browser_env(&response, None, true, &env).unwrap();
     }
 
     #[test]
     fn startup_health_requires_the_same_effective_browse_config() {
-        let _guard = crate::test_env::env_lock();
         let key = "SKY_CUA_CONFIG_PATH";
-        let old_config = std::env::var_os(key);
         for (client, daemon) in [
             (Some("/other/config.toml"), Some("/current/config.toml")),
             (Some("/other/config.toml"), None),
             (None, Some("/other/config.toml")),
             (None, None),
         ] {
-            let set_path = |value: Option<&str>| unsafe {
-                match value {
-                    Some(path) => std::env::set_var(key, path),
-                    None => std::env::remove_var(key),
+            let config_env = |path: Option<&str>| {
+                let env = Env::empty().with("HOME", "/home/fixture");
+                match path {
+                    Some(path) => env.with(key, path),
+                    None => env,
                 }
             };
-            set_path(daemon);
             let response = ServiceResponse::Health {
                 ok: true,
                 service_socket: "/tmp/sky-cua/service.sock".into(),
                 desktop_env: BTreeMap::new(),
-                browser_env: sky_cua_platform::config::browser_health_paths(None).unwrap(),
+                browser_env: sky_cua_platform::config::browser_health_paths_with_env(
+                    None,
+                    &config_env(daemon),
+                )
+                .unwrap(),
                 protocol_version: 1,
                 service_version: "test".into(),
                 capabilities: Vec::new(),
             };
-            set_path(client);
-            let result = ensure_health_satisfies_browser_env(&response, None, false);
+            let result =
+                ensure_health_satisfies_browser_env(&response, None, false, &config_env(client));
             if client == daemon {
                 result.unwrap();
             } else {
                 assert!(result.unwrap_err().to_string().contains(key));
             }
         }
-        restore_env(key, old_config);
     }
 
     #[test]
@@ -1755,15 +1650,5 @@ mod tests {
         ));
         assert!(systemd_fallback_key_allowed("XDG_RUNTIME_DIR", true));
         assert!(systemd_fallback_key_allowed("DISPLAY", false));
-    }
-
-    fn restore_env(key: &str, old_value: Option<std::ffi::OsString>) {
-        unsafe {
-            if let Some(value) = old_value {
-                std::env::set_var(key, value);
-            } else {
-                std::env::remove_var(key);
-            }
-        }
     }
 }

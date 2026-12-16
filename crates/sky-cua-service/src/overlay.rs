@@ -872,6 +872,7 @@ mod tests {
         OVERLAY_IDLE_CLEANUP_MS, OverlayController, gesture_from_action_request, now_ms,
         state_from_action_request,
     };
+    use crate::test_paths::unique_temp_dir;
 
     #[test]
     fn set_state_normalizes_sequence_and_timestamps() {
@@ -2156,16 +2157,6 @@ mod tests {
             model_image_bytes: Some(1234),
             model_image_encode_ms: Some(7),
         }
-    }
-
-    pub(super) fn unique_temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = crate::test_paths::socket_temp_root().join(format!(
-            "sky-cua-agent-cursor-{name}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        dir
     }
 
     fn visible_overlay_capabilities(

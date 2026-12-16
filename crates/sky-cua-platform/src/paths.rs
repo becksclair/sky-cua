@@ -1,6 +1,8 @@
 use std::io;
 use std::path::PathBuf;
 
+use crate::Env;
+
 pub const SERVICE_SOCKET_PATH_ENV: &str = "SKY_CUA_SERVICE_SOCKET_PATH";
 pub const SERVICE_TCP_ADDR_ENV: &str = "SKY_CUA_SERVICE_TCP_ADDR";
 pub const OVERLAY_HOST_TCP_ADDR_ENV: &str = "SKY_CUA_OVERLAY_HOST_TCP_ADDR";
@@ -9,19 +11,24 @@ const DEFAULT_WINDOWS_SERVICE_ADDR: &str = "127.0.0.1:48931";
 
 #[must_use]
 pub fn service_socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os(SERVICE_SOCKET_PATH_ENV) {
+    service_socket_path_with_env(&Env::process())
+}
+
+#[must_use]
+pub fn service_socket_path_with_env(env: &Env) -> PathBuf {
+    if let Some(path) = env.var_os(SERVICE_SOCKET_PATH_ENV) {
         return PathBuf::from(path);
     }
 
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+    if let Some(runtime_dir) = env.var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
         return runtime_dir.join("sky-cua").join("service.sock");
     }
 
-    if let Some(cache_dir) = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
+    if let Some(cache_dir) = env.var_os("XDG_CACHE_HOME").map(PathBuf::from) {
         return cache_dir.join("sky-cua").join("service.sock");
     }
 
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = env.var_os("HOME").map(PathBuf::from) {
         return home.join(".cache").join("sky-cua").join("service.sock");
     }
 
@@ -32,7 +39,12 @@ pub fn service_socket_path() -> PathBuf {
 
 #[must_use]
 pub fn service_tcp_addr() -> String {
-    std::env::var(SERVICE_TCP_ADDR_ENV)
+    service_tcp_addr_with_env(&Env::process())
+}
+
+#[must_use]
+pub fn service_tcp_addr_with_env(env: &Env) -> String {
+    env.var(SERVICE_TCP_ADDR_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_WINDOWS_SERVICE_ADDR.to_string())
@@ -40,14 +52,19 @@ pub fn service_tcp_addr() -> String {
 
 #[must_use]
 pub fn overlay_host_tcp_addr() -> String {
-    std::env::var(OVERLAY_HOST_TCP_ADDR_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(default_overlay_host_tcp_addr)
+    overlay_host_tcp_addr_with_env(&Env::process())
 }
 
-fn default_overlay_host_tcp_addr() -> String {
-    let service_addr = service_tcp_addr();
+#[must_use]
+pub fn overlay_host_tcp_addr_with_env(env: &Env) -> String {
+    env.var(OVERLAY_HOST_TCP_ADDR_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| default_overlay_host_tcp_addr(env))
+}
+
+fn default_overlay_host_tcp_addr(env: &Env) -> String {
+    let service_addr = service_tcp_addr_with_env(env);
     if let Some((host, port)) = service_addr.rsplit_once(':')
         && let Ok(port) = port.parse::<u16>()
         && let Some(overlay_port) = port.checked_add(1)
@@ -58,12 +75,16 @@ fn default_overlay_host_tcp_addr() -> String {
 }
 
 pub fn sky_cua_state_dir() -> io::Result<PathBuf> {
+    sky_cua_state_dir_with_env(&Env::process())
+}
+
+pub fn sky_cua_state_dir_with_env(env: &Env) -> io::Result<PathBuf> {
     #[cfg(windows)]
     {
-        let state_root = std::env::var_os("LOCALAPPDATA")
+        let state_root = env.var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
-            .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData").join("Local")))
+            .or_else(|| env.var_os("APPDATA").map(PathBuf::from))
+            .or_else(|| env.var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData").join("Local")))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -75,9 +96,9 @@ pub fn sky_cua_state_dir() -> io::Result<PathBuf> {
 
     #[cfg(not(windows))]
     {
-        let state_root = std::env::var_os("XDG_STATE_HOME")
+        let state_root = env.var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .or_else(|| env.var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -92,6 +113,13 @@ pub fn sky_cua_state_dir() -> io::Result<PathBuf> {
 /// daemon's current working directory. Absolute overrides remain explicit;
 /// relative overrides are names within the per-user state directory.
 pub fn phone_direct_state_path(configured: Option<&str>) -> io::Result<PathBuf> {
+    phone_direct_state_path_with_env(configured, &Env::process())
+}
+
+pub fn phone_direct_state_path_with_env(
+    configured: Option<&str>,
+    env: &Env,
+) -> io::Result<PathBuf> {
     let configured = configured.map(str::trim).filter(|value| !value.is_empty());
     Ok(match configured {
         Some(path) => {
@@ -99,33 +127,51 @@ pub fn phone_direct_state_path(configured: Option<&str>) -> io::Result<PathBuf> 
             if path.is_absolute() {
                 path
             } else {
-                sky_cua_state_dir()?.join(path)
+                sky_cua_state_dir_with_env(env)?.join(path)
             }
         }
-        None => sky_cua_state_dir()?.join("phone-direct-state.json"),
+        None => sky_cua_state_dir_with_env(env)?.join("phone-direct-state.json"),
     })
 }
 
 pub fn portal_tokens_path() -> io::Result<PathBuf> {
-    Ok(sky_cua_state_dir()?.join("portal-tokens.json"))
+    portal_tokens_path_with_env(&Env::process())
+}
+
+pub fn portal_tokens_path_with_env(env: &Env) -> io::Result<PathBuf> {
+    Ok(sky_cua_state_dir_with_env(env)?.join("portal-tokens.json"))
 }
 
 pub fn approvals_path() -> io::Result<PathBuf> {
-    Ok(sky_cua_state_dir()?.join("approvals.json"))
+    approvals_path_with_env(&Env::process())
+}
+
+pub fn approvals_path_with_env(env: &Env) -> io::Result<PathBuf> {
+    Ok(sky_cua_state_dir_with_env(env)?.join("approvals.json"))
 }
 
 #[must_use]
 pub fn appshot_artifacts_dir() -> PathBuf {
-    runtime_artifacts_root().join("appshots")
+    appshot_artifacts_dir_with_env(&Env::process())
+}
+
+#[must_use]
+pub fn appshot_artifacts_dir_with_env(env: &Env) -> PathBuf {
+    runtime_artifacts_root(env).join("appshots")
 }
 
 #[must_use]
 pub fn capture_artifacts_dir() -> PathBuf {
-    runtime_artifacts_root().join("captures")
+    capture_artifacts_dir_with_env(&Env::process())
 }
 
-fn runtime_artifacts_root() -> PathBuf {
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+#[must_use]
+pub fn capture_artifacts_dir_with_env(env: &Env) -> PathBuf {
+    runtime_artifacts_root(env).join("captures")
+}
+
+fn runtime_artifacts_root(env: &Env) -> PathBuf {
+    if let Some(runtime_dir) = env.var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
         return runtime_dir.join("sky-cua");
     }
     std::env::temp_dir().join(format!("sky-cua-uid-{}", current_uid()))
@@ -142,7 +188,12 @@ fn runtime_artifacts_root() -> PathBuf {
 /// the path explicitly.
 #[must_use]
 pub fn codex_browser_socket_path() -> PathBuf {
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+    codex_browser_socket_path_with_env(&Env::process())
+}
+
+#[must_use]
+pub fn codex_browser_socket_path_with_env(env: &Env) -> PathBuf {
+    if let Some(runtime_dir) = env.var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
         return runtime_dir.join("sky-cua").join("codex-browser.sock");
     }
     std::env::temp_dir()
@@ -163,40 +214,14 @@ fn current_uid() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
-    use super::{
-        OVERLAY_HOST_TCP_ADDR_ENV, SERVICE_SOCKET_PATH_ENV, SERVICE_TCP_ADDR_ENV,
-        overlay_host_tcp_addr, phone_direct_state_path, service_socket_path,
-    };
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn restore_env(key: &str, value: Option<std::ffi::OsString>) {
-        unsafe {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
+    use super::*;
 
     #[test]
     fn service_socket_path_uses_stable_default_name() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_override = std::env::var_os(SERVICE_SOCKET_PATH_ENV);
-        let old_runtime = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::remove_var(SERVICE_SOCKET_PATH_ENV);
-            std::env::set_var("XDG_RUNTIME_DIR", "/tmp/sky-cua-runtime-test");
-        }
+        let env = Env::empty().with("XDG_RUNTIME_DIR", "/tmp/sky-cua-runtime-test");
 
-        let first = service_socket_path();
-        let second = service_socket_path();
-
-        restore_env(SERVICE_SOCKET_PATH_ENV, old_override);
-        restore_env("XDG_RUNTIME_DIR", old_runtime);
+        let first = service_socket_path_with_env(&env);
+        let second = service_socket_path_with_env(&env);
 
         assert_eq!(
             first,
@@ -207,55 +232,27 @@ mod tests {
 
     #[test]
     fn service_socket_path_env_override_wins() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_override = std::env::var_os(SERVICE_SOCKET_PATH_ENV);
-        unsafe {
-            std::env::set_var(SERVICE_SOCKET_PATH_ENV, "/tmp/sky-cua-custom.sock");
-        }
-
-        let path = service_socket_path();
-
-        restore_env(SERVICE_SOCKET_PATH_ENV, old_override);
-
-        assert_eq!(path, PathBuf::from("/tmp/sky-cua-custom.sock"));
+        let env = Env::process().with(SERVICE_SOCKET_PATH_ENV, "/tmp/sky-cua-custom.sock");
+        assert_eq!(
+            service_socket_path_with_env(&env),
+            PathBuf::from("/tmp/sky-cua-custom.sock")
+        );
     }
 
     #[test]
     fn overlay_host_tcp_addr_defaults_to_service_port_plus_one() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_service_addr = std::env::var_os(SERVICE_TCP_ADDR_ENV);
-        let old_overlay_addr = std::env::var_os(OVERLAY_HOST_TCP_ADDR_ENV);
-        unsafe {
-            std::env::set_var(SERVICE_TCP_ADDR_ENV, "127.0.0.1:50000");
-            std::env::remove_var(OVERLAY_HOST_TCP_ADDR_ENV);
-        }
-
-        let addr = overlay_host_tcp_addr();
-
-        restore_env(SERVICE_TCP_ADDR_ENV, old_service_addr);
-        restore_env(OVERLAY_HOST_TCP_ADDR_ENV, old_overlay_addr);
-
-        assert_eq!(addr, "127.0.0.1:50001");
+        let env = Env::empty().with(SERVICE_TCP_ADDR_ENV, "127.0.0.1:50000");
+        assert_eq!(overlay_host_tcp_addr_with_env(&env), "127.0.0.1:50001");
     }
 
     #[test]
     fn overlay_host_tcp_addr_env_override_wins() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let old_overlay_addr = std::env::var_os(OVERLAY_HOST_TCP_ADDR_ENV);
-        unsafe {
-            std::env::set_var(OVERLAY_HOST_TCP_ADDR_ENV, "127.0.0.1:50123");
-        }
-
-        let addr = overlay_host_tcp_addr();
-
-        restore_env(OVERLAY_HOST_TCP_ADDR_ENV, old_overlay_addr);
-
-        assert_eq!(addr, "127.0.0.1:50123");
+        let env = Env::process().with(OVERLAY_HOST_TCP_ADDR_ENV, "127.0.0.1:50123");
+        assert_eq!(overlay_host_tcp_addr_with_env(&env), "127.0.0.1:50123");
     }
 
     #[test]
     fn phone_direct_state_path_is_stable_and_cwd_independent() {
-        let _guard = ENV_LOCK.lock().unwrap();
         let state_env = if cfg!(windows) {
             "LOCALAPPDATA"
         } else {
@@ -263,21 +260,15 @@ mod tests {
         };
         let root = std::env::temp_dir().join("sky-cua-state-test");
         let absolute = std::env::temp_dir().join("override/direct.json");
-        let old_state = std::env::var_os(state_env);
-        unsafe {
-            std::env::set_var(state_env, &root);
-        }
+        let env = Env::empty().with(state_env, &root);
+        let resolve =
+            |configured| phone_direct_state_path_with_env(configured, &env).expect("state path");
 
-        let default_path = phone_direct_state_path(None).expect("state path");
-        let relative_path =
-            phone_direct_state_path(Some("nested/direct.json")).expect("state path");
-        let absolute_path =
-            phone_direct_state_path(Some(absolute.to_str().unwrap())).expect("state path");
-
-        restore_env(state_env, old_state);
-
-        assert_eq!(default_path, root.join("sky-cua/phone-direct-state.json"));
-        assert_eq!(relative_path, root.join("sky-cua/nested/direct.json"));
-        assert_eq!(absolute_path, absolute);
+        assert_eq!(resolve(None), root.join("sky-cua/phone-direct-state.json"));
+        assert_eq!(
+            resolve(Some("nested/direct.json")),
+            root.join("sky-cua/nested/direct.json")
+        );
+        assert_eq!(resolve(Some(absolute.to_str().unwrap())), absolute);
     }
 }

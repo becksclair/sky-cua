@@ -35,9 +35,6 @@ fn live_operator_session() {
     assert!(std::env::current_dir().unwrap().starts_with(&root));
     let target = std::env::var("OPERATOR_TARGET").unwrap();
 
-    let dir = unique_temp_dir("mac-operator");
-    // SAFETY: nextest runs each test in its own process. Isolate artifacts.
-    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &dir) };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         // An unoptimized build reserves the stack of a whole read at once.
@@ -47,7 +44,6 @@ fn live_operator_session() {
         .unwrap();
     let guest = Guest::new(serde_json::from_str(&target).unwrap());
     runtime.block_on(Box::pin(guest.sessions()));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The clock that the window's log, its helper and the evaluator use.

@@ -123,7 +123,7 @@ impl ServiceDaemon {
                 },
             },
             ServiceRequest::Doctor => {
-                let deadline = tokio::time::Instant::now() + desktop_request_deadline();
+                let deadline = tokio::time::Instant::now() + self.desktop_request_deadline;
                 let mut report = match self
                     .with_desktop_deadline_until(deadline, self.backend.doctor())
                     .await

@@ -9,7 +9,7 @@ scrcpy, or a phone.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -141,7 +141,7 @@ def make_smoke(
         pair_host=pair_host,
         pairing_code=pairing_code,
     )
-    return smoke.PhoneSmoke(client, options), client  # pyright: ignore[reportArgumentType]
+    return smoke.PhoneSmoke(cast(Any, client), options), client
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +270,7 @@ def test_tool_names_from_raw_tools_list() -> None:
 
 def test_require_expected_phone_tools_passes_with_canonical_surface() -> None:
     client = FakeClient(tools=[{"name": name} for name in smoke.CANONICAL_EXPECTED_PHONE_TOOLS])
-    result = smoke.require_expected_phone_tools(client)  # pyright: ignore[reportArgumentType]
+    result = smoke.require_expected_phone_tools(cast(Any, client))
     assert result.passed
     assert "canonical_phone_tools=" in result.detail
 
@@ -278,7 +278,7 @@ def test_require_expected_phone_tools_passes_with_canonical_surface() -> None:
 def test_require_expected_phone_tools_fails_when_missing() -> None:
     client = FakeClient(tools=[{"name": "phone_observe"}])
     with pytest.raises(smoke.SmokeFailure, match="missing phone tools"):
-        smoke.require_expected_phone_tools(client)  # pyright: ignore[reportArgumentType]
+        smoke.require_expected_phone_tools(cast(Any, client))
 
 
 def test_canonical_smoke_maps_phone_calls_and_unwraps_results() -> None:

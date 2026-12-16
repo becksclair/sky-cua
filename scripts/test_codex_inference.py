@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -236,7 +237,7 @@ def test_app_server_requests(
     rpc = Mock()
     rpc.send_request.side_effect = [1, 2, 3, 4]
     rpc.stderr_text.return_value = ""
-    messages = [
+    messages: list[dict[str, Any]] = [
         {"id": 1, "result": {}},
         {"id": 2, "result": {"data": [{"name": "computer-use"}]}},
         {"id": 3, "result": {"model": model, "modelProvider": "openai", "thread": {"id": THREAD}}},

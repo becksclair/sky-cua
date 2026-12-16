@@ -121,7 +121,9 @@ def verify_undisturbed(
     for tick in trace:
         assert tick["active"] and state(tick) == state(trace[0]), tick
         for row in rows(tick, target):
-            count = int(re.search(r"clicks=(\d+)", row["title"])[1])  # type: ignore[index]
+            match = re.search(r"clicks=(\d+)", row["title"])
+            assert match is not None, row
+            count = int(match[1])
             seen = counts.setdefault(row["id"], [])
             if seen[-1:] != [count]:
                 seen.append(count)

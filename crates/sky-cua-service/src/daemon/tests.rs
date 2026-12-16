@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use image::{ImageBuffer, Rgba};
 use serde_json::json;
+use sky_cua_platform::Env;
 use sky_cua_platform::backend::DesktopBackend;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
@@ -45,6 +46,7 @@ use super::{
     CuaScreenshotCoordinatePlane, OverlayController, ServiceDaemon, SessionPresenceConfig,
     SessionStore, SnapshotManager,
 };
+use crate::test_paths::unique_temp_dir;
 
 #[derive(Debug, Clone)]
 struct FakeBackend {
@@ -1910,32 +1912,28 @@ async fn service_runtime_browser_status_bypasses_blocked_desktop_request() {
 const STALLED_BROWSE: &str = "#!/bin/sh\n: > \"$0.started\"\nexec sleep 15\n";
 
 #[cfg(unix)]
-fn daemon_with_browse(dir: &Path, program: &str) -> ServiceDaemon {
-    use std::os::unix::fs::PermissionsExt;
-
+fn daemon_with_browse(dir: &Path, program: &str, env: Env) -> ServiceDaemon {
     let binary = dir.join("browse");
     let config = dir.join("sky.toml");
-    std::fs::write(&binary, program).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_paths::write_executable(&binary, program);
     std::fs::write(&config, format!(
         "[browser_control]\nbrowse_binary = {binary:?}\nbrowse_id = 'test'\nbrowse_name = 'Fixture'\n"
     )).unwrap();
-    // nextest runs each test in its own process, before any probe starts.
-    unsafe { std::env::set_var("SKY_CUA_CONFIG_PATH", config) };
-    let mut daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
+    let env = env.with("SKY_CUA_CONFIG_PATH", config);
     let mode = crate::browser::BrowserControlMode::Browse;
+    let runtime = crate::browser::BrowserControlRuntime::new_with_mode(mode, env.clone());
+    let mut daemon = daemon_with(snapshot(None, Vec::new()), success_outcome()).with_env(env);
     daemon.browser_control_mode = Ok(mode);
-    daemon.browser_control_runtime =
-        Some(crate::browser::BrowserControlRuntime::new_with_mode(mode));
+    daemon.browser_control_runtime = Some(runtime);
     daemon
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn doctor_releases_desktop_lane_during_browse() {
-    unsafe { std::env::set_var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS", "750") };
     let dir = unique_temp_dir("doctor-browse");
-    let daemon = daemon_with_browse(&dir, STALLED_BROWSE);
+    let env = Env::process().with(DEADLINE_ENV, "750");
+    let daemon = daemon_with_browse(&dir, STALLED_BROWSE, env);
     let doctor = daemon.handle(ServiceRequest::Doctor);
     tokio::pin!(doctor);
     tokio::select! {
@@ -1980,6 +1978,7 @@ async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
     let daemon = daemon_with_browse(
         &dir,
         include_str!("../browser/control_plane/integration/browse/fixture.py"),
+        Env::process(),
     );
     std::fs::write(
         dir.join("state"),
@@ -2026,10 +2025,12 @@ async fn browse_status_and_doctor_accept_a_slow_healthy_relay() {
 #[tokio::test]
 async fn browse_status_uses_request_deadline() {
     let dir = unique_temp_dir("status-browse");
-    let mut daemon = daemon_with_browse(&dir, STALLED_BROWSE);
-    daemon.browser_control_runtime = Some(
-        crate::browser::BrowserControlRuntime::with_status_timeout(Duration::from_millis(100)),
-    );
+    let mut daemon = daemon_with_browse(&dir, STALLED_BROWSE, Env::process());
+    daemon.browser_control_runtime =
+        Some(crate::browser::BrowserControlRuntime::with_status_timeout(
+            Duration::from_millis(100),
+            daemon.env.clone(),
+        ));
     let response = tokio::time::timeout(
         Duration::from_secs(1),
         daemon.handle(browser_status_request()),
@@ -2081,7 +2082,7 @@ fn browser_status_request() -> ServiceRequest {
 async fn browse_status_reports_js_ingress_bind_degradation() {
     let dir = std::env::temp_dir().join(format!("browse-status-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let daemon = daemon_with_browse(&dir, "#!/bin/sh\nexit 1\n");
+    let daemon = daemon_with_browse(&dir, "#!/bin/sh\nexit 1\n", Env::process());
     std::fs::remove_dir_all(&dir).unwrap();
     daemon.record_browser_control_startup_diagnostic(DiagnosticEntry {
         code: "CodexBrowserIngressUnavailable".to_owned(),
@@ -2306,15 +2307,13 @@ async fn service_runtime_serializes_desktop_lane_requests() {
 /// `desktop_lane` mutex it was holding must be free again immediately
 /// afterward — a second request on the SAME daemon must not itself wait
 /// behind the (now-dropped) hung future. Uses a short env-overridden
-/// deadline so the test itself stays fast; this test runs in its own
-/// nextest process, so setting the env var before the first
-/// `desktop_request_deadline()` call (which caches it) is race-free.
+/// deadline so the test itself stays fast.
 #[tokio::test]
 async fn desktop_lane_deadline_frees_the_lane() {
-    unsafe { std::env::set_var("SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS", "50") };
     let backend = HangingBackend::default();
     let reset_calls = backend.reset_calls.clone();
-    let daemon = daemon_with_backend(Box::new(backend));
+    let daemon =
+        daemon_with_backend(Box::new(backend)).with_env(Env::process().with(DEADLINE_ENV, "50"));
 
     let started = std::time::Instant::now();
     let first = daemon.handle(ServiceRequest::Doctor).await;
@@ -2645,6 +2644,31 @@ fn select_scrcpy_window_returns_none_without_a_match() {
     assert!(super::phone::select_scrcpy_window(&[], Some(42), "sky-cua-phone-dev1").is_none());
 }
 
+const DEADLINE_ENV: &str = "SKY_CUA_DESKTOP_REQUEST_DEADLINE_MS";
+
+impl ServiceDaemon {
+    /// A daemon with no desktop behind it. The host's backend would repair the
+    /// process environment, which every test in the process shares.
+    pub(crate) fn new_for_tests() -> Self {
+        daemon_with_backend(Box::new(HealthProbeBackend::new(
+            HealthProbeResponse::Error,
+        )))
+    }
+
+    /// Replace what the daemon reads from its environment.
+    fn with_env(mut self, env: Env) -> Self {
+        self.desktop_request_deadline = super::desktop_request_deadline(&env);
+        self.env = env;
+        self
+    }
+
+    /// Keep capture and AppShot artifacts under `dir`.
+    fn with_artifacts_in(self, dir: &Path) -> Self {
+        let env = self.env.clone().with("XDG_RUNTIME_DIR", dir);
+        self.with_env(env)
+    }
+}
+
 fn daemon_with(snapshot: AppStateSnapshot, outcome: ActionOutcome) -> ServiceDaemon {
     daemon_with_backend(Box::new(FakeBackend {
         snapshot,
@@ -2697,7 +2721,10 @@ fn daemon_with_phone_and_overlay(
     phone: crate::phone::PhoneManager,
     overlay: OverlayController,
 ) -> ServiceDaemon {
+    let env = Env::process();
     ServiceDaemon {
+        desktop_request_deadline: super::desktop_request_deadline(&env),
+        env,
         backend,
         sessions: SessionStore::new(),
         snapshots: tokio::sync::Mutex::new(SnapshotManager::new(8)),
@@ -2890,16 +2917,6 @@ fn available_capabilities() -> ToolCapabilities {
     }
 }
 
-fn unique_temp_dir(name: &str) -> PathBuf {
-    let dir = crate::test_paths::socket_temp_root().join(format!(
-        "sky-cua-daemon-agent-cursor-{name}-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
-    std::fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn daemon_phone_manager_exposes_installed_direct_runtime_provider() {
@@ -2963,7 +2980,7 @@ async fn unsupported_sms_query_returns_an_error_without_a_page() {
 #[tokio::test]
 async fn unsupported_browser_observe_returns_an_error_without_an_image() {
     let mut daemon = daemon_with(snapshot(None, Vec::new()), success_outcome());
-    daemon.browser_control_mode = crate::browser::browser_control_mode();
+    daemon.browser_control_mode = crate::browser::browser_control_mode(&daemon.env);
     let response = daemon
         .handle(ServiceRequest::Browser {
             identity: None,

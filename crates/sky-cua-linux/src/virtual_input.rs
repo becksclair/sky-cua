@@ -1697,6 +1697,7 @@ mod tests {
         parse_setxkbmap_query, preferred_socket_path, scroll_vertical_args, type_text_args,
     };
     use crate::portal::remote_desktop::MouseButton;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn builds_ydotool_click_codes() {
@@ -1773,11 +1774,7 @@ mod tests {
 
     #[test]
     fn ydotool_socket_selection_uses_connectable_later_candidate() {
-        let socket_dir = std::env::temp_dir().join(format!(
-            "sky-cua-ydotool-socket-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&socket_dir).unwrap();
+        let socket_dir = TestDir::new("ydotool-socket-test");
         let missing_runtime = socket_dir.join("missing-runtime.sock");
         let connectable_tmp = socket_dir.join("tmp.sock");
         let _listener = UnixListener::bind(&connectable_tmp).unwrap();
@@ -1790,7 +1787,6 @@ mod tests {
             preferred_socket_path(Some(PathBuf::from("/custom.sock")), [missing_runtime]),
             Some(PathBuf::from("/custom.sock"))
         );
-        std::fs::remove_dir_all(socket_dir).unwrap();
     }
 
     #[test]
@@ -1954,11 +1950,7 @@ mod tests {
         // fail loudly (with the real error) rather than pass vacuously.
         LinuxKeyResolver::from_environment()
             .expect("XKB keymap must compile on this host; see plan 009 STOP conditions");
-        let socket_dir = std::env::temp_dir().join(format!(
-            "sky-cua-helper-fallback-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&socket_dir).unwrap();
+        let socket_dir = TestDir::new("helper-fallback-test");
         let socket_path = socket_dir.join("helper.sock");
         let server = spawn_failing_helper(&socket_path);
 
@@ -1993,6 +1985,5 @@ mod tests {
             request.contains("\"op\":\"key_events\""),
             "helper must have received the batch: {request}"
         );
-        std::fs::remove_dir_all(socket_dir).unwrap();
     }
 }

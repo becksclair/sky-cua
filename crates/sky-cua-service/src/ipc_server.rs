@@ -441,14 +441,19 @@ pub async fn run_service() -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn service_idle_timed_out(
+async fn service_idle_timed_out(daemon: &ServiceDaemon, connections: &ConnectionTracker) -> bool {
+    daemon_idle_timed_out(daemon, connections).await
+        // Keep recent Browse leases alive between requests.
+        && !crate::browser::browser_session_lingering()
+}
+
+/// Leaves out Browse leases, which the whole process shares.
+pub(crate) async fn daemon_idle_timed_out(
     daemon: &ServiceDaemon,
     connections: &ConnectionTracker,
 ) -> bool {
     connections.is_idle().await
         && daemon.idle_for().await >= IDLE_TIMEOUT
-        // Keep recent Browse leases alive between requests.
-        && !crate::browser::browser_session_lingering()
         // Companion Direct is a persistent inbound listener. Once explicitly
         // enabled it must remain available for a phone to reconnect even when
         // no MCP client is currently connected.

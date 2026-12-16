@@ -5,11 +5,12 @@
 use std::{fs, path::PathBuf};
 
 use serde_json::{Value, json};
+use sky_cua_platform::Env;
 
 use super::contract_fixtures::*;
 use super::{
     InactiveToolReason, McpConfigDiagnostic, McpProcessConfig, McpToolRegistry,
-    build_tool_definitions, build_tool_registry, mcp_process_config_from_env, schema_accepts,
+    build_tool_definitions, build_tool_registry, mcp_process_config_with_env, schema_accepts,
     schema_keyword_is_supported,
 };
 use crate::mcp_server::ModelSessionInfo;
@@ -873,20 +874,10 @@ fn grouped_action_tool_schemas_reject_vague_desktop_actions() {
 
 #[test]
 fn mcp_runtime_config_invalid_values_fallback() {
-    let _guard = crate::test_env::env_lock();
-    unsafe {
-        std::env::set_var("SKY_CUA_BROWSER_EVAL", "perhaps");
-        std::env::set_var("SKY_CUA_MODEL_SUPPORTS_IMAGES", "sometimes");
-        std::env::set_var("SKY_CUA_CONFIG_PATH", "");
-        std::env::remove_var("SKY_CUA_SURFACES");
-        std::env::remove_var("SKY_CUA_PHONE");
-    }
-    let config = mcp_process_config_from_env().expect("runtime config");
-    unsafe {
-        std::env::remove_var("SKY_CUA_BROWSER_EVAL");
-        std::env::remove_var("SKY_CUA_MODEL_SUPPORTS_IMAGES");
-        std::env::remove_var("SKY_CUA_CONFIG_PATH");
-    }
+    let env = Env::empty()
+        .with("SKY_CUA_BROWSER_EVAL", "perhaps")
+        .with("SKY_CUA_MODEL_SUPPORTS_IMAGES", "sometimes");
+    let config = mcp_process_config_with_env(&env).expect("runtime config");
     // An invalid value is reported and falls back to the enabled default.
     assert!(config.browser_eval_enabled);
     assert_eq!(config.model_supports_images_override, None);
@@ -905,19 +896,8 @@ fn mcp_runtime_config_invalid_values_fallback() {
 
 #[test]
 fn browser_eval_runtime_config_matches_service_falsy_values() {
-    let _guard = crate::test_env::env_lock();
-    unsafe {
-        std::env::set_var("SKY_CUA_BROWSER_EVAL", "off");
-        std::env::remove_var("SKY_CUA_MODEL_SUPPORTS_IMAGES");
-        std::env::set_var("SKY_CUA_CONFIG_PATH", "");
-        std::env::remove_var("SKY_CUA_SURFACES");
-        std::env::remove_var("SKY_CUA_PHONE");
-    }
-    let config = mcp_process_config_from_env().expect("runtime config");
-    unsafe {
-        std::env::remove_var("SKY_CUA_BROWSER_EVAL");
-        std::env::remove_var("SKY_CUA_CONFIG_PATH");
-    }
+    let env = Env::empty().with("SKY_CUA_BROWSER_EVAL", "off");
+    let config = mcp_process_config_with_env(&env).expect("runtime config");
     assert!(
         !config.browser_eval_enabled,
         "browser eval advertisement must use the same off/0/false disabling values as service execution"
@@ -1510,15 +1490,8 @@ fn browser_ranking_schema_accepts_only_bounded_advisory_inputs() {
 
 #[test]
 fn browser_ranking_runtime_config_defaults_off_and_rejects_invalid_values() {
-    let _guard = crate::test_env::env_lock();
-    unsafe {
-        std::env::set_var("SKY_CUA_CONFIG_PATH", "");
-        std::env::remove_var("SKY_CUA_SURFACES");
-        std::env::remove_var("SKY_CUA_PHONE");
-        std::env::remove_var("SKY_CUA_BROWSER_RANKING");
-    }
     assert!(
-        !mcp_process_config_from_env()
+        !mcp_process_config_with_env(&Env::empty())
             .unwrap()
             .browser_ranking_enabled
     );
@@ -1531,8 +1504,8 @@ fn browser_ranking_runtime_config_defaults_off_and_rejects_invalid_values() {
         ("off", false),
         ("perhaps", false),
     ] {
-        unsafe { std::env::set_var("SKY_CUA_BROWSER_RANKING", value) };
-        let config = mcp_process_config_from_env().unwrap();
+        let env = Env::empty().with("SKY_CUA_BROWSER_RANKING", value);
+        let config = mcp_process_config_with_env(&env).unwrap();
         assert_eq!(config.browser_ranking_enabled, enabled);
         assert_eq!(
             config.diagnostics.iter().any(|diagnostic| matches!(
@@ -1542,30 +1515,19 @@ fn browser_ranking_runtime_config_defaults_off_and_rejects_invalid_values() {
             value == "perhaps"
         );
     }
-    unsafe {
-        std::env::remove_var("SKY_CUA_BROWSER_RANKING");
-        std::env::remove_var("SKY_CUA_CONFIG_PATH");
-    }
 }
 
 #[test]
 fn browser_ranking_runtime_config_resolves_env_then_machine() {
-    let _lock = crate::test_env::env_lock();
     let path = std::env::temp_dir().join(format!(
         "sky-cua-browser-ranking-config-{}.toml",
         std::process::id()
     ));
-    let path_text = path.to_string_lossy();
-    let _env = EnvGuard::set(&[
-        ("SKY_CUA_CONFIG_PATH", Some(&path_text)),
-        ("SKY_CUA_BROWSER_RANKING", None),
-        ("SKY_CUA_SURFACES", None),
-        ("SKY_CUA_PHONE", None),
-    ]);
+    let env = Env::empty().with("SKY_CUA_CONFIG_PATH", &path);
 
     for enabled in [false, true] {
         fs::write(&path, format!("browser_ranking = {enabled}\n")).expect("write config");
-        let config = mcp_process_config_from_env().expect("machine config resolves");
+        let config = mcp_process_config_with_env(&env).expect("machine config resolves");
         assert_eq!(config.browser_ranking_enabled, enabled);
         assert!(!config.diagnostics.iter().any(|diagnostic| matches!(
             diagnostic,
@@ -1573,17 +1535,17 @@ fn browser_ranking_runtime_config_resolves_env_then_machine() {
         )));
 
         let override_value = if enabled { "0" } else { "1" };
-        let _override = EnvGuard::set(&[("SKY_CUA_BROWSER_RANKING", Some(override_value))]);
+        let overridden = env.clone().with("SKY_CUA_BROWSER_RANKING", override_value);
         assert_eq!(
-            mcp_process_config_from_env()
+            mcp_process_config_with_env(&overridden)
                 .expect("environment override resolves")
                 .browser_ranking_enabled,
             !enabled
         );
     }
 
-    let _override = EnvGuard::set(&[("SKY_CUA_BROWSER_RANKING", Some("perhaps"))]);
-    let config = mcp_process_config_from_env().expect("invalid override resolves disabled");
+    let env = env.with("SKY_CUA_BROWSER_RANKING", "perhaps");
+    let config = mcp_process_config_with_env(&env).expect("invalid override resolves disabled");
     assert!(!config.browser_ranking_enabled);
     assert!(
         config
@@ -1593,45 +1555,6 @@ fn browser_ranking_runtime_config_resolves_env_then_machine() {
             })
     );
     fs::remove_file(path).expect("remove config fixture");
-}
-
-struct EnvGuard {
-    saved: Vec<(String, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    fn set(pairs: &[(&str, Option<&str>)]) -> Self {
-        let saved = pairs
-            .iter()
-            .map(|(key, value)| {
-                let prior = std::env::var_os(key);
-                // SAFETY: env-mutating tests run in separate nextest processes;
-                // the crate-wide test env lock also serializes them in-process.
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-                ((*key).to_string(), prior)
-            })
-            .collect();
-        Self { saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, prior) in &self.saved {
-            // SAFETY: same process isolation and module lock as Self::set.
-            unsafe {
-                match prior {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
 }
 
 #[test]

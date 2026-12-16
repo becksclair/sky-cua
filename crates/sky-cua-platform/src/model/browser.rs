@@ -579,8 +579,12 @@ pub const fn is_valid_browser_appshot_capture_timeout_ms(value: u64) -> bool {
 /// `off`, `0`, or `false`. This is a security boundary the MCP client and the
 /// service must agree on, so the check lives here and is shared by both.
 pub fn browser_eval_enabled() -> bool {
+    browser_eval_enabled_with_env(&crate::Env::process())
+}
+
+pub fn browser_eval_enabled_with_env(env: &crate::Env) -> bool {
     !matches!(
-        std::env::var(BROWSER_EVAL_ENV)
+        env.var(BROWSER_EVAL_ENV)
             .map(|value| value.trim().to_ascii_lowercase())
             .as_deref(),
         Ok("off" | "0" | "false")

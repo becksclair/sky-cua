@@ -26,6 +26,8 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use sky_cua_platform::Env;
+
 /// Environment variable that overrides the configured `adb` binary path.
 pub(crate) use sky_cua_platform::config::PHONE_ADB_ENV as SKY_CUA_ADB_ENV;
 use tokio::io::AsyncWriteExt;
@@ -164,13 +166,17 @@ pub(crate) trait CommandRunner: Send + Sync {
 /// hand to [`CommandRunner::run`]. Availability is determined by actually
 /// running `adb version` and observing success.
 pub(crate) fn resolve_adb_path(configured_path: Option<&str>) -> String {
+    resolve_adb_path_with_env(configured_path, &Env::process())
+}
+
+fn resolve_adb_path_with_env(configured_path: Option<&str>, env: &Env) -> String {
     if let Some(path) = configured_path {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
     }
-    if let Ok(env_path) = std::env::var(SKY_CUA_ADB_ENV) {
+    if let Ok(env_path) = env.var(SKY_CUA_ADB_ENV) {
         let trimmed = env_path.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();
@@ -193,7 +199,7 @@ pub(crate) struct RealCommandRunner;
 #[async_trait::async_trait]
 impl CommandRunner for RealCommandRunner {
     async fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, CommandError> {
-        run_real_command(program, args, None).await
+        run_real_command(program, args, None, command_timeout(&Env::process())).await
     }
 
     async fn run_with_stdin(
@@ -202,7 +208,7 @@ impl CommandRunner for RealCommandRunner {
         args: &[&str],
         stdin: &[u8],
     ) -> Result<CommandOutput, CommandError> {
-        run_real_command(program, args, Some(stdin)).await
+        run_real_command(program, args, Some(stdin), command_timeout(&Env::process())).await
     }
 }
 
@@ -210,8 +216,8 @@ async fn run_real_command(
     program: &str,
     args: &[&str],
     stdin: Option<&[u8]>,
+    timeout: Duration,
 ) -> Result<CommandOutput, CommandError> {
-    let timeout = command_timeout();
     let mut command = tokio::process::Command::new(program);
     command.args(args);
     command.stdin(if stdin.is_some() {
@@ -260,8 +266,8 @@ async fn run_real_command(
     })
 }
 
-fn command_timeout() -> Duration {
-    std::env::var(SKY_CUA_COMMAND_TIMEOUT_MS_ENV)
+fn command_timeout(env: &Env) -> Duration {
+    env.var(SKY_CUA_COMMAND_TIMEOUT_MS_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|millis| *millis > 0)
@@ -391,11 +397,7 @@ impl CommandRunner for FakeCommandRunner {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn resolve_adb_path_prefers_configured_path() {
@@ -406,16 +408,9 @@ mod tests {
     #[test]
     fn resolve_adb_path_trims_and_ignores_blank_config() {
         // A blank/whitespace configured path must not shadow env/PATH resolution.
-        let prior = std::env::var(SKY_CUA_ADB_ENV).ok();
-        // SAFETY: env mutation is process-global; nextest runs each test in its
-        // own process (see .config/nextest.toml), so no concurrent thread reads
-        // or writes the environment here. Restored below.
-        unsafe { std::env::remove_var(SKY_CUA_ADB_ENV) };
-        assert_eq!(resolve_adb_path(Some("   ")), "adb");
-        assert_eq!(resolve_adb_path(None), "adb");
-        if let Some(value) = prior {
-            unsafe { std::env::set_var(SKY_CUA_ADB_ENV, value) };
-        }
+        let env = Env::empty();
+        assert_eq!(resolve_adb_path_with_env(Some("   "), &env), "adb");
+        assert_eq!(resolve_adb_path_with_env(None, &env), "adb");
     }
 
     #[tokio::test]
@@ -478,16 +473,9 @@ mod tests {
     }
 
     #[tokio::test]
-    // This lock only ever serializes env-mutating tests within a single
-    // cargo-nextest process (one test per process), so holding it across the
-    // await below is benign; it is not a shared-runtime concurrency hazard.
-    #[allow(clippy::await_holding_lock)]
     async fn real_command_runner_times_out_stuck_processes() {
-        let _serial = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _guard = EnvGuard::set(SKY_CUA_COMMAND_TIMEOUT_MS_ENV, "1");
-        let runner = RealCommandRunner;
-        let error = runner
-            .run("sh", &["-c", "sleep 1"])
+        let timeout = command_timeout(&Env::empty().with(SKY_CUA_COMMAND_TIMEOUT_MS_ENV, "1"));
+        let error = run_real_command("sh", &["-c", "sleep 1"], None, timeout)
             .await
             .expect_err("sleep must exceed the configured timeout");
         assert_eq!(error.code(), "PhoneCommandTimedOut");
@@ -501,27 +489,5 @@ mod tests {
             .await
             .expect("cat should echo stdin");
         assert_eq!(output.stdout_string(), "secret-on-stdin");
-    }
-
-    struct EnvGuard {
-        key: &'static str,
-        prior: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let prior = std::env::var(key).ok();
-            unsafe { std::env::set_var(key, value) };
-            Self { key, prior }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.prior {
-                Some(value) => unsafe { std::env::set_var(self.key, value) },
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
     }
 }

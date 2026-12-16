@@ -854,30 +854,16 @@ mod tests {
         // documented default socket path (XDG_RUNTIME_DIR/sky-cua/codex-browser.sock)
         // rather than disabling the compat listener, so it works without the
         // MCP host forwarding the path explicitly.
-        let old = std::env::var_os(CODEX_BROWSER_SOCKET_PATH_ENV);
-        let old_config = std::env::var_os(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV);
-        unsafe {
-            std::env::remove_var(CODEX_BROWSER_SOCKET_PATH_ENV);
-            std::env::set_var(
+        let env = sky_cua_platform::Env::process()
+            .without(CODEX_BROWSER_SOCKET_PATH_ENV)
+            .with(
                 sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV,
                 root.join("missing-machine-config.toml"),
             );
-        }
         assert_eq!(
-            configured_socket_path().unwrap().as_deref(),
-            Some(sky_cua_platform::paths::codex_browser_socket_path().as_path())
+            configured_socket_path(&env).unwrap().as_deref(),
+            Some(sky_cua_platform::paths::codex_browser_socket_path_with_env(&env).as_path())
         );
-        if let Some(old) = old {
-            unsafe { std::env::set_var(CODEX_BROWSER_SOCKET_PATH_ENV, old) };
-        }
-        match old_config {
-            Some(old) => unsafe {
-                std::env::set_var(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV, old)
-            },
-            None => unsafe {
-                std::env::remove_var(sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV)
-            },
-        }
         drop(listener);
         let _ = std::fs::remove_dir_all(root);
     }

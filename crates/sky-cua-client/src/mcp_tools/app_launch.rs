@@ -20,7 +20,9 @@ pub(super) fn handle_macos_launch(service: &impl McpService, arguments: &Value) 
         return tool_error("InvalidRequest", message);
     }
     // This process's own config or veto may have changed since tools/list.
-    if let Err(message) = sky_cua_platform::config::resolved_macos_app_launch() {
+    if let Err(message) =
+        sky_cua_platform::config::resolved_macos_app_launch_with_env(&service.env())
+    {
         return tool_error("MacosAppLaunchDisabled", message);
     }
     match service.call(&ServiceRequest::LaunchInstalledApplication {

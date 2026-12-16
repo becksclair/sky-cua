@@ -1,6 +1,7 @@
 """Headless counterexamples for the signed, shifted AppShot evidence."""
 
 from copy import deepcopy
+from typing import Any
 
 import pytest
 
@@ -12,7 +13,7 @@ FIXTURE = {
     "display": {"id": 5, "frame": [-2560, 0, 2560, 1440]},
     "button": [-1660, 270, 160, 60],
 }
-SHOT = {
+SHOT: dict[str, Any] = {
     "window_id": "7",
     "focused_app": {"pid": 42},
     "capture_scope": "window",
@@ -66,7 +67,7 @@ def test_complete_walk_can_add_a_button_beneath_the_interrupted_wrapper() -> Non
     shot["coverage"]["semantics_complete"] = True
     wrapper = shot["elements"][0]
     wrapper["role"] = "custom"
-    button = {**deepcopy(wrapper), "role": "button"}
+    button: dict[str, Any] = {**deepcopy(wrapper), "role": "button"}
     shot["elements"].append(button)
     assert projection(FIXTURE, shot, IMAGE) == projection(FIXTURE, SHOT, IMAGE)
     button["bounds"]["x"] += 1

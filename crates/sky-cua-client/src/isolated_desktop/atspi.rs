@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use sky_cua_platform::Env;
 use zbus::blocking::{Connection, Proxy, connection, fdo::DBusProxy};
 use zbus::names::{BusName, WellKnownName};
 
@@ -643,7 +644,8 @@ fn require_env(
 }
 
 fn state_path(display_number: u32) -> Option<PathBuf> {
-    sky_cua_runtime_dir().map(|dir| dir.join(format!("isolated-atspi-{display_number}.json")))
+    sky_cua_runtime_dir(&Env::process())
+        .map(|dir| dir.join(format!("isolated-atspi-{display_number}.json")))
 }
 
 fn persist_state(path: &Path, state: &AtspiSessionState) -> Result<()> {

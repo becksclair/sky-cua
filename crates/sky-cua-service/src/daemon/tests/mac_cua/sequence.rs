@@ -136,7 +136,7 @@ async fn setup(fault: Fault) -> (WindowBackend, Arc<ServiceDaemon>, serde_json::
         fault: Some(fault),
         ..WindowBackend::new()
     };
-    let daemon = Arc::new(daemon_with_backend(Box::new(backend.clone())));
+    let daemon = Arc::new(backend.daemon());
     let mut observation = capture();
     let ServiceRequest::MacAppShot { flags, .. } = &mut observation else {
         unreachable!()

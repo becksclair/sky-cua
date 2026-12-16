@@ -1,13 +1,14 @@
 use std::{
     collections::{HashMap, HashSet},
     env,
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use sky_cua_platform::{
     CLIENT_CLEARED_SESSION_ENV_KEYS_ENV, CLIENT_SESSION_ENV_REPAIRS_ENV, DESKTOP_LAUNCH_ENV_KEYS,
-    GRAPHICAL_SESSION_ENV_KEYS,
+    Env, GRAPHICAL_SESSION_ENV_KEYS,
     model::{DoctorSessionEnvRepair, DoctorSessionEnvReport},
     x11_display_number,
 };
@@ -20,39 +21,60 @@ const DEFAULT_PATH_DIRS: &[&str] = &[
     "/bin",
 ];
 
+/// Variables one hydration step decided to set, in order.
+type EnvChanges = Vec<(&'static str, OsString)>;
+
 /// Hydrate session bus and desktop environment variables by walking the
 /// process tree, the systemd user manager, and well-known runtime paths. This
 /// is critical when sky-cua-service is launched without inheriting the user's
 /// graphical session environment.
 pub fn hydrate_session_env() -> DoctorSessionEnvReport {
     let mut report = DoctorSessionEnvReport::default();
-    normalize_path(&mut report);
-    merge_client_launch_repairs(&mut report);
-    let blocked_keys = client_cleared_graphical_keys();
-    hydrate_desktop_env_from_process_tree(&mut report, &blocked_keys);
-    hydrate_desktop_env_from_systemd(&mut report, &blocked_keys);
-    hydrate_desktop_env_from_active_sessions(&mut report, &blocked_keys);
+    // Reads live values, so each step sees what the previous one applied.
+    let env = Env::process();
 
-    if env_var("XDG_RUNTIME_DIR").is_none()
-        && let Some(runtime) = xdg_runtime_dir()
+    apply_to_process(normalize_path(&mut report, &env));
+    merge_client_launch_repairs(&mut report, &env);
+    let blocked_keys = client_cleared_graphical_keys(&env);
+    hydrate_desktop_env_from_process_tree(&mut report, &blocked_keys, &env);
+    hydrate_desktop_env_from_systemd(&mut report, &blocked_keys, &env);
+    hydrate_desktop_env_from_active_sessions(&mut report, &blocked_keys, &env);
+    apply_to_process(hydrate_runtime_dir_and_bus(&mut report, &env));
+
+    report
+}
+
+/// The only place this crate writes the process environment. The steps that
+/// decide the changes only read an [`Env`].
+fn apply_to_process(changes: EnvChanges) {
+    for (key, value) in changes {
+        unsafe { env::set_var(key, value) };
+    }
+}
+
+fn hydrate_runtime_dir_and_bus(report: &mut DoctorSessionEnvReport, env: &Env) -> EnvChanges {
+    let mut env = env.clone();
+    let mut changes = EnvChanges::new();
+
+    if non_empty_var(&env, "XDG_RUNTIME_DIR").is_none()
+        && let Some(runtime) = xdg_runtime_dir_with_env(&env)
         && runtime.exists()
     {
         let value = runtime.display().to_string();
-        unsafe { env::set_var("XDG_RUNTIME_DIR", runtime) };
-        push_repair(&mut report, "XDG_RUNTIME_DIR", "runtime-dir", Some(value));
+        env = env.with("XDG_RUNTIME_DIR", &runtime);
+        changes.push(("XDG_RUNTIME_DIR", runtime.into_os_string()));
+        push_repair(report, "XDG_RUNTIME_DIR", "runtime-dir", Some(value));
     }
 
-    if env_var("DBUS_SESSION_BUS_ADDRESS").is_none()
-        && let Some(runtime) = xdg_runtime_dir()
+    if non_empty_var(&env, "DBUS_SESSION_BUS_ADDRESS").is_none()
+        && let Some(runtime) = xdg_runtime_dir_with_env(&env)
     {
         let bus = runtime.join("bus");
         if bus.exists() {
             let value = format!("unix:path={}", bus.display());
-            unsafe {
-                env::set_var("DBUS_SESSION_BUS_ADDRESS", &value);
-            }
+            changes.push(("DBUS_SESSION_BUS_ADDRESS", value.clone().into()));
             push_repair(
-                &mut report,
+                report,
                 "DBUS_SESSION_BUS_ADDRESS",
                 "runtime-bus",
                 Some(value),
@@ -60,11 +82,11 @@ pub fn hydrate_session_env() -> DoctorSessionEnvReport {
         }
     }
 
-    report
+    changes
 }
 
-fn merge_client_launch_repairs(report: &mut DoctorSessionEnvReport) {
-    let Some(raw_repairs) = env_var(CLIENT_SESSION_ENV_REPAIRS_ENV) else {
+fn merge_client_launch_repairs(report: &mut DoctorSessionEnvReport, env: &Env) {
+    let Some(raw_repairs) = non_empty_var(env, CLIENT_SESSION_ENV_REPAIRS_ENV) else {
         return;
     };
     match serde_json::from_str::<Vec<DoctorSessionEnvRepair>>(&raw_repairs) {
@@ -86,8 +108,8 @@ fn merge_client_launch_repairs(report: &mut DoctorSessionEnvReport) {
     }
 }
 
-fn client_cleared_graphical_keys() -> HashSet<String> {
-    let Some(raw_keys) = env_var(CLIENT_CLEARED_SESSION_ENV_KEYS_ENV) else {
+fn client_cleared_graphical_keys(env: &Env) -> HashSet<String> {
+    let Some(raw_keys) = non_empty_var(env, CLIENT_CLEARED_SESSION_ENV_KEYS_ENV) else {
         return HashSet::new();
     };
     serde_json::from_str::<Vec<String>>(&raw_keys)
@@ -105,19 +127,21 @@ pub fn hydrate_session_bus_env() {
 fn hydrate_desktop_env_from_process_tree(
     report: &mut DoctorSessionEnvReport,
     blocked_keys: &HashSet<String>,
+    env: &Env,
 ) {
     for process_env in desktop_process_environments() {
-        hydrate_desktop_env_from_map(
+        apply_to_process(hydrate_desktop_env_from_map(
             report,
             "process-tree",
             &process_env,
             blocked_keys,
             Path::new(X11_SOCKET_ROOT),
-        );
+            env,
+        ));
 
         if GRAPHICAL_SESSION_ENV_KEYS
             .iter()
-            .all(|key| env_var(key).is_some())
+            .all(|key| non_empty_var(env, key).is_some())
         {
             break;
         }
@@ -127,34 +151,38 @@ fn hydrate_desktop_env_from_process_tree(
 fn hydrate_desktop_env_from_systemd(
     report: &mut DoctorSessionEnvReport,
     blocked_keys: &HashSet<String>,
+    env: &Env,
 ) {
     let Some(systemd_env) = systemd_user_environment(report) else {
         return;
     };
-    hydrate_desktop_env_from_map(
+    apply_to_process(hydrate_desktop_env_from_map(
         report,
         "systemd-user",
         &systemd_env,
         blocked_keys,
         Path::new(X11_SOCKET_ROOT),
-    );
+        env,
+    ));
 }
 
 fn hydrate_desktop_env_from_active_sessions(
     report: &mut DoctorSessionEnvReport,
     blocked_keys: &HashSet<String>,
+    env: &Env,
 ) {
     for session_env in active_session_environments() {
-        hydrate_desktop_env_from_map(
+        apply_to_process(hydrate_desktop_env_from_map(
             report,
             "active-session",
             &session_env,
             blocked_keys,
             Path::new(X11_SOCKET_ROOT),
-        );
+            env,
+        ));
         if GRAPHICAL_SESSION_ENV_KEYS
             .iter()
-            .all(|key| env_var(key).is_some())
+            .all(|key| non_empty_var(env, key).is_some())
         {
             break;
         }
@@ -169,12 +197,15 @@ fn hydrate_desktop_env_from_map(
     values: &HashMap<String, String>,
     blocked_keys: &HashSet<String>,
     x11_socket_root: &Path,
-) {
+    env: &Env,
+) -> EnvChanges {
+    let mut env = env.clone();
+    let mut changes = EnvChanges::new();
     for key in GRAPHICAL_SESSION_ENV_KEYS {
         let Some(candidate) = values.get(*key).filter(|value| !value.trim().is_empty()) else {
             continue;
         };
-        let current = env_var(key);
+        let current = non_empty_var(&env, key);
         let is_blocked = blocked_keys.contains(*key);
         // Non-active sources only fill missing slots and respect the client's
         // cleared list (e.g. isolated X11 sandbox that intentionally removed
@@ -183,7 +214,8 @@ fn hydrate_desktop_env_from_map(
             if current.is_some() || is_blocked {
                 continue;
             }
-            unsafe { env::set_var(key, candidate) };
+            env = env.with(*key, candidate);
+            changes.push((key, candidate.into()));
             push_repair(report, *key, source, Some(candidate.clone()));
             continue;
         }
@@ -199,7 +231,7 @@ fn hydrate_desktop_env_from_map(
             // wayland session must not flip it to :1 even if its X socket
             // is not yet live (xpra just spawned). Detect via the sandbox
             // markers and skip all active-session overwrites for the sandbox.
-            if is_isolated_sandbox(blocked_keys) {
+            if is_isolated_sandbox(blocked_keys, &env) {
                 continue;
             }
             // Only overwrite a present value when the current value is no
@@ -207,10 +239,11 @@ fn hydrate_desktop_env_from_map(
             // isolated xpra daemon (DISPLAY=:131, X131 live) from being
             // flipped to the host's :1, while still healing a shared daemon
             // whose old X0 socket has been removed and only X1 remains.
-            if is_env_value_live(key, &cur, x11_socket_root) {
+            if is_env_value_live(key, &cur, x11_socket_root, &env) {
                 continue;
             }
-            unsafe { env::set_var(key, candidate) };
+            env = env.with(*key, candidate);
+            changes.push((key, candidate.into()));
             push_repair(report, *key, source, Some(candidate.clone()));
         } else {
             // Missing - active session fills even when the client marked the
@@ -219,29 +252,33 @@ fn hydrate_desktop_env_from_map(
             // WAYLAND_DISPLAY to force Qt/GTK onto X11. That sandbox has
             // XDG_SESSION_TYPE=x11 and DISPLAY=:N (high N) and must stay
             // without WAYLAND_DISPLAY even though the host's wayland-1 exists.
-            if *key == "WAYLAND_DISPLAY" && env_var("XDG_SESSION_TYPE").as_deref() == Some("x11") {
+            if *key == "WAYLAND_DISPLAY"
+                && non_empty_var(&env, "XDG_SESSION_TYPE").as_deref() == Some("x11")
+            {
                 continue;
             }
-            unsafe { env::set_var(key, candidate) };
+            env = env.with(*key, candidate);
+            changes.push((key, candidate.into()));
             push_repair(report, *key, source, Some(candidate.clone()));
         }
     }
+    changes
 }
 
-fn is_isolated_sandbox(blocked_keys: &HashSet<String>) -> bool {
+fn is_isolated_sandbox(blocked_keys: &HashSet<String>, env: &Env) -> bool {
     // Isolated xpra sandbox: build_spawn_env sets XDG_SESSION_TYPE=x11,
     // WAYLAND_DISPLAY removed (blocked), DISPLAY=:N, QT_QPA_PLATFORM=xcb and
     // GDK_BACKEND=x11. Host X11 also has x11 type but lacks xcb/x11 forcing,
     // so it stays eligible for active-session correction.
-    env_var("XDG_SESSION_TYPE").as_deref() == Some("x11")
-        && env_var("WAYLAND_DISPLAY").is_none()
+    non_empty_var(env, "XDG_SESSION_TYPE").as_deref() == Some("x11")
+        && non_empty_var(env, "WAYLAND_DISPLAY").is_none()
         && blocked_keys.contains("WAYLAND_DISPLAY")
-        && env_var("DISPLAY").is_some()
-        && env_var("QT_QPA_PLATFORM").as_deref() == Some("xcb")
-        && env_var("GDK_BACKEND").as_deref() == Some("x11")
+        && non_empty_var(env, "DISPLAY").is_some()
+        && non_empty_var(env, "QT_QPA_PLATFORM").as_deref() == Some("xcb")
+        && non_empty_var(env, "GDK_BACKEND").as_deref() == Some("x11")
 }
 
-fn is_env_value_live(key: &str, value: &str, x11_socket_root: &Path) -> bool {
+fn is_env_value_live(key: &str, value: &str, x11_socket_root: &Path, env: &Env) -> bool {
     match key {
         "DISPLAY" => {
             // :N or unix/:N - live iff <x11_socket_root>/XN exists
@@ -253,10 +290,10 @@ fn is_env_value_live(key: &str, value: &str, x11_socket_root: &Path) -> bool {
             true
         }
         "WAYLAND_DISPLAY" => {
-            if let Some(runtime) = env_var("XDG_RUNTIME_DIR") {
+            if let Some(runtime) = non_empty_var(env, "XDG_RUNTIME_DIR") {
                 return Path::new(&runtime).join(value).exists();
             }
-            if let Some(runtime) = xdg_runtime_dir() {
+            if let Some(runtime) = xdg_runtime_dir_with_env(env) {
                 return runtime.join(value).exists();
             }
             false
@@ -528,8 +565,8 @@ fn all_user_pids_with_display() -> Vec<u32> {
     pids
 }
 
-fn normalize_path(report: &mut DoctorSessionEnvReport) {
-    let original = env::var_os("PATH");
+fn normalize_path(report: &mut DoctorSessionEnvReport, env: &Env) -> EnvChanges {
+    let original = env.var_os("PATH");
     let mut normalized = Vec::<PathBuf>::new();
     if let Some(path) = original.as_ref() {
         for entry in env::split_paths(path) {
@@ -550,16 +587,18 @@ fn normalize_path(report: &mut DoctorSessionEnvReport) {
         report
             .notes
             .push("PATH normalization skipped because joined PATH was invalid".to_string());
-        return;
+        return EnvChanges::new();
     };
     let changed = original.as_ref() != Some(&joined);
     if changed {
-        unsafe { env::set_var("PATH", &joined) };
         report.path_changed = true;
         report.final_path = Some(joined.to_string_lossy().to_string());
-    } else if let Some(path) = original {
+        return vec![("PATH", joined)];
+    }
+    if let Some(path) = original {
         report.final_path = Some(path.to_string_lossy().to_string());
     }
+    EnvChanges::new()
 }
 
 fn push_repair(
@@ -668,11 +707,19 @@ fn parse_environ(bytes: &[u8]) -> HashMap<String, String> {
 }
 
 pub fn env_var(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|value| !value.trim().is_empty())
+    non_empty_var(&Env::process(), key)
+}
+
+fn non_empty_var(env: &Env, key: &str) -> Option<String> {
+    env.var(key).ok().filter(|value| !value.trim().is_empty())
 }
 
 pub fn xdg_runtime_dir() -> Option<PathBuf> {
-    if let Some(value) = env_var("XDG_RUNTIME_DIR") {
+    xdg_runtime_dir_with_env(&Env::process())
+}
+
+fn xdg_runtime_dir_with_env(env: &Env) -> Option<PathBuf> {
+    if let Some(value) = non_empty_var(env, "XDG_RUNTIME_DIR") {
         return Some(PathBuf::from(value));
     }
     user_id().map(|uid| PathBuf::from(format!("/run/user/{uid}")))
@@ -702,60 +749,27 @@ fn user_id() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use serial_test::serial;
-
     use super::*;
+    use crate::test_dir::TestDir;
 
-    struct EnvRestore {
-        values: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    /// The environment after a hydration step's changes are applied.
+    fn applied(env: Env, changes: EnvChanges) -> Env {
+        changes
+            .into_iter()
+            .fold(env, |env, (key, value)| env.with(key, value))
     }
 
-    impl EnvRestore {
-        fn capture(keys: &[&'static str]) -> Self {
-            Self {
-                values: keys
-                    .iter()
-                    .map(|key| (*key, std::env::var_os(key)))
-                    .collect(),
-            }
-        }
-    }
-
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            for (key, value) in self.values.drain(..) {
-                match value {
-                    Some(value) => unsafe { std::env::set_var(key, value) },
-                    None => unsafe { std::env::remove_var(key) },
-                }
-            }
-        }
-    }
-
-    /// Private stand-in for /tmp/.X11-unix so display-liveness tests never race
-    /// each other (nextest runs them in separate processes) or touch host sockets.
-    struct X11SocketRoot(PathBuf);
+    /// Private stand-in for /tmp/.X11-unix so display-liveness tests never
+    /// touch host sockets.
+    struct X11SocketRoot(TestDir);
 
     impl X11SocketRoot {
-        fn new(name: &str) -> Self {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let dir = std::env::temp_dir()
-                .join(format!("sky-cua-x11-{name}-{}-{nanos}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("create X11 socket root");
-            Self(dir)
+        fn new() -> Self {
+            Self(TestDir::new("x11"))
         }
 
         fn mark_live(&self, display: u32) {
             std::fs::File::create(self.0.join(format!("X{display}"))).expect("create X socket");
-        }
-    }
-
-    impl Drop for X11SocketRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -800,9 +814,7 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn client_launch_repairs_are_reported_without_mutating_again() {
-        let _restore = EnvRestore::capture(&[CLIENT_SESSION_ENV_REPAIRS_ENV]);
         let repairs = vec![
             DoctorSessionEnvRepair {
                 key: "XDG_SESSION_TYPE".to_string(),
@@ -825,15 +837,13 @@ mod tests {
                 value: Some("nope".to_string()),
             },
         ];
-        unsafe {
-            std::env::set_var(
-                CLIENT_SESSION_ENV_REPAIRS_ENV,
-                serde_json::to_string(&repairs).expect("repairs should serialize"),
-            );
-        }
+        let env = Env::empty().with(
+            CLIENT_SESSION_ENV_REPAIRS_ENV,
+            serde_json::to_string(&repairs).expect("repairs should serialize"),
+        );
         let mut report = DoctorSessionEnvReport::default();
 
-        merge_client_launch_repairs(&mut report);
+        merge_client_launch_repairs(&mut report, &env);
 
         assert_eq!(report.repaired.len(), 2);
         assert_eq!(report.repaired[0].key, "XDG_SESSION_TYPE");
@@ -848,18 +858,14 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn client_cleared_graphical_keys_filters_to_session_keys() {
-        let _restore = EnvRestore::capture(&[CLIENT_CLEARED_SESSION_ENV_KEYS_ENV]);
-        unsafe {
-            std::env::set_var(
-                CLIENT_CLEARED_SESSION_ENV_KEYS_ENV,
-                serde_json::to_string(&vec!["DISPLAY", "UNRELATED", "WAYLAND_DISPLAY"])
-                    .expect("keys should serialize"),
-            );
-        }
+        let env = Env::empty().with(
+            CLIENT_CLEARED_SESSION_ENV_KEYS_ENV,
+            serde_json::to_string(&vec!["DISPLAY", "UNRELATED", "WAYLAND_DISPLAY"])
+                .expect("keys should serialize"),
+        );
 
-        let cleared = client_cleared_graphical_keys();
+        let cleared = client_cleared_graphical_keys(&env);
 
         assert!(cleared.contains("DISPLAY"));
         assert!(cleared.contains("WAYLAND_DISPLAY"));
@@ -883,31 +889,28 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn systemd_map_fills_missing_values_without_overwriting_existing_env() {
-        let _restore = EnvRestore::capture(&["DISPLAY", "WAYLAND_DISPLAY"]);
-        unsafe {
-            std::env::set_var("DISPLAY", ":existing");
-            std::env::remove_var("WAYLAND_DISPLAY");
-        }
+        let env = Env::empty().with("DISPLAY", ":existing");
         let mut report = DoctorSessionEnvReport::default();
         let values = HashMap::from([
             ("DISPLAY".to_string(), ":systemd".to_string()),
             ("WAYLAND_DISPLAY".to_string(), "wayland-7".to_string()),
         ]);
 
-        let sockets = X11SocketRoot::new("systemd-fill");
-        hydrate_desktop_env_from_map(
+        let sockets = X11SocketRoot::new();
+        let changes = hydrate_desktop_env_from_map(
             &mut report,
             "systemd-user",
             &values,
             &HashSet::new(),
             &sockets.0,
+            &env,
         );
+        let env = applied(env, changes);
 
-        assert_eq!(std::env::var("DISPLAY").ok().as_deref(), Some(":existing"));
+        assert_eq!(env.var("DISPLAY").ok().as_deref(), Some(":existing"));
         assert_eq!(
-            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            env.var("WAYLAND_DISPLAY").ok().as_deref(),
             Some("wayland-7")
         );
         assert_eq!(report.repaired.len(), 1);
@@ -916,13 +919,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn map_hydration_skips_client_cleared_keys() {
-        let _restore = EnvRestore::capture(&["DISPLAY", "WAYLAND_DISPLAY"]);
-        unsafe {
-            std::env::remove_var("DISPLAY");
-            std::env::remove_var("WAYLAND_DISPLAY");
-        }
+        let env = Env::empty();
         let mut report = DoctorSessionEnvReport::default();
         let values = HashMap::from([
             ("DISPLAY".to_string(), "localhost:10.0".to_string()),
@@ -930,18 +928,20 @@ mod tests {
         ]);
         let blocked_keys = HashSet::from(["DISPLAY".to_string()]);
 
-        let sockets = X11SocketRoot::new("cleared-keys");
-        hydrate_desktop_env_from_map(
+        let sockets = X11SocketRoot::new();
+        let changes = hydrate_desktop_env_from_map(
             &mut report,
             "process-tree",
             &values,
             &blocked_keys,
             &sockets.0,
+            &env,
         );
+        let env = applied(env, changes);
 
-        assert_eq!(std::env::var("DISPLAY").ok(), None);
+        assert_eq!(env.var("DISPLAY").ok(), None);
         assert_eq!(
-            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            env.var("WAYLAND_DISPLAY").ok().as_deref(),
             Some("wayland-0")
         );
         assert_eq!(report.repaired.len(), 1);
@@ -949,17 +949,15 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn normalize_path_removes_duplicates_and_appends_default_dirs() {
-        let _restore = EnvRestore::capture(&["PATH"]);
-        unsafe {
-            std::env::set_var("PATH", "/tmp:/usr/bin:/tmp");
-        }
+        let env = Env::empty().with("PATH", "/tmp:/usr/bin:/tmp");
         let mut report = DoctorSessionEnvReport::default();
 
-        normalize_path(&mut report);
+        let changes = normalize_path(&mut report, &env);
 
-        let path = std::env::var("PATH").expect("PATH should be set");
+        let path = applied(env, changes)
+            .var("PATH")
+            .expect("PATH should be set");
         let parts = std::env::split_paths(&path).collect::<Vec<_>>();
         assert_eq!(parts[0], PathBuf::from("/tmp"));
         assert_eq!(
@@ -981,32 +979,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn hydrate_isolated_sandbox_keeps_wayland_absent_and_dbus_private() {
-        let _restore = EnvRestore::capture(&[
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "XDG_SESSION_TYPE",
-            "QT_QPA_PLATFORM",
-            "GDK_BACKEND",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "XDG_RUNTIME_DIR",
-        ]);
         // Isolated xpra sandbox: DISPLAY=:90, x11, toolkit forced to xcb, WAYLAND_DISPLAY intentionally removed
-        unsafe {
-            std::env::set_var("DISPLAY", ":90");
-            std::env::set_var("XDG_SESSION_TYPE", "x11");
-            std::env::set_var("QT_QPA_PLATFORM", "xcb");
-            std::env::set_var("GDK_BACKEND", "x11");
-            std::env::remove_var("WAYLAND_DISPLAY");
-            std::env::set_var(
-                "DBUS_SESSION_BUS_ADDRESS",
-                "unix:path=/tmp/dbus-isolated-test,guid=abc",
-            );
-            std::env::set_var("XDG_RUNTIME_DIR", "/tmp");
-        }
-        // Create the private bus socket file so is_env_value_live considers it live
-        let _ = std::fs::File::create("/tmp/dbus-isolated-test");
+        let sockets = X11SocketRoot::new();
+        // The private bus path must exist for is_env_value_live to consider it live
+        let bus_path = sockets.0.join("dbus-isolated-test");
+        std::fs::File::create(&bus_path).expect("create private bus file");
+        let bus_address = format!("unix:path={},guid=abc", bus_path.display());
+        let env = Env::empty()
+            .with("DISPLAY", ":90")
+            .with("XDG_SESSION_TYPE", "x11")
+            .with("QT_QPA_PLATFORM", "xcb")
+            .with("GDK_BACKEND", "x11")
+            .with("DBUS_SESSION_BUS_ADDRESS", &bus_address)
+            .with("XDG_RUNTIME_DIR", "/tmp");
         let mut report = DoctorSessionEnvReport::default();
         let values = HashMap::from([
             ("DISPLAY".to_string(), ":1".to_string()),
@@ -1019,32 +1005,34 @@ mod tests {
         ]);
         let blocked = HashSet::from(["WAYLAND_DISPLAY".to_string()]);
 
-        let sockets = X11SocketRoot::new("isolated");
-        hydrate_desktop_env_from_map(&mut report, "active-session", &values, &blocked, &sockets.0);
+        let changes = hydrate_desktop_env_from_map(
+            &mut report,
+            "active-session",
+            &values,
+            &blocked,
+            &sockets.0,
+            &env,
+        );
+        let env = applied(env, changes);
 
-        assert_eq!(std::env::var("DISPLAY").ok().as_deref(), Some(":90"));
-        assert_eq!(std::env::var("WAYLAND_DISPLAY").ok(), None);
+        assert_eq!(env.var("DISPLAY").ok().as_deref(), Some(":90"));
+        assert_eq!(env.var("WAYLAND_DISPLAY").ok(), None);
         assert_eq!(
-            std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
-            Some("unix:path=/tmp/dbus-isolated-test,guid=abc")
+            env.var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+            Some(bus_address.as_str())
         );
         // Only XDG_SESSION_TYPE would be considered for overwrite but it's live (x11), so no repair
         assert!(report.repaired.is_empty());
-        let _ = std::fs::remove_file("/tmp/dbus-isolated-test");
     }
 
     #[test]
-    #[serial]
     fn hydrate_shared_detached_corrects_display_when_x0_dead() {
-        let _restore = EnvRestore::capture(&["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE"]);
         // X99 dead, X100 live
-        let sockets = X11SocketRoot::new("x99-dead");
+        let sockets = X11SocketRoot::new();
         sockets.mark_live(100);
-        unsafe {
-            std::env::set_var("DISPLAY", ":99");
-            std::env::set_var("XDG_SESSION_TYPE", "wayland");
-            std::env::remove_var("WAYLAND_DISPLAY");
-        }
+        let env = Env::empty()
+            .with("DISPLAY", ":99")
+            .with("XDG_SESSION_TYPE", "wayland");
         let mut report = DoctorSessionEnvReport::default();
         let values = HashMap::from([
             ("DISPLAY".to_string(), ":100".to_string()),
@@ -1052,35 +1040,47 @@ mod tests {
         ]);
         let blocked = HashSet::from(["DISPLAY".to_string(), "WAYLAND_DISPLAY".to_string()]);
 
-        hydrate_desktop_env_from_map(&mut report, "active-session", &values, &blocked, &sockets.0);
+        let changes = hydrate_desktop_env_from_map(
+            &mut report,
+            "active-session",
+            &values,
+            &blocked,
+            &sockets.0,
+            &env,
+        );
+        let env = applied(env, changes);
 
         // X99 dead → should correct to :100 even though blocked and present
-        assert_eq!(std::env::var("DISPLAY").ok().as_deref(), Some(":100"));
+        assert_eq!(env.var("DISPLAY").ok().as_deref(), Some(":100"));
         // WAYLAND_DISPLAY was missing but blocked; active-session fills it for shared (x11 guard not triggered because wayland)
         assert_eq!(
-            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+            env.var("WAYLAND_DISPLAY").ok().as_deref(),
             Some("wayland-1")
         );
         assert!(report.repaired.iter().any(|r| r.key == "DISPLAY"));
     }
 
     #[test]
-    #[serial]
     fn hydrate_shared_detached_keeps_display_when_x0_live() {
-        let _restore = EnvRestore::capture(&["DISPLAY"]);
-        let sockets = X11SocketRoot::new("x99-live");
+        let sockets = X11SocketRoot::new();
         sockets.mark_live(99);
-        unsafe {
-            std::env::set_var("DISPLAY", ":99");
-        }
+        let env = Env::empty().with("DISPLAY", ":99");
         let mut report = DoctorSessionEnvReport::default();
         let values = HashMap::from([("DISPLAY".to_string(), ":100".to_string())]);
         let blocked = HashSet::from(["DISPLAY".to_string()]);
 
-        hydrate_desktop_env_from_map(&mut report, "active-session", &values, &blocked, &sockets.0);
+        let changes = hydrate_desktop_env_from_map(
+            &mut report,
+            "active-session",
+            &values,
+            &blocked,
+            &sockets.0,
+            &env,
+        );
+        let env = applied(env, changes);
 
         // X99 live → must not flip to :100 even though candidate differs
-        assert_eq!(std::env::var("DISPLAY").ok().as_deref(), Some(":99"));
+        assert_eq!(env.var("DISPLAY").ok().as_deref(), Some(":99"));
         assert!(report.repaired.is_empty());
     }
 }

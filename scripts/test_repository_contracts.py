@@ -58,9 +58,11 @@ def test_rust_test_commands_use_process_isolation() -> None:
 
 
 def test_verification_preserves_type_checks_and_workspace_coverage() -> None:
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["basedpyright"]
-    assert config["typeCheckingMode"] in {"standard", "strict", "recommended", "all"}
-    assert "scripts" in config["include"]
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ty"]
+    assert "scripts" in config["src"]["include"]
+    rules = config.get("rules", {})
+    for core_rule in ("invalid-argument-type", "invalid-assignment", "import-not-found"):
+        assert rules.get(core_rule) != "ignore", core_rule
 
     for target in ("linux", "macos", "windows"):
         run = subprocess.run(

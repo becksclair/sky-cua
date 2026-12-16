@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use sky_cua_platform::config::resolved_browser_control_config;
+use sky_cua_platform::{Env, config::resolved_browser_control_config_with_env};
 use tokio::net::{UnixListener, UnixStream};
 
 use super::CODEX_BROWSER_SOCKET_PATH_ENV;
@@ -17,7 +17,7 @@ pub(crate) struct CodexBrowserCompatListener {
 
 impl CodexBrowserCompatListener {
     pub(crate) fn bind_configured(service_socket_path: &Path) -> Result<Option<Self>> {
-        let Some(path) = configured_socket_path()? else {
+        let Some(path) = configured_socket_path(&Env::process())? else {
             return Ok(None);
         };
         if path == service_socket_path {
@@ -88,8 +88,8 @@ pub(crate) async fn accept_configured(
     }
 }
 
-pub(super) fn configured_socket_path() -> Result<Option<PathBuf>> {
-    resolved_browser_control_config()
+pub(super) fn configured_socket_path(env: &Env) -> Result<Option<PathBuf>> {
+    resolved_browser_control_config_with_env(env)
         .map(|config| config.codex_socket_path.map(PathBuf::from))
         .map_err(anyhow::Error::msg)
 }
@@ -102,7 +102,10 @@ fn set_socket_owner_only(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use sky_cua_platform::config::{CODEX_BROWSER_SOCKET_PATH_ENV, MACHINE_CONFIG_PATH_ENV};
+    use sky_cua_platform::{
+        Env,
+        config::{CODEX_BROWSER_SOCKET_PATH_ENV, MACHINE_CONFIG_PATH_ENV},
+    };
 
     use super::{CodexBrowserCompatListener, configured_socket_path};
 
@@ -128,7 +131,8 @@ mod tests {
         }
 
         drop(first);
-        let replacement = CodexBrowserCompatListener::bind(path.clone()).unwrap();
+        let replacement =
+            crate::test_paths::after_close(|| CodexBrowserCompatListener::bind(path.clone()).ok());
         drop(replacement);
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(root);
@@ -147,31 +151,28 @@ mod tests {
             "[browser_control]\ncodex_socket_path = \"/machine/codex.sock\"\n",
         )
         .unwrap();
-        unsafe {
-            std::env::set_var(MACHINE_CONFIG_PATH_ENV, &config);
-            std::env::remove_var(CODEX_BROWSER_SOCKET_PATH_ENV);
-        }
+        let env = Env::empty()
+            .with(MACHINE_CONFIG_PATH_ENV, &config)
+            .with("XDG_RUNTIME_DIR", &root);
         assert_eq!(
-            configured_socket_path().unwrap().as_deref(),
+            configured_socket_path(&env).unwrap().as_deref(),
             Some(std::path::Path::new("/machine/codex.sock"))
         );
 
-        unsafe { std::env::set_var(CODEX_BROWSER_SOCKET_PATH_ENV, "/env/codex.sock") };
+        let overridden = env
+            .clone()
+            .with(CODEX_BROWSER_SOCKET_PATH_ENV, "/env/codex.sock");
         assert_eq!(
-            configured_socket_path().unwrap().as_deref(),
+            configured_socket_path(&overridden).unwrap().as_deref(),
             Some(std::path::Path::new("/env/codex.sock"))
         );
 
         // Neither env nor machine config set: the runtime derives the default
         // from XDG_RUNTIME_DIR so the compat listener works without an explicit
         // forward from the MCP host config.
-        unsafe {
-            std::env::remove_var(CODEX_BROWSER_SOCKET_PATH_ENV);
-            std::fs::remove_file(&config).unwrap();
-            std::env::set_var("XDG_RUNTIME_DIR", &root);
-        }
+        std::fs::remove_file(&config).unwrap();
         assert_eq!(
-            configured_socket_path().unwrap().as_deref(),
+            configured_socket_path(&env).unwrap().as_deref(),
             Some(root.join("sky-cua").join("codex-browser.sock").as_path())
         );
         let _ = std::fs::remove_dir_all(root);
@@ -184,11 +185,8 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&config, "[browser_control]\nmode = \"automatic\"\n").unwrap();
-        unsafe {
-            std::env::set_var(MACHINE_CONFIG_PATH_ENV, &config);
-            std::env::remove_var(CODEX_BROWSER_SOCKET_PATH_ENV);
-        }
-        assert!(configured_socket_path().is_err());
+        let env = Env::empty().with(MACHINE_CONFIG_PATH_ENV, &config);
+        assert!(configured_socket_path(&env).is_err());
         let _ = std::fs::remove_file(config);
     }
 }

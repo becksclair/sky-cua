@@ -235,12 +235,18 @@ mod tests {
     #[test]
     fn lifecycle_lease_excludes_competitors_and_is_reacquired_after_drop() {
         if let Some(socket_path) = std::env::var_os("SKY_CUA_LIFECYCLE_LEASE_HELPER_SOCKET") {
-            let acquired = LifecycleLease::try_acquire(Path::new(&socket_path))
-                .expect("helper lease attempt")
-                .is_some();
+            let try_acquire = || {
+                LifecycleLease::try_acquire(Path::new(&socket_path))
+                    .expect("helper lease attempt")
+                    .is_some()
+            };
             let expected = std::env::var_os("SKY_CUA_LIFECYCLE_LEASE_HELPER_EXPECT")
                 .is_some_and(|value| value == "acquired");
-            assert_eq!(acquired, expected);
+            if expected {
+                crate::test_support::wait_for_close(try_acquire);
+            } else {
+                assert!(!try_acquire());
+            }
             return;
         }
 

@@ -7,7 +7,7 @@ use crate::daemon::operator::contract::{
 use crate::daemon::operator::machine::{IDLE, JOURNAL, Scope};
 use crate::daemon::operator::tests::{OWNER, Rng, window};
 use crate::daemon::operator::{Consent, Control, Planner, Subscriber};
-use crate::ipc_server::{ConnectionTracker, IDLE_TIMEOUT, service_idle_timed_out};
+use crate::ipc_server::{ConnectionTracker, IDLE_TIMEOUT, daemon_idle_timed_out};
 use crate::snapshot_manager::DRAG_CALLER;
 use futures_util::FutureExt as _;
 use sky_cua_platform::backend::ActionTargeting;
@@ -1070,11 +1070,11 @@ async fn operator_keeps_the_daemon_alive_until_it_has_drained() {
     tokio::time::resume();
     let daemon = host.daemon.clone();
     assert!(!host.control.closed());
-    assert!(!service_idle_timed_out(&daemon, &connections).await);
+    assert!(!daemon_idle_timed_out(&daemon, &connections).await);
 
     gate.release.notify_one();
     assert_eq!(host.until(end).await, CloseReason::Disconnected);
-    assert!(service_idle_timed_out(&daemon, &connections).await);
+    assert!(daemon_idle_timed_out(&daemon, &connections).await);
 }
 
 /// Offers far more than a closing session may take.

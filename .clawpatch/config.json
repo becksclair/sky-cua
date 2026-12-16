@@ -18,7 +18,7 @@
     "model": null
   },
   "commands": {
-    "typecheck": "cargo check --workspace --all-targets && uv run basedpyright",
+    "typecheck": "cargo check --workspace --all-targets && uv run ty check scripts",
     "lint": "uv run ruff check scripts",
     "format": "cargo fmt --all --check && uv run ruff format --check scripts",
     "test": "cargo test --workspace && uv run pytest"

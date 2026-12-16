@@ -322,7 +322,7 @@ def _generate_compliance(
         component["licenses"] = [{"expression": "Apache-2.0"}]
         if license_path is not None:
             component["licenses"] = [{"license": {"name": "Node.js bundled license notices"}}]
-            cast(list[dict[str, str]], component["properties"]).extend(
+            component["properties"].extend(
                 [
                     {"name": "sky-cua:license-path", "value": license_path},
                     {"name": "sky-cua:license-sha256", "value": sha256_file(root / license_path)},

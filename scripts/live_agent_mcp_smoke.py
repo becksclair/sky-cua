@@ -19,6 +19,7 @@ import sys
 import time
 from collections import deque
 from pathlib import Path
+from typing import Any
 
 from _agent_mcp_smoke import (
     dismissed_json_from_text,
@@ -30,7 +31,7 @@ from _agent_mcp_smoke import (
 )
 from _model_profiles import ModelPolicyError
 
-FIXTURES = {
+FIXTURES: dict[str, dict[str, Any]] = {
     "zenity": {
         "argv": [
             "zenity",

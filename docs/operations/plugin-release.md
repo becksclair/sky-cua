@@ -412,7 +412,7 @@ For standalone producer changes:
 ```bash
 uv run ruff format --check scripts
 uv run ruff check scripts
-uv run basedpyright
+uv run ty check scripts
 uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py \
   scripts/test_verify_darwin_release.py scripts/test_darwin_release_comparison.py \
   scripts/test_release_pipeline.py

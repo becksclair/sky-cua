@@ -1,14 +1,17 @@
 # cargo-nextest configuration.
 #
-# Why nextest: parts of the sky-cua-service test suite drive process-global
-# state that cannot be made parallel-safe inside a single process — chiefly
-# `std::env::set_var`/`remove_var` (used to pin socket dirs, ADB paths, and
-# bridge timeouts) plus OS-level Unix/TCP sockets and spawned child overlay
-# hosts. Under `cargo test` every test shares one process, so concurrent env
-# mutation is a data race (UB in Rust 2024 — that is why those calls are
-# `unsafe`) and a different test fails on each run. nextest runs every test in
-# its own process, which isolates the environment and makes that class of flake
-# impossible. Prefer `cargo nextest run` over `cargo test` for this workspace.
+# Why nextest: it runs every test in its own process, caps the heavy
+# integration tests below, and reports slow and flaky tests.
+#
+# Unit tests do not need that isolation. They pass settings in as a
+# `sky_cua_platform::Env` and never call `std::env::set_var`/`remove_var`, so
+# plain `cargo test` runs them safely as threads of one process. Keep it that
+# way: changing the environment while another thread reads it is undefined
+# behavior, which is why Rust 2024 marks those calls `unsafe`.
+#
+# The exceptions are the sky-cua-linux binaries `isolated_x11_probe` and
+# `isolated_app_launch_leak`. They change the process's display environment on
+# purpose and still need nextest.
 
 [test-groups]
 # Resource-heavy integration tests that bind Unix/TCP sockets and spawn child
