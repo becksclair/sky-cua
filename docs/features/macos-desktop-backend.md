@@ -251,6 +251,8 @@ displays still match the AppShot, and the backend checks the exact target again.
 **Earlier input.** `effect_unconfirmed` means that the AppShot may predate the
 effect of an input already sent to that process. An input counts from its first
 possible write, so a refusal that sent nothing changes nothing.
+Asking macOS to bring a window forward counts as a possible write, even if a
+later check stops the action before it sends a click.
 
 - An input that may have been written but never returned success stays
   unconfirmed until the process exits. This covers errors, timeouts and
