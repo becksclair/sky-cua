@@ -356,8 +356,9 @@ def queued_cancellation(cell: Cell, owner: int) -> None:
     """Cancel a key while a checked press holds the desktop writer.
 
     The fixture counts the press but withholds its title until told, so the
-    press stays inside the writer. If that wait ends early the press reports an
-    unknown outcome and this check fails.
+    press stays inside the writer. The 96-read limit can end the wait before
+    the five-second deadline. If it does, the press reports an unknown outcome
+    and this check fails.
     """
     shot = capture(cell, "queued")
     observation = shot["observation"]

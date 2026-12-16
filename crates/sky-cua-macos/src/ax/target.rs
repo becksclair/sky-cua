@@ -115,25 +115,28 @@ impl KeyboardRecipient {
         if let Some(previous) = &probe.previous {
             ensure_same(previous)?;
         }
+        let confirm = || {
+            guard.ensure_wanted()?;
+            ensure_same(&Self::focused(context, guard, observed)?)
+        };
+        let previous = || {
+            probe
+                .previous
+                .as_ref()
+                .and_then(|p| p.edit.as_ref())
+                .ok_or_else(|| stale("no selection to verify typing"))
+        };
         let edit = match &probe.check {
             TextCheck::Recipient => return Ok(current),
             TextCheck::Start => super::shortcut::typing_selection(&current.focus)?,
+            TextCheck::Replace => previous()?.wait_for_select_all(&current.focus, confirm)?,
             TextCheck::Inserted(units) => {
-                let before = probe
-                    .previous
-                    .as_ref()
-                    .and_then(|p| p.edit.as_ref())
-                    .ok_or_else(|| stale("no selection to verify typing"))?;
-                let confirm = || {
-                    guard.ensure_wanted()?;
-                    ensure_same(&Self::focused(context, guard, observed)?)
-                };
-                Some(before.wait_for_insertion(&current.focus, units, confirm)?)
+                previous()?.wait_for_insertion(&current.focus, units, confirm)?
             }
         };
         // A selection or range getter may itself change focus or protection.
-        ensure_same(&Self::focused(context, guard, observed)?)?;
-        current.edit = edit;
+        confirm()?;
+        current.edit = Some(edit);
         Ok(current)
     }
 

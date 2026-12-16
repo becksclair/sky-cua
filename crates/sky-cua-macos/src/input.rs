@@ -87,8 +87,8 @@ fn gap(_name: &'static str, normal: Duration) -> Duration {
 /// Absolute ceiling, including JS turns with their own deadline. The
 /// key gaps alone account for about 25 s at this limit.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
-/// Leave room for recipient checks within the ordinary 45 s budget. In
-/// the guest these took 20 to 33 ms an event, pacing included.
+/// Ordinary typing took 20 to 33 ms per event in the guest. The
+/// 45 s deadline still applies, including any editor readbacks.
 const MAX_DESKTOP_TEXT_KEY_EVENTS: usize = 1_000;
 
 pub fn move_pointer(x: f64, y: f64, interrupted: impl Fn() -> bool) -> Result<(), BackendError> {
@@ -367,6 +367,7 @@ pub(crate) enum TextCheck {
     #[default]
     Recipient,
     Start,
+    Replace,
     Inserted(Vec<u16>),
 }
 
@@ -398,6 +399,17 @@ pub(crate) fn type_text(
     })
 }
 
+fn last_key_with_suffix(segments: &[TextSegment]) -> Option<usize> {
+    segments[..segments.len().saturating_sub(1)]
+        .iter()
+        .rposition(|segment| matches!(segment, TextSegment::Key(_)))
+}
+
+pub(crate) fn requires_edit_proof(value: &str) -> bool {
+    value.contains(['\n', '\r', '\t'])
+        && last_key_with_suffix(&plan::text_segments(value)).is_some()
+}
+
 fn post_text_segments(
     segments: Vec<TextSegment>,
     recheck: impl Fn(TextCheck) -> Result<(), BackendError>,
@@ -406,9 +418,7 @@ fn post_text_segments(
     // A queued Return or Tab can move focus after a successful focus check.
     // Prove the edits through the last such key with a suffix. Proving the
     // preceding chunks prevents a late prefix from standing in for the key.
-    let boundary = segments[..segments.len().saturating_sub(1)]
-        .iter()
-        .rposition(|segment| matches!(segment, TextSegment::Key(_)));
+    let boundary = last_key_with_suffix(&segments);
     let mut check = if boundary.is_some() {
         TextCheck::Start
     } else {
@@ -848,6 +858,29 @@ mod tests {
     }
 
     #[test]
+    fn refuse_before_the_prefix_when_the_editor_cannot_prove_an_edit() {
+        for value in ["hello\nworld", "hello\tworld", "\n\n"] {
+            assert!(requires_edit_proof(value));
+            let error = post_text_segments(
+                plan::text_segments(value),
+                |check| {
+                    assert!(matches!(check, TextCheck::Start));
+                    Err(BackendError::new(
+                        BackendErrorCode::ActionUnsupportedForEnvironment,
+                        "selection unavailable",
+                    ))
+                },
+                |_| panic!("sent a prefix"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "ActionUnsupportedForEnvironment");
+        }
+        for value in ["", "hi", "hi\r\n", "a\t"] {
+            assert!(!requires_edit_proof(value));
+        }
+    }
+
+    #[test]
     fn typing_waits_for_the_edit_even_if_the_recipient_has_not_changed() {
         for text in ["\nsuffix", "\r\nsuffix", "\tsuffix", "🦀\nnext"] {
             let mut posted = Vec::new();
@@ -880,7 +913,7 @@ mod tests {
                 steps.borrow_mut().push(match check {
                     TextCheck::Start => String::new(),
                     TextCheck::Inserted(units) => String::from_utf16(&units).unwrap(),
-                    TextCheck::Recipient => panic!("missing edit check"),
+                    _ => panic!("missing edit check"),
                 });
                 Ok(())
             },

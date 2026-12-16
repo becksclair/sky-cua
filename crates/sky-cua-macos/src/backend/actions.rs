@@ -321,17 +321,30 @@ pub(super) fn perform(
                 input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
-            input::press_keys_checked(Route::HidTap, &[SELECT_ALL.into()], &cancelled, check_focus)
-                .map_err(|error| {
-                    if at.is_some() {
-                        BackendError::new(
-                            BackendErrorCode::CuaActionOutcomeUnknown,
-                            "Replacement interrupted after the focus click. Observe again.",
-                        )
-                    } else {
-                        error
-                    }
-                })?;
+            let proof = input::requires_edit_proof(&value);
+            let before_select = || {
+                if proof {
+                    recheck_text(input::TextCheck::Start)
+                } else {
+                    check_focus()
+                }
+            };
+            input::press_keys_checked(
+                Route::HidTap,
+                &[SELECT_ALL.into()],
+                &cancelled,
+                before_select,
+            )
+            .map_err(|error| {
+                if at.is_some() {
+                    BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        "Replacement interrupted after the focus click. Observe again.",
+                    )
+                } else {
+                    error
+                }
+            })?;
             let replace = if value.is_empty() {
                 // Typing nothing would leave the old content selected.
                 input::press_keys_checked(
@@ -341,7 +354,12 @@ pub(super) fn perform(
                     check_focus,
                 )
             } else {
-                input::type_text(Route::HidTap, &value, &cancelled, recheck_text)
+                input::type_text(Route::HidTap, &value, &cancelled, |check| {
+                    recheck_text(match check {
+                        input::TextCheck::Start => input::TextCheck::Replace,
+                        other => other,
+                    })
+                })
             };
             replace.map_err(|_| {
                 BackendError::new(
