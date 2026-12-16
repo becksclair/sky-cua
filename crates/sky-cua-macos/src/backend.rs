@@ -809,8 +809,8 @@ impl DesktopBackend for MacosDesktopBackend {
         let arm = move || takeover::Session::arm_interactive(interrupted);
         match tokio::task::spawn_blocking(arm).await {
             Ok(Ok(session)) => Ok(Box::new(session)),
-            Ok(Err(takeover::Refusal::InputBusy)) => Err(Interruption::Activity),
-            _ => Err(Interruption::Lost),
+            Ok(Err(why)) => Err(why),
+            Err(_) => Err(Interruption::Lost),
         }
     }
 

@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::mpsc;
 
 const LIMIT: Duration = Duration::from_secs(2);
 
@@ -230,6 +229,60 @@ fn the_owner_hears_each_interruption_and_resumes_around_its_own_observation() {
     assert!(!session.ready(session.mark()));
     control.interrupt(Reason::MonitorLost);
     assert!(next.try_recv().is_err(), "a stop is final");
+}
+
+#[test]
+fn the_owner_hears_nothing_from_a_monitor_that_never_became_ready() {
+    type Watch = fn(&Control, mpsc::SyncSender<()>) -> Reason;
+    let attempts: [(&str, Interruption, Watch); 5] = [
+        ("no tap", Interruption::Lost, |_, _| Reason::MonitorLost),
+        ("no console", Interruption::Lost, |control, _ready| {
+            control.interrupt(Reason::SessionInactive);
+            Reason::SessionInactive
+        }),
+        // These arrive after ready and before the owner can be told.
+        ("escape", Interruption::Escape, |control, ready| {
+            control.interrupt(Reason::Escape);
+            ready.send(()).unwrap();
+            Reason::MonitorLost
+        }),
+        ("activity", Interruption::Activity, |control, ready| {
+            control.interrupt(Reason::Activity);
+            ready.send(()).unwrap();
+            until_stopped(control)
+        }),
+        ("loss", Interruption::Lost, |control, ready| {
+            control.interrupt(Reason::MonitorLost);
+            ready.send(()).unwrap();
+            Reason::MonitorLost
+        }),
+    ];
+    for (name, expected, watch) in attempts {
+        let (heard, next) = mpsc::channel();
+        let tell: OnInterrupt = Arc::new(move |why| heard.send(why).unwrap());
+        let refused = Session::watched_by(tell, watch).err();
+        assert_eq!(refused, Some(expected), "{name}");
+        // Every sender is gone, so nothing can still arrive.
+        let told = next.recv_timeout(LIMIT);
+        assert_eq!(told, Err(mpsc::RecvTimeoutError::Disconnected), "{name}");
+    }
+
+    let (heard, next) = mpsc::channel();
+    let tell: OnInterrupt = Arc::new(move |why| heard.send(why).unwrap());
+    let watch = |control: &Control, ready: mpsc::SyncSender<()>| {
+        ready.send(()).unwrap();
+        until_stopped(control)
+    };
+    let session = Session::watched_by(tell, watch).unwrap();
+    session.control().interrupt(Reason::Escape);
+    assert_eq!(next.recv_timeout(LIMIT), Ok(Interruption::Escape));
+}
+
+fn until_stopped(control: &Control) -> Reason {
+    while !matches!(control.phase(), Phase::Stopped(_)) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Reason::MonitorLost
 }
 
 #[test]

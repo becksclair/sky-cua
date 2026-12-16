@@ -289,8 +289,9 @@ pub trait DesktopBackend: Send + Sync {
         ))
     }
     /// Starts to watch for the person at the Mac. Call only after that person
-    /// has shared a window for control. `Activity` means that input is held
-    /// down now, so a later request can succeed.
+    /// has shared a window for control. `interrupted` hears nothing until the
+    /// monitor works. An error says what ended the attempt: after `Activity`
+    /// or `Lost` a later request can succeed, and `Escape` is still a stop.
     async fn arm_local_control(
         &self,
         _interrupted: OnInterrupt,

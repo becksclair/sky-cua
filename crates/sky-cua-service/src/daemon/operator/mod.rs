@@ -381,7 +381,11 @@ impl ServiceDaemon {
         };
         let local = local.get_or_try_init(arm).await.map_err(|why| match why {
             Interruption::Activity => PauseReason::Activity,
-            _ => PauseReason::Unmonitored,
+            Interruption::Lost => PauseReason::Unmonitored,
+            Interruption::Escape => {
+                control.interrupted(why);
+                PauseReason::Activity
+            }
         })?;
         let mark = local.mark();
 

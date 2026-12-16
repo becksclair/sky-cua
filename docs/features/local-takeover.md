@@ -18,10 +18,12 @@ the writer lock.
   The [operator session](operator-session.md) arms it before its first read.
   The guard calls the session directly on activity, Escape and loss, so no
   queue or task can delay a stop. That call must return at once.
+- The owner hears nothing until the monitor is ready. A failure before that is
+  the error of `arm_interactive`, so the owner can try again. Escape in that
+  time is an error too, and the owner must treat it as a stop.
 - Call `Session::arm_interactive` only for an explicitly shared foreground
-  control session. Refuse takeover-dependent work on `MonitoringUnavailable`
-  or `InputBusy`. No grant is requested. Offer a separate one-shot action only
-  on a new request.
+  control session. Refuse takeover-dependent work if it fails. No grant is
+  requested. Offer a separate one-shot action only on a new request.
 - **Escape stops** on the first press. A second press would delay local stop.
   Other key transitions, modifier changes, nonzero pointer movement, buttons,
   drags, tablet input and scrolling pause. The passive tap consumes nothing.

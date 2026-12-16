@@ -1399,6 +1399,14 @@ async fn operator_works_only_while_something_watches_for_the_person() {
     assert_eq!(person.armed.load(Ordering::SeqCst), 1);
     host.send(propose(1, &ready)).await;
     assert_eq!(host.until(done).await, 1);
+
+    // Escape is a stop even before the monitor could report it.
+    let mut host = Host::begin(Desktop::new()).await;
+    let person = host.desktop.person.clone();
+    *person.refuses.lock().unwrap() = Some(Interruption::Escape);
+    host.consent.authorize(Scope::Mutation, TTL);
+    assert_eq!(host.closed().await, CloseReason::Escape);
+    assert_eq!(person.armed.load(Ordering::SeqCst), 0);
 }
 
 type Write = fn(&AppShotEnvelope) -> serde_json::Value;

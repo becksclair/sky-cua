@@ -2,7 +2,7 @@
 //! One-shot and background actions never construct this controller.
 //! Capture an Epoch *before* queuing work or asking a planner. Reuse that
 //! exact handle at each commit, including after any wait or target check.
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
@@ -17,6 +17,7 @@ mod tests;
 
 const MAX_HELD: usize = 8;
 const MONITOR_TIMEOUT: Duration = Duration::from_millis(100);
+const MONITOR_START: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reason {
@@ -155,6 +156,38 @@ impl Session {
             .spawn(move || worker.cleanup())
             .map_err(|_| Refusal::MonitoringUnavailable)?;
         Ok(Self { control })
+    }
+
+    /// Runs `watch` on its own thread and waits until it reports ready.
+    fn watched_by(
+        interrupted: OnInterrupt,
+        watch: impl FnOnce(&Control, mpsc::SyncSender<()>) -> Reason + Send + 'static,
+    ) -> Result<Self, Interruption> {
+        let session = Self::start().map_err(|_| Interruption::Lost)?;
+        let control = session.control();
+        let (ready, result) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("sky-local-stop".into())
+            .spawn(move || {
+                let reason = watch(&control, ready);
+                control.interrupt(reason);
+            })
+            .map_err(|_| Interruption::Lost)?;
+        // A monitor that never became ready is an error here and no news for
+        // the owner, who can try again.
+        let ready = result.recv_timeout(MONITOR_START).is_ok();
+        if ready {
+            let _ = session.control.0.interrupted.set(interrupted);
+        }
+        // Read the phase only now. An interruption from before the owner could
+        // hear it has already set it. A later one tells the owner itself.
+        match session.control.phase() {
+            Phase::Armed if ready && session.epoch().is_ok() => Ok(session),
+            Phase::Armed => Err(Interruption::Lost),
+            Phase::Paused(reason) | Phase::Stopped(reason) => {
+                Err(reason.interruption().unwrap_or(Interruption::Lost))
+            }
+        }
     }
 
     pub fn control(&self) -> Control {
