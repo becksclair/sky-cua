@@ -633,15 +633,6 @@ pub fn project_snapshot(
     incomplete_reasons.sort();
     incomplete_reasons.dedup();
 
-    let omitted_elements = omitted_by_traversal_cap + omitted_by_element_cap;
-    let completeness = if snapshot.partial {
-        Completeness::Incomplete
-    } else if omitted_elements > 0 || truncated_strings > 0 {
-        Completeness::Bounded
-    } else {
-        Completeness::Complete
-    };
-
     let window_title = snapshot.window_title.as_deref().map(|raw| {
         let (s, tr) = truncate_utf8_with_ellipsis(raw, budget.max_label_bytes);
         if tr {
@@ -662,14 +653,37 @@ pub fn project_snapshot(
             .map(|&id| ScopedControlId::new(&snapshot.scope, id))
             .collect::<Vec<_>>()
     });
-    let partial_refresh_only = refreshed_ids.is_some();
+    let omissions = CompactContextOmissions {
+        source_node_count: source_total,
+        projected_control_count: controls.len(),
+        omitted_elements: omitted_by_traversal_cap + omitted_by_element_cap,
+        omitted_by_traversal_cap,
+        omitted_by_element_cap,
+        omitted_by_response_budget: 0,
+        pruned_wrappers,
+        truncated_strings,
+        protected_redacted,
+        response_truncated: false,
+        source_partial: snapshot.partial,
+        incomplete_reasons,
+        partial_refresh_only: refreshed_ids.is_some(),
+    };
+    // A source gap (including lost events after a full walk) requires a reset.
+    // Limits applied by this projection still leave a usable bounded base.
+    let completeness = if snapshot.partial || !snapshot.incomplete_reasons.is_empty() {
+        Completeness::Incomplete
+    } else if omissions.has_any_omission() {
+        Completeness::Bounded
+    } else {
+        Completeness::Complete
+    };
 
     let mut map = CompactContextMap {
         authority: ContextAuthority::ReadOnlyContext,
         untrusted_ui_data: true,
         data_notice: UNTRUSTED_UI_DATA_NOTICE.to_string(),
         scope: snapshot.scope.clone(),
-        base_revision: if snapshot.partial {
+        base_revision: if completeness == Completeness::Incomplete {
             None
         } else {
             snapshot.base_revision
@@ -683,21 +697,7 @@ pub fn project_snapshot(
         focus_id: focus_scoped,
         target_id: target_scoped,
         active_dialogs,
-        omissions: CompactContextOmissions {
-            source_node_count: source_total,
-            projected_control_count: controls.len(),
-            omitted_elements,
-            omitted_by_traversal_cap,
-            omitted_by_element_cap,
-            omitted_by_response_budget: 0,
-            pruned_wrappers,
-            truncated_strings,
-            protected_redacted,
-            response_truncated: false,
-            source_partial: snapshot.partial,
-            incomplete_reasons,
-            partial_refresh_only,
-        },
+        omissions,
         surface_signals,
         refreshed_ids,
         controls,

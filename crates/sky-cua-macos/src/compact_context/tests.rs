@@ -605,6 +605,59 @@ fn utf8_truncation_stays_char_boundary_safe_and_under_budget() {
 }
 
 #[test]
+fn window_title_truncation_round_trips_in_resets_and_deltas() {
+    let scope = ScopeKey::new("long-title", 900, 77);
+    let (mut first, mut next) = build_four_button_snapshots(&scope);
+    let budget = CompactContextBudget::default();
+    let req = ProjectionRequest::default();
+    let prefix = "x".repeat(budget.max_label_bytes - '界'.len_utf8());
+    first.window_title = Some(format!("{prefix}界"));
+    next.window_title = Some(format!("{prefix}🦀"));
+
+    let mut producer = CompactContextProducer::new(budget);
+    let mut client = CompactContextClient::new(scope.clone());
+    let base = producer.emit(&first, &req);
+    client.apply(&base).unwrap();
+    assert_eq!(base.completeness(), Completeness::Complete);
+    assert_eq!(client.current().unwrap().window_title, first.window_title);
+
+    let delta = producer.emit(&next, &req);
+    assert!(!delta.is_reset());
+    let reset = CompactContextProducer::new(budget).emit(&next, &req);
+    assert!(reset.is_reset());
+    let mut fresh = CompactContextClient::new(scope);
+    client.apply(&delta).unwrap();
+    fresh.apply(&reset).unwrap();
+
+    let map = client.current().unwrap();
+    assert_eq!(map.completeness, Completeness::Bounded);
+    assert_eq!(client.base_revision(), Some(next.revision));
+    assert_eq!(map.omissions.truncated_strings, 1);
+    assert_eq!(map.window_title, Some(format!("{prefix}…")));
+    assert!(map.structurally_equivalent(fresh.current().unwrap()));
+}
+
+#[test]
+fn lost_observer_events_require_resync_even_after_a_full_walk() {
+    let scope = ScopeKey::new("observer-gap", 900, 77);
+    let (first, mut snapshot) = build_four_button_snapshots(&scope);
+    let mut producer = CompactContextProducer::default();
+    let req = ProjectionRequest::default();
+    let mut client = CompactContextClient::new(scope);
+    client.apply(&producer.emit(&first, &req)).unwrap();
+    assert_eq!(client.base_revision(), Some(first.revision));
+
+    // The AX tracker reports lost events separately from a partial tree walk.
+    assert!(!snapshot.partial);
+    snapshot.incomplete_reasons = vec![SourceIncompleteReason::ObserverEventsLost];
+    let reset = producer.emit(&snapshot, &req);
+    assert!(reset.is_reset());
+    client.apply(&reset).unwrap();
+    assert_eq!(reset.completeness(), Completeness::Incomplete);
+    assert_eq!(client.base_revision(), None);
+}
+
+#[test]
 fn partial_reset_disables_delta_base_until_complete_recovery() {
     let scope = ScopeKey::new("partial-recovery", 900, 77);
     let (s1, mut s2) = build_four_button_snapshots(&scope);
