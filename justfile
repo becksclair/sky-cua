@@ -228,7 +228,7 @@ verify-changed base="origin/main":
     if not env.get("RUSTC_WRAPPER") and shutil.which("sccache"):
         env["RUSTC_WRAPPER"] = "sccache"
 
-    if (run_full_python or changed_py_tests) and run_full_js and shutil.which("bun"):
+    if (run_full_python or changed_py_tests or js_runtime_changed or run_full_js) and shutil.which("bun"):
         subprocess.run(
             ["bash", "-c", "set -euo pipefail; cd packages/browser-use; bun install --frozen-lockfile >/dev/null; bun run build >/dev/null"],
             cwd=root,
@@ -279,13 +279,21 @@ verify-changed base="origin/main":
         tasks.append(("python (full)", ["just", "verify-python"]))
     elif changed_py_tests:
         quoted_tests = shlex.join(changed_py_tests)
+        headless_tests = [
+            p for p in changed_py_tests if p != "scripts/test_browser_control_acceptance.py"
+        ]
+        pytest_cmd = (
+            f"uv run --no-sync pytest -n auto --dist worksteal {shlex.join(headless_tests)}"
+            if headless_tests
+            else "true"
+        )
         script = (
             "set -euo pipefail\n"
             "if [ -n \"${UV_LOCKED:-}\" ]; then uv run true; else uv run --frozen true; fi\n"
             f"uv run --no-sync ruff format --check {quoted_tests}\n"
             f"uv run --no-sync ruff check {quoted_tests}\n"
             "uv run --no-sync ty check scripts\n"
-            f"uv run --no-sync pytest -n auto --dist worksteal {quoted_tests}\n"
+            f"{pytest_cmd}\n"
         )
         tasks.append((f"python ({len(changed_py_tests)} test file(s))", ["bash", "-c", script]))
 

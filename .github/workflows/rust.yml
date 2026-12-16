@@ -104,9 +104,6 @@ jobs:
       - name: Clippy and feature checks (Linux)
         run: just verify-rust-clippy-linux
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
 
   linux-test:
     runs-on: ubuntu-latest
@@ -157,9 +154,6 @@ jobs:
       - name: Run Rust tests (Linux)
         run: just verify-rust-test-linux
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
 
   macos-clippy:
     runs-on: macos-latest
@@ -189,9 +183,6 @@ jobs:
       - name: Clippy (macOS)
         run: just verify-rust-clippy-macos
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
 
   macos-test:
     runs-on: macos-latest
@@ -224,9 +215,6 @@ jobs:
       - name: Run Rust tests (macOS)
         run: just verify-rust-test-macos
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
 
   windows-clippy:
     runs-on: windows-latest
@@ -256,9 +244,6 @@ jobs:
       - name: Clippy (Windows)
         run: just verify-rust-clippy-windows
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
 
   windows-test:
     runs-on: windows-latest
@@ -297,6 +282,3 @@ jobs:
       - name: Run Rust tests (Windows)
         run: just verify-rust-test-windows
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
