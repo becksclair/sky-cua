@@ -285,7 +285,7 @@ pub struct Malformed;
 
 /// Holds bytes until a whole line has arrived. A line that never ends is
 /// never parsed, so a cut-off command cannot run.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Intake(Vec<u8>);
 
 impl Intake {

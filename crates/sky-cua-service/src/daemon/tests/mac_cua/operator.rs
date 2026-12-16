@@ -7,15 +7,16 @@ use crate::daemon::operator::contract::{
 use crate::daemon::operator::machine::{IDLE, JOURNAL, Scope};
 use crate::daemon::operator::tests::{OWNER, Rng, window};
 use crate::daemon::operator::{Consent, Control, Planner, Subscriber};
+use crate::ipc_server::{ConnectionTracker, IDLE_TIMEOUT, service_idle_timed_out};
 use crate::snapshot_manager::DRAG_CALLER;
 use futures_util::FutureExt as _;
 use sky_cua_platform::backend::ActionTargeting;
 use sky_cua_platform::early_read::{self, EarlyTree};
 use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::{
-    AppShotEnvelope, DiagnosticEntry, MacEffect, MacEffectOutcome, MacEffectReceipt,
-    MacSequenceDispatch, ObservationCause, ObservationClose, ObservationConfidence,
-    ObservationEvidence as Evidence,
+    AppShotEnvelope, CUA_SERVICE_MAX_DEADLINE_MS, DiagnosticEntry, MacEffect, MacEffectOutcome,
+    MacEffectReceipt, MacSequenceDispatch, ObservationCause, ObservationClose,
+    ObservationConfidence, ObservationEvidence as Evidence,
 };
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -70,6 +71,7 @@ enum Change {
     /// Everything that only lacks proof.
     LostConfidence,
     Unreadable,
+    Crash,
 }
 
 /// A read that supports no input, for the session or for anyone else.
@@ -219,6 +221,7 @@ impl Desktop {
                 "no pixels",
             ));
         }
+        assert!(!self.takes(Change::Crash), "this read crashes");
         if self.takes(Change::MovedBack) {
             let capture = state.capture.as_mut().unwrap();
             let mut elsewhere = capture.logical_rect.clone().unwrap();
@@ -974,6 +977,73 @@ async fn operator_stop_during_a_read_keeps_the_slot_until_the_drain() {
     assert_eq!(desktop.person.disarmed.load(Ordering::SeqCst), 1);
     assert!(!desktop.person.disarmed_after_close.load(Ordering::SeqCst));
     assert!(Host::attach(desktop, host.daemon.clone()).await.is_ok());
+}
+
+#[tokio::test]
+async fn operator_frees_everything_when_a_read_crashes() {
+    let (mut host, gate, _) = planned_early().await;
+    let desktop = host.desktop.clone();
+    *desktop.change.lock().unwrap() = Some(Change::Crash);
+    gate.release.notify_one();
+    assert_eq!(host.closed().await, CloseReason::Disconnected);
+    assert_eq!(desktop.person.disarmed.load(Ordering::SeqCst), 1);
+    assert!(!desktop.person.disarmed_after_close.load(Ordering::SeqCst));
+    assert!(host.daemon.desktop_lane.try_lock().is_ok());
+    assert!(Host::attach(desktop, host.daemon.clone()).await.is_ok());
+}
+
+#[tokio::test]
+async fn operator_read_that_never_ends_gives_up_at_its_deadline() {
+    let deadline = Duration::from_millis(CUA_SERVICE_MAX_DEADLINE_MS.into());
+    for stopped in [false, true] {
+        let (mut host, gate, _) = planned_early().await;
+        if stopped {
+            host.control.stop();
+        }
+        assert!(host.daemon.desktop_lane.try_lock().is_err());
+        tokio::time::pause();
+        tokio::time::advance(deadline).await;
+        tokio::time::resume();
+        if stopped {
+            assert_eq!(host.closed().await, CloseReason::Requested);
+        } else {
+            assert_eq!(host.until(paused).await, PauseReason::ObservationFailed);
+        }
+        assert!(host.daemon.desktop_lane.try_lock().is_ok());
+        if !stopped {
+            host.consent.resume().unwrap();
+            gate.reached.notified().await;
+            gate.release.notify_one();
+            let ready = host.ready().await;
+            host.send(propose(2, &ready)).await;
+            assert_eq!(host.until(done).await, 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn operator_keeps_the_daemon_alive_until_it_has_drained() {
+    let gate = Gate::default();
+    let desktop = Desktop {
+        settle: Some((0, gate.clone())),
+        ..Desktop::new()
+    };
+    let (mut host, ready) = Host::authorized(desktop).await;
+    host.send(propose_press(1, &ready)).await;
+    gate.reached.notified().await;
+    host.served.abort();
+    assert!((&mut host.served).await.unwrap_err().is_cancelled());
+    let connections = ConnectionTracker::default();
+    tokio::time::pause();
+    tokio::time::advance(IDLE_TIMEOUT).await;
+    tokio::time::resume();
+    let daemon = host.daemon.clone();
+    assert!(!host.control.closed());
+    assert!(!service_idle_timed_out(&daemon, &connections).await);
+
+    gate.release.notify_one();
+    assert_eq!(host.until(end).await, CloseReason::Disconnected);
+    assert!(service_idle_timed_out(&daemon, &connections).await);
 }
 
 /// Offers far more than a closing session may take.

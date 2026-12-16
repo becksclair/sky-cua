@@ -37,7 +37,15 @@ stays taken through pauses and until every read and press has drained and the
 takeover guard is disarmed.
 
 The session runs in a task of its own. A transport that goes away closes the
-session and cannot cut its native work short.
+session and cannot cut its native work short. The daemon does not exit for
+idleness before the drain either.
+
+Limits:
+
+- A daemon that is told to shut down does not drain the session.
+- A read has a deadline of 30 seconds. After that it is abandoned and counts as
+  drained, so `closed` can come before the native read has ended. A press has no
+  such limit and keeps the slot.
 
 ## When a command can run
 

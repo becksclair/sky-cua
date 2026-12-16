@@ -869,6 +869,22 @@ fn the_journal_stays_bounded_and_reports_what_a_reader_missed() {
 }
 
 #[test]
+fn a_session_that_is_over_keeps_no_input() {
+    let machine = Bench::begin().m;
+    let control = super::Control(Arc::new(Shared {
+        latest: watch::Sender::new(machine.seq()),
+        machine: Mutex::new(machine),
+    }));
+    let mut intake = Intake::default();
+    intake.extend(b"{\"v\":1,");
+    assert!(!drop_input_if_over(&control, &mut intake));
+    assert_ne!(intake, Intake::default());
+    control.stop();
+    assert!(drop_input_if_over(&control, &mut intake));
+    assert_eq!(intake, Intake::default());
+}
+
+#[test]
 fn intake_waits_for_whole_lines_at_every_split() {
     let bench = Bench::ready();
     let messages = [

@@ -111,6 +111,16 @@ impl Control {
         })
     }
 
+    /// Whether the session still holds the slot. Reads the clock itself,
+    /// because nothing else notices an idle session that nobody serves.
+    fn holds_slot(&self) -> bool {
+        let now = Instant::now();
+        self.with(|m| {
+            m.expire(now);
+            m.phase() != Phase::Closed
+        })
+    }
+
     /// From here on nothing can start. `closed` follows the native drain.
     pub(super) fn over(&self) -> bool {
         self.with(|m| m.over())
@@ -252,26 +262,25 @@ impl ServiceDaemon {
             return Err(Refusal::Unsupported);
         }
         let owner = caller().ok_or(Refusal::NotOwner)?;
-        let now = Instant::now();
-        let busy = |current: &Control| {
-            current.with(|m| {
-                // Nothing else notices this if nobody serves the session.
-                m.expire(now);
-                m.phase() != Phase::Closed
-            })
-        };
         let mut slot = self.operator.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.as_ref().is_some_and(busy) {
+        if slot.as_ref().is_some_and(Control::holds_slot) {
             return Err(Refusal::Busy);
         }
         let session = uuid::Uuid::new_v4().to_string();
-        let machine = Machine::begin(session, owner, window, now);
+        let machine = Machine::begin(session, owner, window, Instant::now());
         let control = Control(Arc::new(Shared {
             latest: watch::Sender::new(machine.seq()),
             machine: Mutex::new(machine),
         }));
         *slot = Some(control.clone());
         Ok((Operator(control.clone()), Consent(control)))
+    }
+
+    /// True until every read and press of the session has drained, even after
+    /// its transport has gone. The daemon must not exit before that.
+    pub(crate) fn has_operator(&self) -> bool {
+        let slot = self.operator.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref().is_some_and(Control::holds_slot)
     }
 
     pub(super) fn reserved_window(&self) -> Option<MacWindowTarget> {
@@ -331,12 +340,9 @@ impl ServiceDaemon {
         let mut work: Option<BoxFuture<'_, ()>> = None;
         loop {
             let wake = control.with(|m| m.expire(Instant::now()));
-            let over = control.over();
-            if over {
-                intake = Intake::default();
-                if read.is_none() && work.is_none() {
-                    return;
-                }
+            let over = drop_input_if_over(control, &mut intake);
+            if over && read.is_none() && work.is_none() {
+                return;
             }
             // A cancelled read still has to drain before the next one.
             if read.is_none()
@@ -579,6 +585,14 @@ impl ServiceDaemon {
             verified,
         }
     }
+}
+
+fn drop_input_if_over(control: &Control, intake: &mut Intake) -> bool {
+    let over = control.over();
+    if over {
+        *intake = Intake::default();
+    }
+    over
 }
 
 /// Applies every complete message until one ends the session. At most one
