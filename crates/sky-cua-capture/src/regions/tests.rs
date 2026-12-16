@@ -501,6 +501,69 @@ fn unknown_foreign_or_resized_bases_always_reset() {
 }
 
 #[test]
+fn scaled_crop_stays_inside_limits() {
+    // At 2x, the crop starts partway through a scaled row. Rounding
+    // outward on both ends must still respect the consumer's cap.
+    let size = (2880, 1800);
+    let bounds = limits().bounds;
+    let crop = Area {
+        x: 0,
+        y: 96,
+        width: 640,
+        height: 992,
+    };
+    let scaled = crop.scaled(size, fit_crop(size, crop, bounds));
+    assert!(
+        scaled.width <= bounds.0 && scaled.height <= bounds.1,
+        "{scaled:?}"
+    );
+}
+
+#[test]
+fn thumbnails_respect_tighter_image_bounds() {
+    let frame = Scene::new((1440, 900), 2).draw();
+    let mut regions = Regions::new(Limits {
+        bounds: (200, 150),
+        ..limits()
+    });
+    let thumb = step(
+        &mut regions,
+        frame.source(1, 2),
+        &frame,
+        Request::Thumbnail(None),
+    );
+    let Body::Thumbnail(image) = thumb.body else {
+        panic!("expected thumbnail")
+    };
+    assert_eq!(image.whole, (200, 125));
+}
+
+#[test]
+fn unchanged_frame_rejects_late_patch() {
+    let scene = Scene::new((720, 450), 1);
+    let first = scene.draw();
+    let other = Scene { word: 2, ..scene }.draw();
+    let mut regions = Regions::new(limits());
+    let mut canvas = Canvas::default();
+    let initial = step(
+        &mut regions,
+        first.source(1, 1),
+        &first,
+        Request::Composite(None),
+    );
+    canvas.apply(&initial).unwrap();
+    let request = Request::Composite(canvas.held());
+    let delayed = step(&mut regions, other.source(3, 1), &other, request);
+    assert!(matches!(delayed.body, Body::Patches { .. }));
+    let latest = step(&mut regions, first.source(5, 1), &first, request);
+    assert!(matches!(latest.body, Body::Unchanged { .. }));
+    canvas.apply(&latest).unwrap();
+    assert_eq!(canvas.held(), Some(initial.revision()));
+    assert_eq!(canvas.apply(&delayed), Err(Mismatch::Stale));
+    assert_eq!(canvas.held(), Some(initial.revision()));
+}
+
+#[test]
 fn a_crop_keeps_small_changes_readable_at_their_desktop_position() {
     for (size, scale) in SCREENS {
         let before = Scene::new(size, scale);

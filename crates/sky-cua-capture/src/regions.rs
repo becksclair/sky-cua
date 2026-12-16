@@ -307,6 +307,10 @@ impl Regions {
         }
 
         let full = fit(size, self.limits.bounds);
+        let thumbnail = || {
+            let (w, h) = self.limits.bounds;
+            fit(size, (w.min(THUMBNAIL_BOUNDS.0), h.min(THUMBNAIL_BOUNDS.1)))
+        };
         let pixels = |whole, area| render::area(rows, size, whole, area).ok_or(Fault::Incomplete);
         let image = |whole, area| {
             Ok(Pixels {
@@ -318,7 +322,7 @@ impl Regions {
         let budget = u64::from(full.0) * u64::from(full.1) * FULL_SHARE_PERCENT / 100;
         let plan = match (request, base) {
             (Request::Thumbnail(_), _) => {
-                let whole = fit(size, THUMBNAIL_BOUNDS);
+                let whole = thumbnail();
                 Plan::Thumbnail(image(whole, Area::of(whole))?)
             }
             (Request::Composite(_), Some(base)) => {
@@ -366,7 +370,7 @@ impl Regions {
         let fallback = if needed == Detail::Overview || area * 3 < self.limits.max_bytes as u64 {
             None
         } else {
-            let whole = fit(size, THUMBNAIL_BOUNDS);
+            let whole = thumbnail();
             Some(image(whole, Area::of(whole))?)
         };
         Ok(Draft {
@@ -434,10 +438,12 @@ impl Regions {
 
 /// Scale the whole source so that `crop` fits `bounds`, never enlarging it.
 fn fit_crop(size: (u32, u32), crop: Area, bounds: (u32, u32)) -> (u32, u32) {
-    let fitted = fit((crop.width, crop.height), bounds);
-    if fitted == (crop.width, crop.height) {
+    if crop.width <= bounds.0 && crop.height <= bounds.1 {
         return size;
     }
+    // The global pixel grid rounds the crop's start down and its end up.
+    // Leave room for the extra pixel on either axis after scaling.
+    let fitted = fit((crop.width, crop.height), (bounds.0 - 1, bounds.1 - 1));
     let scale = |whole: u32, from: u32, to: u32| {
         (u64::from(whole) * u64::from(to) / u64::from(from)).max(1) as u32
     };

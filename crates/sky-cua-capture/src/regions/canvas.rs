@@ -24,6 +24,8 @@ pub enum Mismatch {
 pub struct Canvas {
     pixels: RgbImage,
     held: Option<Revision>,
+    // Unchanged keeps the image base but confirms it at a newer frame.
+    latest: Option<Revision>,
 }
 
 impl Canvas {
@@ -48,7 +50,10 @@ impl Canvas {
     pub fn apply(&mut self, update: &Update) -> Result<(), Mismatch> {
         let result = self.try_apply(update);
         match result {
-            Ok(()) => self.held = Some(update.revision()),
+            Ok(()) => {
+                self.held = Some(update.revision());
+                self.latest = Some(update.source.revision);
+            }
             // A late duplicate says nothing about the newer pixels here.
             Err(Mismatch::Stale | Mismatch::Standalone) => {}
             Err(_) => self.clear(),
@@ -57,7 +62,10 @@ impl Canvas {
     }
 
     fn try_apply(&mut self, update: &Update) -> Result<(), Mismatch> {
-        if self.held.is_some_and(|held| update.source.revision < held) {
+        if self
+            .latest
+            .is_some_and(|last| update.source.revision < last)
+        {
             return Err(Mismatch::Stale);
         }
         match &update.body {
