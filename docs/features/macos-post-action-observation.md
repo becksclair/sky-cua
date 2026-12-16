@@ -48,6 +48,10 @@ The update runs in the MCP client over the existing service wire contract:
    - When unchanged controls shift to new indices, or the change is large, the
      reply sends a bounded compact list of current controls (up to 40 controls
      and a 12 KiB text cap) instead of a diff, and reports any omissions.
+     Controls that are focused, new, changed or inside an open dialog, popover
+     or menu are kept first. New and changed ones are marked.
+   - Comparison uses the full visible text, so an edit past the point where the
+     reply cuts a long value still counts as a change.
 3. Images are attached only when the active model supports images and controls
    cannot explain the result:
    - Accessibility tree is unavailable, timed out, partial, or truncated.
@@ -66,6 +70,8 @@ The update runs in the MCP client over the existing service wire contract:
   never repeated, and carries a short note asking the caller to call
   `observe(surface="desktop")`. An uncertain action remains `isError: true`
   even when the post-action observation succeeds.
+- **Bounded wait.** An exact-window capture has a five-second deadline, so a
+  stuck app cannot hold back the result of a finished action for longer.
 - **No false verification.** Post-action updates report `changed` or
   `unchanged` (or `observed` when no baseline was cached). Only a checked
   `press` receipt (`effect.outcome`) reports `verified`.

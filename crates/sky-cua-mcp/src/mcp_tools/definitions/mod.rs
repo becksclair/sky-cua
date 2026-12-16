@@ -526,6 +526,7 @@ fn apply_desktop_surface(
                 | "desktop_set_value"
         ) {
             let validation = validation_schemas.get_mut(name).expect("desktop schema");
+            let returns_observation = name != "activate_window";
             if name == "desktop_pointer" {
                 add_drag_between(validation, &mut tool["inputSchema"]);
                 tool["description"] = json!(
@@ -543,7 +544,7 @@ fn apply_desktop_surface(
             }
             add_background_policy(validation);
             add_background_policy(&mut tool["inputSchema"]);
-            if name != "activate_window" {
+            if returns_observation {
                 add_include_observation(validation);
                 add_include_observation(&mut tool["inputSchema"]);
             }

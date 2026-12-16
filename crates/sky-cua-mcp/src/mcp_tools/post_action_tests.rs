@@ -1672,3 +1672,103 @@ fn drag_between_observes_destination_window_and_notes_source_window() {
     assert_eq!(update["appshot_id"], "shot-dst-2");
     assert_eq!(update["changed"][0]["value"], "1 item");
 }
+
+fn activate_first_control(
+    before: (&str, Value),
+    after: (&str, Value),
+) -> (Value, Vec<ServiceRequest>) {
+    let img = TempImage::new(b"png");
+    let shot = |appshot_id, snapshot_id, (sha256, elements): (&str, Value)| {
+        make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title: "Editor",
+                sha256,
+            },
+            img.path(),
+            elements,
+        )
+    };
+    let service = FakeMacService::macos([
+        Ok(shot("shot-1", "snap-1", before)),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(shot("shot-2", "snap-2", after)),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("activate");
+    (result, service.take_requests())
+}
+
+#[test]
+fn a_dialog_behind_many_controls_survives_the_list_limit() {
+    let row = |index: usize, number: usize| {
+        json!({
+            "element_index": index, "parent_index": null, "role": "button",
+            "name": format!("Row {number}"), "state_flags": ["enabled"],
+            "semantic_actions": ["click"]
+        })
+    };
+    let before = (0..120).map(|n| row(n, n)).collect();
+    // The dialog opens late in the tree and moves the last rows along.
+    let mut after: Vec<Value> = (0..100).map(|n| row(n, n)).collect();
+    after.push(json!({"element_index": 100, "parent_index": null, "role": "dialog", "name": "Delete file?", "state_flags": ["enabled"]}));
+    after.push(json!({"element_index": 101, "parent_index": 100, "role": "button", "name": "Cancel", "state_flags": ["enabled"], "semantic_actions": ["click"]}));
+    after.extend((100..120).map(|n| row(n + 2, n)));
+
+    let (result, requests) =
+        activate_first_control(("aaa", Value::Array(before)), ("bbb", Value::Array(after)));
+
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("[100] role=dialog name=\"Delete file?\""));
+    assert!(text.contains("[101] role=button name=\"Cancel\" state=enabled (new or changed)"));
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    let controls = update["controls"].as_array().unwrap();
+    assert_eq!(controls.len(), 40);
+    assert_eq!(update["omitted_controls"], 82);
+    let marked: Vec<_> = controls
+        .iter()
+        .filter(|control| control["new_or_changed"] == true)
+        .map(|control| control["element_index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(marked, [100, 101]);
+    assert!(matches!(
+        requests.last(),
+        Some(ServiceRequest::MacAppShot { context, .. }) if context.deadline_ms == Some(5_000)
+    ));
+}
+
+#[test]
+fn an_edit_past_the_shown_text_still_counts_as_a_change() {
+    let field = |tail: &str| {
+        json!([
+            {"element_index": 0, "role": "text_field", "name": "Body",
+             "value": format!("{}{tail}", "a".repeat(400)), "state_flags": ["enabled"]}
+        ])
+    };
+
+    let (result, _) = activate_first_control(("aaa", field("old")), ("bbb", field("new")));
+
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["controls_changed"], true);
+    assert_eq!(update["changed"][0]["element_index"], 0);
+    assert_eq!(update["image_attached"], false);
+}

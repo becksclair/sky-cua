@@ -16,8 +16,9 @@
 //!   belongs exclusively to a checked press receipt).
 //! - Cancellation and disconnect skip starting a new capture.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
@@ -38,6 +39,9 @@ const MAX_LABEL_BYTES: usize = 128;
 const MAX_VALUE_BYTES: usize = 256;
 const MAX_STATE_FLAGS: usize = 8;
 const MAX_OBSERVATION_TEXT_BYTES: usize = 12 * 1024;
+/// The action is already done. A stuck app must not hold its reply long enough
+/// for a host to give up on the call and lose the outcome.
+const CAPTURE_DEADLINE_MS: u32 = 5_000;
 
 #[derive(Debug, Default)]
 pub struct DesktopObservationCache {
@@ -162,15 +166,19 @@ struct ControlEntry {
     content_suppressed: bool,
     description_key: Option<String>,
     truncated: bool,
+    /// Covers the full visible text and state, including what the reply cuts.
+    content_key: u64,
+    parent_index: Option<usize>,
+    actionable: bool,
 }
 
 impl ControlEntry {
     fn same_content(&self, other: &Self) -> bool {
-        self.role == other.role
-            && self.name == other.name
-            && self.value == other.value
-            && self.state_flags == other.state_flags
-            && self.content_suppressed == other.content_suppressed
+        self.content_key == other.content_key
+    }
+
+    fn has_state(&self, flag: &str) -> bool {
+        self.state_flags.iter().any(|state| state == flag)
     }
 
     fn same_identity(&self, other: &Self) -> bool {
@@ -370,15 +378,12 @@ pub(crate) fn attach_post_action_observation(
             apply_unavailable_note(&mut result, reason, Some(&code), &note);
             result
         }
-        other => {
-            let detail = format!("unexpected response for post-action observation: {other:?}");
+        _ => {
             apply_unavailable_note(
                 &mut result,
                 "capture_failed",
                 None,
-                &format!(
-                    "Post-action observation failed ({detail}); call observe(surface=\"desktop\") before the next action."
-                ),
+                "Post-action observation returned an unexpected response; call observe(surface=\"desktop\") before the next action.",
             );
             result
         }
@@ -408,7 +413,7 @@ fn build_capture_request(
                 session_id: session_id.to_string(),
                 turn_id: request_id.clone(),
                 appshot_id: None,
-                deadline_ms: None,
+                deadline_ms: Some(CAPTURE_DEADLINE_MS),
             },
             request_id,
             target: Some(MacWindowTarget {
@@ -671,6 +676,63 @@ fn compare_observations(
     }
 }
 
+/// Orders the current controls by how useful they are to the next decision, so
+/// the size limit cuts background controls before anything the action revealed.
+/// Each entry says whether the control is new or changed since `before`.
+fn rank_controls<'a>(
+    before: Option<&RecordedDesktopObservation>,
+    after: &'a RecordedDesktopObservation,
+) -> Vec<(&'a ControlEntry, bool)> {
+    let mut known: HashMap<u64, usize> = HashMap::new();
+    for control in before.into_iter().flat_map(|before| &before.controls) {
+        *known.entry(control.content_key).or_default() += 1;
+    }
+
+    // Parents come before their children in the projection.
+    let mut in_layer: HashMap<usize, bool> = HashMap::new();
+    let mut ranked: Vec<(u8, &ControlEntry, bool)> = after
+        .controls
+        .iter()
+        .map(|control| {
+            let layer = matches!(control.role.as_str(), "dialog" | "popover" | "menu")
+                || control
+                    .parent_index
+                    .and_then(|parent| in_layer.get(&parent).copied())
+                    .unwrap_or(false);
+            in_layer.insert(control.element_index, layer);
+
+            let fresh = before.is_some()
+                && match known.get_mut(&control.content_key) {
+                    Some(count) if *count > 0 => {
+                        *count -= 1;
+                        false
+                    }
+                    _ => true,
+                };
+            let visible = !control.has_state("offscreen");
+            let rank = if control.has_state("focused") || (fresh && layer) {
+                0
+            } else if fresh && visible {
+                1
+            } else if layer {
+                2
+            } else if control.actionable && visible {
+                3
+            } else if fresh || visible {
+                4
+            } else {
+                5
+            };
+            (rank, control, fresh)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, control, _)| (*rank, control.element_index));
+    ranked
+        .into_iter()
+        .map(|(_, control, fresh)| (control, fresh))
+        .collect()
+}
+
 fn build_changed_control(prev: &ControlEntry, curr: &ControlEntry) -> ChangedControl {
     let previous_name = (prev.name != curr.name).then(|| prev.name.clone());
     let previous_value =
@@ -891,20 +953,30 @@ fn apply_successful_update(
 
     match comparison.mode {
         UpdateMode::CurrentList => {
-            let cap = after.controls.len().min(MAX_COMPACT_LIST_CONTROLS);
-            omitted_controls += after.controls.len().saturating_sub(cap);
-            let mut body = String::new();
-            let mut shown = 0usize;
-            for control in after.controls.iter().take(cap) {
-                let line = format_control_line(control, false);
-                if text.len() + body.len() + line.len() + 256 > MAX_OBSERVATION_TEXT_BYTES {
-                    omitted_controls += cap - shown;
-                    any_truncated = true;
+            let mut lines: BTreeMap<usize, (String, Value)> = BTreeMap::new();
+            let mut body_bytes = 0usize;
+            for (control, fresh) in rank_controls(before, after)
+                .into_iter()
+                .take(MAX_COMPACT_LIST_CONTROLS)
+            {
+                let mut line = format_control_line(control, false);
+                let mut value = control.to_json();
+                if fresh {
+                    line.push_str(" (new or changed)");
+                    value["new_or_changed"] = json!(true);
+                }
+                if text.len() + body_bytes + line.len() + 256 > MAX_OBSERVATION_TEXT_BYTES {
                     break;
                 }
+                body_bytes += line.len();
+                lines.insert(control.element_index, (line, value));
+            }
+            let shown = lines.len();
+            omitted_controls += after.controls.len().saturating_sub(shown);
+            let mut body = String::with_capacity(body_bytes);
+            for (line, value) in lines.into_values() {
                 body.push_str(&line);
-                shown_controls_json.push(control.to_json());
-                shown += 1;
+                shown_controls_json.push(value);
             }
             let total = after
                 .total_semantic_nodes
@@ -1156,9 +1228,9 @@ fn append_result_text(result: &mut Value, addition: &str) {
     }
     if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
         if let Some(first_text) = content
-            .first_mut()
+            .first()
             .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .and_then(|block| block.get_mut("text"))
+            .and_then(|block| block.get("text"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
         {
@@ -1232,6 +1304,24 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     let content_suppressed =
         has_password_flag || is_password_role || description_is_secure || text_suppressed;
 
+    let mut hasher = DefaultHasher::new();
+    role.hash(&mut hasher);
+    element
+        .get("name")
+        .and_then(Value::as_str)
+        .hash(&mut hasher);
+    raw_states.hash(&mut hasher);
+    content_suppressed.hash(&mut hasher);
+    if !content_suppressed {
+        extract_visible_value(element).hash(&mut hasher);
+        // The service may cut long text itself. Its length still shows an edit.
+        element
+            .pointer("/text/character_count")
+            .and_then(Value::as_i64)
+            .hash(&mut hasher);
+    }
+    let content_key = hasher.finish();
+
     let mut state_flags = Vec::new();
     for flag in raw_states {
         if !state_flags.contains(&flag) {
@@ -1284,6 +1374,15 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
         content_suppressed,
         description_key,
         truncated,
+        content_key,
+        parent_index: element
+            .get("parent_index")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok()),
+        actionable: element
+            .get("semantic_actions")
+            .and_then(Value::as_array)
+            .is_some_and(|actions| !actions.is_empty()),
     })
 }
 
