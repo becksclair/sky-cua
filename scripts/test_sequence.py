@@ -2,7 +2,14 @@
 
 import pytest
 
-from macos_qa.sequence import CASES, check_hits, check_order, check_receipt, expected
+from macos_qa.sequence import (
+    CASES,
+    check_hits,
+    check_order,
+    check_receipt,
+    expected,
+    stopped_gates,
+)
 
 
 @pytest.mark.parametrize("app", CASES)
@@ -66,3 +73,15 @@ def test_sequence_effect_evaluator_rejects_unverified_or_duplicate_evidence() ->
         second["effect"] = dict(effect, revision=2) | change
         with pytest.raises(AssertionError):
             check_receipt(frame, "refused", 2, 2)
+
+
+def test_sequence_gates_come_only_from_stops_in_order() -> None:
+    log = """
+ INFO sky_cua_service: listening gate="unrelated"
+ INFO sky_cua_service::daemon::sequence: macOS sequence stopped gate="observation_lost" code="SnapshotStale"
+ INFO sky_cua_service::daemon::sequence: macOS sequence stopped gate="owner"
+"""
+    assert stopped_gates(log) == ['gate="observation_lost"', 'gate="owner"']
+    styled = 'macOS sequence stopped \x1b[3mgate\x1b[0m\x1b[2m=\x1b[0m"owner"'
+    assert stopped_gates(styled) == ['gate="owner"']
+    assert stopped_gates("") == []

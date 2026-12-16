@@ -4,7 +4,7 @@
 //   VirtualDisplay <scale>    reads attach or detach from stdin, ends with it
 //
 // CGVirtualDisplay is private, and this is its only user. The display exists
-// for as long as this process holds it.
+// for as long as this process holds it. sequence.py also unplugs it mid-plan.
 #import <AppKit/AppKit.h>
 
 @interface CGVirtualDisplayDescriptor : NSObject

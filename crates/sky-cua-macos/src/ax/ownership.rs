@@ -82,7 +82,10 @@ fn uncertain() -> BackendError {
     )
 }
 
-fn optional_attribute<T>(name: &str, value: Result<T, AxErr>) -> Result<Option<T>, BackendError> {
+pub(super) fn optional_attribute<T>(
+    name: &str,
+    value: Result<T, AxErr>,
+) -> Result<Option<T>, BackendError> {
     match value {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.is_unsupported() => Ok(None),
@@ -506,7 +509,7 @@ impl AxRuntime {
         let rows = windows::candidates();
         let front = windows::front_process_pid();
         let mut jobs = JoinSet::new();
-        let accessibility = permissions::status().accessibility;
+        let accessibility = permissions::accessibility();
         if accessibility {
             let mut apps = HashMap::<_, Vec<_>>::new();
             for row in &rows {

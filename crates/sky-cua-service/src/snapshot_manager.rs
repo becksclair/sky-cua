@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 
-use sky_cua_platform::model::{AppShotEnvelope, AppStateSnapshot};
+use sky_cua_platform::model::{
+    AppShotEnvelope, AppStateSnapshot, ObservationMark, ObservationReuse,
+};
 
 /// Retain recent AppShots for exact-window recovery and ownership checks.
 /// Only an ordered inter-app drag can also use the penultimate capture.
@@ -17,9 +19,20 @@ fn drag_caller() -> Option<Caller> {
     DRAG_CALLER.try_with(|p| *p).ok().flatten()
 }
 
+/// What must still hold before a snapshot can support an input.
+#[derive(Debug, Clone)]
+pub(crate) enum Claim {
+    /// The backend does not check observations, or no AppShot was taken.
+    Unscoped,
+    Observed(Box<ObservationMark>, ObservationReuse),
+    /// The snapshot, or the mark its AppShot was published with, is gone.
+    Missing,
+}
+
 #[derive(Debug)]
 pub struct SnapshotManager {
     snapshots: HashMap<String, AppStateSnapshot>,
+    marks: HashMap<String, (ObservationMark, ObservationReuse)>,
     order: VecDeque<String>,
     max_snapshots: usize,
     drag_callers: [Option<Caller>; 2],
@@ -33,6 +46,7 @@ impl SnapshotManager {
     pub fn new(max_snapshots: usize) -> Self {
         Self {
             snapshots: HashMap::new(),
+            marks: HashMap::new(),
             drag_callers: [None; 2],
             order: VecDeque::new(),
             max_snapshots: max_snapshots.max(1),
@@ -44,6 +58,7 @@ impl SnapshotManager {
 
     pub fn store(&mut self, snapshot: AppStateSnapshot) {
         let snapshot_id = snapshot.snapshot_id.clone();
+        self.marks.remove(&snapshot_id);
         self.snapshots.insert(snapshot_id.clone(), snapshot);
         self.order.retain(|id| id != &snapshot_id);
         self.order.push_back(snapshot_id);
@@ -52,7 +67,36 @@ impl SnapshotManager {
         while self.order.len() > self.max_snapshots {
             if let Some(oldest) = self.order.pop_front() {
                 self.snapshots.remove(&oldest);
+                self.marks.remove(&oldest);
             }
+        }
+    }
+
+    pub(crate) fn store_observed(
+        &mut self,
+        snapshot: AppStateSnapshot,
+        mark: ObservationMark,
+        reuse: ObservationReuse,
+    ) {
+        let snapshot_id = snapshot.snapshot_id.clone();
+        self.store(snapshot);
+        self.marks.insert(snapshot_id, (mark, reuse));
+    }
+
+    pub(crate) fn claim(&self, snapshot_id: &str) -> Claim {
+        if !self.snapshots.contains_key(snapshot_id) {
+            return Claim::Missing;
+        }
+        if let Some((mark, reuse)) = self.marks.get(snapshot_id) {
+            return Claim::Observed(Box::new(mark.clone()), *reuse);
+        }
+        // An AppShot that was published with a status always had a mark.
+        if self.appshots.values().any(|shot| {
+            shot.observation.is_some() && shot.action_snapshot.snapshot_id == snapshot_id
+        }) {
+            Claim::Missing
+        } else {
+            Claim::Unscoped
         }
     }
 
@@ -274,6 +318,7 @@ mod tests {
                 projected_semantic_nodes: Some(0),
             },
             capability_profile_id: "desktop:test".to_string(),
+            observation: None,
             diagnostics: Vec::new(),
         }
     }

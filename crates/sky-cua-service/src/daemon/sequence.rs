@@ -128,6 +128,16 @@ impl ServiceDaemon {
                 tracing::info!(gate = "current", "macOS sequence stopped");
                 break;
             }
+            // A verified step changes the window, never the owner, authority
+            // or displays that the original observation was checked against.
+            if let Err(error) = self.check_observation(&plan.snapshot_id).await {
+                tracing::info!(
+                    gate = "observation_lost",
+                    code = error.code,
+                    "macOS sequence stopped"
+                );
+                break;
+            }
             let interruption = || {
                 if Instant::now() >= deadline {
                     Some(Stop::Deadline)

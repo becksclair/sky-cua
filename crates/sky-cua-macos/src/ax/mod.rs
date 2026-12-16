@@ -13,6 +13,7 @@ mod chromium;
 pub mod compact;
 mod detail;
 mod element;
+mod fence;
 mod gesture;
 mod identity;
 mod lane;
@@ -42,12 +43,13 @@ use actions::Executed;
 pub(crate) use actions::indexed::IndexedAction;
 pub(crate) use background::background_unavailable;
 use element::{AxElement, AxErr};
+pub(crate) use fence::Reread;
 use lane::{DEADLINE_GRACE, JobGuard, LaneContext, Lanes};
 pub(crate) use ownership::Inventory;
 use refs::RefStore;
 pub use scroll::BackgroundScroll;
 use sky_cua_platform::process::darwin::process_generation;
-pub(crate) use target::KeyboardRecipient;
+pub(crate) use target::{KeyboardProbe, KeyboardRecipient};
 use tree::{Names, WalkOutput};
 
 /// AppKit's protected-content flag also applies to ordinary text views.

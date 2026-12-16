@@ -1358,6 +1358,7 @@ fn phone_appshot() -> AppShotEnvelope {
             projected_semantic_nodes: Some(1),
         },
         capability_profile_id: "profile-1".into(),
+        observation: None,
         diagnostics: Vec::new(),
     }
 }

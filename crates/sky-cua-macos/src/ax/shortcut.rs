@@ -4,6 +4,9 @@
 
 mod edit;
 mod selection;
+mod typing;
+
+pub(super) use typing::{plain_field, typing_selection};
 
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -600,6 +603,7 @@ impl AxRuntime {
                 }
                 let after = selection::read(focus, true)?;
                 before.verify(&after, destination)?;
+                guard.confirm_effect();
                 Ok(Some(verified(message)))
             })
             .await;

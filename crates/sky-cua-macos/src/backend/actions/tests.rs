@@ -44,7 +44,7 @@ async fn live_protected_recipient() {
     let mut request = action_request(ActionName::TypeText, serde_json::json!({}), None, None);
     request.snapshot_id = None;
     let err = crate::ax::AxRuntime::new()
-        .keyboard_recipient(&request, None)
+        .keyboard_recipient(&request, None, Default::default())
         .await
         .unwrap_err();
     assert_eq!(err.code, "ActionUnsupportedForEnvironment");
@@ -104,7 +104,7 @@ fn refused_window_click_never_marks_an_event_as_posted() {
         button: MouseButton::Left,
         count: 1,
     };
-    let err = perform(input, route, || true, || Ok(()), &sent).unwrap_err();
+    let err = perform(input, route, || true, |_| Ok(None), &sent).unwrap_err();
     assert_eq!(err.code, BackendErrorCode::InvalidRequest.as_str());
     assert!(!sent.get());
 }
@@ -633,7 +633,7 @@ fn desktop_typing_limit_applies_before_planning_input_with_or_without_a_window()
 
 #[tokio::test]
 async fn js_typing_limit_keeps_the_separate_turn_deadline() {
-    cua::Turn::run(Default::default(), async {
+    cua::Turn::run(Default::default(), Default::default(), async {
         let request = |events| {
             action_request(
                 ActionName::TypeText,

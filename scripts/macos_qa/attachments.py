@@ -104,8 +104,11 @@ def pair(desktop: Desktop) -> None:
         desktop.call(
             "desktop_keyboard", operation="type_text", text="M", **appshot_action_fences(shot)
         )
+        # CGEvent delivery can finish after the service returns.
+        expected = {**before["values"], "Front": "M"}
+        wait_for(lambda: readback()["values"] == expected, "text reached the front popover")
         state = readback()
-        assert state["values"] == {**before["values"], "Front": "M"}, state
+        assert state["values"] == expected and state["presses"] == ["Front"], state
         pending = desktop.observe(owner)
         show("focus-rear")
         axes(pid, "rear-active")

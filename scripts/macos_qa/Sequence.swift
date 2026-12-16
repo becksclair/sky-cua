@@ -23,6 +23,7 @@ var documents = [Document]()
 var sheet: NSWindow?
 let marker = directory.appendingPathComponent(CommandLine.arguments[1])
 let gate = directory.appendingPathComponent("gate")
+let resume = directory.appendingPathComponent("resume")
 let ledger = directory.appendingPathComponent("ledger")
 
 // Inspect only this fixture's own AppKit objects. A same-named label need
@@ -80,6 +81,15 @@ final class Document: NSWindow {
             let previous = button.frame.origin
             button.setFrameOrigin(NSPoint(x: previous.x + 64, y: previous.y))
             try! Data().write(to: gate)
+        }
+        // This getter answers the second press's readback. Holding it lets
+        // the harness unplug a display before the third press is checked.
+        if fault == "unplug" && hits.count == 2 && self === documents.last {
+            fault = ""
+            try! Data().write(to: gate)
+            for _ in 0..<80 where !FileManager.default.fileExists(atPath: resume.path) {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
         }
         return super.accessibilityTitle()
     }

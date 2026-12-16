@@ -728,6 +728,7 @@ fn direct_appshot(session_id: &str, device_id: &str, epoch: u64) -> AppShotEnvel
             projected_semantic_nodes: Some(0),
         },
         capability_profile_id: "profile".into(),
+        observation: None,
         diagnostics: vec![],
     }
 }

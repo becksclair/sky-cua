@@ -34,6 +34,8 @@ mod mac_cua;
 #[cfg(target_os = "macos")]
 mod macos_observe;
 mod mcp_action;
+#[cfg(target_os = "macos")]
+mod observation;
 mod presence_lifecycle;
 
 use super::capture_reuse::reuse_unchanged_capture;
@@ -559,6 +561,7 @@ async fn authorize_desktop_appshot(daemon: &ServiceDaemon, session_id: Option<&s
             projected_semantic_nodes: Some(0),
         },
         capability_profile_id: "desktop:test".to_string(),
+        observation: None,
         diagnostics: Vec::new(),
     };
     let mut snapshots = daemon.snapshots.lock().await;

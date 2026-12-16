@@ -111,8 +111,7 @@ pub(super) async fn dispatch(
                 Ok(())
             })
         };
-        turn.begin_write()?;
-        input::cross_drag::post(&route, check, hover)
+        turn.post(|| input::cross_drag::post(&route, check, hover))
     })
     .await
     .map_err(join_error)??;

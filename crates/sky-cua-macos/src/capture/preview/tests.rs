@@ -2,7 +2,7 @@ use super::*;
 use latest::{Frame, IDLE_TIMEOUT, MAX_AGE};
 use std::time::Instant;
 
-fn fake(ms: u64) -> Frame<Arc<u64>> {
+pub(super) fn fake(ms: u64) -> Frame<Arc<u64>> {
     Frame {
         info: FrameInfo {
             scope: Scope {
@@ -771,4 +771,58 @@ async fn live_preview_scope() {
         }
     }
     stage("resume").await;
+}
+
+/// The screenshot that confirms an observation must show every change made
+/// before it was requested. `fence.py` supplies the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Sky Box fence fixture only"]
+async fn live_preview_sample() {
+    assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let id: u32 = std::env::var("FENCE_WINDOW").unwrap().parse().unwrap();
+    let pid: u32 = std::env::var("FENCE_PID").unwrap().parse().unwrap();
+    let command = std::path::PathBuf::from(std::env::var("FENCE_COMMAND").unwrap());
+    let target = windows::candidates()
+        .into_iter()
+        .find(|w| w.window_id == id && w.pid == pid as i32)
+        .unwrap();
+    let scope = Scope {
+        owner: process_generation(pid).unwrap(),
+        window_id: id,
+        bounds: target.bounds,
+    };
+    let backend = MacosDesktopBackend::new();
+    let mut preview = backend
+        .start_preview(scope.clone(), CuaCancellation::new())
+        .await
+        .unwrap();
+    // A window repaints for a moment after its first capture.
+    for _ in 0..40 {
+        let _ = preview.read(|_, _| ()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let mut rows = vec![];
+    for _ in 0..30 {
+        let _ = preview.read(|_, _| ()).await;
+        let witness = backend
+            .previews
+            .find(scope.owner, id, &scope.bounds)
+            .unwrap();
+        let before = witness.repaint().unwrap();
+        let staged = command.with_extension("next");
+        std::fs::write(&staged, "pixels").unwrap();
+        std::fs::rename(&staged, &command).unwrap();
+        while command.exists() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let start = Instant::now();
+        let matched = witness.sample().await;
+        rows.push(serde_json::json!({
+            "ms": start.elapsed().as_secs_f64() * 1000.0,
+            "before": before,
+            "matched": matched.map(|matched| matched.repaint),
+        }));
+    }
+    println!("SAMPLES {}", serde_json::json!(rows));
 }

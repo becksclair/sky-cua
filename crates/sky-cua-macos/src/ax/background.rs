@@ -203,6 +203,7 @@ impl AxRuntime {
                 {
                     return Err(unknown());
                 }
+                guard.confirm_effect();
                 Ok(actions::success(
                     "Verified the slider value through macOS Accessibility.".into(),
                 ))

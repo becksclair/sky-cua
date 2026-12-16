@@ -42,6 +42,19 @@ pub(crate) fn matches_gesture_window(pid: i32, id: u32, bounds: [f64; 4]) -> boo
     })
 }
 
+/// The on-screen surfaces of one process, front to back, without resolving
+/// any bundle or executable.
+pub(crate) fn surfaces(pid: i32) -> Vec<(u32, sky_cua_platform::model::RectF)> {
+    list::read_window_list()
+        .iter()
+        .filter(|row| row.pid == pid && list::is_candidate(row))
+        .map(|row| {
+            let [x, y, width, height] = row.bounds;
+            (row.window_id, desktop_rect(x, y, width, height))
+        })
+        .collect()
+}
+
 /// Server evidence before grouping transient windows with their AX owners.
 pub(crate) fn candidates() -> Vec<MacWindow> {
     candidates_for(None)

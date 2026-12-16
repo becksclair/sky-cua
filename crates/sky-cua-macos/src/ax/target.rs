@@ -39,7 +39,7 @@ pub(super) fn stale(reason: &str) -> BackendError {
 
 enum SurfaceCheck {
     Physical,
-    Keyboard,
+    Keyboard(KeyboardProbe),
     ScrollBeforeActivation(Rect),
 }
 
@@ -84,14 +84,107 @@ impl SurfaceCheck {
 }
 
 /// Retained only for the lifetime of a single keyboard operation.
-#[derive(Debug, PartialEq)]
+#[derive(Default)]
+pub(crate) struct KeyboardProbe {
+    pub(crate) previous: Option<KeyboardRecipient>,
+    pub(crate) check: crate::input::TextCheck,
+}
+
+impl KeyboardProbe {
+    // When the initial recipient supplied no baseline, the last post
+    // finished the action. Do not start a new budget or focus check.
+    pub(crate) fn untracked_end(&mut self) -> Option<KeyboardRecipient> {
+        if matches!(self.check, crate::input::TextCheck::PlainEnd(_)) {
+            return self.previous.take_if(|p| p.edit.is_none());
+        }
+        None
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct KeyboardRecipient {
     pub(crate) pid: i32,
     focus: AxElement,
+    edit: Option<super::shortcut::Selection>,
+    pub(crate) plain_target: Option<i32>,
 }
 
 impl KeyboardRecipient {
+    fn insertion_target(&self, measured: bool) -> Option<i32> {
+        (measured && self.focus.process_id() == Some(self.pid)).then_some(self.pid)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn untracked() -> Self {
+        Self {
+            pid: 7,
+            focus: AxElement::system_wide(),
+            edit: None,
+            plain_target: None,
+        }
+    }
+
     fn read(
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        observed: Option<(&Scope, Option<&AxElement>)>,
+        probe: &KeyboardProbe,
+    ) -> Result<Self, BackendError> {
+        use crate::input::TextCheck;
+        let mut current = Self::focused(context, guard, observed)?;
+        let ensure_same = |other: &Self| {
+            if current.pid != other.pid || current.focus != other.focus {
+                return Err(stale("keyboard recipient changed"));
+            }
+            Ok(())
+        };
+        if let Some(previous) = &probe.previous {
+            ensure_same(previous)?;
+        }
+        let confirm = || {
+            guard.ensure_wanted()?;
+            ensure_same(&Self::focused(context, guard, observed)?)
+        };
+        let previous = || {
+            probe
+                .previous
+                .as_ref()
+                .and_then(|p| p.edit.as_ref())
+                .ok_or_else(|| stale("no selection to verify typing"))
+        };
+        let edit = match &probe.check {
+            TextCheck::Recipient => {
+                current.edit = probe.previous.as_ref().and_then(|p| p.edit.clone());
+                return Ok(current);
+            }
+            TextCheck::PlainStart => {
+                let Some((scope, _)) = observed else {
+                    return Ok(current);
+                };
+                let before = super::shortcut::plain_field(&current.focus, scope.active(), guard)?;
+                current.plain_target = current.insertion_target(before.is_some());
+                confirm()?;
+                current.edit = before;
+                return Ok(current);
+            }
+            TextCheck::PlainEnd(units) => {
+                previous()?.wait_for_plain_text(&current.focus, *units, confirm)?;
+                confirm()?;
+                return Ok(current);
+            }
+            TextCheck::Start => super::shortcut::typing_selection(&current.focus)?,
+            TextCheck::Replace => previous()?.wait_for_select_all(&current.focus, confirm)?,
+            TextCheck::Inserted(units) => {
+                previous()?.wait_for_insertion(&current.focus, units, confirm)?
+            }
+        };
+        // A selection or range getter may itself change focus or protection.
+        confirm()?;
+        current.edit = Some(edit);
+        Ok(current)
+    }
+
+    fn focused(
         context: &LaneContext,
         guard: &JobGuard<'_>,
         observed: Option<(&Scope, Option<&AxElement>)>,
@@ -131,6 +224,8 @@ impl KeyboardRecipient {
         Ok(Self {
             pid: context.pid,
             focus,
+            edit: None,
+            plain_target: None,
         })
     }
 }
@@ -311,9 +406,16 @@ impl AxRuntime {
         &self,
         request: &ActionRequest,
         fallback_keys: Option<&[String]>,
+        probe: KeyboardProbe,
     ) -> Result<KeyboardRecipient, BackendError> {
         let (_, focused) = self
-            .validate_surface(request, None, None, fallback_keys, SurfaceCheck::Keyboard)
+            .validate_surface(
+                request,
+                None,
+                None,
+                fallback_keys,
+                SurfaceCheck::Keyboard(probe),
+            )
             .await?;
         focused.ok_or_else(|| stale("window lost keyboard focus"))
     }
@@ -327,7 +429,6 @@ impl AxRuntime {
         fallback_keys: Option<&[String]>,
         check: SurfaceCheck,
     ) -> Result<(Option<i32>, Option<KeyboardRecipient>), BackendError> {
-        let keyboard = matches!(check, SurfaceCheck::Keyboard);
         let retained = |node: Option<&ElementNode>| {
             node.and_then(|e| e.backend_ref.as_deref())
                 .and_then(super::refs::AxRef::parse)
@@ -347,18 +448,18 @@ impl AxRuntime {
             if target.is_some() || destination.is_some() {
                 return Err(stale("missing window observation"));
             }
-            if !keyboard {
+            let SurfaceCheck::Keyboard(probe) = check else {
                 return Ok((None, None));
-            }
+            };
             let pid =
                 windows::front_process_pid().ok_or_else(|| stale("missing foreground process"))?;
             return self
                 .inner
                 .lanes
-                .run(pid, Duration::from_millis(500), |context, guard| {
+                .run(pid, Duration::from_millis(500), move |context, guard| {
                     Ok((
                         Some(context.pid),
-                        Some(KeyboardRecipient::read(context, guard, None)?),
+                        Some(KeyboardRecipient::read(context, guard, None, &probe)?),
                     ))
                 })
                 .await;
@@ -424,11 +525,14 @@ impl AxRuntime {
                             .shortcut
                             .recheck(context, guard, &observed.scope.root)?;
                     }
-                    let focused = if keyboard && recipient.is_some() {
+                    let focused = if let SurfaceCheck::Keyboard(probe) = &check
+                        && recipient.is_some()
+                    {
                         Some(KeyboardRecipient::read(
                             context,
                             guard,
                             Some((&observed.scope, target.as_ref().map(|t| &t.0))),
+                            probe,
                         )?)
                     } else {
                         None
@@ -472,6 +576,10 @@ impl Scope {
 }
 
 impl Observation {
+    pub(super) fn is(&self, snapshot: &str) -> bool {
+        self.snapshot == snapshot
+    }
+
     /// Run on the target process lane after queueing, before the first write.
     pub(super) fn validate(
         &self,
@@ -601,6 +709,22 @@ fn blocked() -> BackendError {
 mod tests {
     use super::*;
     use crate::coords::desktop_rect;
+
+    #[test]
+    fn only_a_measured_field_in_the_window_process_selects_its_queue() {
+        let pid = i32::try_from(std::process::id()).unwrap();
+        let mut recipient = KeyboardRecipient::untracked();
+        recipient.pid = pid;
+        recipient.focus = AxElement::application(pid);
+        assert_eq!(recipient.insertion_target(true), Some(pid));
+        assert_eq!(recipient.insertion_target(false), None);
+
+        // A window can host a remote field. Never address it to the host.
+        recipient.pid += 1;
+        assert_eq!(recipient.insertion_target(true), None);
+        recipient.focus = AxElement::system_wide();
+        assert_eq!(recipient.insertion_target(true), None);
+    }
 
     #[test]
     fn only_the_frontmost_sibling_over_the_target_point_can_explain_a_missed_hit() {

@@ -66,7 +66,7 @@ async fn model_capture_parity_for_a_synthetic_screen_capture_kit_frame() {
         point_pixel_scale: 2.0,
         timings: sck::CaptureTimings::default(),
     };
-    let capture = build_capture_info(&dir, "model", frame, CaptureScope::Window, None)
+    let capture = build_capture_info(&dir, "model", frame, CaptureScope::Window, None, None)
         .await
         .unwrap()
         .finish();
@@ -183,6 +183,7 @@ async fn live_capture_window_and_display() {
             frame,
             CaptureScope::Window,
             None,
+            None,
         )
         .await
         .unwrap()
@@ -210,6 +211,7 @@ async fn live_capture_window_and_display() {
             &format!("probe-display-{run}"),
             frame,
             CaptureScope::PrimaryDisplay,
+            None,
             None,
         )
         .await
@@ -241,10 +243,13 @@ fn abandoned_appshot_capture_removes_the_encoded_file() {
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("abandoned.webp");
     std::fs::write(&path, "fixture").unwrap();
-    drop(super::PendingCapture(CaptureInfo {
-        screenshot_path: Some(path.display().to_string()),
-        ..super::empty_capture()
-    }));
+    drop(super::PendingCapture {
+        info: CaptureInfo {
+            screenshot_path: Some(path.display().to_string()),
+            ..super::empty_capture()
+        },
+        matched: None,
+    });
     assert!(!path.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

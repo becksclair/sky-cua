@@ -165,6 +165,18 @@ export type MacElement = {
   semantic_actions: string[];
 };
 
+type ObservationWords = typeof SERVICE_PROTOCOL.mac.observation;
+
+/** How far pixels and semantics were corroborated. It never authorizes input. */
+export type AppShotObservation = {
+  confidence: ObservationWords["confidence"][number];
+  reuse: ObservationWords["reuse"][number];
+  /** Why it is unverified. */
+  causes?: ObservationWords["causes"][number][];
+  /** One cause for each read discarded before this one. */
+  rejected?: ObservationWords["causes"][number][];
+};
+
 type DesktopAppShot = {
   surface: "desktop";
   appshot_id: string;
@@ -174,6 +186,7 @@ type DesktopAppShot = {
   action_snapshot: { snapshot_id: string; session_id?: string };
   semantic_projection: { elements: MacElement[]; accessibility: AppShotAccessibilityStatus };
   coverage: { semantics_complete: boolean };
+  observation?: AppShotObservation;
 };
 
 export type MacAppShot = DesktopAppShot & { action_snapshot: { session_id: string } };
@@ -1764,6 +1777,28 @@ export const SERVICE_PROTOCOL = {
       "transport.ndjson",
       "turn.cancel"
     ],
+    "observation": {
+      "confidence": ["verified", "unverified"],
+      "reuse": ["revalidate", "read_only"],
+      "causes": [
+        "service_changed",
+        "authority_changed",
+        "owner_changed",
+        "window_changed",
+        "attachments_changed",
+        "attachments_unconfirmed",
+        "displays_changed",
+        "focus_changed",
+        "frame_fence_unavailable",
+        "frame_changed",
+        "frame_unconfirmed",
+        "effect_unconfirmed",
+        "semantics_unavailable",
+        "semantics_partial",
+        "semantics_changed",
+        "semantics_unconfirmed"
+      ]
+    },
     "requests": {
       "list": {
         "type": "list_windows"

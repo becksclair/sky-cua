@@ -27,7 +27,7 @@ pub(super) const PROCESS_TARGETED_INPUT_UNAVAILABLE: &str = "ProcessTargetedInpu
 /// Where one input is posted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum DeliveryRoute {
-    /// The HID tap: whatever is under the pointer or holds key focus.
+    /// Foreground input. A measured native field can also address its own process.
     Hid,
     /// Physical pointer input scoped to the observed foreground surface.
     HidGesture(ForegroundGesture),
@@ -62,9 +62,10 @@ pub(super) struct Delivery {
 
 /// Prepares the request's window for `input` and picks the route.
 ///
-/// A request that names no window posts to the current focus, and an
-/// already-focused window is left alone; both use the HID tap. A vanished
-/// window fails the action so the input never lands on whatever window is in
+/// A request that names no window posts to the current focus. An already
+/// focused window needs no activation. Both routes require foreground focus
+/// even if plain typing can address a measured field's process directly.
+/// A vanished window fails the action so input never lands on whatever window is in
 /// front instead, and so does a window that moved or was resized since the
 /// snapshot when the input is posted at a snapshot point. An unfocused window
 /// receives the input in its process when [`keys_route`] or [`click_route`]
@@ -340,7 +341,7 @@ fn unavailable(window: &MacWindow, kind: &str, details: String) -> DiagnosticEnt
     DiagnosticEntry {
         code: PROCESS_TARGETED_INPUT_UNAVAILABLE.to_string(),
         message: format!(
-            "{kind} input for macOS window {} could not be posted to its process (pid {}), so the window is brought to the front",
+            "{kind} input for macOS window {} could not be posted in the background (pid {}), so the window is brought to the front",
             window.window_id, window.pid
         ),
         details: Some(details),
@@ -406,6 +407,7 @@ mod tests {
 
         assert_eq!(diagnostic.code, PROCESS_TARGETED_INPUT_UNAVAILABLE);
         assert!(diagnostic.message.contains("pid 7"));
+        assert!(diagnostic.message.contains("in the background"));
         assert!(diagnostic.details.unwrap().contains("not the one"));
     }
 

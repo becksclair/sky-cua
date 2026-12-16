@@ -381,6 +381,7 @@ impl AxRuntime {
                             .min(settle.saturating_duration_since(Instant::now())),
                     );
                 }
+                guard.confirm_effect();
                 return Ok(ResultKind::Acknowledged(format!(
                     "Verified UTF-16 selection at offset {} with length {}.",
                     span.location, span.length

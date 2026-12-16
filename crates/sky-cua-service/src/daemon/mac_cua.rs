@@ -125,7 +125,14 @@ impl ServiceDaemon {
             .deadline
             .min(tokio::time::Instant::now() + desktop_request_deadline());
         let capture = self
-            .prepare_appshot_until(request_id, target, frontmost, flags, deadline)
+            .prepare_appshot_until(
+                request_id,
+                target,
+                frontmost,
+                flags,
+                deadline,
+                &turn.cancellation,
+            )
             .await;
         if turn.cancellation.is_cancelled() {
             return cua_error_response(
@@ -188,16 +195,20 @@ impl ServiceDaemon {
                 effect,
                 ..
             } => {
-                let mut snapshots = self.snapshots.lock().await;
-                window_request(
-                    &mut snapshots,
+                let request = window_request(
+                    &mut *self.snapshots.lock().await,
                     context,
                     window,
                     snapshot_id,
                     operation,
                     *background_only,
                     effect.clone().map(|e| (e, deadline)),
-                )?
+                )?;
+                self.check_observation(snapshot_id).await?;
+                if let MacOperation::DragBetween { destination, .. } = operation {
+                    self.check_observation(&destination.snapshot_id).await?;
+                }
+                request
             }
         };
         record(0, Mark::Validation);

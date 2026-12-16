@@ -42,6 +42,7 @@ if args[1] == "sample" || args[1] == "front" {
         "buttons": NSEvent.pressedMouseButtons,
         "modifiers": NSEvent.modifierFlags.intersection([.command, .control, .shift, .option]).rawValue,
         "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+        "displays": NSScreen.screens.count,
         "windows": visibleWindows().map { row -> [String: Any] in
             return ["id": row["kCGWindowNumber"]!, "pid": row["kCGWindowOwnerPID"]!,
                     "alpha": row["kCGWindowAlpha"] ?? -1, "owner": row["kCGWindowOwnerName"] ?? "", "layer": row["kCGWindowLayer"]!,
@@ -80,6 +81,10 @@ final class TestWindow: NSWindow {
     var label = ""
     var count = 0
     var editor: NSTextField?
+    var text: NSTextView?
+    var selections: [String] {
+        (editor?.currentEditor() as? NSTextView)?.selectedRanges.map { NSStringFromRange($0.rangeValue) } ?? []
+    }
 
     override func sendEvent(_ event: NSEvent) {
         if label == "Takeover" {
@@ -100,6 +105,28 @@ final class TestWindow: NSWindow {
             default: break
             }
         }
+        if event.type == .keyDown, (role == "Repl" || role == "Cover"),
+           let mode = try? String(contentsOf: control.appendingPathComponent("plain-typing"), encoding: .utf8) {
+            // Only synthetic fixture windows. Record delivery without storing key contents,
+            // except for the fixed text that the focused one-line editor must never receive.
+            let started = ProcessInfo.processInfo.systemUptime
+            let active = app.isActive, key = app.keyWindow?.windowNumber ?? -1
+            let length = editor?.currentEditor()?.string.utf16.count ?? -1
+            var swallowed = false
+            if mode == "swallow", label == "Repl", let editor, editor.isEditable, let field = editor.currentEditor() {
+                swallowed = firstResponder === field
+            }
+            if !swallowed { super.sendEvent(event) }
+            var row: [String: Any] = [
+                "plain": label, "window": windowNumber, "uptime": started, "keyWindow": key,
+                "active": active, "units": event.characters?.utf16.count ?? 0,
+                "before": length, "after": editor?.currentEditor()?.string.utf16.count ?? -1,
+                "field": editor?.stringValue.utf16.count ?? -1, "selections": selections
+            ]
+            if swallowed { row["swallowed"] = event.characters ?? "" }
+            emit(row)
+            return
+        }
         if label == "Cover" && [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
             emit(["key": event.keyCode, "flags": event.modifierFlags.rawValue])
         }
@@ -117,11 +144,22 @@ final class TestWindow: NSWindow {
         if role == "Repl" && event.type == .leftMouseUp {
             emit(["release_x": event.locationInWindow.x, "window": windowNumber])
         }
-        if role == "Repl", label == "Repl", event.type == .keyDown, event.keyCode == 36,
-           FileManager.default.fileExists(atPath: control.appendingPathComponent("redirect").path) {
-            windows[0].makeKeyAndOrderFront(nil)
-            emit(["redirect": windows[0].windowNumber, "keyWindow": app.keyWindow?.windowNumber ?? -1])
-            return
+        if role == "Repl", event.type == .keyDown,
+           let delay = try? String(contentsOf: control.appendingPathComponent("redirect"), encoding: .utf8) {
+            // Log every key on either window, then let it through. Only the
+            // Return that moves focus stops here.
+            emit(["typed": event.characters ?? "", "window": windowNumber,
+                  "uptime": ProcessInfo.processInfo.systemUptime])
+            if label == "Repl", event.keyCode == 36 {
+                // A delay leaves the run loop free, so accessibility still
+                // answers with this window until the focus really moves.
+                if let seconds = Double(delay), seconds > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { redirectFocus() }
+                } else {
+                    redirectFocus()
+                }
+                return
+            }
         }
         if event.type == .keyDown && event.charactersIgnoringModifiers == "k" {
             count += 1
@@ -134,6 +172,14 @@ final class TestWindow: NSWindow {
         }
         super.sendEvent(event)
     }
+}
+
+func redirectFocus() {
+    let before = app.keyWindow?.windowNumber ?? -1
+    windows[0].makeKeyAndOrderFront(nil)
+    emit(["redirect": windows[0].windowNumber, "keyBefore": before,
+          "keyWindow": app.keyWindow?.windowNumber ?? -1,
+          "uptime": ProcessInfo.processInfo.systemUptime])
 }
 
 final class Counter: NSButton {
@@ -152,7 +198,11 @@ final class Counter: NSButton {
     @objc func increment() {
         let target = window as! TestWindow
         target.count += 1
-        target.title = "\(target.label) \(target.count)"
+        // Lets a checked press wait for its title until "publish".
+        let hold = control.appendingPathComponent("hold-title").path
+        if role != "Repl" || !FileManager.default.fileExists(atPath: hold) {
+            target.title = "\(target.label) \(target.count)"
+        }
         emit(["changed": target.label, "value": target.count, "window": target.windowNumber])
     }
 
@@ -165,6 +215,63 @@ final class Counter: NSButton {
             try! Data().write(to: control.appendingPathComponent(prefix + "answered"))
         }
         return title
+    }
+}
+
+// Click-to-edit, so the value setter can go away after an observation. Select
+// All waits on the run loop while accessibility keeps reporting the old caret.
+final class HeldEditor: NSTextView {
+    var held = false
+    var chordEnded = false
+    var reads = [String]()
+    var selections: [String] { selectedRanges.map { NSStringFromRange($0.rangeValue) } }
+
+    // AppKit can change these while the text is not editable.
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { nil }
+    override func isAccessibilityEnabled() -> Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        isEditable = true
+        return super.becomeFirstResponder()
+    }
+
+    func note(_ phase: String, _ extra: [String: Any] = [:]) {
+        let state: [String: Any] = ["edit": phase, "text": string, "selections": selections,
+                                    "uptime": ProcessInfo.processInfo.systemUptime]
+        emit(state.merging(extra) { $1 })
+    }
+
+    override func accessibilitySelectedTextRanges() -> [NSValue]? {
+        // Only reads after the whole chord can be waiting for its effect.
+        if held && chordEnded { reads += selections }
+        return super.accessibilitySelectedTextRanges()
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if held && !event.modifierFlags.contains(.command) { chordEnded = true }
+        super.flagsChanged(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, event.modifierFlags.contains(.command),
+              event.charactersIgnoringModifiers == "a" else {
+            return super.performKeyEquivalent(with: event)
+        }
+        note("hold")
+        held = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(65)) {
+            self.held = false
+            self.note("release", ["reads": self.reads])
+            self.selectAll(nil)
+            self.note("selected")
+        }
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        note("key", ["typed": event.characters ?? ""])
+        super.keyDown(with: event)
     }
 }
 
@@ -220,6 +327,29 @@ if role == "Takeover" {
     main.makeFirstResponder(main.editor)
     let display = main.screen!
     emit(["width": display.frame.width, "height": display.frame.height, "scale": display.backingScaleFactor])
+}
+// Opt-in: a real text view, where Return is an edit, with the caret inside its text.
+@MainActor func addTextView(_ mode: String) {
+    precondition(main.text == nil)
+    let scroll = NSTextView.scrollableTextView()
+    scroll.frame = NSRect(x: 55, y: 210, width: 280, height: 90)
+    if mode == "replacement" {
+        scroll.documentView = HeldEditor(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    }
+    let text = scroll.documentView as! NSTextView
+    text.isRichText = false
+    text.enabledTextCheckingTypes = 0
+    text.isAutomaticTextCompletionEnabled = false
+    text.inlinePredictionType = .no
+    text.setAccessibilityLabel("Multiline Repl")
+    text.string = "start end"
+    text.setSelectedRange(NSRange(location: 5, length: 0))
+    main.contentView!.addSubview(scroll)
+    main.text = text
+    main.makeFirstResponder(text)
+}
+if role == "Repl", let mode = args.dropFirst(3).first, ["multiline", "replacement"].contains(mode) {
+    MainActor.assumeIsolated { addTextView(mode) }
 }
 // The cover's run loop keeps sampling while the MCP call blocks the driver.
 // Limit the trace to the two fixture processes and normal-layer windows.
@@ -278,9 +408,30 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     }
     if role == "Repl" {
         if command == "read" {
-            let state = windows.map { [$0.label, String($0.count), $0.editor!.stringValue] }
+            if FileManager.default.fileExists(atPath: control.appendingPathComponent("plain-typing").path) {
+                emit(["read": main.label, "selections": main.selections,
+                      "uptime": ProcessInfo.processInfo.systemUptime])
+            }
+            let state = windows.map { window in
+                [window.label, String(window.count), window.editor!.stringValue]
+                    + (window.text.map { [$0.string, $0.selectedRanges.map { NSStringFromRange($0.rangeValue) }.joined(separator: " ")] } ?? [])
+            }
             try! JSONSerialization.data(withJSONObject: state).write(
                 to: control.appendingPathComponent("readback"), options: .atomic)
+            return
+        }
+        if command == "multiline" {
+            MainActor.assumeIsolated { addTextView(command) }
+            return
+        }
+        if command == "publish" {
+            main.title = "\(main.label) \(main.count)"
+            return
+        }
+        if command == "withdraw" {
+            // Focus another field, so that only a click can make this one editable.
+            main.makeFirstResponder(main.editor)
+            main.text!.isEditable = false
             return
         }
         if command == "sheet" {

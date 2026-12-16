@@ -263,7 +263,7 @@ pub(crate) fn request_window_id(request: &ActionRequest) -> Option<u32> {
 
 /// Parses a `CGWindowID` written in decimal (the contract `window_id` form)
 /// or as `0x`-prefixed hexadecimal.
-fn parse_window_handle(value: &str) -> Option<u32> {
+pub(super) fn parse_window_handle(value: &str) -> Option<u32> {
     let value = value.trim();
     match value
         .strip_prefix("0x")

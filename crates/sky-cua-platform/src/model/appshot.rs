@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{ContentRef, DiagnosticEntry, PixelSize, RectF};
+use super::{ContentRef, DiagnosticEntry, ObservationStatus, PixelSize, RectF};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -163,6 +163,9 @@ pub struct AppShotEnvelope {
     pub action_snapshot: AppShotActionSnapshot,
     pub coverage: AppShotCoverage,
     pub capability_profile_id: String,
+    /// How far pixels and semantics agree. Omitted by backends without a check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<ObservationStatus>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<DiagnosticEntry>,
 }
@@ -243,6 +246,7 @@ mod tests {
                 projected_semantic_nodes: Some(0),
             },
             capability_profile_id: "cap-1".into(),
+            observation: None,
             diagnostics: vec![],
         };
         let encoded = serde_json::to_string(&shot).expect("serializes");

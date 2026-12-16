@@ -1029,6 +1029,7 @@ mod tests {
         action_outcome, app_state_snapshot, cursor_capabilities, cursor_state, doctor_report,
         environment_info, setup_command_report, window_info,
     };
+    use super::super::{ObservationCause, ObservationStatus};
     use super::*;
     use crate::{
         AccessibilitySetupReport, ActionName, BrowserClaimTabResponse, BrowserListTabsResponse,
@@ -2156,6 +2157,19 @@ mod tests {
         .expect("frozen CUA service fixture must remain valid JSON");
         assert_eq!(fixture["schema_version"], 1);
         assert_eq!(fixture["mac"]["capabilities"], json!(MAC_CUA_CAPABILITIES));
+        let words = &fixture["mac"]["observation"];
+        for (confidence, reuse) in [("verified", "revalidate"), ("unverified", "read_only")] {
+            let value =
+                json!({"confidence": confidence, "reuse": reuse, "causes": words["causes"]});
+            let status: ObservationStatus = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(
+                status.causes.len(),
+                ObservationCause::SemanticsUnconfirmed as usize + 1
+            );
+            assert_eq!(serde_json::to_value(status).unwrap(), value);
+        }
+        assert_eq!(words["confidence"], json!(["verified", "unverified"]));
+        assert_eq!(words["reuse"], json!(["revalidate", "read_only"]));
         for (name, value) in fixture["mac"]["requests"].as_object().unwrap() {
             let request: ServiceRequest = serde_json::from_value(value.clone()).expect(name);
             assert_eq!(request.is_idempotent(), name == "capture" || name == "list");

@@ -223,7 +223,7 @@ pub(super) fn perform(
     input: PhysicalInput,
     route: DeliveryRoute,
     cancelled: impl Fn() -> bool,
-    recheck_text: impl Fn() -> Result<(), BackendError>,
+    recheck_text: impl Fn(input::TextCheck) -> Result<Option<i32>, BackendError>,
     sent: &std::cell::Cell<bool>,
 ) -> Result<ActionOutcome, BackendError> {
     if cancelled() {
@@ -232,6 +232,8 @@ pub(super) fn perform(
             "input cancelled before dispatch",
         ));
     }
+    let validate = |check| recheck_text(check).map(drop);
+    let check_focus = || validate(input::TextCheck::Recipient);
     let check_target = |points: &[_], travel| {
         if let DeliveryRoute::HidGesture(target) = route
             && !target.current(points, travel)
@@ -305,12 +307,13 @@ pub(super) fn perform(
             ))
         }
         PhysicalInput::TypeText(text) => {
-            recheck_text()?;
             input::type_text(keys, &text, &cancelled, recheck_text)?;
-            Ok(success("CGEvent text completed"))
+            Ok(success(
+                "CGEvent text posted. Check the result before further input.",
+            ))
         }
         PhysicalInput::PressKeys(chord) => {
-            input::press_keys_checked(keys, &chord, &cancelled, recheck_text)?;
+            input::press_keys_checked(keys, &chord, &cancelled, check_focus)?;
             Ok(success(
                 "CGEvent key sequence posted. Effect unverified. Observe before further input.",
             ))
@@ -321,11 +324,19 @@ pub(super) fn perform(
                 input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
+            let proof = input::requires_edit_proof(&value);
+            let before_select = || {
+                if proof {
+                    validate(input::TextCheck::Start)
+                } else {
+                    check_focus()
+                }
+            };
             input::press_keys_checked(
                 Route::HidTap,
                 &[SELECT_ALL.into()],
                 &cancelled,
-                &recheck_text,
+                before_select,
             )
             .map_err(|error| {
                 if at.is_some() {
@@ -343,11 +354,19 @@ pub(super) fn perform(
                     Route::HidTap,
                     &["Backspace".to_string()],
                     &cancelled,
-                    recheck_text,
+                    check_focus,
                 )
             } else {
-                recheck_text()
-                    .and_then(|_| input::type_text(Route::HidTap, &value, &cancelled, recheck_text))
+                input::type_text(Route::HidTap, &value, &cancelled, |check| {
+                    // Select All may still be queued. Its pending selection
+                    // cannot be used as the baseline of a plain insertion.
+                    match check {
+                        input::TextCheck::PlainStart => check_focus().map(|()| None),
+                        input::TextCheck::PlainEnd(_) => Ok(None),
+                        input::TextCheck::Start => recheck_text(input::TextCheck::Replace),
+                        other => recheck_text(other),
+                    }
+                })
             };
             replace.map_err(|_| {
                 BackendError::new(

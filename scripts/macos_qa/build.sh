@@ -24,6 +24,12 @@ elif [[ $suite == preview-regions ]]; then
     for fixture in RegionStage RegionTransfer; do
         xcrun swiftc -O -target arm64-apple-macosx14.0 "scripts/macos_qa/$fixture.swift" -o "$stage/$fixture"
     done
+elif [[ $suite == appshot-fence ]]; then
+    : "${MACOS_QA_FENCE_BASE:?Set the archive to compare latency with}"
+    cargo nextest archive --locked -p sky-cua-macos -p sky-cua-service --lib --bin sky-cua-service --archive-file "$stage/probes.tar.zst"
+    cp "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-nextest" "$stage/cargo-nextest"
+    xcrun swiftc -swift-version 6 -target arm64-apple-macosx14.0 scripts/macos_qa/Fence.swift -o "$stage/Fence"
+    xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
 elif [[ $suite == cross-drag ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/CrossDrag.swift -o "$stage/CrossDrag"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
@@ -48,6 +54,8 @@ elif [[ $suite == sequence ]]; then
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Fixture.swift -o "$stage/Fixture"
     xcrun swiftc -target arm64-apple-macosx14.0 -D KEYPAD scripts/macos_qa/Sequence.swift -o "$stage/Keypad"
     xcrun swiftc -target arm64-apple-macosx14.0 scripts/macos_qa/Sequence.swift -o "$stage/ReadingList"
+    xcrun clang -target arm64-apple-macosx14.0 -fobjc-arc -framework AppKit \
+        scripts/macos_qa/VirtualDisplay.m -o "$stage/VirtualDisplay"
 elif [[ $suite == effects || $suite == checked-effects ]]; then
     : "${MACOS_QA_ARCHIVE:?Pin the desktop archive for effect replay}"
     for fixture in Fixture Effects; do
@@ -90,7 +98,10 @@ rsync -a --delete --exclude=site-packages --exclude=__pycache__ \
     "$(dirname "$python")/../lib/python3.12" "$stage/lib/"
 
 # Only the requested, self-contained application runtimes travel to the VM.
-rm -f "$stage/Chromium.tar" "$stage/Electron.zip" "$stage/sky-cua-darwin-arm64.tar.gz"
+rm -f "$stage/Chromium.tar" "$stage/Electron.zip" "$stage/sky-cua-darwin-arm64.tar.gz" "$stage/fence-base.tar.gz"
+if [[ $suite == appshot-fence ]]; then
+    cp "$MACOS_QA_FENCE_BASE" "$stage/fence-base.tar.gz"
+fi
 if [[ ${MACOS_QA_SUITE:-} == browse ]]; then
     : "${MACOS_QA_CHROMIUM_APP:?Set the Chrome for Testing application path}"
     : "${MACOS_QA_BROWSE_EXTENSION:?Set the official unpacked Browse extension path}"
@@ -125,7 +136,7 @@ if [[ $suite == upgrade-denied || ( $suite == browse && -n ${MACOS_QA_NODE_ONLY:
 fi
 if [[ $suite == indexed || $suite == background_only || $suite == background_editor || $suite == background_typing || $suite == background_web || $suite == background_pointer ]] ||
    [[ $suite == shortcuts && -n ${MACOS_QA_ARCHIVE:-} ]] ||
-   [[ $suite =~ ^(packaging|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|cross-drag|display-recovery|signed-observation|exclusion|effects|checked-effects|sequence|upgrade|upgrade-denied)$ ]]; then
+   [[ $suite =~ ^(packaging|appshot-fence|browse|launch|dialogs-installed|cua|cua-cancellation|cua-denied|cua-screen-only|gestures|cross-drag|display-recovery|signed-observation|exclusion|effects|checked-effects|sequence|upgrade|upgrade-denied)$ ]]; then
     archive=${MACOS_QA_ARCHIVE:-}
     if [[ -z $archive && $suite == browse ]]; then
         archive=${MACOS_QA_BROWSE_ARCHIVE:-}

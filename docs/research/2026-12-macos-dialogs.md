@@ -37,8 +37,14 @@ A document keeps its original frame for staleness checks. With 60 points
 off the left edge, its 485-point visible capture still delivered a sheet
 click. When a sibling held focus with two popovers open, the owner
 refused input and the sibling remained actionable. The sibling also
-accepted input with 65 windows. A 34-level control returned
-`AccessibilityCoverageLimited` without receiving a press.
+accepted input with 65 windows.
+
+The original 32-step parent check refused a button under 34 groups.
+Since #194 the ancestry check uses the tree's 64-edge budget. The depth
+probe now requires one press inside 34 groups. It then observes the button
+again, exposes 34 more parent groups to AX and requires `AccessibilityCoverageLimited`
+with no additional press.
+
 The fixture logs button presses, text values and raw mouse, keyboard and
 wheel events separately from dispatch. The omitted-point wheel uses the
 daemon action interface because grouped MCP requires a selector. Raw

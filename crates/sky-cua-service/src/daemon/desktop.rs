@@ -729,7 +729,8 @@ impl ServiceDaemon {
         background_only: bool,
     ) -> Option<ServiceResponse> {
         let appshot_id = request.appshot_id.as_deref();
-        let (reason, target, focus_window_ids, snapshot_names_window) = {
+        let mut observed = None;
+        let (mut reason, target, focus_window_ids, snapshot_names_window) = {
             let snapshots = self.snapshots.lock().await;
             match appshot_id.and_then(|id| snapshots.appshot(id)) {
                 None if appshot_id.is_none() => {
@@ -764,6 +765,7 @@ impl ServiceDaemon {
                         }
                     };
                     let reason = if snapshot_ok {
+                        observed = Some(appshot.action_snapshot.snapshot_id.clone());
                         AppShotRejectionReason::WrongTarget
                     } else {
                         AppShotRejectionReason::Stale
@@ -772,6 +774,17 @@ impl ServiceDaemon {
                 }
             }
         };
+
+        if let Some(snapshot_id) = observed {
+            match self.check_observation(&snapshot_id).await {
+                Ok(()) => {}
+                // A new AppShot under the same grants would not help.
+                Err(error) if error.code == BackendErrorCode::PermissionRequired.as_str() => {
+                    return Some(error_response(error.code, error.message));
+                }
+                Err(_) => reason = AppShotRejectionReason::Stale,
+            }
+        }
 
         // A valid appshot is accepted only when its snapshot is still latest;
         // its window is then verified the way the backend's targeting needs.
@@ -842,7 +855,7 @@ impl ServiceDaemon {
     pub(super) async fn prepare_destination_appshot(
         &self,
         target: Option<WindowTarget>,
-    ) -> Option<super::appshot::PreparedAppShot> {
+    ) -> Option<super::appshot::PreparedAppShot<'_>> {
         let request_id = format!(
             "destination-{}",
             sky_cua_platform::snapshot::new_snapshot_id()
@@ -854,7 +867,7 @@ impl ServiceDaemon {
 
     pub(super) async fn publish_destination_appshot(
         &self,
-        prepared: super::appshot::PreparedAppShot,
+        prepared: super::appshot::PreparedAppShot<'_>,
     ) -> Option<Box<sky_cua_platform::model::AppShotEnvelope>> {
         let mut appshot = self.publish_appshot(prepared).await.appshot?;
         appshot.trigger = AppShotTrigger::DesktopActivation;

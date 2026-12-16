@@ -195,7 +195,93 @@ does not count as AX text. Setting `flags.include_ax_text` to false skips
 tree collection. A successful read with no text reports `empty`. A partial
 read can return useful text while `coverage.semantics_complete` is false.
 Pixels and AX share a snapshot ID but are sampled independently, so the
-service cannot promise an atomic frame.
+service cannot promise an atomic frame. It reports what it checked instead.
+
+**Observation status.** The service samples the window before and after each
+window read. The sample covers the service process, the login session and
+grants, the owning process and its start time, the window frame, the on-screen
+surfaces of the process, the displays and, if a preview of the window is live,
+its repaint count.
+
+A read is discarded with its image file and AX references if the process,
+grants, displays or window frame changed, if a sheet or popover of the window
+changed, or if a `frontmost` window lost focus. A repaint or AX change during
+the read discards it once, because an animated window may never hold still.
+The service then reads the window again, up to three times in all and only
+while another read fits the request deadline. Input is never repeated. The
+previous AppShot stays current until a new one is published. Screen Recording
+is checked before the read and again just before publication. If it was lost in
+between, the request fails with `SnapshotStale` instead of reading again.
+
+`appshot.observation` carries the result:
+
+| Field | Meaning |
+| --- | --- |
+| `confidence` | `verified` when pixels and AX were corroborated as one state, otherwise `unverified` |
+| `reuse` | `revalidate` when input is possible, `read_only` without Accessibility |
+| `causes` | What was missing for `verified` |
+| `rejected` | The cause of each read that was discarded before this one |
+
+`verified` needs all of these:
+
+- a live preview of the same window
+- a screenshot equal to the preview's newest frame
+- a second AX walk with the same elements
+- another screenshot, requested 50 ms after that walk and equal to the same
+  frame, because a preview sends nothing while its window is still
+- no repaint or AX notification from start to finish
+
+Chromium windows, partial trees and windows with a sheet or popover never
+qualify. No MCP or JavaScript request opens a preview, so their AppShots
+report `unverified` with `frame_fence_unavailable`, and `consistency` stays
+`partial`. The [research note](../research/2026-12-macos-appshot-fence.md)
+has the measurements.
+
+Ordinary title bar buttons can also prevent `verified`. In the macOS guest
+tests, screenshots and preview frames drew the buttons of an unchanged window
+differently. The comparison is exact and excludes no region, so such a window
+stays `unverified`.
+
+`verified` limits how far pixels and AX can disagree. It does not prove that
+they were sampled together. An app that changes AX before the read and paints
+only after the second screenshot can still look steady. No status authorizes
+input. Before every action the service checks that the process, grants and
+displays still match the AppShot, and the backend checks the exact target again.
+
+**Earlier input.** `effect_unconfirmed` means that the AppShot may predate the
+effect of an input already sent to that process. An input counts from its first
+possible write, so a refusal that sent nothing changes nothing.
+Asking macOS to bring a window forward counts as a possible write, even if a
+later check stops the action before it sends a click.
+
+- An input that may have been written but never returned success stays
+  unconfirmed until the process exits. This covers errors, timeouts and
+  cancellation. A later input never clears it.
+- Cancellation before the action has returned its proof leaves the input
+  unconfirmed. If the proof was already returned and only the answer to the
+  caller is late or lost, the proof stays valid for later AppShots. The caller
+  still gets `unknown` or no answer, and the input is never repeated.
+- While a preview is live, every earlier input needs proof: the action read its
+  effect back, and the matching preview frame was shown after that. A completed
+  call or an acknowledgement is not proof.
+- Without a preview nothing can show an effect. `frame_fence_unavailable`
+  already says so, and an input that returned success adds no cause.
+
+The service tracks each window separately. Only a later input to the same
+window, with its own proof, replaces one that returned success without proof.
+Text and slider values, verified scrolling, selections, verified editor
+shortcuts and presses with an expected `effect` are read back. Other presses,
+clicks, menu actions, drags, physical input and ordinary scrolling are not. A
+checked press that does not return `verified` counts as an input that never
+returned success. In a sequence, each step proves only its own press.
+
+After an input that is not read back, a previewed window can stay unconfirmed
+although it already shows the effect. This also happens if the window painted
+the effect before the readback and has not painted since. For each process the
+service keeps the 16 windows last written to. It merges older ones, which can
+keep the cause until the process exits but never clears it. An input without a
+known recipient counts against every previewed window until the service
+restarts.
 
 The service removes temporary capture files and keeps the published image
 in a private runtime directory (0700, files 0600). Its reference expires
@@ -658,11 +744,45 @@ Accessibility element. Each later segment must still reach the initial
 recipient, including when no window was named. A named window and its
 dialog must still own that recipient on the chosen route. A failed
 check after the first write stops typing with
-`CuaActionOutcomeUnknown`. The earlier parts were delivered, so observe again
+`CuaActionOutcomeUnknown`. Some input may already have reached the app. Observe again
 before continuing. The backend does not refocus the window, switch routes or
 retry the text. An ordinary call also stops this way after 45 s, before its
 client stops waiting. The recipient check applies to ordinary
 desktop MCP calls, JavaScript actions and the `set_value` fallback.
+
+For plain `type_text` in an observed, writable native `AXTextField` with
+a readable caret and no selected text, the service checks the character
+count and caret after the last event. For ordinary Unicode text, Sky can
+address the foreground app directly from the first key pair if Accessibility
+confirms the field and the window belong to the same process. It still
+requires that process in front before every pair. A field hosted by another
+process, a missing process ID, control characters, and physical replacements
+keep their original routes.
+
+The readback excludes any selected autocomplete
+suggestion at the caret and waits up to 160 ms for a delayed edit, including
+when only a prefix has appeared. An absent, partial or
+unexpected edit returns `CuaActionOutcomeUnknown`. Input is never repeated.
+An app that rewrites the text can also trigger this stop. Matching counts do
+not prove the characters themselves, so the call grants no verified effect.
+Other recipients, selections and physical replacements keep the ordinary
+posting behavior. Observe the result before continuing.
+
+A line break posts Return, and a tab posts Tab. Either can change the key
+window or move focus. When more text follows, Sky also checks the edits
+through that key before sending the rest. The same editor must report a
+single selection, the expected text length and caret in UTF-16 units, and
+the exact new characters in the inserted range. Only the inserted range is
+read. Without a readable single selection, Sky refuses before typing a
+prefix. This can include a standard one-line text field that reports a
+caret but cannot rule out another selection. Send a navigation key as
+a separate action and observe the next recipient before typing into it.
+For a physical replacement, Sky also waits for Select All to cover
+the original text before typing. If the editor cannot show an edit,
+rewrites it or handles the key as a command, typing can stop after a
+partial write. Extra readbacks count toward the deadline. A final Return or
+Tab has no suffix to withhold. Success still means the last event was
+posted and does not guarantee delivery.
 
 Both `press_key` and `type_text` require the focused element to report
 protection as false or the protection attribute as unsupported. An empty
@@ -810,9 +930,12 @@ it would mark every replacement daemon stale as well. The daemon exits after
   fallback, AX readback, movement and service restart. It also checks
   explicit abort and actual MCP cancellation during a drag, cancellation of
   a queued key and a Return that redirects input to the other window.
-  Before installing the package, the run also sends ordinary MCP typing
-  through the QA daemon. It checks multi-part text, the same redirect on
-  both key routes and a sheet opened after the observation.
+  The installed MCP client and Node REPL use the same service for the
+  typing checks. The fixture records ordinary multi-part text, keys
+  deliberately ignored by a focused field, immediate and delayed focus
+  changes on both key routes, and a sheet opened after the observation.
+  It also checks a multiline insertion and a replacement where Select All
+  takes effect after the first selection read.
   It samples the stack independently. A targeted click that raises its
   window must report `WindowOrderChanged` even if the foreground app and
   pointer stayed put. The fixture also verifies exact activation,
@@ -951,8 +1074,8 @@ service binary into place with a rename, not an in-place overwrite.
   click is reachable only through the service's action request.
 - Window-scoped typing rechecks the key window between parts. A focus
   change after a check and before the application handles the posted key can
-  still redirect that key. Text that names no window follows the current
-  focus and is not rechecked.
+  still redirect that key. Without a named window, Sky rechecks the
+  original focused element and process between parts too.
 - `expand` and `collapse` are advertised from an element's reported state,
   without probing whether its expansion attribute is settable (one more
   round trip per element on every read). An element that reports a state

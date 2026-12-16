@@ -316,6 +316,7 @@ impl Watch<'_> {
                 .is_ok()
             {
                 receipt.outcome = MacEffectOutcome::Verified;
+                guard.confirm_effect();
             }
             break;
         }

@@ -48,6 +48,7 @@ use objc2_core_graphics::{
 };
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 
+use crate::backend::effects::posting_event;
 use crate::keymap;
 use crate::permissions::{self, Permission};
 use crate::types::MouseButton;
@@ -86,8 +87,8 @@ fn gap(_name: &'static str, normal: Duration) -> Duration {
 /// Absolute ceiling, including JS turns with their own deadline. The
 /// key gaps alone account for about 25 s at this limit.
 const MAX_TEXT_KEY_EVENTS: usize = 6_250;
-/// Leave room for recipient checks within the ordinary 45 s budget. In
-/// the guest these took 20 to 33 ms an event, pacing included.
+/// Ordinary typing took 20 to 33 ms per event in the guest. The
+/// 45 s deadline still applies, including any editor readbacks.
 const MAX_DESKTOP_TEXT_KEY_EVENTS: usize = 1_000;
 
 pub fn move_pointer(x: f64, y: f64, interrupted: impl Fn() -> bool) -> Result<(), BackendError> {
@@ -277,6 +278,18 @@ pub enum Route {
     Process(i32),
 }
 
+impl Route {
+    /// The only way to post an event for an action, so that none is sent
+    /// without being recorded first.
+    fn send(self, event: &CGEvent) {
+        posting_event();
+        match self {
+            Self::HidTap => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
+            Self::Process(pid) => CGEvent::post_to_pid(pid, Some(event)),
+        }
+    }
+}
+
 /// Whether a chord posted on [`Route::Process`] takes effect in an
 /// application that is not active.
 ///
@@ -329,13 +342,16 @@ fn guard_keyboard(secure: bool, active: u64, own: u64) -> Result<(), BackendErro
     Ok(())
 }
 
+fn plain_unicode(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{f700}'..='\u{f747}'))
+}
+
 /// Plan the same Unicode pairs as ordinary typing. A control character can
 /// change the responder instead of inserting text, so reject the entire batch.
 pub(crate) fn plain_segments(text: &str) -> Option<Vec<String>> {
-    if text
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{f700}'..='\u{f747}'))
-    {
+    if !plain_unicode(text) {
         return None;
     }
     plan::text_segments(text)
@@ -347,20 +363,47 @@ pub(crate) fn plain_segments(text: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// What must have happened before this keyboard event may be posted.
+/// Inserted holds at most one event's worth of UTF-16. Never log the payload.
+#[derive(Default)]
+pub(crate) enum TextCheck {
+    #[default]
+    Recipient,
+    PlainStart,
+    PlainEnd(usize),
+    Start,
+    Replace,
+    Inserted(Vec<u16>),
+}
+
+// Use the measured field's process queue from the first pair, never as
+// a fallback. The foreground and recipient checks still run for each pair.
+fn plain_route(route: Route, text: &str, target: Option<i32>) -> Route {
+    match (route, target) {
+        (Route::HidTap, Some(pid)) if pid > 0 && !text.is_empty() && plain_unicode(text) => {
+            Route::Process(pid)
+        }
+        _ => route,
+    }
+}
+
 /// Types text as Unicode key events, independent of the keyboard layout.
-pub fn type_text(
+pub(crate) fn type_text(
     route: Route,
     text: &str,
     cancelled: &impl Fn() -> bool,
-    recheck: impl Fn() -> Result<(), BackendError>,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
 ) -> Result<(), BackendError> {
     if text.is_empty() {
-        return Ok(());
+        return recheck(TextCheck::Recipient).map(drop);
     }
     let segments = plan::text_segments(text);
     text_fits(segments.len(), MAX_TEXT_KEY_EVENTS)?;
-    let poster = Poster::new(route)?;
-    post_text_segments(segments, recheck, |segment| {
+    let mut poster = Poster::new(route)?;
+    post_text_segments(segments, recheck, |segment, target| {
+        // Only the initial check can select a target. Every pair after it
+        // uses the same event source and the same destination.
+        poster.route = plain_route(poster.route, text, target);
         let (key_code, units, implied) = match &segment {
             TextSegment::Unicode(units) => (0, Some(units.as_slice()), 0),
             TextSegment::Key(code) => (*code, None, plan::implied_key_flags(*code)),
@@ -375,25 +418,75 @@ pub fn type_text(
     })
 }
 
+fn last_key_with_suffix(segments: &[TextSegment]) -> Option<usize> {
+    segments[..segments.len().saturating_sub(1)]
+        .iter()
+        .rposition(|segment| matches!(segment, TextSegment::Key(_)))
+}
+
+pub(crate) fn requires_edit_proof(value: &str) -> bool {
+    value.contains(['\n', '\r', '\t'])
+        && last_key_with_suffix(&plan::text_segments(value)).is_some()
+}
+
 fn post_text_segments(
     segments: Vec<TextSegment>,
-    recheck: impl Fn() -> Result<(), BackendError>,
-    mut post: impl FnMut(TextSegment) -> Result<(), BackendError>,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
+    mut post: impl FnMut(TextSegment, Option<i32>) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
+    // A queued Return or Tab can move focus after a successful focus check.
+    // Prove the edits through the last such key with a suffix. Proving the
+    // preceding chunks prevents a late prefix from standing in for the key.
+    let boundary = last_key_with_suffix(&segments);
+    let plain = segments.iter().try_fold(0, |count, segment| match segment {
+        TextSegment::Unicode(units) => Some(count + units.len()),
+        TextSegment::Key(_) => None,
+    });
+    let mut check = if plain.is_some() {
+        TextCheck::PlainStart
+    } else if boundary.is_some() {
+        TextCheck::Start
+    } else {
+        TextCheck::Recipient
+    };
     for (index, segment) in segments.into_iter().enumerate() {
         if index > 0 {
             sleep(gap("text", KEY_EVENT_GAP));
-            // Return can dismiss a dialog, and even plain text can move
-            // key focus. Never reroute or retry the rest after a partial write.
-            if recheck().and_then(|()| post(segment)).is_err() {
-                return Err(BackendError::new(
+        }
+        let next = if boundary.is_some_and(|last| index <= last) {
+            TextCheck::Inserted(match &segment {
+                TextSegment::Unicode(units) => units.clone(),
+                TextSegment::Key(keymap::vk::RETURN) => vec![b'\n' as u16],
+                TextSegment::Key(keymap::vk::TAB) => vec![b'\t' as u16],
+                TextSegment::Key(_) => unreachable!("only Return and Tab split text"),
+            })
+        } else {
+            TextCheck::Recipient
+        };
+        let choose_target = matches!(check, TextCheck::PlainStart);
+        if let Err(error) =
+            recheck(check).and_then(|pid| post(segment, if choose_target { pid } else { None }))
+        {
+            return Err(if index == 0 {
+                error
+            } else {
+                BackendError::new(
                     BackendErrorCode::CuaActionOutcomeUnknown,
                     "macOS typing was interrupted after a partial write; observe again",
-                ));
-            }
-        } else {
-            post(segment)?;
+                )
+            });
         }
+        check = next;
+    }
+    // A successful post is not an edit. No more events may be sent from
+    // this point, even when the editor has not moved at all.
+    if let Some(units) = plain {
+        recheck(TextCheck::PlainEnd(units)).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "The macOS text edit could not be confirmed. Observe again. Do not repeat.",
+            )
+        })?;
     }
     Ok(())
 }
@@ -550,10 +643,7 @@ impl Poster {
     fn post(&self, event: &CGEvent) {
         #[cfg(test)]
         sweep::posted(event);
-        match self.route {
-            Route::HidTap => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
-            Route::Process(pid) => CGEvent::post_to_pid(pid, Some(event)),
-        }
+        self.route.send(event);
     }
 
     fn mouse(
@@ -786,13 +876,16 @@ mod tests {
         let mut posted = Vec::new();
         let err = post_text_segments(
             plan::text_segments("\nprivate suffix"),
-            || {
+            |check| {
+                if matches!(check, TextCheck::Start) {
+                    return Ok(None);
+                }
                 Err(BackendError::new(
                     BackendErrorCode::SnapshotStale,
                     "sibling took focus",
                 ))
             },
-            |segment| {
+            |segment, _| {
                 posted.push(segment);
                 Ok(())
             },
@@ -803,23 +896,171 @@ mod tests {
     }
 
     #[test]
+    fn only_a_measured_foreground_insertion_uses_its_own_queue() {
+        use Route::*;
+        let text = "a".repeat(47);
+        assert_eq!(plain_route(HidTap, &text, Some(7)), Process(7));
+        assert_eq!(plain_route(HidTap, &text, None), HidTap);
+        assert_eq!(plain_route(HidTap, &text, Some(0)), HidTap);
+        assert_eq!(plain_route(HidTap, "", Some(7)), HidTap);
+        assert_eq!(plain_route(Process(8), &text, Some(7)), Process(8));
+        for control in ["\na", "send\n", "\t", "\u{2028}", "\u{f701}", "\x08"] {
+            assert_eq!(plain_route(HidTap, control, Some(7)), HidTap);
+        }
+    }
+
+    #[test]
+    fn plain_readback_counts_utf16_units_once_after_all_chunks() {
+        let chunks = plan::text_segments(&("a".repeat(19) + "🦀"));
+        let sent = std::cell::Cell::new(0);
+        let done = std::cell::Cell::new(false);
+        post_text_segments(
+            chunks,
+            |check| {
+                match (sent.get(), check) {
+                    (0, TextCheck::PlainStart) | (1, TextCheck::Recipient) => (),
+                    (2, TextCheck::PlainEnd(21)) => assert!(!done.replace(true)),
+                    _ => panic!("unexpected editor check"),
+                }
+                Ok(Some(7))
+            },
+            |_, target| {
+                assert_eq!(target, (sent.get() == 0).then_some(7));
+                sent.set(sent.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(done.get());
+    }
+
+    #[test]
+    fn plain_text_does_not_report_completion_or_retry_a_missing_edit() {
+        let chunks = plan::text_segments(&"a".repeat(45));
+        let sent = std::cell::Cell::new(0);
+        let result = post_text_segments(
+            chunks,
+            |_| {
+                if sent.get() == 3 {
+                    return Err(BackendError::new(
+                        BackendErrorCode::SnapshotStale,
+                        "the focused editor did not change",
+                    ));
+                }
+                Ok(None)
+            },
+            |_, _| {
+                sent.set(sent.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(sent.get(), 3);
+        assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
+    }
+
+    #[test]
+    fn refuse_before_the_prefix_when_the_editor_cannot_prove_an_edit() {
+        for value in ["hello\nworld", "hello\tworld", "\n\n"] {
+            assert!(requires_edit_proof(value));
+            let error = post_text_segments(
+                plan::text_segments(value),
+                |check| {
+                    assert!(matches!(check, TextCheck::Start));
+                    Err(BackendError::new(
+                        BackendErrorCode::ActionUnsupportedForEnvironment,
+                        "selection unavailable",
+                    ))
+                },
+                |_, _| panic!("sent a prefix"),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "ActionUnsupportedForEnvironment");
+        }
+        for value in ["", "hi", "hi\r\n", "a\t"] {
+            assert!(!requires_edit_proof(value));
+        }
+    }
+
+    #[test]
+    fn typing_waits_for_the_edit_even_if_the_recipient_has_not_changed() {
+        for text in ["\nsuffix", "\r\nsuffix", "\tsuffix", "🦀\nnext"] {
+            let mut posted = Vec::new();
+            let result = post_text_segments(
+                plan::text_segments(text),
+                |check| match check {
+                    // The focused app still answers AX while Return is queued.
+                    TextCheck::Inserted(units) if units == [10] || units == [9] => Err(
+                        BackendError::new(BackendErrorCode::SnapshotStale, "no edit"),
+                    ),
+                    _ => Ok(None),
+                },
+                |segment, _| {
+                    posted.push(segment);
+                    Ok(())
+                },
+            );
+            assert_eq!(result.unwrap_err().code, "CuaActionOutcomeUnknown");
+            assert_eq!(posted.len(), 1 + usize::from(text.starts_with('🦀')));
+            assert!(matches!(posted.last(), Some(TextSegment::Key(_))));
+        }
+    }
+
+    #[test]
+    fn a_delayed_prefix_cannot_count_as_the_line_break() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        post_text_segments(
+            plan::text_segments("🦀\r\nsecond\tmore"),
+            |check| {
+                steps.borrow_mut().push(match check {
+                    TextCheck::Start => String::new(),
+                    TextCheck::Inserted(units) => String::from_utf16(&units).unwrap(),
+                    _ => panic!("missing edit check"),
+                });
+                Ok(Some(7))
+            },
+            |_, target| {
+                assert_eq!(target, None);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(steps.into_inner(), ["", "🦀", "\n", "second", "\t"]);
+
+        // No suffix to redirect, so a final Return requires only the
+        // ordinary per-event recipient check.
+        let posted = std::cell::Cell::new(0);
+        post_text_segments(
+            plan::text_segments("send\n"),
+            |check| {
+                assert!(matches!(check, TextCheck::Recipient));
+                Ok(None)
+            },
+            |_, _| {
+                posted.set(posted.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(posted.get(), 2);
+    }
+
+    #[test]
     fn text_rechecks_the_recipient_before_each_later_part() {
         let segments = plan::text_segments("first\tsecond\nthird");
         let steps = std::cell::RefCell::new(Vec::new());
         post_text_segments(
             segments.clone(),
-            || {
+            |_| {
                 steps.borrow_mut().push(None);
-                Ok(())
+                Ok(None)
             },
-            |segment| {
+            |segment, _| {
                 steps.borrow_mut().push(Some(segment));
                 Ok(())
             },
         )
         .unwrap();
-        let mut expected: Vec<_> = segments.into_iter().flat_map(|s| [None, Some(s)]).collect();
-        expected.remove(0);
+        let expected: Vec<_> = segments.into_iter().flat_map(|s| [None, Some(s)]).collect();
         assert_eq!(steps.into_inner(), expected);
     }
 

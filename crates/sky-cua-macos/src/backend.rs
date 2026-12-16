@@ -12,7 +12,9 @@ mod app_state;
 mod cross_drag;
 pub(crate) mod cua;
 mod delivery;
+pub(crate) mod effects;
 pub(crate) mod focus;
+mod observation;
 mod scroll;
 mod window_order;
 
@@ -22,9 +24,10 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBu
 use sky_cua_platform::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScope, CaptureScreenMode, DiagnosticEntry, DisplayInfo,
-    DisplayTarget, DoctorReport, EnvironmentInfo, InputBackendKind, PortalCapabilities,
-    ScrollDirection, SemanticBackendKind, SessionKind, SessionPresenceIntent,
-    SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo, WindowTarget,
+    DisplayTarget, DoctorReport, EnvironmentInfo, InputBackendKind, ObservationClose,
+    ObservationMark, PortalCapabilities, ScrollDirection, SemanticBackendKind, SessionKind,
+    SessionPresenceIntent, SessionPresenceStatus, ToolAvailability, ToolCapabilities, WindowInfo,
+    WindowTarget,
 };
 use sky_cua_platform::new_snapshot_id;
 
@@ -62,6 +65,8 @@ pub struct MacosDesktopBackend {
     pub(crate) ax: AxRuntime,
     power: PowerAssertionManager,
     order: window_order::WindowOrder,
+    observations: observation::Observations,
+    pub(crate) previews: capture::preview::Registry,
 }
 
 impl MacosDesktopBackend {
@@ -71,6 +76,8 @@ impl MacosDesktopBackend {
             ax: AxRuntime::new(),
             power: PowerAssertionManager::default(),
             order: window_order::WindowOrder::default(),
+            observations: observation::Observations::default(),
+            previews: capture::preview::Registry::default(),
         }
     }
 
@@ -189,7 +196,7 @@ impl MacosDesktopBackend {
 
     /// The environment and the grant state it was derived from, read once.
     fn probe() -> (EnvironmentInfo, PermissionStatus) {
-        let status = permissions::status();
+        let status = permissions::for_read();
         (
             environment_from(status, displays::enumerate_displays()),
             status,
@@ -465,7 +472,9 @@ impl DesktopBackend for MacosDesktopBackend {
             ));
         }
 
+        let provisional = self.provisional(&snapshot_id);
         let mut focused_app = None;
+        let mut witness = None;
         let (source, scope) = if let Some(target) = target {
             let inventory = self.ax.windows().await;
             let window = windows::resolve_window_target(&inventory.rows, &target)?;
@@ -474,6 +483,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 .remember(&snapshot_id, &window, &inventory, &mut diagnostics)
                 .await;
             record_window_focus(&window, &mut diagnostics);
+            witness = self.witness(&window).filter(|_| children.is_empty());
             focused_app = Some(windows::window_to_focused_app(
                 &window,
                 &environment.displays,
@@ -500,9 +510,12 @@ impl DesktopBackend for MacosDesktopBackend {
             ));
         };
 
-        let capture = capture::capture(&snapshot_id, source, scope)
-            .await?
-            .finish();
+        let capture = capture::capture(&snapshot_id, source, scope, witness).await?;
+        self.observations
+            .record(&snapshot_id, None, capture.matched);
+        let capture = capture.finish();
+        let raises = self.raises(&snapshot_id);
+        provisional.keep();
 
         Ok(AppStateSnapshot {
             snapshot_id,
@@ -512,14 +525,51 @@ impl DesktopBackend for MacosDesktopBackend {
             focused_app,
             capture: Some(capture),
             elements: Vec::new(),
-            diagnostics: [diagnostics.finish(), self.order.take()].concat(),
+            diagnostics: [diagnostics.finish(), raises].concat(),
             app_guidance: None,
             doctor_report: None,
             agent_cursor: None,
         })
     }
 
+    async fn open_observation(
+        &self,
+        window: &WindowInfo,
+    ) -> Result<Option<ObservationMark>, BackendError> {
+        self.open(window).await.map(Some)
+    }
+
+    async fn close_observation(
+        &self,
+        snapshot: &AppStateSnapshot,
+        opened: &ObservationMark,
+    ) -> ObservationClose {
+        self.close(snapshot, opened).await
+    }
+
+    async fn sample_observation(&self, mark: &ObservationMark) -> Option<ObservationMark> {
+        self.sample(
+            mark.pid,
+            mark.window_id,
+            Some(permissions::screen_capture()),
+        )
+    }
+
+    fn discard_observation(&self, snapshot_id: &str) {
+        self.discard(snapshot_id);
+    }
+
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
+        if cua::Turn::current().is_none() {
+            // Every write belongs to a turn, so that it is recorded.
+            let writer = self
+                .observations
+                .effects
+                .writer([request.resolved_focused_app.as_ref()]);
+            return cua::Turn::desktop(Default::default(), false, writer)
+                .scope(self.execute_action(request))
+                .await;
+        }
         if request.arguments["background_only"] == true {
             return self.background_action(&request).await;
         }
@@ -630,7 +680,7 @@ impl DesktopBackend for MacosDesktopBackend {
         // Dropping the request cannot abort a running blocking task. Signal
         // the owner of a held gesture so it stops moving and releases once.
         let (cancel, _request) = tokio::sync::oneshot::channel::<()>();
-        let turn = cua::Turn::current();
+        let turn = cua::Turn::current().expect("every action runs inside a turn");
         let ax = self.ax.clone();
         // Pointer routes that leave the window where it was in the stack.
         let background = match route {
@@ -644,35 +694,34 @@ impl DesktopBackend for MacosDesktopBackend {
         };
         let (posted, background) =
             tokio::task::spawn_blocking(move || -> Result<_, BackendError> {
-                if let Some(turn) = &turn {
-                    turn.begin_write()?;
-                }
                 let sent = std::cell::Cell::new(false);
                 let began = std::time::Instant::now();
-                let recipient = std::cell::OnceCell::new();
-                let result = actions::perform(
-                    input,
-                    route,
-                    || cancel.is_closed() || turn.as_ref().is_some_and(cua::Turn::cancelled),
-                    || {
-                        let current = cua::recheck_text(
-                            turn.as_ref(),
-                            &ax,
-                            &request,
-                            route,
-                            began.elapsed(),
-                        )?;
-                        if recipient.get().is_some_and(|first| first != &current) {
-                            return Err(BackendError::new(
-                                BackendErrorCode::SnapshotStale,
-                                "Keyboard recipient changed. Observe again.",
-                            ));
-                        }
-                        let _ = recipient.set(current);
-                        Ok(())
-                    },
-                    &sent,
-                );
+                let recipient = std::cell::Cell::new(None);
+                let perform = || {
+                    actions::perform(
+                        input,
+                        route,
+                        || cancel.is_closed() || turn.cancelled(),
+                        |check| {
+                            let current = cua::recheck_text(
+                                Some(&turn),
+                                &ax,
+                                &request,
+                                route,
+                                began.elapsed(),
+                                crate::ax::KeyboardProbe {
+                                    previous: recipient.take(),
+                                    check,
+                                },
+                            )?;
+                            let target = current.plain_target;
+                            recipient.set(Some(current));
+                            Ok(target)
+                        },
+                        &sent,
+                    )
+                };
+                let result = turn.post(perform);
                 Ok((result, background.filter(|_| sent.get())))
             })
             .await
@@ -708,7 +757,12 @@ impl DesktopBackend for MacosDesktopBackend {
         request: ActionRequest,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<ActionOutcome, BackendError> {
-        cua::Turn::desktop(cancellation, request.arguments["background_only"] == true)
+        let background_only = request.arguments["background_only"] == true;
+        let writer = self
+            .observations
+            .effects
+            .writer([request.resolved_focused_app.as_ref()]);
+        cua::Turn::desktop(cancellation, background_only, writer)
             .scope(self.execute_action(request))
             .await
     }
@@ -722,7 +776,11 @@ impl DesktopBackend for MacosDesktopBackend {
         dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::MacEffectReceipt, BackendError> {
-        cua::Turn::run(cancellation, self.ax.sequence_press(dispatch)).await
+        let writer = self
+            .observations
+            .effects
+            .writer([dispatch.snapshot.focused_app.as_ref()]);
+        cua::Turn::run(cancellation, writer, self.ax.sequence_press(dispatch)).await
     }
 
     async fn execute_cua_action(

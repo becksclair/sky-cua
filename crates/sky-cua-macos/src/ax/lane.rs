@@ -49,6 +49,8 @@ pub(crate) struct LaneContext {
     /// The application element, with `MESSAGING_TIMEOUT` set.
     pub app: AxElement,
     pub(super) tracker: std::cell::RefCell<Option<super::revision::Tracker>>,
+    /// The subscription of one observation read in progress.
+    pub(super) watch: std::cell::RefCell<Option<super::fence::Watch>>,
 }
 
 /// Lets a running job see that its caller has stopped waiting for it.
@@ -84,6 +86,14 @@ impl JobGuard<'_> {
             turn.begin_write()?;
         }
         Ok(())
+    }
+
+    /// Call after reading back what the last write changed. An
+    /// acknowledgement is not a readback.
+    pub(super) fn confirm_effect(&self) {
+        if let Some(turn) = &self.turn {
+            turn.confirm_effect();
+        }
     }
 
     /// Fails when the caller has stopped waiting. Call before each AX write.
@@ -462,6 +472,7 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
         pid,
         app,
         tracker: Default::default(),
+        watch: Default::default(),
     };
     let mut last_pump = std::time::Instant::now();
     loop {
@@ -474,6 +485,7 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
             } else if let Some(t) = tracker.as_ref() {
                 t.pump();
             }
+            context.watch.borrow_mut().take_if(|watch| watch.expired());
             last_pump = std::time::Instant::now();
         }
         let watching = context.tracker.borrow().is_some();
@@ -606,6 +618,16 @@ mod tests {
 
     #[tokio::test]
     async fn effect_lane_skips_expired_queued_input_and_drains_an_admitted_write() {
+        use crate::backend::cua::Turn;
+        use crate::backend::effects::Effects;
+
+        let owner =
+            sky_cua_platform::process::darwin::process_generation(std::process::id()).unwrap();
+        let app = serde_json::from_value(serde_json::json!({
+            "app_id": "test", "name": "test", "pid": owner.pid, "window_handle": "1",
+        }))
+        .unwrap();
+        let [drained_write, queued] = [Effects::default(), Effects::default()];
         let lanes = Lanes::default();
         let (entered, started) = oneshot::channel();
         let (resume, wait) = mpsc::channel();
@@ -614,9 +636,11 @@ mod tests {
         let task = tokio::spawn({
             let lanes = lanes.clone();
             let cancel = cancel.clone();
+            let writer = drained_write.writer([Some(&app)]);
             async move {
-                crate::backend::cua::Turn::run(
+                Turn::run(
                     cancel,
+                    writer,
                     lanes.run_effect(
                         -169,
                         Instant::now() + Duration::from_secs(3),
@@ -634,14 +658,18 @@ mod tests {
         });
         started.await.unwrap();
         cancel.cancel();
-        let late = lanes
-            .run_effect(
+        let late = Turn::run(
+            Default::default(),
+            queued.writer([Some(&app)]),
+            lanes.run_effect(
                 -169,
                 Instant::now() + Duration::from_millis(10),
                 |_, _| -> Result<(), BackendError> { panic!("expired action reached lane") },
-            )
-            .await;
+            ),
+        )
+        .await;
         assert!(late.is_err());
+        assert!(!queued.pending(owner, Some(Duration::ZERO)));
         assert!(!task.is_finished());
         resume.send(()).unwrap();
         assert_eq!(
@@ -649,6 +677,8 @@ mod tests {
             "CuaActionOutcomeUnknown"
         );
         cleanup.await.unwrap();
+        // The write may still take effect, even without a preview to show it.
+        assert!(drained_write.pending(owner, None));
         lanes
             .run(-169, Duration::from_secs(1), |_, _| Ok(()))
             .await
@@ -814,7 +844,9 @@ mod tests {
                 send.send(2).unwrap();
                 Ok(())
             });
-            let result = Turn::run(cancellation, work).await.unwrap_err();
+            let result = Turn::run(cancellation, Default::default(), work)
+                .await
+                .unwrap_err();
             assert_eq!(
                 received.try_iter().collect::<Vec<_>>(),
                 if started { vec![1] } else { vec![] }
