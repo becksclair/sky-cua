@@ -82,7 +82,6 @@ FUNCTIONAL_SUITES = (
     "dialogs",
     "dialogs-installed",
     "display-recovery",
-    "exclusion",
     "gestures",
     "indexed",
     "menu",
@@ -99,7 +98,19 @@ FUNCTIONAL_SUITES = (
 WAVE = (*FUNCTIONAL_SUITES, *TIMED_SOLO_SUITES)
 # Older source probes, and the suites that combine them. Among others they cover native
 # clicks, slow reads and the engine checks. Run them with `just verify-macos-smokes`.
-NOT_IN_WAVE = ("all", "chromium", "electron", "engines", "native", "preflight", "probes", "sampler")
+# Exclusion only measures captures. Its verdict also needs a recording of the guest's
+# display, which Sky Box does not serve. See scanout.py.
+NOT_IN_WAVE = (
+    "all",
+    "chromium",
+    "electron",
+    "engines",
+    "exclusion",
+    "native",
+    "preflight",
+    "probes",
+    "sampler",
+)
 
 # Fast mode checks every effect and fault, and leaves the benchmarks to a full wave.
 FAST_DEFERRED = ("native-timing", "preview-regions")
@@ -207,6 +218,7 @@ class Plan:
             "fresh": names("planned"),
             "reused": names("reused"),
             "deferred": names("deferred"),
+            "not_in_wave": list(NOT_IN_WAVE),
             "estimated_guest_seconds": max(lanes, default=0)
             + sum(job.seconds for job in self.timed),
             "problems": self.problems,
@@ -940,6 +952,7 @@ def describe(plan: dict[str, Any], suites: dict[str, dict[str, Any]]) -> str:
     for name, row in suites.items():
         groups.setdefault(f"{row['status']} ({'; '.join(row['reasons'])})", []).append(name)
     lines += [f"{outcome}: {', '.join(names)}" for outcome, names in groups.items()]
+    lines.append(f"not in the wave: {', '.join(plan['not_in_wave'])}")
     return "\n".join([*lines, *(f"problem: {problem}" for problem in plan["problems"])])
 
 

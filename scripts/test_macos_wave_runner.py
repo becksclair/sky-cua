@@ -182,7 +182,10 @@ def test_every_smoke_suite_has_one_place_in_the_wave() -> None:
     assert set(run_wave.WAVE) <= choices
     assert len(set(run_wave.WAVE)) == len(run_wave.WAVE)
     assert not set(run_wave.WAVE) & set(run_wave.NOT_IN_WAVE)
-    assert verify.SUITES.keys() == set(run_wave.WAVE)
+    # The guest only measures for exclusion. Exit code 0 is not its verdict.
+    assert verify.SUITES.keys() - set(run_wave.WAVE) == {"exclusion"}
+    assert set(run_wave.WAVE) <= verify.SUITES.keys()
+    assert "exclusion" in run_wave.NOT_IN_WAVE
     assert run_wave.SECONDS.keys() <= set(run_wave.WAVE)
 
 
@@ -348,12 +351,12 @@ def test_modes_differ_only_in_repetitions_and_benchmarks(tmp_path: Path) -> None
 
 
 def test_functional_failure_runs_the_rest_and_blocks_every_measurement(tmp_path: Path) -> None:
-    box = FakeBox(tmp_path, broken=("exclusion",))
+    box = FakeBox(tmp_path, broken=("presence",))
     code, summary = _wave(_plan(), box, tmp_path)
     assert code == 1 and summary["state"] == "failed"
     rows = summary["suites"]
-    assert rows["exclusion"]["status"] == "failed"
-    assert {rows[s]["status"] for s in run_wave.FUNCTIONAL_SUITES if s != "exclusion"} == {"passed"}
+    assert rows["presence"]["status"] == "failed"
+    assert {rows[s]["status"] for s in run_wave.FUNCTIONAL_SUITES if s != "presence"} == {"passed"}
     assert {rows[s]["status"] for s in run_wave.TIMED_SOLO_SUITES} == {"blocked"}
 
 
@@ -677,14 +680,14 @@ def test_reuse_fails_closed(tmp_path: Path) -> None:
 
 
 def test_failed_wave_resumes_on_the_same_archive(tmp_path: Path) -> None:
-    box = FakeBox(tmp_path, broken=("exclusion", "cua"))
+    box = FakeBox(tmp_path, broken=("presence", "cua"))
     code, _ = _wave(_plan(), box, tmp_path, "first")
     assert code == 1
     baseline = run_wave.load_baseline(tmp_path / "first/wave.json")
     rows = run_wave.decide("full", baseline["archive"], INPUTS, CONDITIONS, baseline)
     fresh = {suite for suite, row in rows.items() if row["status"] == "planned"}
     # An approval needs the app that upgrade-denied installs in the same guest.
-    assert fresh == {"exclusion", "cua", "launch", "upgrade-denied", *run_wave.TIMED_SOLO_SUITES}
+    assert fresh == {"presence", "cua", "launch", "upgrade-denied", *run_wave.TIMED_SOLO_SUITES}
     assert "installs the app for cua, launch" in rows["upgrade-denied"]["reasons"]
 
     plan = run_wave.make_plan("full", rows, INPUTS, 2)
@@ -768,11 +771,13 @@ def test_dry_run_prints_the_plan_without_a_guest(
     assert plan["deferred"] == ["preview-regions", "native-timing"]
     assert plan["reused"] == [] and len(plan["fresh"]) == len(run_wave.WAVE) - 2
     assert plan["estimated_guest_seconds"] > 0
+    assert plan["not_in_wave"] == list(run_wave.NOT_IN_WAVE)
     # Missing inputs show up here rather than halfway through a wave.
     assert any("MACOS_QA_FENCE_BASE is missing for appshot-fence" in p for p in plan["problems"])
     assert run_wave.main(["--dry-run"], box) == 0
     text = capsys.readouterr().out
     assert "then alone: sequence" in text and "problem: " in text
+    assert "not in the wave: all, " in text
     assert box.events == []
 
 

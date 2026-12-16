@@ -394,6 +394,12 @@ The wave leaves out `native`, `engines`, `probes` and the other source probes in
 `NOT_IN_WAVE`. Some native clicks, slow reads and engine checks exist only there.
 Run them with `just verify-macos-smokes` when a change affects them.
 
+It also leaves out `exclusion`, which only measures captures in the guest. Its
+verdict needs a recording of the guest's display from the host, and Sky Box does
+not serve that display. When the component comparison requires `exclusion`,
+[record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host). The plan
+and `wave.json` list every suite that the wave leaves out as `not_in_wave`.
+
 | Mode | Use | `sequence` and `checked-effects` | `native-timing` and `preview-regions` |
 | --- | --- | --- | --- |
 | `--mode fast` | Pull requests and candidates in progress | 5 repetitions | Deferred, or reused |
