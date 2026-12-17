@@ -772,6 +772,7 @@ def test_dry_run_prints_the_plan_without_a_guest(
         "checked-effects",
         "effects",
         "fast-actions",
+        "operator",
         "appshot-fence",
     ]
     assert plan["deferred"] == ["preview-regions", "native-timing"]
