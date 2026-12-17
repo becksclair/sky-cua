@@ -86,6 +86,24 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// must not allocate or query the windowing system.
     fn slot(&self, index: usize) -> SurfaceSlot;
 
+    /// Stable screen identifier for the output at `index`, used by presentation-time
+    /// guidance screen validation and output-local anchoring.
+    fn surface_screen_id(&self, _index: usize) -> Option<String> {
+        None
+    }
+
+    /// Whether the session screen is currently locked. Guidance annotations
+    /// never remain visible over a lock screen.
+    fn screen_locked(&self) -> bool {
+        false
+    }
+
+    /// Queries the live window-server state of `window_id` for presentation-time
+    /// guidance validation (presence, active Space, owner PID, bounds, ambiguity).
+    fn target_live_state(&self, _window_id: &str) -> Option<crate::guidance::TargetLiveState> {
+        None
+    }
+
     /// Outputs the windowing system currently advertises. It can exceed the
     /// surface count after a hot-plug the platform has not covered.
     fn advertised_output_count(&self) -> usize;
@@ -133,6 +151,14 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// every application window when it names none. A platform that cannot
     /// stack its surfaces with application windows ignores it.
     fn set_stacking_target(&mut self, _window_handle: Option<&str>) {}
+
+    /// Re-verifies window stacking on idle ticks while static marks remain
+    /// presented without requiring a GPU redraw. Returns `true` when stacking
+    /// changed in a way that requires a fresh draw/hide cycle (for example,
+    /// the target vanished or moved to a different display).
+    fn maintain_stacking(&mut self) -> bool {
+        false
+    }
 
     /// A window-scoped cursor and its feedback may be clipped to one output.
     /// The other surfaces still take frames to clear their previous contents.

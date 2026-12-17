@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use crate::guidance::primitives::{
+    GuidanceUniform, MAX_GUIDANCE_PRIMITIVES, guidance_primitives_as_bytes,
+    guidance_uniform_as_bytes,
+};
 use crate::renderer::{
     CursorImage,
     animation::{AnimationClock, SystemClock},
@@ -11,6 +15,7 @@ use crate::renderer::{
         AgentEffectPoint, AgentEffectUniform, MAX_EFFECT_POINTS, build_effect_uniform,
         effect_points_as_bytes, effect_uniform_as_bytes,
     },
+    guidance_shader::{GuidanceGpuResources, create_guidance_pipeline},
     scene::{SurfaceDrawRequest, SurfaceDrawSpec},
     shaders::{create_effect_bind_group_layout, create_effect_pipeline},
     surface::{
@@ -77,11 +82,13 @@ pub struct WgpuOverlayRenderer {
     device: ::wgpu::Device,
     queue: ::wgpu::Queue,
     pipeline: Option<::wgpu::RenderPipeline>,
+    guidance_pipeline: Option<::wgpu::RenderPipeline>,
     pipeline_format: Option<::wgpu::TextureFormat>,
     bind_group_layout: ::wgpu::BindGroupLayout,
     bind_group: ::wgpu::BindGroup,
     uniform_buffer: ::wgpu::Buffer,
     point_buffer: ::wgpu::Buffer,
+    guidance: GuidanceGpuResources,
     clock: Box<dyn AnimationClock>,
     info: RendererInfo,
     /// Render-pass clear color. Transparent for the production click-through
@@ -188,6 +195,7 @@ impl WgpuOverlayRenderer {
             &point_buffer,
             cursor,
         );
+        let guidance = GuidanceGpuResources::new(&device, &queue);
 
         let adapter_info = adapter.get_info();
         let info = RendererInfo {
@@ -202,11 +210,13 @@ impl WgpuOverlayRenderer {
             device,
             queue,
             pipeline: None,
+            guidance_pipeline: None,
             pipeline_format: None,
             bind_group_layout,
             bind_group,
             uniform_buffer,
             point_buffer,
+            guidance,
             clock,
             info,
             clear_color: ::wgpu::Color::TRANSPARENT,
@@ -324,10 +334,11 @@ impl WgpuOverlayRenderer {
             });
 
             self.ensure_pipeline(format);
+            let now_ms = self.clock.now_ms();
             let (uniform, points) = build_effect_uniform(super::buffers::EffectUniformInput {
                 width: spec.width.max(1),
                 height: spec.height.max(1),
-                now_ms: self.clock.now_ms(),
+                now_ms,
                 cursor: spec.cursor,
                 effect: spec.effect.as_ref(),
                 glow_active: spec.glow_active,
@@ -343,6 +354,41 @@ impl WgpuOverlayRenderer {
             pass.set_pipeline(self.pipeline.as_ref().expect("pipeline initialized"));
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+
+            let prim_count = spec.guidance.len().min(MAX_GUIDANCE_PRIMITIVES);
+            if prim_count > 0 {
+                let g_uniform = GuidanceUniform {
+                    viewport: [
+                        spec.width.max(1) as f32 * render_scale,
+                        spec.height.max(1) as f32 * render_scale,
+                        (now_ms % 104_000) as f32,
+                        render_scale,
+                    ],
+                    flags: [
+                        prim_count as u32,
+                        u32::from(spec.guidance_reduced_motion),
+                        0,
+                        0,
+                    ],
+                };
+                self.queue.write_buffer(
+                    &self.guidance.uniform_buffer,
+                    0,
+                    guidance_uniform_as_bytes(&g_uniform),
+                );
+                self.queue.write_buffer(
+                    &self.guidance.primitive_buffer,
+                    0,
+                    guidance_primitives_as_bytes(&spec.guidance[..prim_count]),
+                );
+                pass.set_pipeline(
+                    self.guidance_pipeline
+                        .as_ref()
+                        .expect("guidance pipeline initialized"),
+                );
+                pass.set_bind_group(0, &self.guidance.bind_group, &[]);
+                pass.draw(0..6, 0..prim_count as u32);
+            }
         }
         self.queue.submit(Some(encoder.finish()));
         texture.present();
@@ -355,6 +401,11 @@ impl WgpuOverlayRenderer {
         self.pipeline = Some(create_effect_pipeline(
             &self.device,
             &self.bind_group_layout,
+            format,
+        ));
+        self.guidance_pipeline = Some(create_guidance_pipeline(
+            &self.device,
+            &self.guidance.bind_group_layout,
             format,
         ));
         self.pipeline_format = Some(format);

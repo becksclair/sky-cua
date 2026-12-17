@@ -6,6 +6,8 @@
 
 use sky_cua_platform::model::AgentOverlayGestureKind;
 
+use crate::guidance::GuidancePrimitive;
+
 /// A point in surface-local pixels where the cursor should be drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CursorPoint {
@@ -51,6 +53,11 @@ pub struct SurfaceDrawSpec {
     /// Smoke-aura master alpha in `[0, 1]`: the motion driver's cloud bloom.
     /// 1.0 is full presence (the pre-motion behavior).
     pub cursor_cloud_alpha: f32,
+    /// Bounded guided annotation primitives for this surface (physical buffer px).
+    /// Separate from cursor/gesture feedback; empty incurs zero guidance draw calls.
+    pub guidance: Vec<GuidancePrimitive>,
+    /// Global reduced-motion flag forwarded to the guidance shader.
+    pub guidance_reduced_motion: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

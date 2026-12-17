@@ -119,6 +119,7 @@ fn shut_down_backend(backend: &mut OverlayHostBackend) {
         sequence: None,
         reason: None,
         arrival_wait: None,
+        guidance: None,
     });
 }
 

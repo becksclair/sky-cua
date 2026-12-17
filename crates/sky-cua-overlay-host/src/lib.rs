@@ -1,14 +1,16 @@
 use std::collections::VecDeque;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sky_cua_platform::model::{
     AgentCursorBackendKind, AgentCursorCapabilities, AgentCursorPointerTrackingBackendKind,
     AgentCursorRendererBackendKind, AgentCursorState, AgentCursorSystemCursorBackendKind,
     AgentOverlayEffectsCapabilities, AgentOverlayGestureEvent, AgentOverlayGestureKind,
-    AgentOverlayHostLifecycleState, DiagnosticEntry,
+    AgentOverlayHostLifecycleState, DiagnosticEntry, GuidanceCommand, GuidanceStatus,
 };
 
 pub mod cursor_motion;
+pub mod guidance;
 #[cfg(target_os = "linux")]
 mod layer_shell;
 #[cfg(target_os = "macos")]
@@ -103,6 +105,26 @@ pub struct OverlayHostMessage {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrival_wait: Option<OverlayArrivalWaitRequest>,
+    /// Bounded guided-annotation command (guide-only; carries no input or execution path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<GuidanceCommand>,
+}
+
+impl OverlayHostMessage {
+    /// Builds a protocol message carrying a single guided-annotation command.
+    #[must_use]
+    pub fn guidance_command(command: GuidanceCommand) -> Self {
+        Self {
+            version: OVERLAY_HOST_PROTOCOL_VERSION,
+            kind: OverlayHostMessageKind::Guidance,
+            state: None,
+            gesture: None,
+            sequence: None,
+            reason: None,
+            arrival_wait: None,
+            guidance: Some(command),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,6 +139,7 @@ pub enum OverlayHostMessageKind {
     Shutdown,
     AnimateGesture,
     WaitForArrival,
+    Guidance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -144,6 +167,8 @@ pub struct OverlayHostReply {
     pub motion: Option<OverlayMotionStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrival_wait: Option<OverlayArrivalWaitReply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance_status: Option<GuidanceStatus>,
     #[serde(default)]
     pub diagnostics: Vec<DiagnosticEntry>,
 }
@@ -192,11 +217,12 @@ pub struct OverlayMotionStatus {
     pub pending_gesture_feedback: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct NoopOverlayBackend {
     state: Option<AgentCursorState>,
     reason: Option<String>,
     gesture_tracker: GestureEventTracker,
+    guidance: guidance::GuidanceStore,
 }
 
 impl NoopOverlayBackend {
@@ -206,6 +232,7 @@ impl NoopOverlayBackend {
             state: None,
             reason: Some(reason.into()),
             gesture_tracker: GestureEventTracker::default(),
+            guidance: guidance::GuidanceStore::new(),
         }
     }
 
@@ -236,12 +263,14 @@ impl NoopOverlayBackend {
             active_output_count: Some(0),
             rendered_output_count: Some(0),
             adapter_name: None,
+            guidance: Some(guidance::GuidanceStore::new().capabilities(false, false, true)),
         }
     }
 
     #[must_use]
     pub fn capabilities(&self) -> AgentCursorCapabilities {
         let mut capabilities = Self::default_capabilities();
+        capabilities.guidance = Some(self.guidance.capabilities(false, false, true));
         if let Some(reason) = self.reason.clone() {
             capabilities.reason = Some(reason);
         }
@@ -263,8 +292,31 @@ impl NoopOverlayBackend {
         match message.kind {
             OverlayHostMessageKind::Hello
             | OverlayHostMessageKind::Ping
-            | OverlayHostMessageKind::Shutdown
             | OverlayHostMessageKind::Capabilities => self.reply(true, Vec::new()),
+            OverlayHostMessageKind::Shutdown => {
+                let _ = self.guidance.clear_all(Instant::now());
+                self.reply(true, Vec::new())
+            }
+            OverlayHostMessageKind::Guidance => {
+                let Some(command) = message.guidance else {
+                    let mut reply = self.reply(
+                        false,
+                        vec![diagnostic(
+                            "GuidanceCommandMissing",
+                            "Guidance message did not include a guidance command payload.",
+                            None,
+                        )],
+                    );
+                    reply.guidance_status = Some(self.guidance.status());
+                    return reply;
+                };
+                let outcome = self
+                    .guidance
+                    .apply(command, current_epoch_ms(), Instant::now());
+                let mut reply = self.reply(outcome.ok, outcome.diagnostics);
+                reply.guidance_status = Some(self.guidance.status());
+                reply
+            }
             OverlayHostMessageKind::WaitForArrival => {
                 let Some(wait) = message.arrival_wait else {
                     return self.reply(
@@ -298,6 +350,9 @@ impl NoopOverlayBackend {
                 if let Some(state) = self.state.as_mut() {
                     state.visible = false;
                 }
+                if message.sequence.is_some() {
+                    self.guidance.set_capture_hidden(true, Instant::now());
+                }
                 let applied_sequence = message.sequence;
                 self.reply_with_lifecycle(
                     true,
@@ -317,6 +372,7 @@ impl NoopOverlayBackend {
                 if let Some(state) = self.state.as_mut() {
                     state.visible = true;
                 }
+                self.guidance.set_capture_hidden(false, Instant::now());
                 self.reply(true, Vec::new())
             }
         }
@@ -341,6 +397,7 @@ impl NoopOverlayBackend {
         OverlayHostReply {
             motion: None,
             arrival_wait: None,
+            guidance_status: self.guidance.has_marks().then(|| self.guidance.status()),
             version: OVERLAY_HOST_PROTOCOL_VERSION,
             ok,
             capabilities: Some(self.capabilities()),
@@ -719,6 +776,7 @@ pub fn probe_environment_reply() -> OverlayHostReply {
         sequence: None,
         reason: None,
         arrival_wait: None,
+        guidance: None,
     })
 }
 
@@ -727,6 +785,7 @@ fn noop_probe_reply(capabilities: AgentCursorCapabilities) -> OverlayHostReply {
     OverlayHostReply {
         motion: None,
         arrival_wait: None,
+        guidance_status: None,
         version: OVERLAY_HOST_PROTOCOL_VERSION,
         ok: true,
         capabilities: Some(capabilities),
@@ -741,6 +800,7 @@ fn error_reply(code: &str, message: &str, details: Option<String>) -> OverlayHos
     OverlayHostReply {
         motion: None,
         arrival_wait: None,
+        guidance_status: None,
         version: OVERLAY_HOST_PROTOCOL_VERSION,
         ok: false,
         capabilities: Some(NoopOverlayBackend::default_capabilities()),
@@ -749,6 +809,13 @@ fn error_reply(code: &str, message: &str, details: Option<String>) -> OverlayHos
         state: None,
         diagnostics: vec![diagnostic(code, message, details)],
     }
+}
+
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or_default()
 }
 
 pub(crate) fn diagnostic(code: &str, message: &str, details: Option<String>) -> DiagnosticEntry {
@@ -789,6 +856,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         };
 
         let rendered = serde_json::to_value(message).expect("serialize message");
@@ -816,6 +884,7 @@ mod tests {
                 condition: OverlayArrivalCondition::GestureFeedbackStarted,
                 timeout_ms: 100,
             }),
+            guidance: None,
         });
 
         assert!(reply.ok);
@@ -844,6 +913,7 @@ mod tests {
                 pending_gesture_feedback: true,
             }),
             arrival_wait: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         };
         let rendered = serde_json::to_value(&with_motion).expect("serialize reply");
@@ -878,6 +948,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         assert!(set.ok);
         assert!(set.state.as_ref().expect("state").visible);
@@ -890,6 +961,7 @@ mod tests {
             sequence: None,
             reason: Some("capture".to_string()),
             arrival_wait: None,
+            guidance: None,
         });
         assert!(!hidden.state.as_ref().expect("state").visible);
         assert!(
@@ -907,6 +979,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         assert!(shown.state.expect("state").visible);
 
@@ -918,6 +991,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         assert!(cleared.state.is_none());
     }
@@ -934,6 +1008,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
 
         assert!(!reply.ok);
@@ -955,6 +1030,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
 
         assert!(!reply.ok);
@@ -983,6 +1059,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         };
         let rendered = serde_json::to_value(&message).expect("serialize animate gesture");
         assert_eq!(rendered["kind"], "animate_gesture");
@@ -1016,6 +1093,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         assert!(reply.ok);
         assert!(
@@ -1037,6 +1115,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         assert!(first.ok);
 
@@ -1048,6 +1127,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
 
         assert!(duplicate.ok);
@@ -1070,6 +1150,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         assert!(first.ok);
 
@@ -1081,6 +1162,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
 
         assert!(!stale.ok);
@@ -1106,6 +1188,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
 
         assert!(!reply.ok);
@@ -1129,6 +1212,7 @@ mod tests {
             sequence: Some(42),
             reason: Some("capture".to_string()),
             arrival_wait: None,
+            guidance: None,
         });
 
         assert!(reply.ok);
@@ -1179,6 +1263,7 @@ mod tests {
                     sequence: None,
                     reason: None,
                     arrival_wait: None,
+                    guidance: None,
                 })
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1216,6 +1301,7 @@ mod tests {
                         sequence: None,
                         reason: None,
                         arrival_wait: None,
+                        guidance: None,
                     })
                 }
                 #[cfg(target_os = "linux")]

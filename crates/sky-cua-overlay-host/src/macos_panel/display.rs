@@ -14,13 +14,17 @@ use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayScreenSize, CGMainDisplayID, CGRectGetMidX, CGRectGetMidY,
     CGRectIntersection, CGRectIsEmpty, CGRectMakeWithDictionaryRepresentation,
     CGWindowListCopyWindowInfo, CGWindowListCreate, CGWindowListOption, kCGNullWindowID,
-    kCGWindowBounds,
+    kCGWindowBounds, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSNumber, NSRect, ns_string};
+use sky_cua_platform::model::GuidanceRect;
 
+use crate::guidance::TargetLiveState;
 use crate::surface_host::geometry::{OutputGeometry, px_per_mm};
 
 pub(super) struct ScreenInfo {
+    /// CoreGraphics display identifier (`NSScreenNumber`).
+    pub display_id: u32,
     /// The screen's frame in AppKit coordinates, for panel placement only.
     pub frame: NSRect,
     pub geometry: OutputGeometry,
@@ -40,6 +44,7 @@ pub(super) fn screens(mtm: MainThreadMarker) -> Option<Vec<ScreenInfo>> {
                 .ok()?
                 .unsignedIntValue();
             Some(ScreenInfo {
+                display_id,
                 frame: screen.frame(),
                 geometry: display_geometry(
                     CGDisplayBounds(display_id),
@@ -189,20 +194,122 @@ fn hits_window(target: u32, mut next: impl FnMut(isize) -> isize) -> bool {
 
 /// The global bounds of one window.
 fn window_bounds(window_id: u32) -> Option<CGRect> {
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
+    window_bounds_and_owner(window_id).0
+}
+
+/// The global bounds and owning PID of one window.
+fn window_bounds_and_owner(window_id: u32) -> (Option<CGRect>, Option<u32>) {
+    let Some(list) =
+        CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)
+    else {
+        return (None, None);
+    };
     // SAFETY: CGWindowListCopyWindowInfo returns an array of dictionaries
     // keyed by CFString window-description keys.
     let list: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
         unsafe { CFRetained::cast_unchecked(list) };
-    let entry = list.get(0)?;
+    let Some(entry) = list.get(0) else {
+        return (None, None);
+    };
     let mut bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
-    // SAFETY: the key is an immutable framework constant, and the dictionary
+    // SAFETY: the keys are immutable framework constants, and the dictionary
     // is not mutated while borrowed.
     unsafe {
-        let value = entry.get_unchecked(kCGWindowBounds)?;
-        let value = value.downcast_ref::<CFDictionary>()?;
-        CGRectMakeWithDictionaryRepresentation(Some(value), &mut bounds).then_some(bounds)
+        let rect = entry
+            .get_unchecked(kCGWindowBounds)
+            .and_then(|value| value.downcast_ref::<CFDictionary>())
+            .and_then(|dict| {
+                CGRectMakeWithDictionaryRepresentation(Some(dict), &mut bounds).then_some(bounds)
+            });
+        let owner_pid = entry
+            .get_unchecked(kCGWindowOwnerPID)
+            .and_then(|value| value.downcast_ref::<objc2_core_foundation::CFNumber>())
+            .and_then(|num| num.as_i64())
+            .and_then(|pid| u32::try_from(pid).ok());
+        (rect, owner_pid)
     }
+}
+
+/// Queries live presence, active-Space membership, owner PID, bounds, display ID,
+/// and multi-display ambiguity for a window target.
+pub(super) fn target_window_live_state(
+    target: u32,
+    panels: &[(u32, u32, OutputGeometry)],
+    separate_spaces: bool,
+    mtm: MainThreadMarker,
+) -> Option<TargetLiveState> {
+    let windows = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID)?;
+    let mut on_screen = false;
+    for index in 0..windows.count() {
+        // SAFETY: as in `windows_on_screen`.
+        let value = unsafe { windows.value_at_index(index) } as usize;
+        if u32::try_from(value).ok() == Some(target) {
+            on_screen = true;
+            break;
+        }
+    }
+    let (rect, owner_pid) = window_bounds_and_owner(target);
+    let bounds = rect.map(|r| GuidanceRect {
+        x: r.origin.x,
+        y: r.origin.y,
+        width: r.size.width,
+        height: r.size.height,
+    });
+    if !on_screen {
+        return Some(TargetLiveState {
+            present_on_screen: false,
+            on_active_space: false,
+            owner_pid,
+            bounds,
+            screen_id: None,
+            ambiguous: false,
+        });
+    }
+
+    let mut screen_id = None;
+    let mut ambiguous = false;
+    if let Some(window_rect) = rect {
+        let portions: Vec<_> = panels
+            .iter()
+            .filter_map(|&(wid, did, geom)| Some((wid, did, intersection(window_rect, &geom)?)))
+            .collect();
+        if separate_spaces && portions.len() > 1 {
+            let panel_portions: Vec<(u32, CGRect)> =
+                portions.iter().map(|&(wid, _, part)| (wid, part)).collect();
+            let target_at = |point: CGPoint| {
+                let height = CGDisplayBounds(CGMainDisplayID()).size.height;
+                hits_window(target, |below| {
+                    NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+                        CGPoint::new(point.x, height - point.y),
+                        below,
+                        mtm,
+                    )
+                })
+            };
+            if let Some(panel_id) = visible_panel(&panel_portions, &target_at) {
+                screen_id = panels
+                    .iter()
+                    .find(|&&(wid, _, _)| wid == panel_id)
+                    .map(|&(_, did, _)| did.to_string());
+            } else {
+                ambiguous = true;
+            }
+        } else if let Some((_, did, _)) = portions.iter().max_by(|a, b| {
+            let area = |r: &CGRect| r.size.width * r.size.height;
+            area(&a.2).total_cmp(&area(&b.2))
+        }) {
+            screen_id = Some(did.to_string());
+        }
+    }
+
+    Some(TargetLiveState {
+        present_on_screen: true,
+        on_active_space: true,
+        owner_pid,
+        bounds,
+        screen_id,
+        ambiguous,
+    })
 }
 
 /// With shared Spaces, all parts of the frame can be visible and no

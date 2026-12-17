@@ -17,6 +17,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use sky_cua_platform::effect_trace::{Event, record};
 use sky_cua_platform::model::{
     AgentCursorBackendKind, AgentCursorState, AgentOverlayHostLifecycleState, DiagnosticEntry,
+    GuidanceCommand,
 };
 
 use crate::{
@@ -27,6 +28,10 @@ use crate::{
         CursorMotionDriver, MotionBounds, MotionFrame, MotionGesture, MotionStepInput,
     },
     diagnostic,
+    guidance::{
+        GuidanceStore, PresentationEnv, ResolvedGuidanceFrame, ScreenDescriptor,
+        build_surface_primitives,
+    },
     motion::MotionPoint,
     renderer::{
         AcquireWorker, Acquired, CursorImage, SurfaceDrawSpec, SurfaceGuard, WgpuOverlayInstance,
@@ -122,6 +127,8 @@ pub struct OverlaySurfaceHost<P: SurfacePlatform> {
     /// An arrival wait for it never reports an arrival.
     unplayed_gesture: Option<u64>,
     actions: ActionFrames,
+    guidance: GuidanceStore,
+    last_guidance: ResolvedGuidanceFrame,
     platform: PlatformOwner<P>,
 }
 
@@ -156,6 +163,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             presentation: Presentation::default(),
             unplayed_gesture: None,
             actions: ActionFrames::default(),
+            guidance: GuidanceStore::new(),
+            last_guidance: ResolvedGuidanceFrame::default(),
             platform: PlatformOwner::new(platform),
         };
         host.platform.prime()?;
@@ -200,9 +209,11 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             }
             OverlayHostMessageKind::WaitForArrival => self.wait_for_arrival(message.arrival_wait),
             OverlayHostMessageKind::Shutdown => {
+                let _ = self.guidance.clear_all(Instant::now());
                 let _ = self.hide_visible_cursor();
                 self.reply(true, Vec::new())
             }
+            OverlayHostMessageKind::Guidance => self.handle_guidance(message.guidance),
             OverlayHostMessageKind::SetCursor => {
                 if self.platform.backend_kind() == AgentCursorBackendKind::MacosPanel {
                     if let Some(call) = message.sequence {
@@ -229,10 +240,47 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                     state.visible = true;
                 }
                 self.sync_stacking_target();
+                self.guidance.set_capture_hidden(false, Instant::now());
                 self.platform.clear_capture_barrier();
                 self.render_reply()
             }
         }
+    }
+
+    fn handle_guidance(&mut self, command: Option<GuidanceCommand>) -> OverlayHostReply {
+        let Some(command) = command else {
+            return self.reply_with_guidance(
+                false,
+                vec![diagnostic(
+                    "GuidanceCommandMissing",
+                    "Guidance message did not include a guidance command payload.",
+                    None,
+                )],
+            );
+        };
+        let now_ms = current_epoch_ms();
+        let now = Instant::now();
+        let outcome = self.guidance.apply(command, now_ms, now);
+        if outcome.changed {
+            self.sync_stacking_target();
+            if self.platform.backend_kind() == AgentCursorBackendKind::MacosPanel {
+                // Never block guidance mutations or clears on Metal drawable acquisition.
+                self.actions.needs_tick =
+                    !matches!(self.renderer, SelectedRenderer::Unsupported { .. });
+                return self.reply_with_guidance(outcome.ok, outcome.diagnostics);
+            }
+            let mut reply = self.render_reply_with_diagnostics(outcome.diagnostics);
+            reply.ok &= outcome.ok;
+            reply.guidance_status = Some(self.guidance.status());
+            return reply;
+        }
+        self.reply_with_guidance(outcome.ok, outcome.diagnostics)
+    }
+
+    fn reply_with_guidance(&self, ok: bool, diagnostics: Vec<DiagnosticEntry>) -> OverlayHostReply {
+        let mut reply = self.reply(ok, diagnostics);
+        reply.guidance_status = Some(self.guidance.status());
+        reply
     }
 
     fn start_feedback(&mut self, gesture: sky_cua_platform::model::AgentOverlayGestureEvent) {
@@ -285,11 +333,30 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     }
 
     fn sync_stacking_target(&mut self) {
-        let window_handle = self
-            .state
-            .as_ref()
-            .and_then(|state| state.window_handle.as_deref());
+        let guidance_window = self.guidance.unique_target_window_id();
+        let _ = self.sync_stacking_target_for(guidance_window.as_deref());
+    }
+
+    fn sync_stacking_target_for(&mut self, guidance_window: Option<&str>) -> Option<String> {
+        let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
+        let window_handle = if cursor_visible {
+            self.state
+                .as_ref()
+                .and_then(|state| state.window_handle.as_deref())
+                .or(guidance_window)
+        } else if guidance_window.is_some() {
+            guidance_window
+        } else if self.guidance.has_marks() {
+            // Multiple visible windows or desktop-scoped marks float at overlay level
+            // rather than pinning to an unrelated stale cursor window.
+            None
+        } else {
+            self.state
+                .as_ref()
+                .and_then(|state| state.window_handle.as_deref())
+        };
         self.platform.set_stacking_target(window_handle);
+        window_handle.map(str::to_string)
     }
 
     /// Hides the cursor. A sequence-bearing hide is a capture barrier: the
@@ -298,6 +365,11 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     fn hide(&mut self, sequence: Option<u64>, reason: Option<String>) -> OverlayHostReply {
         if let Some(state) = self.state.as_mut() {
             state.visible = false;
+        }
+        if sequence.is_some() {
+            // Capture barriers must also clear/hide guidance marks on systems
+            // without proven #132 pixel-level capture exclusion.
+            self.guidance.set_capture_hidden(true, Instant::now());
         }
         // A capture hide freezes the motion driver so the restore resumes
         // from the same pose; a plain hide drops the gesture pipeline and
@@ -478,12 +550,44 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         if self.fail_closed_on_late_failure() {
             return;
         }
+        let _ = self.guidance.expire(current_epoch_ms(), Instant::now());
         let _ = self.follow_tracked_pointer();
-        if self.should_animate() {
+        let should_render = if self.should_animate() {
+            true
+        } else {
+            self.revalidate_guidance_on_tick()
+        };
+        if should_render {
             let _ = self.render_current();
         }
         // An error can arrive while this tick renders.
         self.fail_closed_on_late_failure();
+    }
+
+    /// Re-validates static or reduced-motion guidance marks against live window-server,
+    /// Space, owner-PID, lock-screen, and stacking state on the idle tick cadence
+    /// without issuing GPU draws when steady.
+    fn revalidate_guidance_on_tick(&mut self) -> bool {
+        if !self.guidance.has_marks() && self.last_guidance.is_empty() {
+            return false;
+        }
+        let env = self.presentation_env();
+        let resolved = self
+            .guidance
+            .resolve_frame(&env, current_epoch_ms(), Instant::now());
+        let visuals_changed =
+            !resolved.same_visuals(&self.last_guidance) || self.guidance.needs_present();
+        if visuals_changed {
+            let _ = self.sync_stacking_target_for(resolved.stacking_window_id.as_deref());
+            return true;
+        }
+        if !resolved.is_empty() {
+            let _ = self.sync_stacking_target_for(resolved.stacking_window_id.as_deref());
+            if self.platform.maintain_stacking() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Ticks drop render errors, so a late acquire error fails the renderer
@@ -534,7 +638,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
         // Ordering hidden panels in cannot draw a frame. Service AppKit
         // promptly until the first drawable, then resume display cadence.
-        if self.actions.pending.is_some()
+        if (self.actions.pending.is_some() || self.guidance.needs_present())
             && self.platform.awaiting_order_in()
             && !self.presentation.wait_exhausted()
         {
@@ -550,8 +654,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             .map(|mhz| (f64::from(mhz) / 1000.0).clamp(60.0, 240.0))
             .unwrap_or(60.0);
         let refresh_interval = Duration::from_secs_f64(1.0 / hz);
-        let visible = self.state.as_ref().is_some_and(|state| state.visible);
-        tick_interval_for(visible, self.should_animate(), refresh_interval)
+        let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
+        tick_interval_for(cursor_visible, self.should_animate(), refresh_interval)
     }
 
     /// Waits out `duration` between ticks, servicing the platform's native
@@ -712,17 +816,73 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             state: self.state.clone(),
             motion: self.motion_status(),
             arrival_wait: None,
+            guidance_status: self.guidance.has_marks().then(|| self.guidance.status()),
             diagnostics,
+        }
+    }
+
+    fn presentation_env(&self) -> PresentationEnv {
+        let mut screens = Vec::new();
+        for index in 0..self.platform.surface_count() {
+            let slot = self.platform.slot(index);
+            if !slot.active() {
+                continue;
+            }
+            if let Some(screen_id) = self.platform.surface_screen_id(index) {
+                let (origin_x, origin_y, width, height) = match slot.geometry {
+                    Some(geom) => {
+                        let (w, h) = geom
+                            .logical_size
+                            .unwrap_or((slot.width as i32, slot.height as i32));
+                        (
+                            f64::from(geom.position.0),
+                            f64::from(geom.position.1),
+                            f64::from(w),
+                            f64::from(h),
+                        )
+                    }
+                    None => (0.0, 0.0, f64::from(slot.width), f64::from(slot.height)),
+                };
+                screens.push(ScreenDescriptor {
+                    screen_id,
+                    origin_x,
+                    origin_y,
+                    width,
+                    height,
+                });
+            }
+        }
+        let mut live_targets = std::collections::HashMap::new();
+        if self.guidance.has_marks() {
+            for wid in self.guidance.referenced_window_ids() {
+                if let Some(live) = self.platform.target_live_state(&wid) {
+                    live_targets.insert(wid, live);
+                }
+            }
+        }
+        PresentationEnv {
+            capture_exclusion_proven: self.platform.excluded_from_capture(),
+            safe_capture_barrier: true,
+            screen_locked: self.platform.screen_locked(),
+            screens,
+            live_targets,
         }
     }
 
     fn draw(&mut self, device: Option<DeviceIdle>) -> Result<FrameOutcome> {
         let now_ms = current_epoch_ms();
+        let now = Instant::now();
         if device.is_some() && matches!(self.renderer, SelectedRenderer::Wgpu(..)) {
             self.ensure_wgpu_output_coverage()
                 .context("wgpu output coverage changed before rendering")?;
         }
-        let visible = self.state.as_ref().is_some_and(|state| state.visible);
+        let env = self.presentation_env();
+        let resolved_guidance = self.guidance.resolve_frame(&env, now_ms, now);
+        let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
+        let guidance_visible = !resolved_guidance.is_empty();
+        let surface_visible = cursor_visible || guidance_visible;
+        let active_stacking_target =
+            self.sync_stacking_target_for(resolved_guidance.stacking_window_id.as_deref());
         // A renderer that failed closed presents nothing, so the platform is
         // not asked to bring its surfaces on screen for it.
         if let SelectedRenderer::Unsupported { reason } = &self.renderer {
@@ -733,7 +893,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                     .unwrap_or("overlay renderer is unsupported")
             );
         }
-        let presenting = self.platform.begin_frame(visible);
+        let presenting = self.platform.begin_frame(surface_visible);
         if device.is_some() {
             self.platform.release_replaced_surfaces();
         }
@@ -749,7 +909,14 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         let frame_started = Instant::now();
         let mut motion_frame = None;
         let draw_result = if let Some(idle) = device.filter(|_| presenting) {
-            self.draw_surfaces(idle, now_ms, visible, &mut motion_frame)
+            self.draw_surfaces(
+                idle,
+                now_ms,
+                cursor_visible,
+                active_stacking_target.as_deref(),
+                &resolved_guidance,
+                &mut motion_frame,
+            )
         } else {
             Ok(())
         };
@@ -757,13 +924,21 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             self.last_motion = Some(frame);
             self.last_frame_submission_us = Some(frame_started.elapsed().as_micros());
             self.frames_submitted = self.frames_submitted.saturating_add(1);
+            self.guidance
+                .record_presented(&resolved_guidance, Instant::now());
+            self.last_guidance = resolved_guidance;
             FrameOutcome::Presented
-        } else if !visible && draw_result.is_ok() {
-            self.last_motion = Some(self.step_motion(now_ms, visible));
+        } else if !surface_visible && draw_result.is_ok() {
+            self.last_motion = Some(self.step_motion(now_ms, false));
+            self.guidance
+                .record_presented(&resolved_guidance, Instant::now());
+            self.last_guidance = resolved_guidance;
             FrameOutcome::NothingToShow
         } else if self.platform.waiting_for_target() {
+            self.last_guidance.animating = resolved_guidance.animating;
             FrameOutcome::AwaitingTarget
         } else {
+            self.last_guidance.animating = resolved_guidance.animating;
             FrameOutcome::AwaitingSurfaces
         };
 
@@ -779,10 +954,15 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         &mut self,
         _idle: DeviceIdle,
         now_ms: u64,
-        visible: bool,
+        cursor_visible: bool,
+        active_stacking_target: Option<&str>,
+        guidance_frame: &ResolvedGuidanceFrame,
         motion_frame: &mut Option<MotionFrame>,
     ) -> Result<()> {
         let glow_active = self.glow_active();
+        let guidance_reduced_motion = self.guidance.reduced_motion();
+        let guidance_shares_stacking = guidance_frame.stacking_window_id.is_some()
+            && guidance_frame.stacking_window_id.as_deref() == active_stacking_target;
         for index in 0..self.platform.surface_count() {
             let slot = self.platform.slot(index);
             if !slot.active() {
@@ -797,6 +977,21 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             let render_scale = slot.geometry.map_or(1.0, |geometry| geometry.render_scale);
             self.platform
                 .prepare_surface(index, width, height, render_scale);
+            let surface_screen_id = self.platform.surface_screen_id(index);
+            let guidance = if !guidance_frame.is_empty()
+                && (!guidance_shares_stacking || self.platform.shows_cursor_on(index))
+            {
+                build_surface_primitives(
+                    guidance_frame,
+                    slot.geometry,
+                    surface_screen_id.as_deref(),
+                    width,
+                    height,
+                    render_scale,
+                )
+            } else {
+                Vec::new()
+            };
             let mut spec = SurfaceDrawSpec {
                 width,
                 height,
@@ -809,6 +1004,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 render_scale,
                 cursor_rotation_deg: 0.0,
                 cursor_cloud_alpha: 0.0,
+                guidance,
+                guidance_reduced_motion,
             };
 
             let SelectedRenderer::Wgpu(renderer, _) = &self.renderer else {
@@ -829,11 +1026,12 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
 
             // Use one desktop-logical motion step for all surfaces that take
             // this frame, including a cursor or gesture that spans displays.
-            let motion = motion_frame.get_or_insert_with(|| self.step_motion(now_ms, visible));
+            let motion =
+                motion_frame.get_or_insert_with(|| self.step_motion(now_ms, cursor_visible));
             if self.platform.shows_cursor_on(index) {
                 spec.cursor = motion
                     .pos
-                    .filter(|_| visible)
+                    .filter(|_| cursor_visible)
                     .and_then(|pos| self.cursor_for_surface(index, pos, motion.space.as_ref()));
                 spec.effect = self.feedback_scene_for_surface(index, motion);
             }
@@ -890,16 +1088,21 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         // gesture is pending arrival or playing feedback, or the cloud is
         // mid-bloom; pending gestures have no epoch expiry, so no duration
         // reaper may run here.
-        self.actions.needs_tick || self.last_motion
-            .as_ref()
-            .is_some_and(|frame| frame.animating)
+        self.actions.needs_tick
+            || self.guidance.needs_present()
+            || self.last_guidance.animating
+            || self
+                .last_motion
+                .as_ref()
+                .is_some_and(|frame| frame.animating)
             || self.glow_active()
             // A new display can break full coverage while an acquire holds
             // the old surfaces. Keep ticking the visible cursor so it can
             // bind the replacements without waiting for another command.
             || (self.platform.surface_replacement_pending()
                 && self.lifecycle_state == AgentOverlayHostLifecycleState::BackendReady
-                && self.state.as_ref().is_some_and(|state| state.visible))
+                && (self.state.as_ref().is_some_and(|state| state.visible)
+                    || self.guidance.has_marks()))
     }
 
     /// The agent-in-control lease: a visible overlay state on a renderer that

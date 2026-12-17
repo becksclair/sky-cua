@@ -54,6 +54,7 @@ fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(set.state.as_ref().expect("state").visible);
@@ -73,6 +74,7 @@ fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(
@@ -90,6 +92,7 @@ fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(shutdown.ok);
@@ -117,6 +120,7 @@ fn unix_socket_serve_round_trips_json_lines() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(set.ok);
@@ -132,6 +136,7 @@ fn unix_socket_serve_round_trips_json_lines() {
             sequence: None,
             reason: Some("capture".to_string()),
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(!hidden.state.as_ref().expect("state").visible);
@@ -152,6 +157,7 @@ fn unix_socket_serve_round_trips_json_lines() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(shutdown.ok);
@@ -181,6 +187,7 @@ fn tcp_serve_round_trips_json_lines() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(set.ok);
@@ -196,6 +203,7 @@ fn tcp_serve_round_trips_json_lines() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(shutdown.ok);
@@ -230,6 +238,7 @@ fn unix_socket_serve_survives_a_client_that_disconnects_before_setup() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(shutdown.ok);
@@ -260,6 +269,7 @@ fn unix_socket_serve_drops_idle_client_and_serves_next_request() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(set.ok);
@@ -275,6 +285,7 @@ fn unix_socket_serve_drops_idle_client_and_serves_next_request() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(shutdown.ok);
@@ -306,6 +317,7 @@ fn tcp_serve_drops_idle_client_and_serves_next_request() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(set.ok);
@@ -321,12 +333,112 @@ fn tcp_serve_drops_idle_client_and_serves_next_request() {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         },
     );
     assert!(shutdown.ok);
     server
         .join()
         .expect("join overlay host TCP server")
+        .expect("server should exit cleanly");
+}
+
+#[test]
+fn unix_socket_serve_round_trips_guidance_marks_and_isolation() {
+    use sky_cua_platform::model::{
+        GuidanceAnchor, GuidanceAuthority, GuidanceClearReason, GuidanceCommand,
+        GuidanceMarkGeometry, GuidanceMarkSpec, GuidanceScope, GuidanceTargetRef, GuidanceTone,
+        Point2,
+    };
+
+    let dir = unique_temp_dir("socket-guidance");
+    let socket_path = dir.join("agent-cursor.sock");
+    let server_path = socket_path.clone();
+    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
+    wait_for_socket(&socket_path);
+
+    let mark = GuidanceMarkSpec {
+        id: "sock-mark-1".to_string(),
+        scope: GuidanceScope {
+            session_id: "sess-owner".to_string(),
+            generation: 1,
+            target: GuidanceTargetRef::default(),
+            screen_id: None,
+        },
+        anchor: GuidanceAnchor::DesktopLogical,
+        geometry: GuidanceMarkGeometry::Label {
+            position: Point2 { x: 40.0, y: 40.0 },
+            text: "Review this field".to_string(),
+        },
+        tone: GuidanceTone::Guide,
+        ttl_ms: Some(10_000),
+        reduced_motion: Some(true),
+        require_capture_exclusion: false,
+        authority: GuidanceAuthority::GuideOnly,
+    };
+
+    let created = send(
+        &socket_path,
+        OverlayHostMessage::guidance_command(GuidanceCommand::UpsertMark {
+            mark: Box::new(mark),
+        }),
+    );
+    assert!(created.ok);
+    assert_eq!(
+        created.guidance_status.as_ref().unwrap().active_mark_count,
+        1
+    );
+
+    let foreign_remove = send(
+        &socket_path,
+        OverlayHostMessage::guidance_command(GuidanceCommand::RemoveMark {
+            session_id: "sess-foreign".to_string(),
+            generation: 1,
+            mark_id: "sock-mark-1".to_string(),
+            reason: GuidanceClearReason::ExplicitClear,
+        }),
+    );
+    assert!(!foreign_remove.ok);
+    assert_eq!(
+        foreign_remove
+            .guidance_status
+            .as_ref()
+            .unwrap()
+            .active_mark_count,
+        1
+    );
+
+    let cleared = send(
+        &socket_path,
+        OverlayHostMessage::guidance_command(GuidanceCommand::ClearSession {
+            session_id: "sess-owner".to_string(),
+            generation: Some(1),
+            reason: GuidanceClearReason::ExplicitClear,
+        }),
+    );
+    assert!(cleared.ok);
+    assert_eq!(
+        cleared.guidance_status.as_ref().unwrap().active_mark_count,
+        0
+    );
+
+    let shutdown = send(
+        &socket_path,
+        OverlayHostMessage {
+            version: OVERLAY_HOST_PROTOCOL_VERSION,
+            kind: OverlayHostMessageKind::Shutdown,
+            state: None,
+            gesture: None,
+            sequence: None,
+            reason: None,
+            arrival_wait: None,
+            guidance: None,
+        },
+    );
+    assert!(shutdown.ok);
+    server
+        .join()
+        .expect("join guidance socket server")
         .expect("server should exit cleanly");
 }
 

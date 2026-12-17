@@ -368,6 +368,7 @@ impl OverlayController {
             }),
             reason: None,
             arrival_wait: None,
+            guidance: None,
         };
         match self.host.send(message) {
             Ok(reply) => {

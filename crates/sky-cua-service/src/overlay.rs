@@ -59,6 +59,7 @@ pub struct OverlayController {
     prepared_action_sequence: Option<u64>,
     prepared_gesture_sequence: Option<u64>,
     last_motion: Option<OverlayMotionStatus>,
+    host_guidance_active: bool,
 }
 
 impl Default for OverlayController {
@@ -84,6 +85,7 @@ impl OverlayController {
             prepared_action_sequence: None,
             prepared_gesture_sequence: None,
             last_motion: None,
+            host_guidance_active: false,
         }
     }
 
@@ -102,6 +104,7 @@ impl OverlayController {
             prepared_action_sequence: None,
             prepared_gesture_sequence: None,
             last_motion: None,
+            host_guidance_active: false,
         }
     }
 
@@ -120,6 +123,7 @@ impl OverlayController {
             prepared_action_sequence: None,
             prepared_gesture_sequence: None,
             last_motion: None,
+            host_guidance_active: false,
         }
     }
 
@@ -141,6 +145,7 @@ impl OverlayController {
             prepared_action_sequence: None,
             prepared_gesture_sequence: None,
             last_motion: None,
+            host_guidance_active: false,
         }
     }
 
@@ -399,6 +404,7 @@ impl OverlayController {
                 condition,
                 timeout_ms,
             }),
+            guidance: None,
         };
         match self.host.send_arrival_wait(message).await {
             Ok(reply) => {
@@ -451,7 +457,10 @@ impl OverlayController {
             return OverlayCaptureGuard::default();
         }
 
-        self.set_local_visibility(false);
+        let cursor_was_visible = self.state.as_ref().is_some_and(|state| state.visible);
+        if cursor_was_visible {
+            self.set_local_visibility(false);
+        }
         let sequence = self.allocate_sequence();
         let mut diagnostics = Vec::new();
         let mut barrier_applied = false;
@@ -464,6 +473,7 @@ impl OverlayController {
                 sequence: Some(sequence),
                 reason: None,
                 arrival_wait: None,
+                guidance: None,
             };
             match self.host.send(message) {
                 Ok(reply) => {
@@ -474,6 +484,7 @@ impl OverlayController {
                     self.last_motion = None;
                     if diagnostic.code == "AgentCursorHostUnavailable" {
                         self.host_capabilities = None;
+                        self.host_guidance_active = false;
                         self.host_lifecycle_state =
                             AgentOverlayHostLifecycleState::ProcessUnavailable;
                     }
@@ -490,6 +501,7 @@ impl OverlayController {
         }
         OverlayCaptureGuard {
             restore_visible_overlay: true,
+            restore_cursor_visibility: cursor_was_visible,
             diagnostics,
         }
     }
@@ -498,8 +510,13 @@ impl OverlayController {
         if !guard.restore_visible_overlay {
             return Vec::new();
         }
-        self.set_local_visibility(true);
-        self.send_host_message(OverlayHostMessageKind::Show, self.state.clone(), None, None)
+        let restore_state = if guard.restore_cursor_visibility {
+            self.set_local_visibility(true);
+            self.state.clone()
+        } else {
+            None
+        };
+        self.send_host_message(OverlayHostMessageKind::Show, restore_state, None, None)
             .diagnostics
     }
 
@@ -571,8 +588,20 @@ impl OverlayController {
     fn should_hide_visible_overlay_for_capture(&self) -> bool {
         if self.agent_cursor_mode == CursorMode::Never
             || self.hide_for_capture_mode == CursorMode::Never
-            || !self.state.as_ref().is_some_and(|state| state.visible)
         {
+            return false;
+        }
+        let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
+        let guidance_may_be_active = self.host_guidance_active
+            || self.host_capabilities.as_ref().is_some_and(|capabilities| {
+                capabilities.visible_overlay
+                    && !capabilities.capture_exclusion
+                    && capabilities
+                        .guidance
+                        .as_ref()
+                        .is_some_and(|guidance| guidance.supported)
+            });
+        if !cursor_visible && !guidance_may_be_active {
             return false;
         }
 
@@ -602,6 +631,7 @@ impl OverlayController {
                 sequence,
                 reason,
                 arrival_wait: None,
+                guidance: None,
             };
             match self.host.send(message) {
                 Ok(reply) => {
@@ -660,6 +690,7 @@ impl OverlayController {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         };
         match self.host.send(message) {
             Ok(reply) => self.apply_host_reply(reply),
@@ -679,6 +710,7 @@ impl OverlayController {
         let mut diagnostics = reply.diagnostics;
         if reply.version != OVERLAY_HOST_PROTOCOL_VERSION {
             self.host_capabilities = None;
+            self.host_guidance_active = false;
             self.host_lifecycle_state = AgentOverlayHostLifecycleState::ProcessUnavailable;
             diagnostics.push(diagnostic(
                 "AgentCursorHostProtocolMismatch",
@@ -696,6 +728,10 @@ impl OverlayController {
         if let Some(capabilities) = reply.capabilities {
             self.host_capabilities = Some(capabilities);
         }
+        self.host_guidance_active = reply
+            .guidance_status
+            .as_ref()
+            .is_some_and(|status| status.active_mark_count > 0);
         if let Some(state) = reply.state {
             self.state = Some(state);
         }
@@ -816,6 +852,7 @@ pub struct ActionVisualArrival {
 #[derive(Debug, Default)]
 pub struct OverlayCaptureGuard {
     restore_visible_overlay: bool,
+    restore_cursor_visibility: bool,
     pub diagnostics: Vec<DiagnosticEntry>,
 }
 
@@ -1053,6 +1090,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         assert!(controller.capabilities().visible_overlay);
@@ -1082,6 +1120,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         assert!(controller.capabilities().visible_overlay);
@@ -1110,6 +1149,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(1, 2));
@@ -1152,6 +1192,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
 
@@ -1191,6 +1232,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
 
@@ -1215,6 +1257,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         assert!(controller.capabilities().visible_overlay);
@@ -1228,6 +1271,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
 
@@ -1822,6 +1866,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(10, 20));
@@ -1853,6 +1898,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(10, 20));
@@ -1872,6 +1918,43 @@ mod tests {
     }
 
     #[test]
+    fn prepare_for_capture_hides_guide_only_marks_when_capture_exclusion_is_unverified() {
+        let mut controller = OverlayController::new_for_tests();
+        controller.apply_host_reply(OverlayHostReply {
+            motion: None,
+            arrival_wait: None,
+            version: OVERLAY_HOST_PROTOCOL_VERSION,
+            ok: true,
+            capabilities: Some(super::AgentCursorCapabilities {
+                capture_exclusion: false,
+                guidance: Some(sky_cua_platform::model::GuidanceCapabilities {
+                    supported: true,
+                    guide_only_no_input: true,
+                    capture_exclusion_proven: false,
+                    safe_capture_barrier: true,
+                    ..Default::default()
+                }),
+                ..visible_overlay_capabilities("unverified capture-exclusion host")
+            }),
+            lifecycle_state: None,
+            applied_sequence: None,
+            state: None,
+            guidance_status: None,
+            diagnostics: Vec::new(),
+        });
+        // Agent cursor is absent/hidden, yet guidance may be visible on a host without #132 exclusion.
+        assert!(controller.state().is_none());
+        let guard = controller.prepare_for_capture();
+        assert!(guard.restore_visible_overlay);
+        assert!(!guard.restore_cursor_visibility);
+        let _ = controller.restore_after_capture(guard);
+        assert!(
+            controller.state().is_none(),
+            "restoring capture barrier for guide-only marks must not unhide the cursor"
+        );
+    }
+
+    #[test]
     fn restore_after_capture_restores_local_visibility_when_host_request_fails() {
         let mut controller =
             OverlayController::new_for_tests_with_failing_host("AgentCursorHostRequestFailed");
@@ -1884,6 +1967,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(10, 20));

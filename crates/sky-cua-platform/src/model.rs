@@ -6,6 +6,7 @@ mod browser;
 mod browser_control;
 pub mod compact_context;
 mod content;
+mod guidance;
 mod observation;
 mod phone;
 mod phone_capability;
@@ -56,6 +57,18 @@ pub use content::{
     PHONE_CONTENT_CHUNK_FIXED_HEADER_BYTES, PHONE_CONTENT_DEFAULT_CHUNK_BYTES,
     PHONE_CONTENT_DEFAULT_LEASE_MS, PHONE_CONTENT_MAX_TRANSFER_ID_BYTES,
     PHONE_CONTROL_MAX_JSON_BYTES, decode_content_chunk, encode_content_chunk,
+};
+pub use guidance::{
+    GUIDANCE_DEFAULT_TTL_MS, GUIDANCE_MAX_ID_BYTES, GUIDANCE_MAX_MARKS,
+    GUIDANCE_MAX_PAINT_COST_UNITS, GUIDANCE_MAX_PENDING_DECISION_TTL_MS,
+    GUIDANCE_MAX_STROKE_POINTS, GUIDANCE_MAX_TEXT_BYTES, GUIDANCE_MAX_TEXT_CHARS,
+    GUIDANCE_MAX_TOTAL_MEMORY_BYTES, GUIDANCE_MAX_TTL_MS, GUIDANCE_MAX_UPDATES_PER_SEC,
+    GUIDANCE_MIN_TTL_MS, GuidanceAnchor, GuidanceAuthority, GuidanceCapabilities,
+    GuidanceClearReason, GuidanceCommand, GuidanceCoordinateUnit, GuidanceCounters,
+    GuidanceInvalidationEvent, GuidanceMarkGeometry, GuidanceMarkKindTag, GuidanceMarkSpec,
+    GuidanceMarkSummary, GuidancePixelTransform, GuidanceRect, GuidanceScope, GuidanceStatus,
+    GuidanceTargetObservation, GuidanceTargetRef, GuidanceTone, MAC_GUIDANCE_V1,
+    PendingDecisionOutcome, sanitize_inert_label_text,
 };
 pub use observation::{
     Evidence as ObservationEvidence, ObservationAuthority, ObservationCause, ObservationClose,
@@ -380,6 +393,8 @@ pub struct AgentCursorCapabilities {
     pub rendered_output_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<GuidanceCapabilities>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
