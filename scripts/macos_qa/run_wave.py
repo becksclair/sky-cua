@@ -44,6 +44,7 @@ TIMED_SOLO_SUITES = (
     "sequence",
     "checked-effects",
     "effects",
+    "fast-actions",
     "appshot-fence",
     "preview-regions",
     "native-timing",
@@ -144,8 +145,8 @@ OPTIONAL_INPUTS = {
 # build.sh falls back to these programs on PATH.
 PROGRAMS = {"MACOS_QA_BROWSE_BINARY": "browse", "MACOS_QA_CODEX_BINARY": "codex"}
 
-# Approximate guest seconds in the 0.12.14 wave. They only balance the lanes and
-# estimate the total. No result depends on them.
+# Approximate guest seconds from earlier waves. They only balance the lanes and estimate
+# the total. No result depends on them.
 SECONDS = {
     "ax-revisions": 68,
     "appshot-fence": 282,
@@ -160,6 +161,7 @@ SECONDS = {
     "cross-drag": 90,
     "display-recovery": 100,
     "effects": 155,
+    "fast-actions": 66,
     "gestures": 150,
     "indexed": 400,
     "native-timing": 225,

@@ -380,10 +380,10 @@ Then repeat the command without `--dry-run`. The wave has two phases:
    unless `--lane` names one.
 2. **Timed suites** start after both guests are released and no functional
    suite has failed. `sequence`, `checked-effects`, `effects`,
-   `appshot-fence`, `preview-regions` and `native-timing` each run alone in a
-   new guest. The runner waits for a host without other virtual machines and
-   with a load below 75% of its cores. It rejects a result if another one ran
-   beside it.
+   `fast-actions`, `appshot-fence`, `preview-regions` and `native-timing`
+   each run alone in a new guest. The runner waits for a host without other
+   virtual machines and with a load below 75% of its cores. It rejects a result
+   if another one ran beside it.
 
 Start from a clean commit and leave both worktrees alone until the wave ends.
 The wave runs its own copy of the archive. It rejects a result if the worktree
@@ -397,8 +397,9 @@ Run them with `just verify-macos-smokes` when a change affects them.
 It also leaves out `exclusion`, which only measures captures in the guest. Its
 verdict needs a recording of the guest's display from the host, and Sky Box does
 not serve that display. When the component comparison requires `exclusion`,
-[record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host). The plan
-and `wave.json` list every suite that the wave leaves out as `not_in_wave`.
+[record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host).
+The plan and `wave.json` list every suite that the wave leaves out as
+`not_in_wave`.
 
 | Mode | Use | `sequence` and `checked-effects` | `native-timing` and `preview-regions` |
 | --- | --- | --- | --- |

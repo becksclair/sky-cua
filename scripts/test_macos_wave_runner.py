@@ -646,7 +646,7 @@ def test_reuse_fails_closed(tmp_path: Path) -> None:
     assert _fresh(baseline, unclassified_files=["new"]) == everything
     assert _fresh(baseline, harness={**REPORT["harness"], "scripts/new.py": "1"}) == everything
     owned = {**REPORT["harness"], "scripts/macos_qa/sequence.py": "2"}
-    assert _fresh(baseline, harness=owned) == always | {"sequence"}
+    assert _fresh(baseline, harness=owned) == always | {"sequence", "fast-actions"}
 
     for image in ("image@sha256:2", None):
         conditions = {**CONDITIONS, "guest_image": image}
@@ -767,7 +767,13 @@ def test_dry_run_prints_the_plan_without_a_guest(
     plan = result["plan"]
     assert result["state"] == "planned" and result["archive"] is None
     assert len(plan["functional_lanes"]) == 2
-    assert plan["timed_solo"] == ["sequence", "checked-effects", "effects", "appshot-fence"]
+    assert plan["timed_solo"] == [
+        "sequence",
+        "checked-effects",
+        "effects",
+        "fast-actions",
+        "appshot-fence",
+    ]
     assert plan["deferred"] == ["preview-regions", "native-timing"]
     assert plan["reused"] == [] and len(plan["fresh"]) == len(run_wave.WAVE) - 2
     assert plan["estimated_guest_seconds"] > 0

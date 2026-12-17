@@ -319,7 +319,7 @@ def test_changed_component_reruns_exactly_the_suites_that_use_it(component: str)
 def test_changed_harness_reruns_its_owner_or_everything() -> None:
     harness = _report()["harness"]
     owned = _required(harness={**harness, "scripts/macos_qa/sequence.py": "2"})
-    assert owned.keys() == {"sequence", *verify.ALWAYS_FRESH}
+    assert owned.keys() == {"sequence", "fast-actions", *verify.ALWAYS_FRESH}
     for shared in (
         {**harness, "scripts/macos_desktop_smoke.py": "2"},
         {**harness, "scripts/macos_qa/added.py": "1"},
