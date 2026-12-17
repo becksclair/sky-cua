@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use sky_cua_capture::regions::{Body, Limits, Regions, Request, Revision, Source};
 use sky_cua_macos_core::display_topology::{
-    AttachedSurfaceKind, BoundaryProjection, DeviceMatch, DisplayDescriptor, DisplayIdentity,
-    InvalidationReason, ProjectionError, TopologySnapshot, TrackedWindowState,
-    reconcile_window_boundary, rect_intersection,
+    AttachedSurfaceKind, BoundaryProjection, DeviceMatch, DisplayIdentity, InvalidationReason,
+    ProjectionError, TopologySnapshot, TrackedWindowState, dominant_display_for_window,
+    reconcile_window_boundary,
 };
 use sky_cua_platform::process::darwin::ProcessGeneration;
 use tokio::sync::broadcast;
@@ -324,21 +324,34 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
         let mut purged = 0;
         let mut cancelled = 0;
         let mut affected = vec![share_id];
+        let mut demoted_prev = None;
         if make_active {
             if let Some((prev_id, p, c)) = self.demote_active_target(now) {
                 purged += p;
                 cancelled += c;
                 affected.push(prev_id);
+                demoted_prev = Some(prev_id);
             }
-            let handle = self
-                .backend
-                .start_stream(
-                    share_id,
-                    capture_target,
-                    self.budget.active_max_fps,
-                    self.generation + 1,
-                )
-                .map_err(RoutingError::Backend)?;
+            let handle = match self.backend.start_stream(
+                share_id,
+                capture_target,
+                self.budget.active_max_fps,
+                self.generation + 1,
+            ) {
+                Ok(handle) => handle,
+                Err(status) => {
+                    if let Some(prev_id) = demoted_prev {
+                        self.publish_generation(
+                            vec![InvalidationReason::ActiveTargetChanged],
+                            vec![prev_id],
+                            now,
+                            purged,
+                            cancelled,
+                        );
+                    }
+                    return Err(RoutingError::Backend(status));
+                }
+            };
             entry.stream = Some(handle);
             entry.pacing = StreamPacing::Active {
                 fps: self.budget.active_max_fps,
@@ -481,19 +494,37 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
         let mut purged = 0;
         let mut cancelled = 0;
         let mut affected = vec![target];
+        let mut demoted_prev = None;
         if let Some((prev_id, p, c)) = self.demote_active_target(now) {
             purged += p;
             cancelled += c;
+            demoted_prev = Some(prev_id);
             if prev_id != target {
                 affected.push(prev_id);
             }
         }
 
         let next_gen = self.generation + 1;
-        let handle = self
-            .backend
-            .start_stream(target, capture_target, self.budget.active_max_fps, next_gen)
-            .map_err(RoutingError::Backend)?;
+        let handle = match self.backend.start_stream(
+            target,
+            capture_target,
+            self.budget.active_max_fps,
+            next_gen,
+        ) {
+            Ok(handle) => handle,
+            Err(status) => {
+                if let Some(prev_id) = demoted_prev {
+                    self.publish_generation(
+                        vec![InvalidationReason::ActiveTargetChanged],
+                        vec![prev_id],
+                        now,
+                        purged,
+                        cancelled,
+                    );
+                }
+                return Err(RoutingError::Backend(status));
+            }
+        };
 
         let share = self.shares.get_mut(&target).unwrap();
         let (p, c) = share.purge(now);
@@ -637,18 +668,27 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
         // Global lock or consent loss immediately halts and purges every share.
         if locked_now || consent_changed {
             for (&id, share) in &mut self.shares {
+                let had_stream = share.stream.is_some();
                 let (p, c) = share.stop_and_purge(&*self.backend, now);
                 purged += p;
                 cancelled += c;
                 if consent_changed {
                     share.lost = true;
                 }
-                affected.insert(id);
+                if had_stream || p > 0 || c > 0 || consent_changed || !reasons.is_empty() {
+                    affected.insert(id);
+                }
             }
             if consent_changed {
                 self.active_target = None;
             }
             self.topology = next_topology;
+            if reasons.is_empty() && purged == 0 && cancelled == 0 {
+                return None;
+            }
+            if reasons.is_empty() {
+                reasons.insert(InvalidationReason::SessionLocked);
+            }
             return Some(self.publish_generation(
                 reasons.into_iter().collect(),
                 affected.into_iter().collect(),
@@ -734,7 +774,10 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
                         .as_ref()
                         .is_some_and(|prev| prev.attached_surfaces != window.attached_surfaces)
                     {
-                        let (p, c) = share.stop_and_purge(&*self.backend, now);
+                        // Non-blocking attachment (e.g., Popover) invalidates
+                        // prior frames/crops and bumps generation without
+                        // permanently wedging or stopping the live stream.
+                        let (p, c) = share.purge(now);
                         purged += p;
                         cancelled += c;
                         reasons.insert(InvalidationReason::AttachedSurfaceChanged);
@@ -925,9 +968,10 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
         }
 
         let _ = self.reconcile(fresh_topology, tracked_windows, now);
-        self.needs_wake_revalidation = false;
 
-        // Restart only the currently active live target if still valid.
+        // Restart only the currently active live target if still valid. Keep
+        // `needs_wake_revalidation == true` until restart succeeds so a failed
+        // stream start never re-enables dispatch or thumbnails.
         let consent = self.topology.consent_generation;
         let mut affected = Vec::new();
         if let Some(active_id) = self.active_target {
@@ -937,6 +981,13 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
                 .filter(|s| s.is_live(consent))
                 .and_then(|s| self.capture_target_for(s).ok());
             if let Some(target) = capture_target {
+                if let Some(existing) = self
+                    .shares
+                    .get_mut(&active_id)
+                    .and_then(|share| share.stream.take())
+                {
+                    self.backend.stop_stream(existing);
+                }
                 let next_gen = self.generation + 1;
                 let handle = self
                     .backend
@@ -954,6 +1005,7 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
                 self.active_target = None;
             }
         }
+        self.needs_wake_revalidation = false;
 
         Ok(self.publish_generation(
             vec![InvalidationReason::SessionUnlockedNeedsRevalidation],
@@ -1175,16 +1227,7 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
         }
         let encoded = encoded.map_err(|fault| RoutingError::EncodeFailed(format!("{fault:?}")))?;
         let update = share.regions.publish(encoded);
-        let overlay = match share.kind {
-            ShareKind::Window { .. } => OverlayObservationState::UnknownFromWindowCapture,
-            ShareKind::Display { .. } if frame.capture_excluded_overlay => {
-                OverlayObservationState::UnknownFromCaptureExcludedDisplay
-            }
-            ShareKind::Display { .. } => OverlayObservationState::IndependentlyObserved {
-                visible_in_scanout: false,
-                capture_excluded: false,
-            },
-        };
+        let overlay = overlay_observation_state(&share.kind, &frame);
         let boundary = share.boundary.clone();
         let pacing = share.pacing;
         self.last_active_frame_age = Some(age);
@@ -1248,11 +1291,18 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
                 now,
             )
             .map_err(RoutingError::Backend)?;
+        if frame.generation != self.generation {
+            return Err(RoutingError::Invalidated);
+        }
         if frame.display_id != display.identity.cg_display_id
             || frame.window_id.is_some()
             || frame.logical_rect != display.logical_rect
         {
             return Err(RoutingError::SourceMismatch);
+        }
+        if frame.presented > now || now.saturating_sub(frame.presented) > self.budget.max_frame_age
+        {
+            return Err(RoutingError::FrameStale);
         }
 
         // Ephemeral Regions tracker: zero standing baseline retained for
@@ -1285,14 +1335,12 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
             ));
         };
 
-        let overlay = if frame.capture_excluded_overlay {
-            OverlayObservationState::UnknownFromCaptureExcludedDisplay
-        } else {
-            OverlayObservationState::IndependentlyObserved {
-                visible_in_scanout: false,
-                capture_excluded: false,
-            }
-        };
+        let overlay = overlay_observation_state(
+            &ShareKind::Display {
+                identity: display.identity.clone(),
+            },
+            &frame,
+        );
         let thumbnail = SecondaryLocatorThumbnail {
             share_id,
             display_id: display.identity.cg_display_id,
@@ -1457,19 +1505,40 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
                 current: self.generation,
             });
         }
-        if now.saturating_sub(ticket.observed_at) > ticket.max_age {
+        let effective_max_age = ticket.max_age.min(self.budget.max_frame_age);
+        if ticket.observed_at > now
+            || now.saturating_sub(ticket.observed_at) > effective_max_age
+            || ticket.expires_at.is_some_and(|exp| now >= exp)
+        {
             return Err(DispatchRefusal::ObservationExpired);
         }
 
         let (desktop_point, resolved_display_id) = match &share.kind {
-            ShareKind::Window { .. } => {
-                let boundary = ticket
+            ShareKind::Window { owner, window_id } => {
+                if ticket.target_owner != Some(*owner)
+                    || ticket.target_window_id != Some(*window_id)
+                {
+                    return Err(DispatchRefusal::TargetMismatch);
+                }
+                let boundary = share
                     .boundary
                     .as_ref()
-                    .or(share.boundary.as_ref())
                     .ok_or(DispatchRefusal::TargetMismatch)?;
+                if ticket.logical_rect != boundary.window_frame {
+                    return Err(DispatchRefusal::TargetMismatch);
+                }
+                if ticket.whole_px != boundary.capture_pixel_size {
+                    return Err(DispatchRefusal::SmallImageNotDispatchable);
+                }
+                if ticket
+                    .boundary
+                    .as_ref()
+                    .is_some_and(|supplied| supplied != boundary)
+                {
+                    return Err(DispatchRefusal::TargetMismatch);
+                }
                 let projected = boundary
-                    .project_source_pixel(source_pixel, ticket.whole_px)
+                    .project_source_pixel(source_pixel, boundary.capture_pixel_size)
                     .map_err(DispatchRefusal::OutOfBoundsOrClipped)?;
                 (projected.desktop, projected.display_id)
             }
@@ -1483,11 +1552,16 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
                         .identity
                         .same_physical_device(&ticket.display_identity)
                         != DeviceMatch::SameDevice
+                    || ticket.logical_rect != display.logical_rect
                 {
                     return Err(DispatchRefusal::TargetMismatch);
                 }
+                let expected_px = (display.pixel_size.width, display.pixel_size.height);
+                if ticket.whole_px != expected_px {
+                    return Err(DispatchRefusal::SmallImageNotDispatchable);
+                }
                 let desktop = display
-                    .capture_pixel_to_desktop(source_pixel, ticket.whole_px)
+                    .capture_pixel_to_desktop(source_pixel, expected_px)
                     .map_err(DispatchRefusal::OutOfBoundsOrClipped)?;
                 (desktop, display.identity.cg_display_id)
             }
@@ -1595,6 +1669,14 @@ impl<B: CaptureStreamBackend> PreviewRouter<B> {
     ) -> GenerationChangeEvent {
         let previous_generation = self.generation;
         self.generation += 1;
+        // Keep active stream producers synchronized with the published
+        // generation so frames delivered after non-terminal transitions
+        // (window move, scale change, popover) carry the current generation.
+        for share in self.shares.values() {
+            if let Some(handle) = share.stream {
+                let _ = self.backend.set_stream_generation(handle, self.generation);
+            }
+        }
         let event = GenerationChangeEvent {
             previous_generation,
             new_generation: self.generation,
@@ -1654,12 +1736,33 @@ fn blocking_sheet(window: &TrackedWindowState) -> Option<u32> {
         .map(|surface| surface.window_id)
 }
 
+fn overlay_observation_state(kind: &ShareKind, frame: &RawBgraFrame) -> OverlayObservationState {
+    if let Some(probe) = frame.scanout_overlay_probe {
+        return OverlayObservationState::IndependentlyObserved {
+            visible_in_scanout: probe.visible_in_scanout,
+            capture_excluded: probe.capture_excluded,
+        };
+    }
+    match kind {
+        ShareKind::Window { .. } => OverlayObservationState::UnknownFromWindowCapture,
+        ShareKind::Display { .. } if frame.capture_excluded_overlay => {
+            OverlayObservationState::UnknownFromCaptureExcludedDisplay
+        }
+        ShareKind::Display { .. } => OverlayObservationState::UnknownFromDisplayCapture,
+    }
+}
+
 fn reconcile_window_for_topology(
     window: &TrackedWindowState,
     topology: &TopologySnapshot,
 ) -> Result<BoundaryProjection, ProjectionError> {
-    let dominant_scale = dominant_display_for_window(window, &topology.displays)
-        .map_or(1.0, |display| display.backing_scale);
+    let dominant_scale = dominant_display_for_window(
+        &window.frame,
+        &topology.displays,
+        topology.space.separate_spaces,
+        window.visible_display_hint,
+    )
+    .map_or(1.0, |display| display.backing_scale);
     let pixel_w = (window.frame.width * dominant_scale).round().max(1.0) as u32;
     let pixel_h = (window.frame.height * dominant_scale).round().max(1.0) as u32;
     reconcile_window_boundary(
@@ -1670,23 +1773,4 @@ fn reconcile_window_for_topology(
         topology.space.separate_spaces,
         window.visible_display_hint,
     )
-}
-
-fn dominant_display_for_window<'a>(
-    window: &TrackedWindowState,
-    displays: &'a [DisplayDescriptor],
-) -> Option<&'a DisplayDescriptor> {
-    displays
-        .iter()
-        .filter(|display| display.is_usable())
-        .filter_map(|display| {
-            let overlap = rect_intersection(&window.frame, &display.logical_rect)?;
-            Some((display, overlap.width * overlap.height))
-        })
-        .max_by(|(da, a), (db, b)| {
-            a.total_cmp(b)
-                .then_with(|| da.backing_scale.total_cmp(&db.backing_scale))
-                .then_with(|| da.primary.cmp(&db.primary))
-        })
-        .map(|(display, _)| display)
 }

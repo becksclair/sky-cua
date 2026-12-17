@@ -173,9 +173,19 @@ pub enum StreamPacing {
     Stopped,
 }
 
+/// Independent #41 visible-layer scanout probe result. Only an explicit
+/// probe result can establish whether the agent overlay is present or absent
+/// in physical scanout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanoutOverlayProbe {
+    pub visible_in_scanout: bool,
+    pub capture_excluded: bool,
+}
+
 /// Respects the separate #132 capture-exclusion and #41 visible-layer
 /// contracts: an overlay visible in scanout cannot be inferred as absent from
-/// a window capture or a capture-excluded display stream.
+/// a window capture or from display capture pixels without an independent #41
+/// visible-layer probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayObservationState {
     /// Window-only captures exclude overlays and other windows by design, so
@@ -184,6 +194,9 @@ pub enum OverlayObservationState {
     /// Display capture ran with #132 capture exclusion active, so scanout
     /// overlay visibility cannot be inferred from its absence in the pixels.
     UnknownFromCaptureExcludedDisplay,
+    /// Display capture ran without an independent #41 scanout probe, so
+    /// scanout overlay visibility is not independently established.
+    UnknownFromDisplayCapture,
     /// Independently corroborated by a #41 visible-layer scanout probe.
     IndependentlyObserved {
         visible_in_scanout: bool,
@@ -322,6 +335,9 @@ pub struct RawBgraFrame {
     pub height: u32,
     pub bgra: Arc<[u8]>,
     pub capture_excluded_overlay: bool,
+    /// Optional independent #41 scanout overlay probe result. When `None`,
+    /// overlay visibility in scanout is never inferred as absent.
+    pub scanout_overlay_probe: Option<ScanoutOverlayProbe>,
 }
 
 impl RawBgraFrame {
@@ -352,6 +368,10 @@ pub trait CaptureStreamBackend: Send + Sync {
     ) -> Result<StreamHandle, Status>;
 
     fn set_stream_fps(&self, handle: StreamHandle, fps: u32) -> Result<(), Status>;
+
+    fn set_stream_generation(&self, _handle: StreamHandle, _generation: u64) -> Result<(), Status> {
+        Ok(())
+    }
 
     fn stop_stream(&self, handle: StreamHandle);
 

@@ -175,14 +175,14 @@ pub struct DisplayDescriptor {
 }
 
 impl DisplayDescriptor {
-    /// True when this display has valid geometry and is awake and active.
+    /// True when this display has finite, positive geometry and is awake and
+    /// active.
     #[must_use]
     pub fn is_usable(&self) -> bool {
         self.online
             && self.active
             && !self.asleep
-            && self.logical_rect.width > 0.0
-            && self.logical_rect.height > 0.0
+            && rect_is_finite_positive(&self.logical_rect)
             && self.pixel_size.width > 0
             && self.pixel_size.height > 0
             && self.backing_scale.is_finite()
@@ -211,7 +211,8 @@ impl DisplayDescriptor {
     }
 
     /// Converts a pixel coordinate inside a display capture of size `whole_px`
-    /// into global desktop points, honoring negative display origins.
+    /// into global desktop points, honoring negative display origins and
+    /// half-open `[0, width) × [0, height)` pixel bounds.
     pub fn capture_pixel_to_desktop(
         &self,
         (px, py): (f64, f64),
@@ -224,8 +225,8 @@ impl DisplayDescriptor {
             || !py.is_finite()
             || px < 0.0
             || py < 0.0
-            || px > f64::from(whole_px.0)
-            || py > f64::from(whole_px.1)
+            || px >= f64::from(whole_px.0)
+            || py >= f64::from(whole_px.1)
         {
             return Err(ProjectionError::PointOutOfBounds);
         }
@@ -633,6 +634,51 @@ pub enum ProjectionError {
     ClippedBySeparateSpaces { display_id: u32 },
 }
 
+/// Selects the dominant display for `window_frame` using the same rule as
+/// [`reconcile_window_boundary`]: honors `visible_display_hint` under separate
+/// Spaces when it intersects the window, otherwise largest overlap area, then
+/// higher backing scale, then primary flag, then leftmost origin, then
+/// `cg_display_id`.
+#[must_use]
+pub fn dominant_display_for_window<'a>(
+    window_frame: &RectF,
+    displays: &'a [DisplayDescriptor],
+    separate_spaces: bool,
+    visible_display_hint: Option<u32>,
+) -> Option<&'a DisplayDescriptor> {
+    if !rect_is_finite_positive(window_frame) {
+        return None;
+    }
+    let mut candidates: Vec<(&DisplayDescriptor, f64)> = displays
+        .iter()
+        .filter(|display| display.is_usable())
+        .filter_map(|display| {
+            let overlap = rect_intersection(window_frame, &display.logical_rect)?;
+            Some((display, overlap.width * overlap.height))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    if separate_spaces
+        && let Some(hint) = visible_display_hint
+        && let Some((display, _)) = candidates
+            .iter()
+            .find(|(display, _)| display.identity.cg_display_id == hint)
+    {
+        return Some(*display);
+    }
+    candidates.sort_by(|(da, area_a), (db, area_b)| {
+        area_b
+            .total_cmp(area_a)
+            .then_with(|| db.backing_scale.total_cmp(&da.backing_scale))
+            .then_with(|| db.primary.cmp(&da.primary))
+            .then_with(|| da.logical_rect.x.total_cmp(&db.logical_rect.x))
+            .then_with(|| da.identity.cg_display_id.cmp(&db.identity.cg_display_id))
+    });
+    Some(candidates[0].0)
+}
+
 /// Reconciles a window's global logical frame against active displays,
 /// producing exact partial-window crops on every side of any display boundary
 /// while preserving negative origins and separate-Spaces visibility rules.
@@ -644,8 +690,7 @@ pub fn reconcile_window_boundary(
     separate_spaces: bool,
     visible_display_hint: Option<u32>,
 ) -> Result<BoundaryProjection, ProjectionError> {
-    if !(window_frame.width > 0.0
-        && window_frame.height > 0.0
+    if !(rect_is_finite_positive(window_frame)
         && capture_scale.is_finite()
         && capture_scale > 0.0
         && capture_pixel_size.0 > 0
@@ -655,7 +700,7 @@ pub fn reconcile_window_boundary(
     }
 
     let window_area = window_frame.width * window_frame.height;
-    let mut raw_slices = Vec::new();
+    let mut raw_slices: Vec<(DisplayWindowSlice, bool)> = Vec::new();
     for display in displays {
         if !display.is_usable() {
             continue;
@@ -681,29 +726,34 @@ pub fn reconcile_window_boundary(
             capture_pixel_size,
         );
         let area_fraction = (overlap.width * overlap.height / window_area).clamp(0.0, 1.0);
-        raw_slices.push(DisplayWindowSlice {
-            display_id: display.identity.cg_display_id,
-            display_identity: display.identity.clone(),
-            logical_intersection: overlap,
-            display_local_rect,
-            window_local_rect,
-            source_pixel_crop,
-            display_backing_scale: display.backing_scale,
-            display_rotation_degrees: canonical_rotation(display.rotation_degrees),
-            area_fraction,
-            visible_on_display: true,
-        });
+        raw_slices.push((
+            DisplayWindowSlice {
+                display_id: display.identity.cg_display_id,
+                display_identity: display.identity.clone(),
+                logical_intersection: overlap,
+                display_local_rect,
+                window_local_rect,
+                source_pixel_crop,
+                display_backing_scale: display.backing_scale,
+                display_rotation_degrees: canonical_rotation(display.rotation_degrees),
+                area_fraction,
+                visible_on_display: true,
+            },
+            display.primary,
+        ));
     }
 
     if raw_slices.is_empty() {
         return Err(ProjectionError::NoIntersectingDisplay);
     }
 
-    // Order slices deterministically: largest area first, then left-to-right by
-    // logical x origin, then cg_display_id.
-    raw_slices.sort_by(|a, b| {
+    // Order slices identically to `dominant_display_for_window`: largest area,
+    // higher backing scale, primary display, left-to-right origin, display ID.
+    raw_slices.sort_by(|(a, a_primary), (b, b_primary)| {
         b.area_fraction
             .total_cmp(&a.area_fraction)
+            .then_with(|| b.display_backing_scale.total_cmp(&a.display_backing_scale))
+            .then_with(|| b_primary.cmp(a_primary))
             .then_with(|| {
                 a.logical_intersection
                     .x
@@ -711,6 +761,8 @@ pub fn reconcile_window_boundary(
             })
             .then_with(|| a.display_id.cmp(&b.display_id))
     });
+    let mut raw_slices: Vec<DisplayWindowSlice> =
+        raw_slices.into_iter().map(|(slice, _)| slice).collect();
 
     let straddles_boundary = raw_slices.len() > 1;
     let primary_slice_display_id = if separate_spaces
@@ -812,16 +864,28 @@ impl BoundaryProjection {
     }
 }
 
+fn rect_is_finite_positive(rect: &RectF) -> bool {
+    rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && rect.width > 0.0
+        && rect.height > 0.0
+}
+
 /// Intersection of two desktop-logical rectangles, or `None` when disjoint.
 #[must_use]
 pub fn rect_intersection(a: &RectF, b: &RectF) -> Option<RectF> {
+    if !rect_is_finite_positive(a) || !rect_is_finite_positive(b) {
+        return None;
+    }
     let x1 = a.x.max(b.x);
     let y1 = a.y.max(b.y);
     let x2 = a.right().min(b.right());
     let y2 = a.bottom().min(b.bottom());
     let width = x2 - x1;
     let height = y2 - y1;
-    (width > 0.0 && height > 0.0).then_some(RectF {
+    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0).then_some(RectF {
         x: x1,
         y: y1,
         width,
@@ -1134,6 +1198,51 @@ mod tests {
             locked
                 .diff(&unlocked)
                 .contains(&InvalidationReason::SessionUnlockedNeedsRevalidation)
+        );
+    }
+
+    #[test]
+    fn capture_pixel_to_desktop_uses_half_open_bounds_and_rejects_non_finite_geometry() {
+        let left = external_1x_left(2);
+        assert_eq!(
+            left.capture_pixel_to_desktop((1920.0, 50.0), (1920, 1080)),
+            Err(ProjectionError::PointOutOfBounds)
+        );
+        assert_eq!(
+            left.capture_pixel_to_desktop((50.0, 1080.0), (1920, 1080)),
+            Err(ProjectionError::PointOutOfBounds)
+        );
+        assert_eq!(
+            left.capture_pixel_to_desktop((1919.0, 1079.0), (1920, 1080)),
+            Ok((-1.0, 1079.0))
+        );
+
+        let displays = vec![builtin_2x_primary(), left];
+        let nan_frame = desktop_rect(f64::NAN, 0.0, 400.0, 300.0);
+        assert_eq!(
+            reconcile_window_boundary(&nan_frame, &displays, 1.0, (400, 300), false, None),
+            Err(ProjectionError::InvalidGeometry)
+        );
+        let inf_frame = desktop_rect(0.0, 0.0, f64::INFINITY, 300.0);
+        assert_eq!(
+            reconcile_window_boundary(&inf_frame, &displays, 1.0, (400, 300), false, None),
+            Err(ProjectionError::InvalidGeometry)
+        );
+        // Dominant display honors visible_display_hint under separate Spaces.
+        let straddle = desktop_rect(-200.0, 100.0, 400.0, 300.0);
+        assert_eq!(
+            dominant_display_for_window(&straddle, &displays, true, Some(2))
+                .unwrap()
+                .identity
+                .cg_display_id,
+            2
+        );
+        assert_eq!(
+            dominant_display_for_window(&straddle, &displays, false, None)
+                .unwrap()
+                .identity
+                .cg_display_id,
+            1
         );
     }
 }

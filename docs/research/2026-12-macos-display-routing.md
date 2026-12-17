@@ -55,30 +55,46 @@ through `GenerationChangeEvent` and `GenerationConsumer`.
   `TrackedWindowState` (process incarnation `pid` + `started_at_micros`, frame,
   on-screen state, attached sheets/popovers/modals), lock state
   (`console::ready()`), and monotonic `ConsentTracker` generation.
-- **Native notifications (`preview::watcher::SystemChangeWatcher`)**: listens on
-  a dedicated `CFRunLoop` thread for `CGDisplayRegisterReconfigurationCallback`,
+- **Native notifications (`preview::watcher::SystemChangeWatcher`)**: attaches
+  a keepalive `CFRunLoopSource` (sleeping in the kernel without busy-spinning),
+  registers a single process-wide CoreGraphics reconfiguration callback backed
+  by a `Weak<CallbackSink>` registry (preventing raw-pointer use-after-free on
+  teardown), and installs panic-safe RAII observers for
   `NSApplicationDidChangeScreenParametersNotification`, `NSWorkspace` Space,
   session active/resign, screen/system sleep/wake, and app terminate/hide/unhide
-  notifications, plus distributed screen lock/unlock notifications. Every signal
-  triggers live re-enumeration rather than trusting notification payloads.
+  notifications, plus distributed screen lock/unlock notifications. Because
+  macOS delivers WindowServer/AppKit notifications on the process's main run
+  loop, headless daemons without a pumped main run loop must also call
+  `enumerate_live_topology` synchronously on reads and ticks (matching
+  `displays.rs` and `console.rs`). Every signal triggers live re-enumeration
+  rather than trusting notification payloads.
 
 ## Invalidation, purge, and #132 / #41 contracts
 
 - Any mapping, Space, window-frame, attachment, process-lifetime, lock, consent,
   target-switch, or share-revocation transition publishes a monotonic
   `GenerationChangeEvent` to all registered `GenerationConsumer` listeners and
-  async subscribers.
+  async subscribers and synchronizes active stream producers' generation.
 - On loss of authority, revocation, or lock, the affected share immediately
   stops its stream, purges held raw frames, clears `Regions` tile baselines,
   drops cached thumbnails, and increments its `encode_fence` so queued/in-flight
-  encodes abort without publishing. Unlock/wake never silently resumes; callers
-  must run `revalidate_after_wake`.
+  encodes abort without publishing. Non-blocking `Popover` attachments purge
+  stale buffers and bump generation while keeping the live window stream
+  running. Unlock/wake never silently resumes; callers must complete
+  `revalidate_after_wake` (which keeps `needs_wake_revalidation` set if stream
+  restart fails).
+- `validate_dispatch` enforces router-owned bounds, full-resolution pixel
+  dimensions, capped `max_frame_age`, non-future timestamps, `expires_at`, and
+  exact owner/window/display identity rather than trusting caller-supplied
+  fields on `ObservationTicket`.
 - Revoking one share stops and purges only that share while leaving other live
   authorized shares operational.
-- Respecting #132 and #41, `OverlayObservationState` marks window captures as
-  `UnknownFromWindowCapture` and capture-excluded display captures as
-  `UnknownFromCaptureExcludedDisplay`. Neither can be used to infer that a
-  scanout overlay is absent (`proves_scanout_absence() == false`).
+- Respecting #132 and #41, `OverlayObservationState` marks unprobed captures as
+  `UnknownFromWindowCapture`, `UnknownFromCaptureExcludedDisplay`, or
+  `UnknownFromDisplayCapture` — none of which can infer scanout overlay absence
+  (`proves_scanout_absence() == false`). Only an explicit #41
+  `ScanoutOverlayProbe` confirming `visible_in_scanout: false` produces
+  `IndependentlyObserved` with `proves_scanout_absence() == true`.
 
 ## Verification summary
 
@@ -107,17 +123,20 @@ Covered deterministically in `sky_cua_macos_core::display_topology::tests`,
 Measured in `synthetic_routed_vs_all_outputs_control_benchmark` (debug test
 profile on Apple Silicon, 3 synthetic displays: 2× primary, 1× shared left,
 1× unshared right, real `sky_cua_capture::regions` tile hashing and WebP
-encoding):
+encoding on a strictly monotonic synthetic clock). Frame age and wake latency
+below are synthetic-clock test inputs verified against the router's freshness
+and wake-accounting paths, whereas encodes, bytes, and thread CPU are real
+measurements of the in-memory `Regions` workload:
 
 | Metric | Routed (1 active + idle downshift + 2 secondary thumbnails) | All-outputs control (3 outputs full rate) |
 | --- | ---: | ---: |
-| Encodes performed | 15 | 72 |
-| Encoded bytes | 3,102 B | 11,462 B |
-| Retained bytes | 925,794 B | 2,776,320 B |
-| Max active-frame age | 12 ms (`<= 250 ms` cap) | — |
-| Wake latency from 2 fps idle | 16 ms | — |
-| Thread CPU time | 60.34 ms | 302.71 ms |
-| Captures on unshared display 3 | 0 | 24 |
+| Encodes performed (measured) | 15 | 72 |
+| Encoded bytes (measured) | 3,102 B | 11,462 B |
+| Retained bytes (measured) | 925,794 B | 2,776,320 B |
+| Max active-frame age (synthetic clock input) | 12 ms (`<= 250 ms` cap) | — |
+| Wake latency from 2 fps idle (synthetic clock input) | 16 ms | — |
+| Thread CPU time (measured) | 60.10 ms | 305.58 ms |
+| Captures on unshared display 3 (measured) | 0 | 24 |
 
 ### Sky Box guest verification
 

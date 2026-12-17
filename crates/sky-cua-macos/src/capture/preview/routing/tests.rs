@@ -32,6 +32,10 @@ struct SyntheticBackend {
     display_marks: Mutex<HashMap<u32, [u8; 4]>>,
     topology: Mutex<Vec<DisplayDescriptor>>,
     capture_excluded_overlay: Mutex<bool>,
+    scanout_overlay_probe: Mutex<Option<ScanoutOverlayProbe>>,
+    fail_next_start: Mutex<bool>,
+    override_thumb_presented: Mutex<Option<Duration>>,
+    override_thumb_generation: Mutex<Option<u64>>,
 }
 
 impl SyntheticBackend {
@@ -48,6 +52,10 @@ impl SyntheticBackend {
             display_marks: Mutex::new(marks),
             topology: Mutex::new(displays),
             capture_excluded_overlay: Mutex::new(true),
+            scanout_overlay_probe: Mutex::new(None),
+            fail_next_start: Mutex::new(false),
+            override_thumb_presented: Mutex::new(None),
+            override_thumb_generation: Mutex::new(None),
         }
     }
 
@@ -57,6 +65,14 @@ impl SyntheticBackend {
 
     fn set_capture_excluded_overlay(&self, excluded: bool) {
         *self.capture_excluded_overlay.lock().unwrap() = excluded;
+    }
+
+    fn set_scanout_overlay_probe(&self, probe: Option<ScanoutOverlayProbe>) {
+        *self.scanout_overlay_probe.lock().unwrap() = probe;
+    }
+
+    fn fail_next_start(&self) {
+        *self.fail_next_start.lock().unwrap() = true;
     }
 
     fn active_streams(&self) -> Vec<LiveStreamRecord> {
@@ -81,6 +97,12 @@ impl CaptureStreamBackend for SyntheticBackend {
         fps: u32,
         generation: u64,
     ) -> Result<StreamHandle, Status> {
+        let mut fail = self.fail_next_start.lock().unwrap();
+        if *fail {
+            *fail = false;
+            return Err(Status::Lost);
+        }
+        drop(fail);
         let handle = StreamHandle(self.next_handle.fetch_add(1, Ordering::Relaxed));
         self.streams.lock().unwrap().insert(
             handle,
@@ -98,6 +120,13 @@ impl CaptureStreamBackend for SyntheticBackend {
         let mut streams = self.streams.lock().unwrap();
         let entry = streams.get_mut(&handle).ok_or(Status::Lost)?;
         entry.fps = fps;
+        Ok(())
+    }
+
+    fn set_stream_generation(&self, handle: StreamHandle, generation: u64) -> Result<(), Status> {
+        let mut streams = self.streams.lock().unwrap();
+        let entry = streams.get_mut(&handle).ok_or(Status::Lost)?;
+        entry.generation = generation;
         Ok(())
     }
 
@@ -131,18 +160,25 @@ impl CaptureStreamBackend for SyntheticBackend {
         let width = 320;
         let height = 200;
         let bgra = solid_bgra_with_mark(width, height, [40, 40, 40, 255], mark);
+        let presented = self.override_thumb_presented.lock().unwrap().unwrap_or(now);
+        let frame_gen = self
+            .override_thumb_generation
+            .lock()
+            .unwrap()
+            .unwrap_or(generation);
         Ok(RawBgraFrame {
-            generation,
+            generation: frame_gen,
             display_id,
             window_id: None,
             owner: None,
-            presented: now,
+            presented,
             logical_rect: display.logical_rect,
             scale: display.backing_scale,
             width,
             height,
             bgra,
             capture_excluded_overlay: *self.capture_excluded_overlay.lock().unwrap(),
+            scanout_overlay_probe: *self.scanout_overlay_probe.lock().unwrap(),
         })
     }
 
@@ -372,6 +408,7 @@ fn window_frame(
         height,
         bgra: solid_bgra_with_mark(width, height, [180, 180, 180, 255], mark),
         capture_excluded_overlay: true,
+        scanout_overlay_probe: None,
     }
 }
 
@@ -748,6 +785,7 @@ fn matrix_space_move_lock_wake_and_queued_encode_purge() {
         height: 200,
         bgra: solid_bgra_with_mark(320, 200, [100, 100, 100, 255], [0, 255, 0, 255]),
         capture_excluded_overlay: true,
+        scanout_overlay_probe: None,
     };
     router.ingest_frame(primary_share, f1, at(25)).unwrap();
     let _ = router
@@ -954,6 +992,7 @@ fn matrix_cover_sibling_sheet_distinct_marks_overlay_contract_and_unshared_displ
         height: 200,
         bgra: solid_bgra_with_mark(320, 200, [50, 50, 50, 255], [0xEE, 0x40, 0x10, 255]),
         capture_excluded_overlay: true,
+        scanout_overlay_probe: None,
     };
     assert_eq!(
         router.ingest_frame(win_share, foreign_display_frame, at(30)),
@@ -1025,13 +1064,47 @@ fn matrix_cover_sibling_sheet_distinct_marks_overlay_contract_and_unshared_displ
         Err(RoutingError::RateLimited { .. })
     ));
 
-    // When capture exclusion is off and an independent probe observes no
-    // overlay, the thumbnail carries IndependentlyObserved.
+    // Without an explicit #41 scanout probe, even capture_excluded_overlay=false
+    // CANNOT prove scanout overlay absence.
     backend.set_capture_excluded_overlay(false);
-    let thumb_no_excl = router
+    let thumb_unprobed = router
         .request_secondary_thumbnail(left_share, at(600))
         .unwrap();
-    assert!(thumb_no_excl.overlay.proves_scanout_absence());
+    assert_eq!(
+        thumb_unprobed.overlay,
+        OverlayObservationState::UnknownFromDisplayCapture
+    );
+    assert!(!thumb_unprobed.overlay.proves_scanout_absence());
+
+    // An explicit #41 scanout probe reporting visible_in_scanout=true still
+    // does not prove absence.
+    backend.set_scanout_overlay_probe(Some(ScanoutOverlayProbe {
+        visible_in_scanout: true,
+        capture_excluded: true,
+    }));
+    let thumb_probed_present = router
+        .request_secondary_thumbnail(left_share, at(1200))
+        .unwrap();
+    assert_eq!(
+        thumb_probed_present.overlay,
+        OverlayObservationState::IndependentlyObserved {
+            visible_in_scanout: true,
+            capture_excluded: true,
+        }
+    );
+    assert!(!thumb_probed_present.overlay.proves_scanout_absence());
+
+    // Only an explicit #41 scanout probe confirming visible_in_scanout=false
+    // establishes scanout absence.
+    backend.set_scanout_overlay_probe(Some(ScanoutOverlayProbe {
+        visible_in_scanout: false,
+        capture_excluded: false,
+    }));
+    let thumb_probed_absent = router
+        .request_secondary_thumbnail(left_share, at(1800))
+        .unwrap();
+    assert!(thumb_probed_absent.overlay.proves_scanout_absence());
+    backend.set_scanout_overlay_probe(None);
     backend.set_capture_excluded_overlay(true);
 
     let scene = SyntheticScene::with_hit(HitTestResult::MatchedDisplay { display_id: 2 });
@@ -1178,6 +1251,7 @@ fn idle_downshift_wake_latency_and_idle_expiry() {
         height: 200,
         bgra: solid_bgra_with_mark(320, 200, [100, 100, 100, 255], [0, 255, 0, 255]),
         capture_excluded_overlay: true,
+        scanout_overlay_probe: None,
     };
     router.ingest_frame(share, woke_frame, at(1220)).unwrap();
     assert_eq!(
@@ -1251,6 +1325,7 @@ fn synthetic_routed_vs_all_outputs_control_benchmark() {
             height: h,
             bgra: solid_bgra_with_mark(w, h, [200, 200, 200, 255], [shade, 80, 200, 255]),
             capture_excluded_overlay: true,
+            scanout_overlay_probe: None,
         }
     };
 
@@ -1281,14 +1356,18 @@ fn synthetic_routed_vs_all_outputs_control_benchmark() {
         routed_encoded_bytes += update.update.encoded_bytes();
         routed_frame_ages.push(update.frame_age);
         routed_encodes += 1;
-        if tick == 6 || tick == 12 {
-            let thumb = router
-                .request_secondary_thumbnail(secondary_share, at(u64::from(tick) * 100))
-                .unwrap();
-            routed_encoded_bytes += thumb.region.bytes.len();
-            routed_encodes += 1;
-        }
     }
+    // Strictly monotonic synthetic clock for two on-demand secondary thumbnails.
+    let thumb_1 = router
+        .request_secondary_thumbnail(secondary_share, at(420))
+        .unwrap();
+    routed_encoded_bytes += thumb_1.region.bytes.len();
+    routed_encodes += 1;
+    let thumb_2 = router
+        .request_secondary_thumbnail(secondary_share, at(950))
+        .unwrap();
+    routed_encoded_bytes += thumb_2.region.bytes.len();
+    routed_encodes += 1;
     // Idle window triggers downshift to 2 fps.
     let _ = router.tick(at(1000));
     assert_eq!(
@@ -1505,4 +1584,189 @@ fn app_lifetime_pid_reuse_off_space_window_consent_regrant_and_direct_wake_reval
         Err(DispatchRefusal::ConsentChanged)
     );
     assert_eq!(scene.count("target"), 0);
+}
+
+#[test]
+fn review_regressions_wake_failure_forged_tickets_popover_locked_noop_and_demote_event() {
+    let topo = dual_topology();
+    let backend = Arc::new(SyntheticBackend::new(topo.displays.clone()));
+    let mut router = PreviewRouter::new(
+        Arc::clone(&backend),
+        topo.clone(),
+        ScopeBudget::default(),
+        SecondaryLocatorBudget::default(),
+    );
+    let consumer = Arc::new(FakeGenerationConsumer::new(router.generation()));
+    router.register_consumer(Arc::clone(&consumer) as Arc<dyn GenerationConsumer>);
+
+    let app = owner(88);
+    let win = window_state(app, 400, desktop_rect(100.0, 100.0, 400.0, 300.0));
+    let win_share = router
+        .authorize_window_share(app, win.clone(), true, at(10))
+        .unwrap();
+    let left_share = router
+        .authorize_display_share(topo.displays[1].identity.clone(), false, at(15))
+        .unwrap();
+    let scene = SyntheticScene::with_hit(HitTestResult::MatchedWindow {
+        display_id: 1,
+        owner: app,
+        window_id: 400,
+    });
+
+    // 1. Non-blocking Popover attach & detach bumps generation, keeps stream
+    // live and synchronized, and continues ingesting + polling frames cleanly.
+    let mut with_popover = win.clone();
+    with_popover.attached_surfaces.push(AttachedSurface {
+        window_id: 401,
+        frame: desktop_rect(420.0, 120.0, 120.0, 80.0),
+        kind: AttachedSurfaceKind::Popover,
+    });
+    let ev_pop = router
+        .reconcile(topo.clone(), std::slice::from_ref(&with_popover), at(20))
+        .unwrap();
+    assert!(
+        ev_pop
+            .reasons
+            .contains(&InvalidationReason::AttachedSurfaceChanged)
+    );
+    assert!(router.share_is_live(win_share));
+    assert_eq!(backend.active_stream_count(), 1);
+    assert_eq!(backend.active_streams()[0].generation, router.generation());
+    let pop_frame = window_frame(
+        router.generation(),
+        1,
+        &with_popover,
+        2.0,
+        at(25),
+        [0x20, 0xCC, 0x10, 0xFF],
+    );
+    router.ingest_frame(win_share, pop_frame, at(28)).unwrap();
+    assert!(
+        router
+            .poll_primary_update(win_share, Request::Composite(None), at(30))
+            .is_ok()
+    );
+    // Detach popover: stream stays live and keeps accepting frames.
+    let _ = router
+        .reconcile(topo.clone(), std::slice::from_ref(&win), at(35))
+        .unwrap();
+    assert_eq!(backend.active_stream_count(), 1);
+    assert_eq!(backend.active_streams()[0].generation, router.generation());
+
+    // 2. Forged ObservationTicket checks (max_age, future observed_at,
+    // expires_at, forged boundary, downscaled whole_px, wrong window ID).
+    let valid_ticket = router
+        .issue_full_resolution_observation(win_share, at(40))
+        .unwrap();
+    let mut forged_max_age = valid_ticket.clone();
+    forged_max_age.max_age = Duration::from_secs(3600);
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &forged_max_age, (100.0, 100.0), at(400), "t"),
+        Err(DispatchRefusal::ObservationExpired)
+    );
+    let mut future_ticket = valid_ticket.clone();
+    future_ticket.observed_at = at(200);
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &future_ticket, (100.0, 100.0), at(50), "t"),
+        Err(DispatchRefusal::ObservationExpired)
+    );
+    let mut expiring_ticket = valid_ticket.clone();
+    expiring_ticket.expires_at = Some(at(45));
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &expiring_ticket, (100.0, 100.0), at(50), "t"),
+        Err(DispatchRefusal::ObservationExpired)
+    );
+    let mut small_px_window = valid_ticket.clone();
+    small_px_window.whole_px = (320, 200);
+    small_px_window.is_small_image = false;
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &small_px_window, (100.0, 100.0), at(50), "t"),
+        Err(DispatchRefusal::SmallImageNotDispatchable)
+    );
+    let mut wrong_win_id = valid_ticket.clone();
+    wrong_win_id.target_window_id = Some(999);
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &wrong_win_id, (100.0, 100.0), at(50), "t"),
+        Err(DispatchRefusal::TargetMismatch)
+    );
+    let mut forged_boundary = valid_ticket.clone();
+    forged_boundary.boundary.as_mut().unwrap().window_frame.x = -500.0;
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &forged_boundary, (100.0, 100.0), at(50), "t"),
+        Err(DispatchRefusal::TargetMismatch)
+    );
+    // Display ticket with downscaled whole_px (forged is_small_image: false).
+    let mut small_px_display = router
+        .issue_full_resolution_observation(left_share, at(40))
+        .unwrap();
+    small_px_display.whole_px = (320, 180);
+    small_px_display.is_small_image = false;
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &small_px_display, (10.0, 10.0), at(50), "t"),
+        Err(DispatchRefusal::SmallImageNotDispatchable)
+    );
+
+    // 3. Secondary thumbnail rejects stale/future/wrong-generation backend frames.
+    *backend.override_thumb_generation.lock().unwrap() = Some(router.generation() - 1);
+    assert_eq!(
+        router.request_secondary_thumbnail(left_share, at(60)),
+        Err(RoutingError::Invalidated)
+    );
+    *backend.override_thumb_generation.lock().unwrap() = None;
+    *backend.override_thumb_presented.lock().unwrap() = Some(at(900)); // future
+    assert_eq!(
+        router.request_secondary_thumbnail(left_share, at(60)),
+        Err(RoutingError::FrameStale)
+    );
+    *backend.override_thumb_presented.lock().unwrap() = None;
+
+    // 4. Demote-before-start error in switch_active_target still publishes a
+    // GenerationChangeEvent for the demoted previous active share.
+    let events_before = consumer.events().len();
+    backend.fail_next_start();
+    assert_eq!(
+        router.switch_active_target(left_share, at(70)),
+        Err(RoutingError::Backend(Status::Lost))
+    );
+    assert_eq!(backend.active_stream_count(), 0);
+    assert_eq!(consumer.events().len(), events_before + 1);
+    assert_eq!(
+        consumer.events().last().unwrap().affected_shares,
+        vec![win_share]
+    );
+
+    // Re-activate win_share for the lock/wake failure check.
+    router.switch_active_target(win_share, at(80)).unwrap();
+
+    // 5. No-op reconcile while already locked emits None (no empty-reasons event).
+    let mut locked = topo.clone();
+    locked.session_locked = true;
+    let ev_lock = router
+        .reconcile(locked.clone(), std::slice::from_ref(&win), at(90))
+        .unwrap();
+    assert!(ev_lock.reasons.contains(&InvalidationReason::SessionLocked));
+    assert!(
+        router
+            .reconcile(locked, std::slice::from_ref(&win), at(95))
+            .is_none()
+    );
+
+    // 6. Failed start_stream during revalidate_after_wake keeps
+    // needs_wake_revalidation == true and continues refusing dispatch/thumbnails.
+    backend.fail_next_start();
+    assert_eq!(
+        router.revalidate_after_wake(topo.clone(), std::slice::from_ref(&win), at(100)),
+        Err(RoutingError::Backend(Status::Lost))
+    );
+    assert!(router.metrics().needs_wake_revalidation);
+    assert_eq!(backend.active_stream_count(), 0);
+    assert_eq!(
+        router.request_secondary_thumbnail(left_share, at(700)),
+        Err(RoutingError::RevalidationRequired)
+    );
+    assert_eq!(
+        scene.dispatch_if_valid(&router, &valid_ticket, (100.0, 100.0), at(105), "t"),
+        Err(DispatchRefusal::RevalidationRequired)
+    );
+    assert_eq!(scene.count("t"), 0);
 }

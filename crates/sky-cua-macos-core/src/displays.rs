@@ -85,7 +85,13 @@ fn display_uuid(id: CGDirectDisplayID) -> Option<String> {
 
 fn display_descriptor(id: CGDirectDisplayID, primary: bool) -> Option<DisplayDescriptor> {
     let bounds = CGDisplayBounds(id);
-    if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+    if !bounds.origin.x.is_finite()
+        || !bounds.origin.y.is_finite()
+        || !bounds.size.width.is_finite()
+        || !bounds.size.height.is_finite()
+        || bounds.size.width <= 0.0
+        || bounds.size.height <= 0.0
+    {
         return None;
     }
     let mode = CGDisplayCopyDisplayMode(id);

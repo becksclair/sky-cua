@@ -4,16 +4,29 @@
 //! Notifications only signal that something changed; callers always
 //! re-enumerate CoreGraphics display descriptors, console lock state, TCC
 //! consent, and window state after receiving a signal.
+//!
+//! ## Run-loop caveat
+//!
+//! macOS delivers `CGDisplayRegisterReconfigurationCallback`,
+//! `NSApplicationDidChangeScreenParametersNotification`, `NSWorkspace`, and
+//! `NSDistributedNotificationCenter` notifications via the process's main run
+//! loop (`CFRunLoopGetMain` / `NSApplication`). In a host process that pumps
+//! the main run loop, observers registered here receive those notifications
+//! directly. In a headless daemon without a main run loop (see `displays.rs`
+//! and `console.rs`), WindowServer does not pump those notifications on a
+//! background thread, so callers must also invoke [`enumerate_live_topology`]
+//! synchronously on reads and ticks.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, Once, Weak, mpsc as std_mpsc};
 use std::thread::{self, JoinHandle};
 
 use block2::RcBlock;
-use objc2::rc::autoreleasepool;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
     NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidHideApplicationNotification,
@@ -23,15 +36,16 @@ use objc2_app_kit::{
     NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFPreferencesCopyAppValue, CFRetained, CFRunLoop, CFRunLoopRunResult, CFString,
-    kCFRunLoopDefaultMode,
+    CFBoolean, CFPreferencesCopyAppValue, CFRetained, CFRunLoop, CFRunLoopRunResult,
+    CFRunLoopSource, CFRunLoopSourceContext, CFString, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayChangeSummaryFlags, CGDisplayRegisterReconfigurationCallback,
-    CGDisplayRemoveReconfigurationCallback, CGError, CGMainDisplayID,
+    CGMainDisplayID,
 };
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString,
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSString,
 };
 use sky_cua_macos_core::display_topology::{SpaceState, TopologySnapshot};
 use tokio::sync::mpsc;
@@ -148,17 +162,41 @@ impl CallbackSink {
     }
 }
 
-unsafe extern "C-unwind" fn cg_reconfiguration_callback(
-    display: CGDirectDisplayID,
-    flags: CGDisplayChangeSummaryFlags,
-    user_info: *mut c_void,
-) {
-    if user_info.is_null() {
-        return;
+/// Process-wide weak sink registry for `CGDisplayRegisterReconfigurationCallback`.
+///
+/// CoreGraphics invokes the reconfiguration callback on the main/CGS thread
+/// without synchronizing against a background thread calling
+/// `CGDisplayRemoveReconfigurationCallback`. Registering a single process-wide
+/// callback with a null `user_info` pointer and fanning out through `Weak`
+/// handles eliminates any raw-pointer use-after-free on watcher teardown.
+static CG_CALLBACK_ONCE: Once = Once::new();
+static CG_SINKS: Mutex<Vec<Weak<CallbackSink>>> = Mutex::new(Vec::new());
+
+fn register_cg_sink(sink: &Arc<CallbackSink>) {
+    {
+        let mut sinks = CG_SINKS.lock().unwrap_or_else(|e| e.into_inner());
+        sinks.retain(|entry| entry.strong_count() > 0);
+        sinks.push(Arc::downgrade(sink));
     }
-    // SAFETY: `user_info` points to an `Arc<CallbackSink>` clone kept alive
-    // until `CGDisplayRemoveReconfigurationCallback` finishes on teardown.
-    let sink = unsafe { &*user_info.cast::<CallbackSink>() };
+    CG_CALLBACK_ONCE.call_once(|| {
+        let _ = CGMainDisplayID();
+        // SAFETY: callback takes null `user_info` and reads only the static
+        // `CG_SINKS` mutex, so it stays valid for the lifetime of the process.
+        unsafe {
+            let _ = CGDisplayRegisterReconfigurationCallback(
+                Some(cg_reconfiguration_callback),
+                std::ptr::null_mut(),
+            );
+        }
+    });
+}
+
+fn prune_cg_sinks() {
+    let mut sinks = CG_SINKS.lock().unwrap_or_else(|e| e.into_inner());
+    sinks.retain(|entry| entry.strong_count() > 0);
+}
+
+fn dispatch_cg_reconfiguration(display: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags) {
     let event = if flags.contains(CGDisplayChangeSummaryFlags::BeginConfigurationFlag) {
         SystemNotification::DisplayReconfigurationBegin {
             display_id: display,
@@ -170,12 +208,34 @@ unsafe extern "C-unwind" fn cg_reconfiguration_callback(
             flags: flags.0,
         }
     };
-    sink.emit(event);
+    let live: Vec<Arc<CallbackSink>> = {
+        let mut sinks = CG_SINKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = Vec::with_capacity(sinks.len());
+        sinks.retain(|entry| match entry.upgrade() {
+            Some(sink) => {
+                active.push(sink);
+                true
+            }
+            None => false,
+        });
+        active
+    };
+    for sink in live {
+        sink.emit(event);
+    }
 }
 
-/// Dedicated run-loop watcher for CoreGraphics, AppKit, Workspace, and
-/// distributed screen-lock notifications. Dropping it removes all callbacks
-/// and stops the watcher thread cleanly.
+unsafe extern "C-unwind" fn cg_reconfiguration_callback(
+    display: CGDirectDisplayID,
+    flags: CGDisplayChangeSummaryFlags,
+    _user_info: *mut c_void,
+) {
+    dispatch_cg_reconfiguration(display, flags);
+}
+
+/// Dedicated idle-sleeping watcher for CoreGraphics, AppKit, Workspace, and
+/// distributed screen-lock notifications. Dropping it removes all notification
+/// observers, invalidates its keepalive run-loop source, and joins its thread.
 pub struct SystemChangeWatcher {
     stop: Arc<AtomicBool>,
     run_loop: Arc<Mutex<Option<SendRunLoop>>>,
@@ -270,6 +330,62 @@ impl Drop for SystemChangeWatcher {
     }
 }
 
+/// Panic-safe RAII cleanup for run-loop sources and notification observers.
+struct WatcherGuard {
+    run_loop: CFRetained<CFRunLoop>,
+    keepalive: CFRetained<CFRunLoopSource>,
+    run_loop_slot: Arc<Mutex<Option<SendRunLoop>>>,
+    app_center: Retained<NSNotificationCenter>,
+    app_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    ws_center: Retained<NSNotificationCenter>,
+    ws_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    dist_center: Retained<NSDistributedNotificationCenter>,
+    dist_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    sink: Option<Arc<CallbackSink>>,
+}
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        // SAFETY: `kCFRunLoopDefaultMode` is a static CoreFoundation constant
+        // and every observer token was returned by the matching center.
+        unsafe {
+            let mode = kCFRunLoopDefaultMode;
+            self.run_loop.remove_source(Some(&self.keepalive), mode);
+            self.keepalive.invalidate();
+            self.app_center
+                .removeObserver((*self.app_observer).as_ref());
+            for observer in &self.ws_observers {
+                self.ws_center.removeObserver((**observer).as_ref());
+            }
+            for observer in &self.dist_observers {
+                self.dist_center.removeObserver((**observer).as_ref());
+            }
+        }
+        // Drop our strong reference before pruning so this watcher's Weak entry
+        // is removed from `CG_SINKS`.
+        drop(self.sink.take());
+        prune_cg_sinks();
+        *self.run_loop_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn create_keepalive_source() -> Option<CFRetained<CFRunLoopSource>> {
+    let mut ctx = CFRunLoopSourceContext {
+        version: 0,
+        info: std::ptr::null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: None,
+    };
+    // SAFETY: valid version-0 context with no callbacks or external pointers.
+    unsafe { CFRunLoopSource::new(None, 0, &mut ctx) }
+}
+
 fn run_watcher(
     tx: mpsc::Sender<SystemNotification>,
     stop: Arc<AtomicBool>,
@@ -281,23 +397,23 @@ fn run_watcher(
         let _ = ready.send(Err("CFRunLoop::current returned None".into()));
         return;
     };
+    let Some(keepalive) = create_keepalive_source() else {
+        let _ = ready.send(Err("CFRunLoopSource::new returned None".into()));
+        return;
+    };
+    // SAFETY: `kCFRunLoopDefaultMode` is a static CoreFoundation constant.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    // Attaching a valid CFRunLoopSource prevents CFRunLoopRunInMode from
+    // returning `Finished` immediately and busy-spinning at 100% CPU.
+    current_loop.add_source(Some(&keepalive), mode);
     *run_loop_slot.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(SendRunLoop(current_loop.clone()));
-
-    // Ensure the CoreGraphics window-server connection exists before
-    // registering a reconfiguration callback.
-    let _ = CGMainDisplayID();
 
     let sink = Arc::new(CallbackSink {
         tx,
         space_generation,
     });
-    let cg_user_info = Arc::into_raw(Arc::clone(&sink)).cast_mut().cast::<c_void>();
-    // SAFETY: `cg_user_info` stays valid until `CGDisplayRemoveReconfigurationCallback`
-    // completes below before `Arc::from_raw` reclaims it.
-    let cg_registered = unsafe {
-        CGDisplayRegisterReconfigurationCallback(Some(cg_reconfiguration_callback), cg_user_info)
-    } == CGError::Success;
+    register_cg_sink(&sink);
 
     let app_center = NSNotificationCenter::defaultCenter();
     let ws_center = NSWorkspace::sharedWorkspace().notificationCenter();
@@ -314,8 +430,8 @@ fn run_watcher(
     let wake_block = make_block(SystemNotification::SessionUnlockedOrWoke);
     let app_block = make_block(SystemNotification::ApplicationLifecycleChanged);
 
-    // SAFETY: notification names are Apple SDK constants; blocks own Arc<CallbackSink>
-    // and all tokens are removed from their respective notification centers below.
+    // SAFETY: notification names are Apple SDK constants; blocks own
+    // `Arc<CallbackSink>` and `WatcherGuard` removes every token on drop/panic.
     let app_observer = unsafe {
         app_center.addObserverForName_object_queue_usingBlock(
             Some(NSApplicationDidChangeScreenParametersNotification),
@@ -324,7 +440,7 @@ fn run_watcher(
             &screen_block,
         )
     };
-    let ws_observers = unsafe {
+    let ws_observers: Vec<_> = unsafe {
         [
             (NSWorkspaceActiveSpaceDidChangeNotification, &space_block),
             (NSWorkspaceSessionDidResignActiveNotification, &lock_block),
@@ -337,58 +453,69 @@ fn run_watcher(
             (NSWorkspaceDidHideApplicationNotification, &app_block),
             (NSWorkspaceDidUnhideApplicationNotification, &app_block),
         ]
+        .into_iter()
         .map(|(name, block)| {
             ws_center.addObserverForName_object_queue_usingBlock(Some(name), None, None, block)
         })
+        .collect()
     };
     let screen_locked_name = NSString::from_str("com.apple.screenIsLocked");
     let screen_unlocked_name = NSString::from_str("com.apple.screenIsUnlocked");
-    let dist_observers = unsafe {
+    let dist_observers: Vec<_> = unsafe {
         [
             (&*screen_locked_name, &lock_block),
             (&*screen_unlocked_name, &wake_block),
         ]
+        .into_iter()
         .map(|(name, block)| {
             dist_center.addObserverForName_object_queue_usingBlock(Some(name), None, None, block)
         })
+        .collect()
+    };
+
+    let _guard = WatcherGuard {
+        run_loop: current_loop,
+        keepalive,
+        run_loop_slot,
+        app_center,
+        app_observer,
+        ws_center,
+        ws_observers,
+        dist_center,
+        dist_observers,
+        sink: Some(sink),
     };
 
     let _ = ready.send(Ok(()));
 
-    // SAFETY: `kCFRunLoopDefaultMode` is a static CoreFoundation constant.
-    let mode = unsafe { kCFRunLoopDefaultMode };
     while !stop.load(Ordering::Acquire) {
-        let result = autoreleasepool(|_| CFRunLoop::run_in_mode(mode, 0.1, false));
-        if matches!(result, CFRunLoopRunResult::Stopped) {
+        let result = autoreleasepool(|_| CFRunLoop::run_in_mode(mode, 1.0, false));
+        if matches!(
+            result,
+            CFRunLoopRunResult::Stopped | CFRunLoopRunResult::Finished
+        ) {
             break;
         }
     }
-
-    if cg_registered {
-        // SAFETY: removes the exact callback and pointer registered above.
-        unsafe {
-            CGDisplayRemoveReconfigurationCallback(Some(cg_reconfiguration_callback), cg_user_info);
-        }
-    }
-    // SAFETY: callback is unregistered, so reclaiming the leaked Arc count is safe.
-    unsafe {
-        let _ = Arc::from_raw(cg_user_info.cast::<CallbackSink>());
-    }
-    unsafe {
-        app_center.removeObserver((*app_observer).as_ref());
-        for observer in ws_observers {
-            ws_center.removeObserver((*observer).as_ref());
-        }
-        for observer in dist_observers {
-            dist_center.removeObserver((*observer).as_ref());
-        }
-    }
-    *run_loop_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    fn process_cpu_ns() -> u64 {
+        // SAFETY: valid timespec pointer with CLOCK_PROCESS_CPUTIME_ID.
+        unsafe {
+            let mut ts = std::mem::zeroed::<libc::timespec>();
+            if libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) == 0 {
+                ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+            } else {
+                0
+            }
+        }
+    }
 
     #[test]
     fn consent_tracker_bumps_monotonically_and_never_rewinds_on_regrant() {
@@ -411,9 +538,73 @@ mod tests {
     }
 
     #[test]
-    fn watcher_starts_and_stops_cleanly_without_leaking_threads() {
+    fn watcher_idles_without_busy_spinning() {
         let (watcher, _rx) = SystemChangeWatcher::start().unwrap();
         assert_eq!(watcher.space_generation(), 1);
+        let cpu_before = process_cpu_ns();
+        std::thread::sleep(Duration::from_millis(160));
+        let cpu_delta_ms = process_cpu_ns().saturating_sub(cpu_before) / 1_000_000;
         drop(watcher);
+        // A busy-spinning run loop burns ~160 ms of CPU over a 160 ms sleep;
+        // an idle kernel-blocked CFRunLoopSource burns < 5 ms.
+        assert!(
+            cpu_delta_ms < 40,
+            "watcher thread busy-spun: {cpu_delta_ms} ms CPU over 160 ms sleep"
+        );
+    }
+
+    #[tokio::test]
+    async fn watcher_delivers_appkit_and_cg_notifications_and_reenumerates() {
+        let (watcher, mut rx) = SystemChangeWatcher::start().unwrap();
+        let consent = ConsentTracker::new();
+
+        // 1. Real AppKit NSNotificationCenter delivery.
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: posting a standard notification name with null object is safe.
+        unsafe {
+            center.postNotificationName_object(
+                NSApplicationDidChangeScreenParametersNotification,
+                None,
+            );
+        }
+        let appkit_event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(appkit_event, SystemNotification::ScreenParametersChanged);
+        let snap = watcher.reenumerate_after_notification(appkit_event, &consent);
+        assert_eq!(snap.space.space_generation, 1);
+
+        // 2. CoreGraphics reconfiguration callback dispatch via weak registry.
+        dispatch_cg_reconfiguration(42, CGDisplayChangeSummaryFlags::BeginConfigurationFlag);
+        let cg_begin = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cg_begin,
+            SystemNotification::DisplayReconfigurationBegin {
+                display_id: 42,
+                flags: CGDisplayChangeSummaryFlags::BeginConfigurationFlag.0,
+            }
+        );
+
+        dispatch_cg_reconfiguration(42, CGDisplayChangeSummaryFlags::SetModeFlag);
+        let cg_done = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cg_done,
+            SystemNotification::DisplayReconfigured {
+                display_id: 42,
+                flags: CGDisplayChangeSummaryFlags::SetModeFlag.0,
+            }
+        );
+
+        // 3. Dropping the watcher prunes its sink so late CG callbacks do not
+        // crash or dereference freed memory.
+        drop(watcher);
+        dispatch_cg_reconfiguration(42, CGDisplayChangeSummaryFlags::RemoveFlag);
     }
 }
