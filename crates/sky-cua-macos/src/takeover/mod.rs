@@ -16,7 +16,7 @@ mod native;
 mod tests;
 
 const MAX_HELD: usize = 8;
-const MONITOR_TIMEOUT: Duration = Duration::from_millis(100);
+const MONITOR_TIMEOUT: Duration = Duration::from_millis(500);
 const MONITOR_START: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -342,9 +342,18 @@ impl Control {
             if stopped && !state.pressing && state.held.is_empty() {
                 return;
             }
-            if !stopped && state.expired(Instant::now()) {
+            let now = Instant::now();
+            if !stopped && state.expired(now) {
+                let age_ms = state
+                    .heartbeat
+                    .map(|last| now.duration_since(last).as_millis() as u64);
                 drop(state);
                 self.interrupt(Reason::MonitorLost);
+                tracing::warn!(
+                    heartbeat_age_ms = ?age_ms,
+                    timeout_ms = MONITOR_TIMEOUT.as_millis() as u64,
+                    "takeover cleanup watchdog detected expired monitor heartbeat"
+                );
                 state = self.lock();
                 continue;
             }
