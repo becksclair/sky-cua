@@ -58,6 +58,11 @@ impl CompactAccessibilitySession {
         self.last_scope.as_ref()
     }
 
+    #[must_use]
+    pub fn revision(&self) -> Option<u64> {
+        self.raw.revision().map(super::revision::Revision::raw)
+    }
+
     /// Resets local session state, forcing the next pull to start with a full
     /// `#166` walk and emit a `CompactContextUpdate::Reset`.
     pub fn reset(&mut self) {

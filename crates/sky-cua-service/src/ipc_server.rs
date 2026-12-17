@@ -487,7 +487,9 @@ where
                 return write_response(&mut writer, &response).await;
             }
             Ok(
-                request @ (ServiceRequest::MacAction { .. } | ServiceRequest::MacAppShot { .. }),
+                request @ (ServiceRequest::MacAction { .. }
+                | ServiceRequest::MacAppShot { .. }
+                | ServiceRequest::MacCompactMap { .. }),
             ) => {
                 // MCP drag_between and checked presses use a dedicated
                 // socket. A half-close still expects a final outcome there.

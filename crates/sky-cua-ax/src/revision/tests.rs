@@ -240,3 +240,138 @@ fn appkit_button_below_unknown_wrapper_survives_reorder() {
     assert_eq!(key.data.name.as_deref(), Some("7"));
     assert_eq!(b.view.nodes[2].data.name.as_deref(), Some("%"));
 }
+
+#[test]
+fn incremental_refresh_keeps_protruding_ax_menu_and_items_onscreen() {
+    let attrs_for = |i: usize| -> vocab::RawAttrs {
+        match i {
+            0 => vocab::RawAttrs {
+                role: Some("AXWindow".into()),
+                title: Some("Host Window".into()),
+                position: Some((10.0, 10.0)),
+                size: Some((200.0, 120.0)),
+                enabled: Some(true),
+                ..Default::default()
+            },
+            1 => vocab::RawAttrs {
+                role: Some("AXButton".into()),
+                title: Some("Clipped Button".into()),
+                position: Some((260.0, 20.0)),
+                size: Some((60.0, 24.0)),
+                enabled: Some(true),
+                actions: vec!["AXPress".into()],
+                ..Default::default()
+            },
+            2 => vocab::RawAttrs {
+                role: Some("AXMenu".into()),
+                position: Some((240.0, 40.0)),
+                size: Some((140.0, 90.0)),
+                enabled: Some(true),
+                actions: vec!["AXCancel".into()],
+                ..Default::default()
+            },
+            3 => vocab::RawAttrs {
+                role: Some("AXMenuItem".into()),
+                title: Some("Menu Copy".into()),
+                position: Some((244.0, 46.0)),
+                size: Some((132.0, 22.0)),
+                enabled: Some(true),
+                actions: vec!["AXPress".into()],
+                ..Default::default()
+            },
+            _ => unreachable!(),
+        }
+    };
+
+    let parents = [None, Some(0), Some(0), Some(2)];
+    let handles: Vec<AxElement> = (1..=4).map(AxElement::application).collect();
+    let window_frame = vocab::desktop_frame(&attrs_for(0));
+    let menu_frame = vocab::desktop_frame(&attrs_for(2));
+    let frames = [window_frame, window_frame, menu_frame, menu_frame];
+
+    let mut initial = WalkOutput {
+        tree: AxTree {
+            elements: Vec::new(),
+            truncated: false,
+            timed_out: false,
+            web_gap: None,
+        },
+        handles: handles.clone(),
+        stamps: Vec::new(),
+        stats: Default::default(),
+    };
+    for i in 0..4 {
+        let attrs = attrs_for(i);
+        initial.stamps.push(Stamp::from_attrs(&attrs));
+        initial
+            .tree
+            .elements
+            .push(vocab::draft(&attrs, frames[i]).into_node(i, parents[i], String::new()));
+    }
+
+    let (baseline, _) = Baseline::from_walk(initial, None);
+    let clipped_btn_id = baseline.view.nodes[1].id;
+    let menu_id = baseline.view.nodes[2].id;
+    let menu_item_id = baseline.view.nodes[3].id;
+
+    let children_for = |i: usize| -> Vec<AxElement> {
+        match i {
+            0 => vec![handles[1].clone(), handles[2].clone()],
+            2 => vec![handles[3].clone()],
+            _ => Vec::new(),
+        }
+    };
+
+    // Refreshing the protruding AXMenuItem refreshes AXWindow -> AXMenu -> AXMenuItem.
+    // Both AXMenu and AXMenuItem must stay onscreen even though both lie entirely
+    // outside the root AXWindow frame.
+    let mut stats = crate::tree::WalkStats::default();
+    let (walk_out, refreshed) = baseline
+        .refresh_with_reader(
+            &Dirty::Targets(vec![menu_item_id]),
+            None,
+            &mut stats,
+            |handle, _| {
+                let idx = handles.iter().position(|h| h == handle)?;
+                Some((attrs_for(idx), children_for(idx), false))
+            },
+        )
+        .expect("targeted refresh of protruding menu item should succeed");
+    assert!(refreshed.contains(&menu_id));
+    assert!(refreshed.contains(&menu_item_id));
+    assert!(
+        !walk_out.tree.elements[2]
+            .state_flags
+            .iter()
+            .any(|f| f == "offscreen"),
+        "protruding AXMenu must not be marked offscreen on incremental refresh"
+    );
+    assert!(
+        !walk_out.tree.elements[3]
+            .state_flags
+            .iter()
+            .any(|f| f == "offscreen"),
+        "AXMenuItem inside protruding AXMenu must not be marked offscreen on incremental refresh"
+    );
+
+    // Non-menu controls outside the root AXWindow still clip against AXWindow.
+    let mut stats = crate::tree::WalkStats::default();
+    let (btn_out, _) = baseline
+        .refresh_with_reader(
+            &Dirty::Targets(vec![clipped_btn_id]),
+            None,
+            &mut stats,
+            |handle, _| {
+                let idx = handles.iter().position(|h| h == handle)?;
+                Some((attrs_for(idx), children_for(idx), false))
+            },
+        )
+        .expect("targeted refresh of outside button should succeed");
+    assert!(
+        btn_out.tree.elements[1]
+            .state_flags
+            .iter()
+            .any(|f| f == "offscreen"),
+        "non-menu button outside AXWindow must still be marked offscreen"
+    );
+}

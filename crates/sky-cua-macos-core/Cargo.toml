@@ -25,3 +25,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+sky-cua-platform = { path = "../sky-cua-platform", features = ["test-support"] }

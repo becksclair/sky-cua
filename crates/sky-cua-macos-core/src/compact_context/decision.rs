@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     BOUNDS_UNITS, CompactBounds, CompactContextMap, CompactControl, Completeness,
-    ControlDetailQuery, DEFAULT_DETAIL_MAX_RANGE_UTF16, DetailAttribute, ScopeKey, ScopedControlId,
-    SourceIncompleteReason,
+    ControlDetailQuery, ControlLayer, DEFAULT_DETAIL_MAX_RANGE_UTF16, DetailAttribute, ScopeKey,
+    ScopedControlId, SourceIncompleteReason,
 };
 
 /// Exact, non-fuzzy target selection criteria supplied by an operator/client.
@@ -24,6 +24,9 @@ pub struct ControlQuery {
     /// Exact container/ancestry or dialog label to disambiguate equal-label controls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ancestry_label: Option<String>,
+    /// Optional interaction layer filter (`window`, `dialog`, `popover`, or `menu`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<ControlLayer>,
     /// Exact disambiguation identifier (e.g. AXIdentifier).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier: Option<String>,
@@ -49,6 +52,7 @@ impl ControlQuery {
             role: Some(role.into()),
             label: Some(label.into()),
             ancestry_label: None,
+            layer: None,
             identifier: None,
             required_action: None,
             require_full_text: false,
@@ -59,6 +63,12 @@ impl ControlQuery {
     #[must_use]
     pub fn with_ancestry(mut self, ancestry_label: impl Into<String>) -> Self {
         self.ancestry_label = Some(ancestry_label.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_layer(mut self, layer: ControlLayer) -> Self {
+        self.layer = Some(layer);
         self
     }
 
@@ -484,10 +494,14 @@ fn fallback_surface_bounds(
             if hops >= 32 {
                 break;
             }
-            if let Some(dialog) = map.active_dialogs.iter().find(|d| &d.id == pid)
-                && dialog.bounds.is_some()
+            if let Some(overlay) = map
+                .active_dialogs
+                .iter()
+                .chain(&map.active_menus)
+                .find(|d| &d.id == pid)
+                && overlay.bounds.is_some()
             {
-                return dialog.bounds;
+                return overlay.bounds;
             }
             cursor = map
                 .controls
@@ -536,6 +550,11 @@ fn matches_query(control: &CompactControl, query: &ControlQuery) -> bool {
         if !in_ancestry && !in_dialog {
             return false;
         }
+    }
+    if let Some(layer) = query.layer
+        && control.layer != layer
+    {
+        return false;
     }
     if let Some(identifier) = &query.identifier
         && control.disambiguation.identifier.as_deref() != Some(identifier.as_str())

@@ -241,9 +241,13 @@ pub(crate) fn walk(
             truncated = true;
         }
         // Visibility is relative to the containing surface. An attached
-        // popover can put an entire control outside the document frame.
+        // popover or open menu can put controls outside the document frame.
         if parent.is_none() || attached {
             window_frame = vocab::desktop_frame(&attrs);
+        } else if attrs.role.as_deref() == Some("AXMenu")
+            && let Some(menu_frame) = vocab::desktop_frame(&attrs)
+        {
+            window_frame = Some(menu_frame);
         }
         if parent.is_none() {
             stats.standard_window = attrs.subrole.as_deref() == Some("AXStandardWindow");

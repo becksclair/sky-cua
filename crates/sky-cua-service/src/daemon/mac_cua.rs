@@ -2,7 +2,8 @@
 //! supplies the native backend with its capture transform and AX objects.
 use sky_cua_platform::effect_trace::{Event as Mark, record};
 use sky_cua_platform::model::{
-    AppShotCaptureFlags, CuaBackendRequest, MacEffect, MacOperation, MacWindowTarget,
+    AppShotCaptureFlags, CuaBackendRequest, MacCompactMapOptions, MacEffect, MacOperation,
+    MacWindowTarget,
 };
 
 use super::*;
@@ -172,6 +173,95 @@ impl ServiceDaemon {
         self.snapshots.lock().await.store_appshot(envelope);
         ServiceResponse::AppShotCapture {
             result: Box::new(result),
+        }
+    }
+
+    pub(super) async fn handle_mac_compact_map(
+        &self,
+        context: CuaRequestContext,
+        target: Option<MacWindowTarget>,
+        frontmost: bool,
+        options: MacCompactMapOptions,
+        cancellation: CuaCancellation,
+    ) -> ServiceResponse {
+        if !self.backend.supports_mac_cua() {
+            return cua_error_response(
+                "SKY_CUA_TARGET_UNAVAILABLE",
+                "macOS compact control maps are unavailable on this service",
+                Some(&context),
+                Some("never"),
+            );
+        }
+        if let Err(message) = context.validate() {
+            return cua_error_response(
+                "SKY_CUA_INVALID_CONTEXT",
+                message,
+                Some(&context),
+                Some("never"),
+            );
+        }
+        if context.appshot_id.is_some()
+            || target.is_some() == frontmost
+            || target.as_ref().is_some_and(|t| !valid_target(t))
+        {
+            return cua_error_response(
+                "SKY_CUA_INVALID_ARGUMENT",
+                "a compact map requires either an exact target window or frontmost: true, without an AppShot ID",
+                Some(&context),
+                Some("never"),
+            );
+        }
+        if let Err(message) = options.validate() {
+            return cua_error_response(
+                "SKY_CUA_INVALID_ARGUMENT",
+                message,
+                Some(&context),
+                Some("never"),
+            );
+        }
+        let (turn, _lane) = match self.enter_turn(&context, cancellation).await {
+            Ok(active) => active,
+            Err(error) => return *error,
+        };
+        let deadline = turn
+            .deadline
+            .min(tokio::time::Instant::now() + self.desktop_request_deadline);
+        let pull = tokio::select! {
+            biased;
+            () = turn.cancellation.cancelled() => {
+                return cua_error_response(
+                    "SKY_CUA_TURN_CANCELLED",
+                    "compact map request cancelled",
+                    Some(&context),
+                    Some("never"),
+                );
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return cua_error_response(
+                    "SKY_CUA_DEADLINE_EXCEEDED",
+                    "compact map request deadline expired",
+                    Some(&context),
+                    Some("never"),
+                );
+            }
+            result = self.backend.mac_compact_map(
+                &context.session_id,
+                target.as_ref(),
+                frontmost,
+                &options,
+            ) => result,
+        };
+        match pull {
+            Ok((window, update, ax_round_trips)) => ServiceResponse::MacCompactMap {
+                session_id: context.session_id,
+                turn_id: context.turn_id,
+                window,
+                update: Box::new(update),
+                ax_round_trips,
+            },
+            Err(error) => {
+                cua_error_response(error.code, error.message, Some(&context), Some("never"))
+            }
         }
     }
 

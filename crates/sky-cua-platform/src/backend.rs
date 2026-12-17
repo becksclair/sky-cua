@@ -269,6 +269,29 @@ pub trait DesktopBackend: Send + Sync {
     fn supports_mac_cua(&self) -> bool {
         false
     }
+    /// Pulls a bounded, read-only compact control map (or incremental delta
+    /// when `options.base_revision` matches this session's retained revision)
+    /// for one macOS window. Never publishes an AppShot or grants action
+    /// authority.
+    async fn mac_compact_map(
+        &self,
+        _session_id: &str,
+        _target: Option<&crate::model::MacWindowTarget>,
+        _frontmost: bool,
+        _options: &crate::model::MacCompactMapOptions,
+    ) -> Result<
+        (
+            crate::model::MacWindowTarget,
+            crate::model::CompactContextUpdate,
+            usize,
+        ),
+        BackendError,
+    > {
+        Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "macOS compact control maps are unavailable on this backend",
+        ))
+    }
     async fn execute_sequence_step(
         &self,
         _dispatch: crate::model::MacSequenceDispatch<'_>,

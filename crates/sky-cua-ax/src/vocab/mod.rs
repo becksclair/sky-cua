@@ -556,7 +556,7 @@ impl NodeDraft {
     /// value, readback, action, or focus carries no information and its
     /// children are re-parented to the nearest kept ancestor.
     pub(crate) fn is_informative(&self) -> bool {
-        matches!(self.role.as_str(), "dialog" | "popover")
+        matches!(self.role.as_str(), "dialog" | "popover" | "menu")
             || self.name.is_some()
             || self.value.is_some()
             || self.text.is_some()

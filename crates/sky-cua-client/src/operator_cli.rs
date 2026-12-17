@@ -3,9 +3,10 @@ use std::process::ExitCode;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
-    AppSelector, CaptureScreenMode, PHONE_SMS_QUERY_SCHEMA, PhoneRequest, PhoneResponse,
-    PhoneSmsQueryRequest, PhoneSmsQueryResponse, ServiceRequest, ServiceResponse,
-    SessionPresenceAction, SessionPresenceIntent,
+    AppSelector, CaptureScreenMode, CuaRequestContext, MacCompactMapOptions, MacWindowTarget,
+    PHONE_SMS_QUERY_SCHEMA, PhoneRequest, PhoneResponse, PhoneSmsQueryRequest,
+    PhoneSmsQueryResponse, ServiceRequest, ServiceResponse, SessionPresenceAction,
+    SessionPresenceIntent, compact_context::PruningMode,
 };
 
 use crate::service_launcher::ServiceClient;
@@ -34,6 +35,7 @@ pub(crate) enum OperatorCommand {
     ListWindows,
     FocusedWindow,
     GetAppState(GetAppStateArgs),
+    MacCompactMap(Box<MacCompactMapArgs>),
     SessionPresence(SessionPresenceAction),
     CuaRequest(Box<ServiceRequest>),
     SmsQuery(PhoneSmsQueryArgs),
@@ -44,6 +46,14 @@ pub(crate) struct GetAppStateArgs {
     selector: Option<AppSelector>,
     detail: AppStateDetail,
     capture_screen: CaptureScreenMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MacCompactMapArgs {
+    context: CuaRequestContext,
+    target: Option<MacWindowTarget>,
+    frontmost: bool,
+    options: MacCompactMapOptions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +84,12 @@ impl OperatorCommand {
             Self::GetAppState(args) => ServiceRequest::GetAppState {
                 selector: args.selector.clone(),
                 capture_screen: args.capture_screen,
+            },
+            Self::MacCompactMap(args) => ServiceRequest::MacCompactMap {
+                context: args.context.clone(),
+                target: args.target.clone(),
+                frontmost: args.frontmost,
+                options: args.options.clone(),
             },
             Self::SessionPresence(action) => ServiceRequest::SessionPresence {
                 action: action.clone(),
@@ -121,6 +137,9 @@ where
         "get-app-state" => Ok(CliMode::Operator(OperatorCommand::GetAppState(
             parse_get_app_state_args(&rest)?,
         ))),
+        "mac-compact-map" => Ok(CliMode::Operator(OperatorCommand::MacCompactMap(Box::new(
+            parse_mac_compact_map_args(&rest)?,
+        )))),
         "session-presence" => Ok(CliMode::Operator(OperatorCommand::SessionPresence(
             parse_session_presence_action(&rest)?,
         ))),
@@ -152,8 +171,15 @@ pub(crate) fn run_clear_portal_tokens() -> Result<ExitCode> {
 
 pub(crate) fn run_operator_command(command: OperatorCommand) -> Result<ExitCode> {
     let service = ServiceClient::connect_or_spawn()?;
-    let request = command.service_request();
-    let response = service.call(&request)?;
+    let response = match &command {
+        OperatorCommand::MacCompactMap(args) => service.mac_compact_map(
+            args.context.clone(),
+            args.target.clone(),
+            args.frontmost,
+            args.options.clone(),
+        )?,
+        _ => service.call(&command.service_request())?,
+    };
     let heuristics = match (&command, &response) {
         (OperatorCommand::GetAppState(_), ServiceResponse::GetAppState { .. }) => {
             Some(HeuristicsRegistry::load_from_repo()?)
@@ -198,6 +224,7 @@ fn command_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::ListWindows => "list-windows",
         OperatorCommand::FocusedWindow => "focused-window",
         OperatorCommand::GetAppState(_) => "get-app-state",
+        OperatorCommand::MacCompactMap(_) => "mac-compact-map",
         OperatorCommand::SessionPresence(_) => "session-presence",
         OperatorCommand::CuaRequest(_) => "cua-request",
         OperatorCommand::SmsQuery(_) => "phone sms query",
@@ -315,6 +342,118 @@ fn parse_get_app_state_args(args: &[String]) -> Result<GetAppStateArgs> {
         selector,
         detail,
         capture_screen,
+    })
+}
+
+fn parse_mac_compact_map_args(args: &[String]) -> Result<MacCompactMapArgs> {
+    let mut session_id = "cli-compact-map".to_string();
+    let mut turn_id = "compact-map-1".to_string();
+    let mut deadline_ms = None;
+    let mut pid: Option<u32> = None;
+    let mut window_id: Option<String> = None;
+    let mut frontmost = false;
+    let mut options = MacCompactMapOptions::default();
+    let mut index = 0;
+
+    while index < args.len() {
+        let flag = args[index].as_str();
+        if flag == "--frontmost" {
+            frontmost = true;
+            index += 1;
+            continue;
+        }
+        let value = next_arg_value(args, index, flag)?;
+        match flag {
+            "--session-id" => session_id = value.to_string(),
+            "--turn-id" => turn_id = value.to_string(),
+            "--deadline-ms" => {
+                deadline_ms = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --deadline-ms: {value}"))?,
+                );
+            }
+            "--pid" => {
+                pid = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --pid: {value}"))?,
+                );
+            }
+            "--window-id" => window_id = Some(value.to_string()),
+            "--base-revision" => {
+                options.base_revision = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| anyhow!("invalid value for --base-revision: {value}"))?,
+                );
+            }
+            "--max-elements" => {
+                options.max_elements = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| anyhow!("invalid value for --max-elements: {value}"))?,
+                );
+            }
+            "--max-response-bytes" => {
+                options.max_response_bytes = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| anyhow!("invalid value for --max-response-bytes: {value}"))?,
+                );
+            }
+            "--focus-id" => {
+                options.focus_id = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| anyhow!("invalid value for --focus-id: {value}"))?,
+                );
+            }
+            "--target-id" => {
+                options.target_id = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| anyhow!("invalid value for --target-id: {value}"))?,
+                );
+            }
+            "--pruning" => {
+                options.pruning = Some(match value {
+                    "safe" => PruningMode::Safe,
+                    "preserve-hierarchy" | "preserve_hierarchy" => PruningMode::PreserveHierarchy,
+                    _ => bail!("unsupported --pruning value: {value}"),
+                });
+            }
+            other => bail!("unsupported mac-compact-map flag: {other}"),
+        }
+        index += 2;
+    }
+
+    let target = match (pid, window_id) {
+        (Some(pid), Some(window_id)) => Some(MacWindowTarget { window_id, pid }),
+        (None, None) => None,
+        _ => bail!("mac-compact-map requires both --pid and --window-id when targeting a window"),
+    };
+    if target.is_some() == frontmost {
+        bail!("mac-compact-map requires either --frontmost or both --pid and --window-id");
+    }
+    let context = CuaRequestContext {
+        session_id,
+        turn_id,
+        appshot_id: None,
+        deadline_ms,
+    };
+    context
+        .validate()
+        .map_err(|message| anyhow!("invalid mac-compact-map context: {message}"))?;
+    options
+        .validate()
+        .map_err(|message| anyhow!("invalid mac-compact-map options: {message}"))?;
+
+    Ok(MacCompactMapArgs {
+        context,
+        target,
+        frontmost,
+        options,
     })
 }
 
@@ -491,6 +630,12 @@ fn render_operator_response(
             };
             Ok(RenderedResponse {
                 payload,
+                exit_code: ExitCode::SUCCESS,
+            })
+        }
+        (OperatorCommand::MacCompactMap(_), response @ ServiceResponse::MacCompactMap { .. }) => {
+            Ok(RenderedResponse {
+                payload: serde_json::to_value(response)?,
                 exit_code: ExitCode::SUCCESS,
             })
         }
@@ -1218,6 +1363,89 @@ mod tests {
             format_clear_portal_tokens(true, false, "/tmp/tokens.json"),
             "cleared=true dropped_cached_session=false token_path=/tmp/tokens.json"
         );
+    }
+
+    #[test]
+    fn mac_compact_map_cli_mode_parses_and_validates_flags() {
+        let frontmost = parse_cli_mode(
+            [
+                "mac-compact-map",
+                "--frontmost",
+                "--session-id",
+                "overseer-1",
+                "--turn-id",
+                "turn-9",
+                "--max-elements",
+                "32",
+                "--base-revision",
+                "4",
+                "--pruning",
+                "preserve-hierarchy",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .unwrap();
+        assert_eq!(
+            frontmost,
+            CliMode::Operator(OperatorCommand::MacCompactMap(Box::new(
+                MacCompactMapArgs {
+                    context: CuaRequestContext {
+                        session_id: "overseer-1".to_string(),
+                        turn_id: "turn-9".to_string(),
+                        appshot_id: None,
+                        deadline_ms: None,
+                    },
+                    target: None,
+                    frontmost: true,
+                    options: MacCompactMapOptions {
+                        base_revision: Some(4),
+                        max_elements: Some(32),
+                        max_response_bytes: None,
+                        focus_id: None,
+                        target_id: None,
+                        pruning: Some(PruningMode::PreserveHierarchy),
+                    },
+                }
+            )))
+        );
+
+        let exact = parse_cli_mode(
+            ["mac-compact-map", "--pid", "77", "--window-id", "34"]
+                .into_iter()
+                .map(str::to_string),
+        )
+        .unwrap();
+        let CliMode::Operator(OperatorCommand::MacCompactMap(exact_args)) = exact else {
+            panic!("expected MacCompactMap command");
+        };
+        assert_eq!(
+            exact_args.target,
+            Some(MacWindowTarget {
+                pid: 77,
+                window_id: "34".to_string(),
+            })
+        );
+        assert!(!exact_args.frontmost);
+
+        for invalid in [
+            vec!["mac-compact-map"],
+            vec![
+                "mac-compact-map",
+                "--frontmost",
+                "--pid",
+                "77",
+                "--window-id",
+                "34",
+            ],
+            vec!["mac-compact-map", "--pid", "77"],
+            vec!["mac-compact-map", "--frontmost", "--max-elements", "0"],
+        ] {
+            assert!(
+                parse_cli_mode(invalid.into_iter().map(str::to_string)).is_err(),
+                "expected invalid mac-compact-map args to fail"
+            );
+        }
     }
 
     #[test]
