@@ -310,6 +310,7 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         ServiceRequest::Health
         | ServiceRequest::Doctor
         | ServiceRequest::AgentCursorStatus
+        | ServiceRequest::MacCompactMap { .. }
         | ServiceRequest::PhoneDirectCreateEnrollment
         | ServiceRequest::SessionPresence { .. }
         | ServiceRequest::CancelTurn { .. }

@@ -58,6 +58,128 @@ impl DesktopBackend for WindowBackend {
         true
     }
 
+    async fn mac_compact_map(
+        &self,
+        session_id: &str,
+        target: Option<&MacWindowTarget>,
+        frontmost: bool,
+        options: &sky_cua_platform::model::MacCompactMapOptions,
+    ) -> Result<
+        (
+            MacWindowTarget,
+            sky_cua_platform::model::CompactContextUpdate,
+            usize,
+        ),
+        BackendError,
+    > {
+        let resolved = match (target, frontmost) {
+            (Some(target), false) => target.clone(),
+            (None, true) => MacWindowTarget {
+                window_id: "34".to_string(),
+                pid: 42,
+            },
+            _ => unreachable!("daemon validates target vs frontmost"),
+        };
+        let scope = sky_cua_platform::model::ScopeKey::new(
+            format!("ax-{session_id}"),
+            resolved.pid as i32,
+            resolved.window_id.parse::<u32>().unwrap(),
+        );
+        let menu_id = sky_cua_platform::model::ScopedControlId::new(&scope, 2);
+        let item_id = sky_cua_platform::model::ScopedControlId::new(&scope, 3);
+        let rev = options.base_revision.map_or(1, |base| base + 1);
+        let map = sky_cua_platform::model::CompactContextMap {
+            authority: sky_cua_platform::model::compact_context::ContextAuthority::ReadOnlyContext,
+            untrusted_ui_data: true,
+            data_notice: sky_cua_platform::model::compact_context::UNTRUSTED_UI_DATA_NOTICE
+                .to_string(),
+            scope,
+            base_revision: None,
+            revision: rev,
+            completeness: sky_cua_platform::model::Completeness::Complete,
+            bounds_units: sky_cua_platform::model::compact_context::BOUNDS_UNITS.to_string(),
+            text_range_units: sky_cua_platform::model::compact_context::TEXT_RANGE_UNITS
+                .to_string(),
+            window_title: Some("Demo".to_string()),
+            window_bounds: None,
+            focus_id: None,
+            target_id: None,
+            active_dialogs: Vec::new(),
+            active_menus: vec![sky_cua_platform::model::compact_context::DialogSummary {
+                id: menu_id.clone(),
+                role: "menu".to_string(),
+                label: None,
+                bounds: None,
+            }],
+            omissions: sky_cua_platform::model::compact_context::CompactContextOmissions {
+                source_node_count: 3,
+                projected_control_count: 2,
+                ..Default::default()
+            },
+            surface_signals: sky_cua_platform::model::compact_context::SurfaceSignals {
+                actionable_controls: 1,
+                labeled_controls: 1,
+                has_active_menu: true,
+                ..Default::default()
+            },
+            refreshed_ids: None,
+            controls: vec![
+                sky_cua_platform::model::CompactControl {
+                    id: menu_id.clone(),
+                    parent_id: None,
+                    display_index: 0,
+                    layer: sky_cua_platform::model::ControlLayer::Menu,
+                    role: "menu".to_string(),
+                    label: None,
+                    label_truncated: false,
+                    ancestry: Vec::new(),
+                    dialog: None,
+                    dialog_truncated: false,
+                    state: sky_cua_platform::model::compact_context::ControlState::default(),
+                    actions: vec!["cancel".to_string()],
+                    bounds: None,
+                    value: None,
+                    value_truncated: false,
+                    text: None,
+                    numeric: None,
+                    disambiguation: Default::default(),
+                    detail_available: false,
+                },
+                sky_cua_platform::model::CompactControl {
+                    id: item_id,
+                    parent_id: Some(menu_id),
+                    display_index: 1,
+                    layer: sky_cua_platform::model::ControlLayer::Menu,
+                    role: "menu_item".to_string(),
+                    label: Some("Delete".to_string()),
+                    label_truncated: false,
+                    ancestry: vec![sky_cua_platform::model::compact_context::AncestryStep {
+                        role: "menu".to_string(),
+                        label: None,
+                        label_truncated: false,
+                        identifier: None,
+                    }],
+                    dialog: None,
+                    dialog_truncated: false,
+                    state: sky_cua_platform::model::compact_context::ControlState::default(),
+                    actions: vec!["click".to_string(), "activate".to_string()],
+                    bounds: None,
+                    value: None,
+                    value_truncated: false,
+                    text: None,
+                    numeric: None,
+                    disambiguation: Default::default(),
+                    detail_available: false,
+                },
+            ],
+        };
+        Ok((
+            resolved,
+            sky_cua_platform::model::CompactContextUpdate::Reset(map),
+            4,
+        ))
+    }
+
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
         Ok(environment())
     }
@@ -598,4 +720,158 @@ async fn mac_cua_explicit_dwell_yields_writer_and_next_turn_revalidates() {
         .await;
     refusal(work.await, "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
     assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn mac_compact_map_advertises_capability_validates_inputs_and_stays_read_only() {
+    use sky_cua_platform::model::{
+        COMPACT_MAP_MAX_ELEMENTS_LIMIT, CompactContextUpdate, ControlLayer, MAC_COMPACT_MAP_V1,
+        MacCompactMapOptions,
+    };
+
+    let backend = WindowBackend::new();
+    let daemon = backend.daemon();
+
+    // 1. Health advertises `mac.compact_map.v1` on macOS-capable daemon.
+    let ServiceResponse::Health { capabilities, .. } = daemon.handle(ServiceRequest::Health).await
+    else {
+        panic!("expected Health response");
+    };
+    assert!(capabilities.iter().any(|cap| cap == MAC_COMPACT_MAP_V1));
+
+    // 2. Non-Mac daemon omits capability and refuses `mac_compact_map`.
+    let non_mac_daemon = daemon_with_backend(Box::new(FakeBackend {
+        snapshot: snapshot(None, vec![]),
+        outcome: success_outcome(),
+        presence: None,
+        recorded_action: None,
+    }));
+    let ServiceResponse::Health {
+        capabilities: non_mac_caps,
+        ..
+    } = non_mac_daemon.handle(ServiceRequest::Health).await
+    else {
+        panic!("expected Health response");
+    };
+    assert!(!non_mac_caps.iter().any(|cap| cap == MAC_COMPACT_MAP_V1));
+    refusal(
+        non_mac_daemon
+            .handle(ServiceRequest::MacCompactMap {
+                context: CuaRequestContext {
+                    session_id: "overseer".to_string(),
+                    turn_id: "t1".to_string(),
+                    appshot_id: None,
+                    deadline_ms: None,
+                },
+                target: None,
+                frontmost: true,
+                options: MacCompactMapOptions::default(),
+            })
+            .await,
+        "SKY_CUA_TARGET_UNAVAILABLE",
+    );
+
+    // 3. Invalid request combinations fail closed before backend dispatch.
+    let bad_requests = [
+        ServiceRequest::MacCompactMap {
+            context: CuaRequestContext {
+                session_id: "overseer".to_string(),
+                turn_id: "bad-1".to_string(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            target: None,
+            frontmost: false,
+            options: MacCompactMapOptions::default(),
+        },
+        ServiceRequest::MacCompactMap {
+            context: CuaRequestContext {
+                session_id: "overseer".to_string(),
+                turn_id: "bad-2".to_string(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            target: Some(MacWindowTarget {
+                window_id: "34".to_string(),
+                pid: 42,
+            }),
+            frontmost: true,
+            options: MacCompactMapOptions::default(),
+        },
+        ServiceRequest::MacCompactMap {
+            context: CuaRequestContext {
+                session_id: "overseer".to_string(),
+                turn_id: "bad-3".to_string(),
+                appshot_id: Some("shot-1".to_string()),
+                deadline_ms: None,
+            },
+            target: None,
+            frontmost: true,
+            options: MacCompactMapOptions::default(),
+        },
+        ServiceRequest::MacCompactMap {
+            context: CuaRequestContext {
+                session_id: "overseer".to_string(),
+                turn_id: "bad-4".to_string(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            target: None,
+            frontmost: true,
+            options: MacCompactMapOptions {
+                max_elements: Some(COMPACT_MAP_MAX_ELEMENTS_LIMIT + 1),
+                ..Default::default()
+            },
+        },
+    ];
+    for req in bad_requests {
+        assert!(!super::super::session_presence::request_should_hold_presence(&req));
+        refusal(daemon.handle(req).await, "SKY_CUA_INVALID_ARGUMENT");
+    }
+
+    // 4. Valid exact-window and frontmost requests return typed compact maps
+    // without touching existing AppShots or holding presence.
+    let valid_exact = ServiceRequest::MacCompactMap {
+        context: CuaRequestContext {
+            session_id: "overseer".to_string(),
+            turn_id: "map-1".to_string(),
+            appshot_id: None,
+            deadline_ms: Some(5_000),
+        },
+        target: Some(MacWindowTarget {
+            window_id: "34".to_string(),
+            pid: 42,
+        }),
+        frontmost: false,
+        options: MacCompactMapOptions {
+            max_elements: Some(32),
+            ..Default::default()
+        },
+    };
+    assert!(valid_exact.is_idempotent());
+    assert!(!super::super::session_presence::request_should_hold_presence(&valid_exact));
+
+    let ServiceResponse::MacCompactMap {
+        session_id,
+        turn_id,
+        window,
+        update,
+        ax_round_trips,
+    } = daemon.handle(valid_exact).await
+    else {
+        panic!("expected MacCompactMap response");
+    };
+    assert_eq!(session_id, "overseer");
+    assert_eq!(turn_id, "map-1");
+    assert_eq!(window.window_id, "34");
+    assert_eq!(window.pid, 42);
+    assert_eq!(ax_round_trips, 4);
+    let CompactContextUpdate::Reset(map) = *update else {
+        panic!("expected Reset compact map");
+    };
+    assert!(map.surface_signals.has_active_menu);
+    assert_eq!(map.controls[1].layer, ControlLayer::Menu);
+    assert_eq!(map.controls[1].label.as_deref(), Some("Delete"));
+
+    std::fs::remove_dir_all(backend.dir).unwrap();
 }

@@ -19,6 +19,8 @@ mod observation;
 mod scroll;
 mod window_order;
 
+use std::collections::{HashMap, VecDeque};
+
 use async_trait::async_trait;
 use sky_cua_macos_core::request::request_window_id;
 use sky_cua_platform::backend::{ActionTargeting, DesktopBackend};
@@ -64,6 +66,63 @@ fn record_window_focus(window: &crate::types::MacWindow, diagnostics: &mut Diagn
     );
 }
 
+#[derive(Default)]
+struct CompactSessionStore {
+    order: VecDeque<String>,
+    sessions: HashMap<String, ax::compact::CompactAccessibilitySession>,
+}
+
+impl std::fmt::Debug for CompactSessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompactSessionStore")
+            .field("sessions", &self.sessions.len())
+            .finish()
+    }
+}
+
+impl CompactSessionStore {
+    fn clear(&mut self) {
+        self.order.clear();
+        self.sessions.clear();
+    }
+
+    fn take_or_create(
+        &mut self,
+        session_id: &str,
+        budget: crate::compact_context::CompactContextBudget,
+        base_revision: Option<u64>,
+    ) -> ax::compact::CompactAccessibilitySession {
+        self.order.retain(|existing| existing != session_id);
+        match self.sessions.remove(session_id) {
+            Some(mut existing) => {
+                if *existing.budget() != budget {
+                    ax::compact::CompactAccessibilitySession::new(budget)
+                } else {
+                    if base_revision.is_none() || existing.revision() != base_revision {
+                        existing.reset();
+                    }
+                    existing
+                }
+            }
+            None => ax::compact::CompactAccessibilitySession::new(budget),
+        }
+    }
+
+    fn put(&mut self, session_id: String, session: ax::compact::CompactAccessibilitySession) {
+        let max_sessions = crate::compact_context::DEFAULT_MAX_RETAINED_SESSIONS.max(1);
+        self.order.retain(|existing| existing != &session_id);
+        while self.sessions.len() >= max_sessions {
+            if let Some(oldest) = self.order.pop_front() {
+                self.sessions.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(session_id.clone());
+        self.sessions.insert(session_id, session);
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct MacosDesktopBackend {
     pub(crate) ax: AxRuntime,
@@ -71,6 +130,7 @@ pub struct MacosDesktopBackend {
     order: window_order::WindowOrder,
     observations: observation::Observations,
     pub(crate) previews: capture::preview::Registry,
+    compact_sessions: tokio::sync::Mutex<CompactSessionStore>,
 }
 
 impl MacosDesktopBackend {
@@ -82,6 +142,7 @@ impl MacosDesktopBackend {
             order: window_order::WindowOrder::default(),
             observations: observation::Observations::default(),
             previews: capture::preview::Registry::default(),
+            compact_sessions: tokio::sync::Mutex::new(CompactSessionStore::default()),
         }
     }
 
@@ -784,6 +845,77 @@ impl DesktopBackend for MacosDesktopBackend {
         true
     }
 
+    async fn mac_compact_map(
+        &self,
+        session_id: &str,
+        target: Option<&sky_cua_platform::model::MacWindowTarget>,
+        frontmost: bool,
+        options: &sky_cua_platform::model::MacCompactMapOptions,
+    ) -> Result<
+        (
+            sky_cua_platform::model::MacWindowTarget,
+            sky_cua_platform::model::CompactContextUpdate,
+            usize,
+        ),
+        BackendError,
+    > {
+        let (pid, window_id, resolved_target) = if let Some(target) = target {
+            let pid = i32::try_from(target.pid).map_err(|_| {
+                BackendError::new(BackendErrorCode::InvalidRequest, "invalid macOS target pid")
+            })?;
+            let window_id: u32 = target.window_id.parse().map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::InvalidRequest,
+                    "invalid macOS target window_id",
+                )
+            })?;
+            (pid, window_id, target.clone())
+        } else if frontmost {
+            let focused = self
+                .ax
+                .windows()
+                .await
+                .into_focused_window()?
+                .ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorCode::AccessibilityCoverageLimited,
+                        "no focused macOS application window was found",
+                    )
+                })?;
+            let pid_u32 = u32::try_from(focused.pid).map_err(|_| {
+                BackendError::new(BackendErrorCode::InvalidRequest, "invalid focused pid")
+            })?;
+            (
+                focused.pid,
+                focused.window_id,
+                sky_cua_platform::model::MacWindowTarget {
+                    window_id: focused.window_id.to_string(),
+                    pid: pid_u32,
+                },
+            )
+        } else {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidRequest,
+                "a compact map requires either an exact target window or frontmost: true",
+            ));
+        };
+
+        let mut session = self.compact_sessions.lock().await.take_or_create(
+            session_id,
+            options.budget(),
+            options.base_revision,
+        );
+        let projection_request = options.projection_request();
+        let pull = self
+            .accessibility_compact_changes(&mut session, pid, window_id, &projection_request)
+            .await?;
+        self.compact_sessions
+            .lock()
+            .await
+            .put(session_id.to_string(), session);
+        Ok((resolved_target, pull.update, pull.ax_round_trips))
+    }
+
     async fn execute_sequence_step(
         &self,
         dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,
@@ -818,6 +950,7 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn reset_desktop_session_state(&self) {
+        self.compact_sessions.lock().await.clear();
         self.ax.reset().await;
     }
 

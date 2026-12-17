@@ -19,7 +19,11 @@ Choose a specific window by exact PID and window ID with
 `operation="press"` by `element_index` and an expected `effect`
 (`window_title`, `value`, or `selected`); when the expected effect is not known
 or not one of those kinds, use `operation="activate"` or
-`operation="perform_action"`. Reserve `desktop_pointer` image pixels for
+`operation="perform_action"`. For two to four known reversible steps outside
+`mac_sequence`'s button-and-title-only envelope (such as `value`/`selected`
+effects or windows with editable text), run separate checked `press` actions
+with a fresh local observation between them and stop at the first non-verified
+result without replaying. Reserve `desktop_pointer` image pixels for
 canvases, unlabeled controls, partial trees, secondary clicks, and drags.
 State-changing macOS MCP actions return fresh `appshot_id`, `snapshot_id`, and
 what changed in the controls by default (with an image only when controls cannot

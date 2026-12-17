@@ -642,3 +642,158 @@ async fn live_compact_context_and_detail() {
     backend.ax.reset().await;
     eprintln!("live_compact_context_and_detail passed all checks!");
 }
+
+#[tokio::test]
+#[ignore = "Sky Box CompactContext fixture only"]
+async fn live_compact_context_open_menus() {
+    use sky_cua_platform::backend::DesktopBackend;
+    use sky_cua_platform::model::{
+        CompactContextUpdate, ControlLayer, MacCompactMapOptions, MacWindowTarget,
+    };
+
+    assert_eq!(std::env::var("SKY_BOX").as_deref(), Ok("1"));
+    let pid: i32 = std::env::var("COMPACT_PID").unwrap().parse().unwrap();
+    let dir = std::path::PathBuf::from(std::env::var("COMPACT_DIR").unwrap());
+    let main_window = windows::candidates()
+        .into_iter()
+        .find(|w| w.pid == pid && w.title.as_deref() == Some("Compact Context Fixture"))
+        .expect("Compact Context Fixture window not found");
+
+    let backend = MacosDesktopBackend::new();
+    let target = MacWindowTarget {
+        window_id: main_window.window_id.to_string(),
+        pid: u32::try_from(pid).unwrap(),
+    };
+    let tight_options = MacCompactMapOptions {
+        max_elements: Some(28),
+        ..Default::default()
+    };
+
+    // 1. Baseline (all menus closed, app.mainMenu present): no active menu layer,
+    // no menu bar leakage, every projected control belongs to ControlLayer::Window.
+    let (resolved, update_closed, _) = backend
+        .mac_compact_map("live-menus", Some(&target), false, &tight_options)
+        .await
+        .expect("closed baseline mac_compact_map must succeed");
+    assert_eq!(resolved, target);
+    let CompactContextUpdate::Reset(closed_map) = update_closed else {
+        panic!("first mac_compact_map without base_revision must return Reset");
+    };
+    assert!(!closed_map.surface_signals.has_active_menu);
+    assert!(closed_map.active_menus.is_empty());
+    assert!(
+        closed_map
+            .controls
+            .iter()
+            .all(|c| c.layer == ControlLayer::Window && c.label.as_deref() != Some("Bar Open")),
+        "closed menus and permanent menu bar must not leak into active menu layer"
+    );
+
+    // 2. Open NSPopUpButton menu at the tail of the crowded 80-item window:
+    // all 3 popup menu items must survive max_elements=28 and carry ControlLayer::Menu.
+    send_command(&dir, "open-popup").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let (_, update_popup, _) = backend
+        .mac_compact_map("live-menus", Some(&target), false, &tight_options)
+        .await
+        .expect("open-popup mac_compact_map must succeed");
+    let CompactContextUpdate::Reset(popup_map) = update_popup else {
+        panic!("expected Reset without base_revision");
+    };
+    assert!(popup_map.surface_signals.has_active_menu);
+    assert_eq!(popup_map.active_menus.len(), 1);
+    for label in ["Alpha Option", "Beta Option", "Gamma Option"] {
+        let item = popup_map
+            .controls
+            .iter()
+            .find(|c| c.role == "menu_item" && c.label.as_deref() == Some(label))
+            .unwrap_or_else(|| {
+                panic!("open popup menu item {label} dropped under max_elements=28")
+            });
+        assert_eq!(item.layer, ControlLayer::Menu);
+        assert!(!item.state.offscreen);
+    }
+    eprintln!(
+        "live open-popup compact map ok: controls={} omitted={} active_menus={}",
+        popup_map.controls.len(),
+        popup_map.omissions.omitted_elements,
+        popup_map.active_menus.len()
+    );
+    send_command(&dir, "close-overlays").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // 3. Open context menu (NSMenu.popUp) in the crowded window, queried via
+    // frontmost=true over DesktopBackend::mac_compact_map: all 3 context menu
+    // items (including "Delete") survive max_elements=28 with ControlLayer::Menu,
+    // while background window controls remain ControlLayer::Window.
+    send_command(&dir, "open-context-menu").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let (front_target, update_ctx, _) = backend
+        .mac_compact_map("live-menus", None, true, &tight_options)
+        .await
+        .expect("open-context-menu frontmost mac_compact_map must succeed");
+    assert_eq!(front_target, target);
+    let CompactContextUpdate::Reset(ctx_map) = update_ctx else {
+        panic!("expected Reset without base_revision");
+    };
+    assert!(ctx_map.surface_signals.has_active_menu);
+    assert_eq!(ctx_map.active_menus.len(), 1);
+    for label in ["Menu Copy", "Menu Duplicate", "Delete"] {
+        let item = ctx_map
+            .controls
+            .iter()
+            .find(|c| c.role == "menu_item" && c.label.as_deref() == Some(label))
+            .unwrap_or_else(|| {
+                panic!("open context menu item {label} dropped under max_elements=28")
+            });
+        assert_eq!(item.layer, ControlLayer::Menu);
+        assert!(!item.state.offscreen);
+        assert_eq!(item.state.enabled, Some(true));
+    }
+    assert!(
+        ctx_map
+            .controls
+            .iter()
+            .any(|c| c.layer == ControlLayer::Window),
+        "window controls behind the open menu must be marked ControlLayer::Window"
+    );
+    eprintln!(
+        "live open-context-menu compact map ok: controls={} omitted={} active_menus={}",
+        ctx_map.controls.len(),
+        ctx_map.omissions.omitted_elements,
+        ctx_map.active_menus.len()
+    );
+    send_command(&dir, "close-overlays").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // 4. Open NSPopover in the crowded window: Popover Apply survives max_elements=28
+    // and carries ControlLayer::Popover.
+    send_command(&dir, "open-popover").await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let (_, update_pop, _) = backend
+        .mac_compact_map("live-menus", Some(&target), false, &tight_options)
+        .await
+        .expect("open-popover mac_compact_map must succeed");
+    let CompactContextUpdate::Reset(pop_map) = update_pop else {
+        panic!("expected Reset without base_revision");
+    };
+    assert!(pop_map.surface_signals.has_active_dialog);
+    assert!(!pop_map.surface_signals.has_active_menu);
+    let pop_apply = pop_map
+        .controls
+        .iter()
+        .find(|c| c.label.as_deref() == Some("Popover Apply"))
+        .expect("Popover Apply button dropped under max_elements=28");
+    assert_eq!(pop_apply.layer, ControlLayer::Popover);
+    eprintln!(
+        "live open-popover compact map ok: controls={} omitted={} active_dialogs={}",
+        pop_map.controls.len(),
+        pop_map.omissions.omitted_elements,
+        pop_map.active_dialogs.len()
+    );
+    send_command(&dir, "close-overlays").await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    backend.ax.reset().await;
+    eprintln!("live_compact_context_open_menus passed all checks!");
+}

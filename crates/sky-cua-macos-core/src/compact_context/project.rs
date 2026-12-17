@@ -6,22 +6,14 @@ use std::collections::{HashMap, HashSet};
 
 use sky_cua_platform::model::{ElementNode, RectF};
 
+pub use super::ProjectionRequest;
 use super::{
     AncestryStep, BOUNDS_UNITS, CompactBounds, CompactContextBudget, CompactContextMap,
     CompactContextOmissions, CompactControl, CompactNumericMeta, CompactTextMeta, Completeness,
-    ContextAuthority, ControlState, DialogSummary, DisambiguationMeta, PruningMode,
+    ContextAuthority, ControlLayer, ControlState, DialogSummary, DisambiguationMeta, PruningMode,
     ScopedControlId, SourceIncompleteReason, SourceNode, SourceSnapshot, SurfaceSignals,
     TEXT_RANGE_UNITS, ToggleState, UNTRUSTED_UI_DATA_NOTICE, truncate_utf8_with_ellipsis,
 };
-
-/// Optional anchor hints for bounded subtree projection.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProjectionRequest {
-    /// Explicit control node ID to prioritize along with its ancestry and neighbors.
-    pub target_id: Option<u64>,
-    /// Explicit focus override; when `None`, inferred from `state_flags` (`"focused"`).
-    pub focus_id: Option<u64>,
-}
 
 #[derive(Debug, Default)]
 struct ParsedDescription {
@@ -135,15 +127,39 @@ pub fn project_snapshot(
         });
     let target_idx = request.target_id.and_then(|id| id_to_idx.get(&id).copied());
 
-    // Identify dialogs/sheets/popovers and which nodes belong to them.
-    let mut dialog_ancestor: Vec<Option<usize>> = vec![None; nodes.len()];
-    for idx in 0..nodes.len() {
-        if is_dialog_role(&nodes[idx].data.role) {
-            dialog_ancestor[idx] = Some(idx);
-        } else if let Some(p) = parent_idx[idx] {
-            dialog_ancestor[idx] = dialog_ancestor[p];
-        }
-    }
+    // Identify permanent menu bars so their closed or permanent menus are never
+    // treated as active open-menu overlays.
+    let in_menu_bar: Vec<bool> = compute_ancestor_by_predicate(nodes.len(), &parent_idx, |idx| {
+        nodes[idx].data.role == "menu_bar"
+    })
+    .into_iter()
+    .map(|anc| anc.is_some())
+    .collect();
+    let is_open_menu: Vec<bool> = (0..nodes.len())
+        .map(|idx| is_open_menu_node(idx, nodes, &parent_idx, &children, &in_menu_bar))
+        .collect();
+
+    // Identify dialogs/sheets/popovers and active overlay layers (dialogs,
+    // popovers, and open menus) and which nodes belong to each.
+    let dialog_ancestor = compute_ancestor_by_predicate(nodes.len(), &parent_idx, |idx| {
+        is_dialog_role(&nodes[idx].data.role)
+    });
+    let overlay_ancestor = compute_ancestor_by_predicate(nodes.len(), &parent_idx, |idx| {
+        is_dialog_role(&nodes[idx].data.role) || is_open_menu[idx]
+    });
+    let control_layers: Vec<ControlLayer> = (0..nodes.len())
+        .map(|idx| match overlay_ancestor[idx] {
+            Some(root_idx) => overlay_layer_for_root(&nodes[root_idx].data.role),
+            None => ControlLayer::Window,
+        })
+        .collect();
+    let overlay_rank = compute_overlay_ranks(
+        nodes,
+        &parent_idx,
+        &overlay_ancestor,
+        &is_open_menu,
+        focus_idx,
+    );
 
     // Decide which traversed nodes are informative candidates vs redundant wrappers.
     let mut candidate_indices: Vec<usize> = Vec::new();
@@ -161,6 +177,7 @@ pub fn project_snapshot(
             &parsed,
             protected_flags[idx],
             is_focus_or_target,
+            is_open_menu[idx],
             budget.pruning,
         ) {
             candidate_indices.push(idx);
@@ -211,6 +228,7 @@ pub fn project_snapshot(
             &parent_idx,
             &parsed,
             &dialog_ancestor,
+            &is_open_menu,
             budget.max_ancestry_depth,
         );
         let label_key = norm_label.unwrap_or_default();
@@ -222,10 +240,12 @@ pub fn project_snapshot(
         candidate_ancestry_labels.insert(idx, anc_labels);
     }
 
-    // Compute priority tiers so bounded selection keeps dialogs, focus/target
-    // subtrees, relevant neighbors, and primary content controls before window
-    // chrome or off-screen rows.
-    let mut priority_tier: HashMap<usize, u8> = HashMap::with_capacity(candidate_indices.len());
+    // Compute priority tiers so bounded selection keeps the frontmost active
+    // overlay (open menu, popover, or dialog) together with focus/target
+    // subtrees, underlying overlays, and primary content controls before
+    // window chrome or off-screen rows.
+    let mut priority_key: HashMap<usize, (u8, usize)> =
+        HashMap::with_capacity(candidate_indices.len());
     let anchor_set = collect_anchor_and_neighbors(
         nodes.len(),
         &parent_idx,
@@ -240,25 +260,32 @@ pub fn project_snapshot(
             idx,
             nodes,
             &parent_idx,
-            &dialog_ancestor,
+            &overlay_ancestor,
             window_bounds.as_ref(),
         );
         let chrome = is_window_chrome(&nodes[idx].data, &parsed[idx]);
-        let tier = if focus_idx == Some(idx)
-            || target_idx == Some(idx)
-            || is_dialog_role(&nodes[idx].data.role)
+        let offscreen = is_offscreen(&nodes[idx].data, clip_bounds.as_ref());
+        let my_overlay_rank =
+            overlay_ancestor[idx].and_then(|root| overlay_rank.get(&root).copied());
+        let is_my_overlay_root = overlay_ancestor[idx] == Some(idx);
+        let key = if focus_idx == Some(idx) || target_idx == Some(idx) {
+            (0, 0)
+        } else if my_overlay_rank == Some(0) && !offscreen {
+            (1, usize::from(!is_my_overlay_root))
+        } else if anchor_set.contains(&idx) {
+            (2, 0)
+        } else if let Some(rank) = my_overlay_rank
+            && !offscreen
         {
-            0
-        } else if dialog_ancestor[idx].is_some() || anchor_set.contains(&idx) {
-            1
+            (2, rank.saturating_mul(2) + usize::from(!is_my_overlay_root))
         } else if !chrome && is_primary_actionable(&nodes[idx].data, clip_bounds.as_ref()) {
-            2
-        } else if !is_offscreen(&nodes[idx].data, clip_bounds.as_ref()) {
-            3
+            (3, 0)
+        } else if !offscreen {
+            (4, 0)
         } else {
-            4
+            (5, my_overlay_rank.unwrap_or(usize::MAX))
         };
-        priority_tier.insert(idx, tier);
+        priority_key.insert(idx, key);
     }
 
     let max_elements = budget.max_elements;
@@ -266,7 +293,10 @@ pub fn project_snapshot(
         candidate_indices.iter().copied().collect()
     } else {
         let mut ranked = candidate_indices.clone();
-        ranked.sort_by_key(|&idx| (priority_tier.get(&idx).copied().unwrap_or(5), idx));
+        ranked.sort_by_key(|&idx| {
+            let (tier, sub_rank) = priority_key.get(&idx).copied().unwrap_or((6, usize::MAX));
+            (tier, sub_rank, idx)
+        });
         ranked.truncate(max_elements);
         ranked.into_iter().collect()
     };
@@ -284,10 +314,11 @@ pub fn project_snapshot(
     let mut truncated_strings = 0usize;
     let mut protected_redacted = 0usize;
     let mut active_dialogs: Vec<DialogSummary> = Vec::new();
+    let mut active_menus: Vec<DialogSummary> = Vec::new();
     let mut surface_signals = SurfaceSignals::default();
 
     // Compute surface signals across all traversed candidates (not only kept
-    // ones) so sparse/canvas/dialog/offscreen signals stay truthful. Window
+    // ones) so sparse/canvas/dialog/menu/offscreen signals stay truthful. Window
     // chrome (Close/Minimize/Zoom/Toolbar buttons) and root AXWindow are
     // excluded from content counts so they never obscure a sparse custom canvas.
     let mut content_actionable = 0usize;
@@ -301,6 +332,9 @@ pub fn project_snapshot(
         }
         if is_dialog_role(&data.role) {
             surface_signals.has_active_dialog = true;
+        }
+        if is_open_menu[idx] {
+            surface_signals.has_active_menu = true;
         }
         if is_canvas_or_image(&data.role, &parsed[idx]) {
             surface_signals.canvas_or_image_nodes += 1;
@@ -323,7 +357,7 @@ pub fn project_snapshot(
             idx,
             nodes,
             &parent_idx,
-            &dialog_ancestor,
+            &overlay_ancestor,
             window_bounds.as_ref(),
         );
         let off = is_offscreen(data, clip_bounds.as_ref());
@@ -370,6 +404,13 @@ pub fn project_snapshot(
                 label: label.clone(),
                 bounds: data.bounds.as_ref().map(CompactBounds::from),
             });
+        } else if is_open_menu[idx] {
+            active_menus.push(DialogSummary {
+                id: scoped_id.clone(),
+                role: data.role.clone(),
+                label: label.clone(),
+                bounds: data.bounds.as_ref().map(CompactBounds::from),
+            });
         }
 
         let (dialog_name, dialog_truncated) = match dialog_ancestor[idx]
@@ -400,6 +441,7 @@ pub fn project_snapshot(
                 nodes,
                 &parent_idx,
                 &parsed,
+                &is_open_menu,
                 budget.max_ancestry_depth,
                 budget.max_label_bytes,
                 &mut truncated_strings,
@@ -410,7 +452,7 @@ pub fn project_snapshot(
             idx,
             nodes,
             &parent_idx,
-            &dialog_ancestor,
+            &overlay_ancestor,
             window_bounds.as_ref(),
         );
         let offscreen = is_offscreen(data, clip_bounds.as_ref());
@@ -601,6 +643,7 @@ pub fn project_snapshot(
             id: scoped_id,
             parent_id: kept_parent,
             display_index,
+            layer: control_layers[idx],
             role: data.role.clone(),
             label,
             label_truncated,
@@ -697,17 +740,27 @@ pub fn project_snapshot(
         focus_id: focus_scoped,
         target_id: target_scoped,
         active_dialogs,
+        active_menus,
         omissions,
         surface_signals,
         refreshed_ids,
         controls,
     };
 
-    enforce_response_budget(&mut map, budget.max_response_bytes);
+    let control_overlay_ranks: Vec<Option<usize>> = selected_ordered
+        .iter()
+        .map(|&idx| overlay_ancestor[idx].and_then(|root| overlay_rank.get(&root).copied()))
+        .collect();
+
+    enforce_response_budget(&mut map, &control_overlay_ranks, budget.max_response_bytes);
     map
 }
 
-fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
+fn enforce_response_budget(
+    map: &mut CompactContextMap,
+    control_overlay_ranks: &[Option<usize>],
+    max_bytes: usize,
+) {
     // Reserve space for `CompactContextUpdate::Reset(map)` wrapper (`"kind":"reset",`)
     // so both the bare map and the emitted Reset update stay strictly <= max_bytes.
     let map_limit = max_bytes.saturating_sub(RESET_ENVELOPE_OVERHEAD);
@@ -755,7 +808,7 @@ fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
     // parent pointers valid, and marking explicit response-budget truncation.
     mark_response_truncated(map);
     if !map.controls.is_empty() && serde_json::to_string(map).is_ok_and(|s| s.len() > map_limit) {
-        let drop_order = build_drop_order(map);
+        let drop_order = build_drop_order(map, control_overlay_ranks);
         let mut low = 1usize;
         let mut high = drop_order.len();
         let mut best_drop = drop_order.len();
@@ -806,22 +859,52 @@ fn mark_response_truncated(map: &mut CompactContextMap) {
     }
 }
 
-fn build_drop_order(map: &CompactContextMap) -> Vec<usize> {
-    let mut non_anchors = Vec::with_capacity(map.controls.len());
-    let mut anchors = Vec::new();
+fn build_drop_order(
+    map: &CompactContextMap,
+    control_overlay_ranks: &[Option<usize>],
+) -> Vec<usize> {
+    let mut window_controls = Vec::with_capacity(map.controls.len());
+    let mut overlay_controls: Vec<(usize, u8, bool, usize)> = Vec::new();
+    let mut focus_target_anchors = Vec::new();
+
     for pos in (0..map.controls.len()).rev() {
         let control = &map.controls[pos];
-        let is_anchor = map.focus_id.as_ref() == Some(&control.id)
-            || map.target_id.as_ref() == Some(&control.id)
-            || is_dialog_role(&control.role);
-        if is_anchor {
-            anchors.push(pos);
-        } else {
-            non_anchors.push(pos);
+        let is_focus_or_target = map.focus_id.as_ref() == Some(&control.id)
+            || map.target_id.as_ref() == Some(&control.id);
+        if is_focus_or_target {
+            focus_target_anchors.push(pos);
+            continue;
         }
+        if control.layer == ControlLayer::Window {
+            window_controls.push(pos);
+            continue;
+        }
+        let is_overlay_root = is_dialog_role(&control.role)
+            || (control.role == "menu" && control.layer == ControlLayer::Menu);
+        let rank = control_overlay_ranks
+            .get(pos)
+            .copied()
+            .flatten()
+            .unwrap_or(usize::MAX);
+        overlay_controls.push((rank, layer_elevation(control.layer), is_overlay_root, pos));
     }
-    non_anchors.extend(anchors);
-    non_anchors
+
+    // Drop lower-priority overlays (higher rank / lower layer elevation) before
+    // higher-priority overlays, dropping each overlay's children in reverse
+    // pre-order before its root so the topmost active overlay survives tight
+    // response-byte budgets.
+    overlay_controls.sort_by_key(|&(rank, elevation, is_root, pos)| {
+        (
+            std::cmp::Reverse(rank),
+            elevation,
+            is_root,
+            std::cmp::Reverse(pos),
+        )
+    });
+
+    window_controls.extend(overlay_controls.into_iter().map(|(_, _, _, pos)| pos));
+    window_controls.extend(focus_target_anchors);
+    window_controls
 }
 
 fn apply_drops(map: &mut CompactContextMap, drop_positions: &[usize]) {
@@ -874,6 +957,7 @@ fn apply_drops(map: &mut CompactContextMap, drop_positions: &[usize]) {
         map.target_id = None;
     }
     map.active_dialogs.retain(|d| !dropped_ids.contains(&d.id));
+    map.active_menus.retain(|m| !dropped_ids.contains(&m.id));
     map.omissions.omitted_by_response_budget += dropped_pos.len();
     map.omissions.omitted_elements += dropped_pos.len();
     map.omissions.projected_control_count = kept.len();
@@ -945,6 +1029,140 @@ fn is_dialog_role(role: &str) -> bool {
     matches!(role, "dialog" | "popover")
 }
 
+fn overlay_layer_for_root(role: &str) -> ControlLayer {
+    match role {
+        "dialog" => ControlLayer::Dialog,
+        "popover" => ControlLayer::Popover,
+        "menu" => ControlLayer::Menu,
+        _ => ControlLayer::Window,
+    }
+}
+
+fn layer_elevation(layer: ControlLayer) -> u8 {
+    match layer {
+        ControlLayer::Menu => 2,
+        ControlLayer::Popover => 1,
+        ControlLayer::Dialog | ControlLayer::Window => 0,
+    }
+}
+
+/// Returns true only for an active, open menu surface. Permanent application
+/// menu bars (`menu_bar`), collapsed/hidden/offscreen menus, menus attached to
+/// collapsed triggers, and zero-area or empty frameless menus are ignored.
+fn is_open_menu_node(
+    idx: usize,
+    nodes: &[SourceNode],
+    parent_idx: &[Option<usize>],
+    children: &[Vec<usize>],
+    in_menu_bar: &[bool],
+) -> bool {
+    let data = &nodes[idx].data;
+    if data.role != "menu" || in_menu_bar[idx] {
+        return false;
+    }
+    if data
+        .state_flags
+        .iter()
+        .any(|f| matches!(f.as_str(), "collapsed" | "hidden" | "offscreen"))
+    {
+        return false;
+    }
+    if let Some(parent) = parent_idx[idx]
+        && nodes[parent]
+            .data
+            .state_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "collapsed" | "hidden"))
+    {
+        return false;
+    }
+    if let Some(bounds) = data.bounds.as_ref() {
+        return bounds.width > 0.0 && bounds.height > 0.0;
+    }
+    // Without explicit bounds, treat a menu as open only when it exposes at
+    // least one non-hidden, non-offscreen child control (e.g. a menu_item).
+    children[idx].iter().any(|&child| {
+        let child_data = &nodes[child].data;
+        !child_data
+            .state_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "hidden" | "offscreen"))
+            && child_data
+                .bounds
+                .as_ref()
+                .is_none_or(|b| b.width > 0.0 && b.height > 0.0)
+    })
+}
+
+fn compute_ancestor_by_predicate(
+    node_count: usize,
+    parent_idx: &[Option<usize>],
+    predicate: impl Fn(usize) -> bool,
+) -> Vec<Option<usize>> {
+    (0..node_count)
+        .map(|idx| {
+            let mut cursor = Some(idx);
+            let mut hops = 0usize;
+            while let Some(cur) = cursor {
+                if hops >= 64 {
+                    break;
+                }
+                if predicate(cur) {
+                    return Some(cur);
+                }
+                cursor = parent_idx[cur];
+                hops += 1;
+            }
+            None
+        })
+        .collect()
+}
+
+fn compute_overlay_ranks(
+    nodes: &[SourceNode],
+    parent_idx: &[Option<usize>],
+    overlay_ancestor: &[Option<usize>],
+    is_open_menu: &[bool],
+    focus_idx: Option<usize>,
+) -> HashMap<usize, usize> {
+    let mut roots: Vec<usize> = (0..nodes.len())
+        .filter(|&idx| is_dialog_role(&nodes[idx].data.role) || is_open_menu[idx])
+        .collect();
+    if roots.is_empty() {
+        return HashMap::new();
+    }
+    let focused_overlay = focus_idx.and_then(|f| overlay_ancestor[f]);
+    let overlay_depth = |root: usize| -> usize {
+        let mut depth = 0usize;
+        let mut cursor = Some(root);
+        let mut hops = 0usize;
+        while let Some(cur) = cursor {
+            if hops >= 64 {
+                break;
+            }
+            if is_dialog_role(&nodes[cur].data.role) || is_open_menu[cur] {
+                depth += 1;
+            }
+            cursor = parent_idx[cur];
+            hops += 1;
+        }
+        depth
+    };
+    roots.sort_by_cached_key(|&root| {
+        std::cmp::Reverse((
+            layer_elevation(overlay_layer_for_root(&nodes[root].data.role)),
+            overlay_depth(root),
+            focused_overlay == Some(root),
+            root,
+        ))
+    });
+    roots
+        .into_iter()
+        .enumerate()
+        .map(|(rank, root)| (root, rank))
+        .collect()
+}
+
 fn is_pure_window_root(idx: usize, node: &SourceNode) -> bool {
     idx == 0 && node.data.role == "window"
 }
@@ -1014,6 +1232,7 @@ fn is_primary_actionable(data: &ElementNode, window_bounds: Option<&RectF>) -> b
         ) || !data.semantic_actions.is_empty())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_candidate(
     idx: usize,
     nodes: &[SourceNode],
@@ -1021,10 +1240,11 @@ fn is_candidate(
     parsed: &[ParsedDescription],
     protected: bool,
     is_focus_or_target: bool,
+    is_open_menu: bool,
     pruning: PruningMode,
 ) -> bool {
     let data = &nodes[idx].data;
-    if is_focus_or_target || protected || is_dialog_role(&data.role) {
+    if is_focus_or_target || protected || is_dialog_role(&data.role) || is_open_menu {
         return true;
     }
     if is_actionable(data) || data.text.is_some() || data.numeric_value.is_some() {
@@ -1139,11 +1359,13 @@ fn nearest_selected_ancestor(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_ancestry(
     idx: usize,
     nodes: &[SourceNode],
     parent_idx: &[Option<usize>],
     parsed: &[ParsedDescription],
+    is_open_menu: &[bool],
     max_depth: usize,
     max_label_bytes: usize,
     truncated_strings: &mut usize,
@@ -1169,6 +1391,7 @@ fn build_ancestry(
         let is_meaningful = !is_window_root
             && !is_duplicate_wrapper
             && (is_dialog_role(&p_data.role)
+                || is_open_menu[p]
                 || p_label_norm.is_some()
                 || p_meta.identifier.is_some()
                 || matches!(
@@ -1271,6 +1494,7 @@ fn collect_raw_ancestry_and_dialog_labels(
     parent_idx: &[Option<usize>],
     parsed: &[ParsedDescription],
     dialog_ancestor: &[Option<usize>],
+    is_open_menu: &[bool],
     max_depth: usize,
 ) -> Vec<String> {
     let mut labels = Vec::new();
@@ -1291,6 +1515,7 @@ fn collect_raw_ancestry_and_dialog_labels(
         let is_meaningful = !is_window_root
             && !is_duplicate_wrapper
             && (is_dialog_role(&p_data.role)
+                || is_open_menu[p]
                 || p_label_norm.is_some()
                 || p_meta.identifier.is_some()
                 || matches!(

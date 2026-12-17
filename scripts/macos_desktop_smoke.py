@@ -486,6 +486,11 @@ def run_suite(suite: str, args: argparse.Namespace) -> None:
                     lambda: probe("compact_context_and_detail", **env),
                     ", ".join(sorted(missing)),
                 )
+                report.check(
+                    "compact_context_open_menus",
+                    lambda: probe("compact_context_open_menus", **env),
+                    ", ".join(sorted(missing)),
+                )
         if suite in ("observation", "all"):
             report.check("observation", observation, ", ".join(sorted(missing)))
     finally:

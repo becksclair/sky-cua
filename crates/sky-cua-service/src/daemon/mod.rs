@@ -547,6 +547,21 @@ impl ServiceDaemon {
                 )
                 .await
             }
+            ServiceRequest::MacCompactMap {
+                context,
+                target,
+                frontmost,
+                options,
+            } => {
+                self.handle_mac_compact_map(
+                    context,
+                    target,
+                    frontmost,
+                    options,
+                    peer.unwrap_or_default(),
+                )
+                .await
+            }
             ServiceRequest::MacAction {
                 background_only,
                 context,

@@ -120,3 +120,39 @@ The update runs in the MCP client over the existing service wire contract:
   above. If an application updates even later, `observation_update` reports
   that nothing visible changed along with how long it waited; call
   `observe(surface="desktop")` when a slower update is expected.
+
+## Direct Socket Compact Maps (`mac.compact_map.v1`)
+
+Socket clients that do not use MCP or JavaScript can request a bounded,
+read-only compact control map directly over the service NDJSON socket:
+
+- **Negotiation:** Check `health.capabilities` for `mac.compact_map.v1` before
+  sending `mac_compact_map`. Older or non-macOS daemons do not advertise the
+  capability; `sky-cua-client` (`ServiceClient::mac_compact_map` and
+  `sky-cua-client mac-compact-map`) verifies `health` on the connected socket
+  first and fails closed with `SKY_CUA_CAPABILITY_MISSING` without sending the
+  request.
+- **Wire contract:** See
+  [mac-compact-map-v1.json](../../crates/sky-cua-platform/tests/fixtures/mac-compact-map-v1.json).
+  Callers supply `context` (`session_id`, `turn_id`, optional `deadline_ms`, no
+  `appshot_id`), either an exact `target` (`{pid, window_id}`) or
+  `frontmost: true`, and optional `options` (`base_revision`, `max_elements`,
+  `max_response_bytes`, `focus_id`, `target_id`, `pruning`). Omitting
+  `base_revision` always returns a full `reset` map; supplying the previously
+  applied revision enables incremental `delta` updates when valid.
+- **Read-only boundary:** `mac_compact_map` never publishes an AppShot, never
+  evicts retained action handles, never holds session presence, and never
+  grants action authority.
+- **Overlay layer prioritization and tagging:** Real macOS AppKit pop-up menus
+  (`NSPopUpButton` -> `AXMenu`) and context menus (`NSMenu.popUp` -> `AXMenu`)
+  appear inside `AXWindow`'s Accessibility tree while open, whereas closed
+  menus and the permanent application `AXMenuBar` do not. When trimming to
+  `max_elements`, visible controls in an open menu are ranked alongside active
+  dialogs and popovers (with the topmost/innermost active overlay ranked first,
+  ignoring permanent `menu_bar` and closed menus). Every projected control
+  carries an explicit `layer` (`window`, `dialog`, `popover`, or `menu`), and
+  maps expose `active_menus` and `surface_signals.has_active_menu`.
+
+For chaining two to four reversible steps when `mac_sequence` does not apply
+(`value`/`selected` effects or windows containing editable text), see the
+checked-presses recipe in [macos-sequences.md](macos-sequences.md#recipe-two-to-four-checked-presses-with-local-observation).

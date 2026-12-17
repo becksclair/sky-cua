@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import shutil
@@ -116,6 +117,20 @@ def _build_payload(tmp_path: Path, desktop_core: Path) -> Path:
             shutil.copytree(src, dst)
         else:
             shutil.copyfile(src, dst)
+
+    # QA inputs that only Git records. The package never contains them.
+    (repo / verify.ADAPTER).write_text(
+        'stage = ["target/macos-qa", "Cargo.toml", "scripts/effect_trace.py"]\n'
+    )
+    for name in (
+        "Cargo.toml",
+        "crates/service/main.rs",
+        "scripts/effect_trace.py",
+        "scripts/macos_desktop_smoke.py",
+        "scripts/macos_qa/probes.py",
+        "scripts/macos_qa/sequence.py",
+    ):
+        _write(repo / name, name)
 
     def git(*args: str) -> str:
         return subprocess.check_output(
@@ -295,3 +310,168 @@ def test_archive_and_revision_boundaries(payload: Path, capsys: pytest.CaptureFi
         _write(payload / "RELEASE.json", release)
     (payload / "bad").symlink_to("install.py")
     _check(payload, capsys, error="unsafe archive")
+
+
+def _parts(root: Path) -> dict[str, Any]:
+    files = {str(p.relative_to(root)): p for p in root.rglob("*") if p.is_file()}
+    modes = {f"{verify.PACKAGE}/{name}": p.stat().st_mode & 0o777 for name, p in files.items()}
+    return verify._components(root, set(files), modes)
+
+
+def test_report_classifies_every_file_and_records_qa_inputs(
+    payload: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    archive = payload.parent / "test.tar.gz"
+    standalone._archive_payload(payload, archive)
+    capsys.readouterr()
+    reports = []
+    for _ in range(2):
+        assert verify.main(["--archive", str(archive), "--expected", TAG]) == 0
+        reports.append(json.loads(capsys.readouterr().out))
+    assert reports[0] == reports[1]
+    report = reports[0]
+    assert report["components"].keys() == verify.COMPONENTS.keys()
+    assert len(set(report["components"].values())) == len(verify.COMPONENTS)
+    assert report["unclassified_files"] == []
+    assert report["harness"].keys() == {
+        verify.ADAPTER,
+        "Cargo.toml",
+        "scripts/effect_trace.py",
+        "scripts/macos_desktop_smoke.py",
+        "scripts/macos_qa/probes.py",
+        "scripts/macos_qa/sequence.py",
+    }
+    assert report["sources"].keys() == {"Cargo.toml", "crates"}
+
+
+RUNTIMES = f"bin/runtimes/{verify.DARWIN_ARM64}"
+
+
+@pytest.mark.parametrize(
+    ("path", "component"),
+    [
+        (verify.SERVICE, "rust_service"),
+        (f"{RUNTIMES}/sky-cua-client", "rust_client"),
+        (f"{RUNTIMES}/sky-cua-overlay-host", "rust_overlay_host"),
+        ("bin/node", "cua_node"),
+        ("bin/node_repl", "cua_node"),
+        ("lib/node_repl/cli.js", "cua_node"),
+        ("lib/node_modules/package/addon.node", "cua_node"),
+        ("share/locks/native-assets.lock.json", "cua_node"),
+        ("browser/browser-client.mjs", "browser_client"),
+        ("lib/node_modules/@heliasar/browser-use/build/browser-client.mjs", "browser_client"),
+        (JS, "sky_cua_js"),
+        ("skills/browser-use/SKILL.md", "skills"),
+        ("install.py", "installer"),
+        ("resources/app-instructions/index.json", "installer"),
+    ],
+)
+def test_one_changed_file_changes_only_its_component(
+    payload: Path, path: str, component: str
+) -> None:
+    before = _parts(payload)
+    target = payload / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = target.read_bytes() if target.exists() else b""
+    target.write_bytes(content + b" ")
+    after = _parts(payload)
+    assert after["unclassified_files"] == []
+    assert verify._changes(before["components"], after["components"]) == [component]
+
+    # The mode is part of the file. It decides whether a runtime can start.
+    target.write_bytes(content)
+    original = _parts(payload)
+    target.chmod(target.stat().st_mode ^ 0o100)
+    changed = verify._changes(original["components"], _parts(payload)["components"])
+    assert changed == [component]
+
+
+def test_release_metadata_and_first_party_pins_change_no_component(payload: Path) -> None:
+    before = _parts(payload)
+    for path in verify.DERIVED:
+        _write(payload / path, "rebuilt")
+    version = payload / str(verify.VERSION_PATH)
+    version.write_text(version.read_text().replace(f'"{standalone.PRODUCT_VERSION}"', '"999.0.0"'))
+    lock_path = payload / verify.RUNTIME_LOCK
+    lock = json.loads(lock_path.read_bytes())
+    assert {Path(item["destination"]).name for item in lock["packages"]} == {
+        "sky-cua",
+        "browser-use",
+    }
+    for item in lock["packages"]:
+        item["sha256"] = "0" * 64
+    _write(lock_path, lock)
+    assert _parts(payload) == before
+
+    # Every other pin describes the Node runtime itself.
+    lock["node"]["sha256"] = "0" * 64
+    _write(lock_path, lock)
+    version.write_text(version.read_text() + "# other edit\n")
+    changed = verify._changes(before["components"], _parts(payload)["components"])
+    assert changed == ["cua_node", "installer"]
+
+
+def test_unknown_files_are_reported_rather_than_hidden(payload: Path) -> None:
+    _write(payload / "bin/new-helper", "unknown")
+    _write(payload / "plugins/extra.json", "unknown")
+    assert _parts(payload)["unclassified_files"] == ["bin/new-helper", "plugins/extra.json"]
+
+
+def _imports(node: ast.AST) -> set[str]:
+    if isinstance(node, ast.ImportFrom) and node.module == "macos_qa":
+        return {alias.name for alias in node.names}
+    if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("macos_qa."):
+        return {node.module.split(".")[1]}
+    return set()
+
+
+def _guarded_imports(node: ast.AST, guard: frozenset[str] | None) -> list[tuple[str, Any]]:
+    """Each QA module the smoke runner imports, with the suite names that guard it."""
+    found = [(name, guard) for name in _imports(node)]
+    if isinstance(node, ast.If):
+        names = {
+            item.value
+            for item in ast.walk(node.test)
+            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        }
+        if ast.unparse(node.test) == "args.phase":
+            names = {"panel-recovery"}  # The runner rejects this option for any other suite.
+        inverted = any(isinstance(item, (ast.NotIn, ast.NotEq)) for item in ast.walk(node.test))
+        inner = None if inverted or not names else frozenset(names)
+        for child in node.body:
+            found += _guarded_imports(child, inner)
+        for child in node.orelse:
+            found += _guarded_imports(child, guard)
+        return found
+    for child in ast.iter_child_nodes(node):
+        found += _guarded_imports(child, guard)
+    return found
+
+
+def test_owned_harness_files_are_loaded_by_no_other_suite() -> None:
+    """A stale entry here would let a suite keep a receipt its own code has outgrown."""
+    scripts = Path(verify.__file__).parent
+    qa = scripts / "macos_qa"
+    owners = verify.HARNESS_OWNERS
+    for path, suites in owners.items():
+        assert (scripts.parent / path).is_file(), path
+        assert set(suites) <= verify.SUITES.keys(), path
+
+    smoke = ast.parse((scripts / "macos_desktop_smoke.py").read_text())
+    for name, guard in _guarded_imports(smoke, None):
+        owned = owners.get(f"scripts/macos_qa/{name}.py")
+        if owned is not None:
+            assert guard is not None and guard <= set(owned), name
+    for importer in qa.glob("*.py"):
+        if importer.name == "run_wave.py":
+            continue  # It runs on the Mac and never in a guest.
+        loads = owners.get(f"scripts/macos_qa/{importer.name}")
+        source = importer.read_text()
+        used = {name for node in ast.walk(ast.parse(source)) for name in _imports(node)}
+        # Pages and modules that a suite starts by file name.
+        files = {Path(path).name for path in owners if not path.endswith((".py", ".swift"))}
+        used_files = {f"{name}.py" for name in used} | {name for name in files if name in source}
+        for name in used_files:
+            owned = owners.get(f"scripts/macos_qa/{name}")
+            if owned is not None and importer.name != name:
+                assert loads is not None and set(loads) <= set(owned), (importer.name, name)

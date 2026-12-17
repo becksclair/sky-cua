@@ -296,6 +296,28 @@ impl Baseline {
         deadline: Instant,
         stats: &mut WalkStats,
     ) -> Option<(WalkOutput, Vec<Identity>)> {
+        let names = Names::new();
+        self.refresh_with_reader(scope, target, stats, |handle, stats| {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tree::read_element(&names, handle, deadline, stats).ok()
+        })
+    }
+
+    pub(super) fn refresh_with_reader<F>(
+        &self,
+        scope: &Dirty,
+        target: Option<Identity>,
+        stats: &mut WalkStats,
+        mut read: F,
+    ) -> Option<(WalkOutput, Vec<Identity>)>
+    where
+        F: FnMut(
+            &super::AxElement,
+            &mut WalkStats,
+        ) -> Option<(vocab::RawAttrs, Vec<super::AxElement>, bool)>,
+    {
         let mut dirty = vec![false; self.handles.len()];
         if let Some(id) = target {
             dirty[self.index(id)?] = true;
@@ -321,20 +343,15 @@ impl Baseline {
                 dirty[nodes[i].data.parent_index?] = true;
             }
         }
-        let names = Names::new();
         let mut elements = Vec::new();
         let mut refreshed = Vec::new();
-        let mut frame = None;
+        let mut surface_frames: Vec<Option<(f64, f64, f64, f64)>> = vec![None; nodes.len()];
         for (i, node) in nodes.iter().enumerate() {
             if !dirty[i] {
                 elements.push(node.data.clone());
                 continue;
             }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            let (attrs, listed, capped) =
-                tree::read_element(&names, &self.handles[i], deadline, stats).ok()?;
+            let (attrs, listed, capped) = read(&self.handles[i], stats)?;
             if stats.incomplete
                 || capped
                 || listed != children[i]
@@ -342,10 +359,22 @@ impl Baseline {
             {
                 return None;
             }
+            // Mirror `tree::walk`: clip descendants against their containing
+            // surface so an open `AXMenu` protruding outside the root window
+            // stays onscreen across incremental refreshes.
+            let mut node_frame = node
+                .data
+                .parent_index
+                .and_then(|parent| surface_frames[parent]);
             if i == 0 {
-                frame = Some(vocab::desktop_frame(&attrs)?);
+                node_frame = Some(vocab::desktop_frame(&attrs)?);
+            } else if attrs.role.as_deref() == Some("AXMenu")
+                && let Some(menu_frame) = vocab::desktop_frame(&attrs)
+            {
+                node_frame = Some(menu_frame);
             }
-            let draft = vocab::draft(&attrs, frame);
+            surface_frames[i] = node_frame;
+            let draft = vocab::draft(&attrs, node_frame);
             elements.push(draft.into_node(i, node.data.parent_index, String::new()));
             refreshed.push(node.id);
         }
