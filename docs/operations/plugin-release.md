@@ -380,8 +380,8 @@ Then repeat the command without `--dry-run`. The wave has two phases:
    unless `--lane` names one.
 2. **Timed suites** start after both guests are released and no functional
    suite has failed. `sequence`, `checked-effects`, `effects`,
-   `fast-actions`, `appshot-fence`, `preview-regions` and `native-timing`
-   each run alone in a new guest. The runner waits for a host without other
+   `fast-actions`, `operator`, `appshot-fence`, `preview-regions` and
+   `native-timing` each run alone in a new guest. The runner waits for a host without other
    virtual machines and with a load below 75% of its cores. It rejects a result
    if another one ran beside it.
 
