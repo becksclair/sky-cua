@@ -236,6 +236,8 @@ def batch(
         "settings": settings,
     }
     label = f"{engine}-{layout}-{route}-{op}-{gap}"
+    # The cover can become the front app before its window is above the target.
+    wait_for(lambda: sample(*at)["hit"] == front, f"{label} front window", 3)
     before = sample(*at)
     save(label + "-before", before)
     assert before["front"] == front and before["buttons"] == before["modifiers"] == 0
