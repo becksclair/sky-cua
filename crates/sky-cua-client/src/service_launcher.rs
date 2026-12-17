@@ -497,15 +497,43 @@ impl ServiceClient {
         if required_capabilities.is_empty() {
             return self.call(request);
         }
-        let stream = self.endpoint.connect()?;
+        let read_timeout = read_timeout_for(request);
+        match self.call_negotiated_once(request, required_capabilities, read_timeout) {
+            Ok(response) => Ok(response),
+            Err(first_error) => {
+                if !should_retry_error(request, &first_error) {
+                    return Err(ambiguous_failure_error(first_error));
+                }
+                self.clear_cached_stream();
+                self.reap_exited_child()?;
+                let launch_environment = self.recovery_launch_environment();
+                let first_detail = format!("{first_error:#}");
+                self.ensure_service_healthy(&launch_environment, Instant::now() + STARTUP_DEADLINE)
+                    .with_context(|| format!("after service call failed: {first_detail}"))?;
+                self.call_negotiated_once(request, required_capabilities, read_timeout)
+                    .with_context(|| format!("after service call failed: {first_detail}"))
+            }
+        }
+    }
+
+    fn call_negotiated_once(
+        &self,
+        request: &ServiceRequest,
+        required_capabilities: &[&str],
+        read_timeout: Duration,
+    ) -> Result<ServiceResponse> {
+        let stream = self.endpoint.connect().map_err(CallFailure::BeforeWrite)?;
         #[cfg(target_os = "macos")]
-        self.check_installed_peer(&stream, false)?;
-        let (health, stream, _) = self.perform_call_on_stream(
-            stream,
-            &ServiceRequest::Health,
-            SERVICE_READ_TIMEOUT,
-            SERVICE_WRITE_TIMEOUT,
-        )?;
+        self.check_installed_peer(&stream, false)
+            .map_err(CallFailure::BeforeWrite)?;
+        let (health, stream, _) = self
+            .perform_call_on_stream(
+                stream,
+                &ServiceRequest::Health,
+                SERVICE_READ_TIMEOUT,
+                SERVICE_WRITE_TIMEOUT,
+            )
+            .map_err(|failure| CallFailure::BeforeWrite(failure.into()))?;
         if !health_supports_capabilities(&health, required_capabilities) {
             return Ok(ServiceResponse::Error {
                 ok: false,
@@ -516,12 +544,9 @@ impl ServiceClient {
                 retry: Some("never".to_string()),
             });
         }
-        let read_timeout = read_timeout_for(request);
         let (response, stream, _) =
             self.perform_call_on_stream(stream, request, read_timeout, SERVICE_WRITE_TIMEOUT)?;
-        if let Ok(mut cached) = self.cached_stream.lock() {
-            *cached = Some(stream);
-        }
+        self.store_cached_stream(stream);
         Ok(response)
     }
 

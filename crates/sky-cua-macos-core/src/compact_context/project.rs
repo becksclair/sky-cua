@@ -747,11 +747,20 @@ pub fn project_snapshot(
         controls,
     };
 
-    enforce_response_budget(&mut map, budget.max_response_bytes);
+    let control_overlay_ranks: Vec<Option<usize>> = selected_ordered
+        .iter()
+        .map(|&idx| overlay_ancestor[idx].and_then(|root| overlay_rank.get(&root).copied()))
+        .collect();
+
+    enforce_response_budget(&mut map, &control_overlay_ranks, budget.max_response_bytes);
     map
 }
 
-fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
+fn enforce_response_budget(
+    map: &mut CompactContextMap,
+    control_overlay_ranks: &[Option<usize>],
+    max_bytes: usize,
+) {
     // Reserve space for `CompactContextUpdate::Reset(map)` wrapper (`"kind":"reset",`)
     // so both the bare map and the emitted Reset update stay strictly <= max_bytes.
     let map_limit = max_bytes.saturating_sub(RESET_ENVELOPE_OVERHEAD);
@@ -799,7 +808,7 @@ fn enforce_response_budget(map: &mut CompactContextMap, max_bytes: usize) {
     // parent pointers valid, and marking explicit response-budget truncation.
     mark_response_truncated(map);
     if !map.controls.is_empty() && serde_json::to_string(map).is_ok_and(|s| s.len() > map_limit) {
-        let drop_order = build_drop_order(map);
+        let drop_order = build_drop_order(map, control_overlay_ranks);
         let mut low = 1usize;
         let mut high = drop_order.len();
         let mut best_drop = drop_order.len();
@@ -850,27 +859,51 @@ fn mark_response_truncated(map: &mut CompactContextMap) {
     }
 }
 
-fn build_drop_order(map: &CompactContextMap) -> Vec<usize> {
+fn build_drop_order(
+    map: &CompactContextMap,
+    control_overlay_ranks: &[Option<usize>],
+) -> Vec<usize> {
     let mut window_controls = Vec::with_capacity(map.controls.len());
-    let mut overlay_controls = Vec::new();
-    let mut anchors = Vec::new();
+    let mut overlay_controls: Vec<(usize, u8, bool, usize)> = Vec::new();
+    let mut focus_target_anchors = Vec::new();
+
     for pos in (0..map.controls.len()).rev() {
         let control = &map.controls[pos];
+        let is_focus_or_target = map.focus_id.as_ref() == Some(&control.id)
+            || map.target_id.as_ref() == Some(&control.id);
+        if is_focus_or_target {
+            focus_target_anchors.push(pos);
+            continue;
+        }
+        if control.layer == ControlLayer::Window {
+            window_controls.push(pos);
+            continue;
+        }
         let is_overlay_root = is_dialog_role(&control.role)
             || (control.role == "menu" && control.layer == ControlLayer::Menu);
-        let is_anchor = map.focus_id.as_ref() == Some(&control.id)
-            || map.target_id.as_ref() == Some(&control.id)
-            || is_overlay_root;
-        if is_anchor {
-            anchors.push(pos);
-        } else if control.layer != ControlLayer::Window {
-            overlay_controls.push(pos);
-        } else {
-            window_controls.push(pos);
-        }
+        let rank = control_overlay_ranks
+            .get(pos)
+            .copied()
+            .flatten()
+            .unwrap_or(usize::MAX);
+        overlay_controls.push((rank, layer_elevation(control.layer), is_overlay_root, pos));
     }
-    window_controls.extend(overlay_controls);
-    window_controls.extend(anchors);
+
+    // Drop lower-priority overlays (higher rank / lower layer elevation) before
+    // higher-priority overlays, dropping each overlay's children in reverse
+    // pre-order before its root so the topmost active overlay survives tight
+    // response-byte budgets.
+    overlay_controls.sort_by_key(|&(rank, elevation, is_root, pos)| {
+        (
+            std::cmp::Reverse(rank),
+            elevation,
+            is_root,
+            std::cmp::Reverse(pos),
+        )
+    });
+
+    window_controls.extend(overlay_controls.into_iter().map(|(_, _, _, pos)| pos));
+    window_controls.extend(focus_target_anchors);
     window_controls
 }
 
@@ -1117,8 +1150,8 @@ fn compute_overlay_ranks(
     };
     roots.sort_by_cached_key(|&root| {
         std::cmp::Reverse((
-            overlay_depth(root),
             layer_elevation(overlay_layer_for_root(&nodes[root].data.role)),
+            overlay_depth(root),
             focused_overlay == Some(root),
             root,
         ))

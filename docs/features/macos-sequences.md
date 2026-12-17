@@ -82,10 +82,11 @@ falling back to unchecked clicks:
 2. **Ground the first step** with a fresh exact-window `mac_appshot` (or MCP
    `observe(surface="desktop")`) and retain its `appshot_id` and `snapshot_id`.
 3. **Run one checked press per step** (`mac_action` with `operation: {"kind":
-   "press", "element_index": ...}` and `effect: {"kind": "window_title" |
-   "value" | "selected", "expected": ...}`, or MCP `desktop_action` with
-   `operation="press"` and `effect`). Confirm `effect.outcome == "verified"`
-   before proceeding.
+   "press", "element_index": ...}` and `effect: {"kind": "window_title",
+   "expected": "<string>"}`, `{"kind": "value", "element_index": <n>,
+   "expected": "<string>"}`, or `{"kind": "selected", "element_index": <n>,
+   "expected": true | false}`, or MCP `desktop_action` with `operation="press"`
+   and `effect`). Confirm `effect.outcome == "verified"` before proceeding.
 4. **Re-observe locally between steps** before sending the next press:
    - Over the socket, capture a fresh exact-window `mac_appshot` to obtain the
      next `appshot_id`, `snapshot_id`, and updated element indices. (Socket
@@ -98,11 +99,12 @@ falling back to unchecked clicks:
      `snapshot_id`, and control delta by default (`include_observation=true`),
      so no extra model turn is needed between steps unless the update is
      missing or delayed.
-5. **Stop at the first non-verified result.** If any step returns `unverified`,
-   a refusal (`SnapshotStale`, `ActionRequiresPhysicalInput`, etc.), or
-   `SKY_CUA_ACTION_OUTCOME_UNKNOWN`, stop immediately. Never replay, roll back,
-   or switch to a blind coordinate click; take a fresh observation before
-   deciding the next action.
+5. **Stop at the first non-verified result.** If any step returns a
+   non-`verified` effect outcome (`unknown`, `refused`, `already_at_boundary`,
+   `pending`, or `no_predicate`), a refusal (`SnapshotStale`,
+   `ActionRequiresPhysicalInput`, etc.), or `SKY_CUA_ACTION_OUTCOME_UNKNOWN`,
+   stop immediately. Never replay, roll back, or switch to a blind coordinate
+   click; take a fresh observation before deciding the next action.
 
 Keep the same reversibility discipline as `mac_sequence` (two to four known,
 reversible decisions; never chain irreversible commits, deletions, or

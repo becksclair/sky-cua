@@ -2117,3 +2117,249 @@ fn stacked_overlays_rank_topmost_layer_first_and_tag_each_layer() {
     assert!(!client.current().unwrap().surface_signals.has_active_menu);
     assert!(client.current().unwrap().active_menus.is_empty());
 }
+
+#[test]
+fn response_budget_trimming_preserves_menu_over_dialog_and_popover() {
+    let scope = ScopeKey::new("budget-stacked-overlays", 704, 44);
+    let (mut snap, _) = build_finder_list_snapshots(&scope);
+    // Clear focus so focus anchor does not skew overlay-only drop order.
+    for node in &mut snap.nodes {
+        node.data.state_flags.retain(|f| f != "focused");
+    }
+
+    let dialog_id = 8100;
+    let dialog_idx = snap.nodes.len();
+    snap.nodes.push(make_node(
+        dialog_id,
+        Some(1),
+        dialog_idx,
+        Some(0),
+        "dialog",
+        Some("Confirm Dialog"),
+        Some("ax_role=AXSheet"),
+        &[],
+        &["ax", "enabled"],
+        Some((120.0, 100.0, 420.0, 260.0)),
+    ));
+    for i in 0..8 {
+        snap.nodes.push(make_node(
+            8101 + i as u64,
+            Some(dialog_id),
+            snap.nodes.len(),
+            Some(dialog_idx),
+            "button",
+            Some(&format!("Dialog Action Button Number {i:02}")),
+            Some("ax_role=AXButton"),
+            &["click"],
+            &["ax", "enabled"],
+            Some((140.0, 140.0 + i as f64 * 24.0, 220.0, 22.0)),
+        ));
+    }
+
+    let popover_id = 8200;
+    let popover_idx = snap.nodes.len();
+    snap.nodes.push(make_node(
+        popover_id,
+        Some(dialog_id),
+        popover_idx,
+        Some(dialog_idx),
+        "popover",
+        Some("Inspector Popover"),
+        Some("ax_role=AXPopover"),
+        &[],
+        &["ax", "enabled"],
+        Some((320.0, 140.0, 220.0, 180.0)),
+    ));
+    for i in 0..6 {
+        snap.nodes.push(make_node(
+            8201 + i as u64,
+            Some(popover_id),
+            snap.nodes.len(),
+            Some(popover_idx),
+            "button",
+            Some(&format!("Popover Option Button {i:02}")),
+            Some("ax_role=AXButton"),
+            &["click"],
+            &["ax", "enabled"],
+            Some((336.0, 160.0 + i as f64 * 24.0, 180.0, 22.0)),
+        ));
+    }
+
+    let menu_id = 8300;
+    let menu_idx = snap.nodes.len();
+    snap.nodes.push(make_node(
+        menu_id,
+        Some(popover_id),
+        menu_idx,
+        Some(popover_idx),
+        "menu",
+        Some("Context Menu"),
+        Some("ax_role=AXMenu"),
+        &["cancel"],
+        &["ax", "enabled"],
+        Some((360.0, 200.0, 180.0, 110.0)),
+    ));
+    for (offset, label) in ["Menu Copy", "Menu Duplicate", "Menu Delete"]
+        .iter()
+        .enumerate()
+    {
+        snap.nodes.push(make_node(
+            8301 + offset as u64,
+            Some(menu_id),
+            snap.nodes.len(),
+            Some(menu_idx),
+            "menu_item",
+            Some(label),
+            Some("ax_role=AXMenuItem"),
+            &["click", "activate", "pick"],
+            &["ax", "enabled"],
+            Some((364.0, 206.0 + offset as f64 * 26.0, 170.0, 22.0)),
+        ));
+    }
+
+    // Tight byte cap forces Pass 2 (`build_drop_order`) to drop controls.
+    let map = project_snapshot(
+        &snap,
+        &ProjectionRequest::default(),
+        &CompactContextBudget {
+            max_elements: 64,
+            max_response_bytes: 3200,
+            ..CompactContextBudget::default()
+        },
+    );
+    assert!(map.omissions.response_truncated);
+    assert!(map.omissions.omitted_by_response_budget > 0);
+    assert!(
+        serde_json::to_string(&map).unwrap().len() <= 3200,
+        "serialized map must respect max_response_bytes"
+    );
+    let mut client = CompactContextClient::new(scope);
+    client
+        .apply(&CompactContextUpdate::Reset(map.clone()))
+        .expect("budget-trimmed map must remain structurally valid");
+
+    // Topmost open menu (root + all three items) must survive while lower-priority
+    // dialog/popover/window controls are dropped first.
+    for label in ["Menu Copy", "Menu Duplicate", "Menu Delete"] {
+        let item = map
+            .controls
+            .iter()
+            .find(|c| c.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("menu item {label} was dropped under tight response budget"));
+        assert_eq!(item.layer, ControlLayer::Menu);
+    }
+    assert_eq!(map.active_menus.len(), 1);
+    let surviving_dialog_buttons = map
+        .controls
+        .iter()
+        .filter(|c| c.layer == ControlLayer::Dialog && c.role == "button")
+        .count();
+    assert_eq!(
+        surviving_dialog_buttons, 0,
+        "dialog buttons should be trimmed before menu controls"
+    );
+}
+
+#[test]
+fn window_attached_open_menu_outranks_nested_dialog_popover() {
+    let scope = ScopeKey::new("window-menu-vs-dialog-popover", 705, 45);
+    let (mut snap, _) = build_finder_list_snapshots(&scope);
+    for node in &mut snap.nodes {
+        node.data.state_flags.retain(|f| f != "focused");
+    }
+
+    // Depth-1 Dialog containing a depth-2 Popover.
+    let dialog_id = 7100;
+    let dialog_idx = snap.nodes.len();
+    snap.nodes.push(make_node(
+        dialog_id,
+        Some(1),
+        dialog_idx,
+        Some(0),
+        "dialog",
+        Some("Sheet Dialog"),
+        Some("ax_role=AXSheet"),
+        &[],
+        &["ax", "enabled"],
+        Some((100.0, 80.0, 400.0, 260.0)),
+    ));
+    let popover_id = 7200;
+    let popover_idx = snap.nodes.len();
+    snap.nodes.push(make_node(
+        popover_id,
+        Some(dialog_id),
+        popover_idx,
+        Some(dialog_idx),
+        "popover",
+        Some("Nested Popover"),
+        Some("ax_role=AXPopover"),
+        &[],
+        &["ax", "enabled"],
+        Some((280.0, 120.0, 200.0, 160.0)),
+    ));
+    for i in 0..5 {
+        snap.nodes.push(make_node(
+            7201 + i as u64,
+            Some(popover_id),
+            snap.nodes.len(),
+            Some(popover_idx),
+            "button",
+            Some(&format!("Popover Item {i}")),
+            Some("ax_role=AXButton"),
+            &["click"],
+            &["ax", "enabled"],
+            Some((290.0, 140.0 + i as f64 * 26.0, 170.0, 22.0)),
+        ));
+    }
+
+    // Depth-1 window-attached open context menu (layer_elevation 2 > Popover elevation 1).
+    let menu_id = 7300;
+    let menu_idx = snap.nodes.len();
+    snap.nodes.push(make_node(
+        menu_id,
+        Some(1),
+        menu_idx,
+        Some(0),
+        "menu",
+        Some("Window Context Menu"),
+        Some("ax_role=AXMenu"),
+        &["cancel"],
+        &["ax", "enabled"],
+        Some((340.0, 180.0, 170.0, 100.0)),
+    ));
+    for (offset, label) in ["Copy Path", "Reveal", "Trash"].iter().enumerate() {
+        snap.nodes.push(make_node(
+            7301 + offset as u64,
+            Some(menu_id),
+            snap.nodes.len(),
+            Some(menu_idx),
+            "menu_item",
+            Some(label),
+            Some("ax_role=AXMenuItem"),
+            &["click", "activate", "pick"],
+            &["ax", "enabled"],
+            Some((344.0, 186.0 + offset as f64 * 26.0, 160.0, 22.0)),
+        ));
+    }
+
+    // Tight cap of 4 elements: only the 1 menu root + 3 menu items fit.
+    let map = project_snapshot(
+        &snap,
+        &ProjectionRequest::default(),
+        &CompactContextBudget {
+            max_elements: 4,
+            max_neighbors: 0,
+            ..CompactContextBudget::default()
+        },
+    );
+    assert_eq!(map.controls.len(), 4);
+    assert!(map.controls.iter().all(|c| c.layer == ControlLayer::Menu));
+    for label in ["Copy Path", "Reveal", "Trash"] {
+        assert!(
+            map.controls
+                .iter()
+                .any(|c| c.label.as_deref() == Some(label)),
+            "window-attached menu item {label} must outrank nested Dialog->Popover"
+        );
+    }
+}
