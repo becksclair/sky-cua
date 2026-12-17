@@ -209,13 +209,8 @@ def panels() -> None:
             click(desktop, pending, kind, physical=kind == "popover")
             wait_for(lambda expected=[*previous, kind]: pressed() == expected, kind)
             time.sleep(0.55)
-            click(
-                desktop,
-                pending,
-                kind,
-                "AppShotRequired" if kind == "modal" else "SnapshotStale",
-                physical=kind == "popover",
-            )
+            # The reply's observation has replaced the one this click names.
+            click(desktop, pending, kind, "AppShotRequired", physical=kind == "popover")
             after = inspect(desktop, pid, owner, "after-" + kind, pair)
             assert after["bounds"] == frame
             red, green, blue = pixel(desktop, after, frame["x"] + 200, frame["y"] + 200)
@@ -320,7 +315,8 @@ def edge_case(kind: str) -> None:
             assert red > 180 and blue > 180 and green < 80
             click(desktop, shot, "sheet", physical=True)
             wait_for(lambda: events.read_text().splitlines() == ["sheet"], "clipped capture click")
-            click(desktop, shot, "sheet", "SnapshotStale", physical=True)
+            # The reply's observation has replaced the one this click names.
+            click(desktop, shot, "sheet", "AppShotRequired", physical=True)
             return
 
         axes = inspect_ax(pid, kind, min_windows=65 if kind == "many" else 2)

@@ -166,12 +166,18 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             where: Payload = (
                 pixels if route == "click" else {"element_index": element["element_index"]}
             )
+            # An observation in the reply would receive the raise and outwait these timings.
             result = desktop.call(
-                "desktop_pointer", operation="click", **appshot_action_fences(shot), **where
+                "desktop_pointer",
+                operation="click",
+                include_observation=then == "look",
+                **appshot_action_fences(shot),
+                **where,
             )
             codes = [d["code"] for d in result["diagnostics"]]
         returned_ms = round((time.time() - started) * 1000)
-        second = follow_up(desktop, shot, then) if then and then not in ("edge", "overlap") else []
+        one_call = then in ("", "edge", "overlap", "look")
+        second = [] if one_call else follow_up(desktop, shot, then)
         second_ms = round((time.time() - started) * 1000)
         time.sleep(1.4)
         during = sample(*point)
@@ -237,6 +243,10 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             # The caller asked for this raise.
             assert raised and raised < second_ms and RAISED not in codes + second + later, report
             return
+        if then == "look":
+            # The reply's own observation received the notice, so the reply must carry it.
+            assert raised and codes.count(RAISED) == 1 and RAISED not in later, report
+            return
         if then and then != "edge":
             # The raise can land during the second call, which then reports it.
             assert raised and raised > returned_ms, (raised, returned_ms)
@@ -266,6 +276,7 @@ def run_menu() -> None:
         # Here the click that makes the window key lies off the display.
         case(desktop, "click", "Target", "count", "edge")
         case(desktop, "click", "Target", "popup", "overlap")
+        case(desktop, "press", "Target", "menu", "look")
         case(desktop, "press", "Target", "menu", "cua-activate")
         for then in ("refused", "press", "activate", "late-activate"):
             case(desktop, "press", "Target", "menu", then)

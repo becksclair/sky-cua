@@ -91,6 +91,11 @@ The update runs in the MCP client over the existing service wire contract:
   fails after an earlier one succeeded, the client reports the failure rather
   than returning earlier IDs that may no longer be valid. `observation_update`
   reports `waited_ms` and `captures`.
+- **Window raises keep their name.** The service reports each
+  `WindowOrderChanged` once, to the next action or capture, which is now often
+  this update. A raise received by any of its captures is added to the reply's
+  `diagnostics` and text, even if a later capture replaces or fails after the
+  one that received it.
 - **No false verification.** Post-action updates report `changed` or
   `unchanged` (or `observed` when no baseline was cached). Only a checked
   `press` receipt (`effect.outcome`) reports `verified`.

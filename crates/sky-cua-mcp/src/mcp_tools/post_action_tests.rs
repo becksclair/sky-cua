@@ -2630,3 +2630,103 @@ fn follow_up_phase_shrinks_capture_deadlines_and_enforces_five_second_limit() {
         ServiceRequest::MacAppShot { context, .. } if context.deadline_ms == Some(4_600)
     ));
 }
+
+/// Presses the only control and returns the reply, given the looks that follow.
+/// A `true` look is the one that received the service's raise notice.
+fn press_with_looks(raises: &[bool], last: Option<ServiceResponse>) -> Value {
+    let img = TempImage::new(b"png");
+    let look = |index: usize, raised: bool| {
+        let mut response = make_appshot(
+            ShotSpec {
+                appshot_id: &format!("shot-{index}"),
+                snapshot_id: &format!("snap-{index}"),
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "Show menu", "state_flags": ["enabled"]}]),
+        );
+        if raised {
+            let ServiceResponse::AppShotCapture { result } = &mut response else {
+                unreachable!()
+            };
+            let appshot = result.appshot.as_mut().unwrap();
+            appshot.diagnostics.push(DiagnosticEntry {
+                code: "WindowOrderChanged".into(),
+                message: "macOS window 100 was above a previously higher window".into(),
+                details: None,
+            });
+        }
+        Ok(response)
+    };
+    let mut responses = vec![
+        look(0, false),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+    ];
+    responses.extend(raises.iter().zip(1..).map(|(&raised, i)| look(i, raised)));
+    responses.extend(last.map(Ok));
+    let service = FakeMacService::macos(responses);
+    let (registry, model, heuristics) = mac_registry(true);
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-0",
+            "snapshot_id": "snap-0",
+            "element_index": 0
+        }),
+    )
+    .expect("press")
+}
+
+#[test]
+fn a_raise_reported_to_any_follow_up_look_reaches_the_caller_once() {
+    let failed = || ServiceResponse::Error {
+        ok: false,
+        code: "SKY_CUA_DEADLINE_EXCEEDED".into(),
+        message: "capture deadline expired".into(),
+        session_id: Some("mcp-conn-1".into()),
+        turn_id: None,
+        retry: Some("never".into()),
+    };
+    // The service reports a raise to one look only, so a later look cannot repeat it.
+    for (raises, last) in [
+        (&[false, false, false, true][..], None),
+        (&[true, false, false, false], None),
+        (&[true], Some(failed())),
+    ] {
+        let result = press_with_looks(raises, last);
+
+        assert_eq!(result["isError"], false);
+        let reply = &result["structuredContent"]["result"];
+        let diagnostics = reply["diagnostics"].as_array().unwrap();
+        let raised: Vec<_> = diagnostics
+            .iter()
+            .filter(|entry| entry["code"] == "WindowOrderChanged")
+            .collect();
+        assert_eq!(raised.len(), 1, "{raises:?}: {reply}");
+        assert_eq!(
+            raised[0]["message"],
+            "macOS window 100 was above a previously higher window"
+        );
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "other capture notes stay out: {reply}"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("WindowOrderChanged").count(), 1, "{text}");
+    }
+
+    let quiet = press_with_looks(&[false; 4], None);
+    assert!(!quiet.to_string().contains("WindowOrderChanged"), "{quiet}");
+}
