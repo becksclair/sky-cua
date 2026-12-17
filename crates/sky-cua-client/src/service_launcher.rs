@@ -447,11 +447,7 @@ impl ServiceClient {
                 SERVICE_READ_TIMEOUT,
                 SERVICE_WRITE_TIMEOUT,
             )?;
-            if !matches!(health, ServiceResponse::Health {
-                ok: true, protocol_version: sky_cua_platform::model::CUA_SERVICE_PROTOCOL_VERSION,
-                capabilities, ..
-            } if required_capabilities.iter().all(|cap| capabilities.iter().any(|c| c == cap)))
-            {
+            if !health_supports_capabilities(&health, required_capabilities) {
                 return Ok(failure(
                     "SKY_CUA_CAPABILITY_MISSING",
                     format!("Service must support {}", required_capabilities.join(", ")),
@@ -491,6 +487,58 @@ impl ServiceClient {
             )),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub fn call_negotiated(
+        &self,
+        request: &ServiceRequest,
+        required_capabilities: &[&str],
+    ) -> Result<ServiceResponse> {
+        if required_capabilities.is_empty() {
+            return self.call(request);
+        }
+        let stream = self.endpoint.connect()?;
+        #[cfg(target_os = "macos")]
+        self.check_installed_peer(&stream, false)?;
+        let (health, stream, _) = self.perform_call_on_stream(
+            stream,
+            &ServiceRequest::Health,
+            SERVICE_READ_TIMEOUT,
+            SERVICE_WRITE_TIMEOUT,
+        )?;
+        if !health_supports_capabilities(&health, required_capabilities) {
+            return Ok(ServiceResponse::Error {
+                ok: false,
+                code: "SKY_CUA_CAPABILITY_MISSING".to_string(),
+                message: format!("Service must support {}", required_capabilities.join(", ")),
+                session_id: None,
+                turn_id: None,
+                retry: Some("never".to_string()),
+            });
+        }
+        let read_timeout = read_timeout_for(request);
+        let (response, stream, _) =
+            self.perform_call_on_stream(stream, request, read_timeout, SERVICE_WRITE_TIMEOUT)?;
+        if let Ok(mut cached) = self.cached_stream.lock() {
+            *cached = Some(stream);
+        }
+        Ok(response)
+    }
+
+    pub fn mac_compact_map(
+        &self,
+        context: sky_cua_platform::model::CuaRequestContext,
+        target: Option<sky_cua_platform::model::MacWindowTarget>,
+        frontmost: bool,
+        options: sky_cua_platform::model::MacCompactMapOptions,
+    ) -> Result<ServiceResponse> {
+        let request = ServiceRequest::MacCompactMap {
+            context,
+            target,
+            frontmost,
+            options,
+        };
+        self.call_negotiated(&request, &[sky_cua_platform::model::MAC_COMPACT_MAP_V1])
     }
 
     pub fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
@@ -1720,6 +1768,18 @@ fn should_retry(request: &ServiceRequest, failure: &CallFailure) -> bool {
 }
 
 /// How long to wait for the service's reply to `request`.
+fn health_supports_capabilities(health: &ServiceResponse, required: &[&str]) -> bool {
+    matches!(
+        health,
+        ServiceResponse::Health {
+            ok: true,
+            protocol_version: sky_cua_platform::model::CUA_SERVICE_PROTOCOL_VERSION,
+            capabilities,
+            ..
+        } if required.iter().all(|cap| capabilities.iter().any(|c| c == cap))
+    )
+}
+
 fn read_timeout_for(request: &ServiceRequest) -> Duration {
     match request {
         ServiceRequest::LaunchInstalledApplication { .. } => LAUNCH_SERVICE_READ_TIMEOUT,
@@ -2252,6 +2312,114 @@ mod tests {
             error.to_string().contains("may or may not have executed"),
             "unexpected error message: {error}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_compact_map_negotiates_capability_and_refuses_older_daemons() {
+        use sky_cua_platform::model::{
+            CuaRequestContext, MAC_COMPACT_MAP_V1, MacCompactMapOptions, MacWindowTarget,
+        };
+
+        let dir = test_temp_dir("compact-map-negotiation");
+        let socket = dir.join("service.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sky-cua-platform/tests/fixtures/mac-compact-map-v1.json"
+        ))
+        .unwrap();
+        let expected_response = fixture["response"].clone();
+
+        let server = thread::spawn(move || {
+            for supported in [true, false] {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ServiceRequest>(&line).unwrap(),
+                    ServiceRequest::Health
+                );
+                let capabilities = if supported {
+                    vec![MAC_COMPACT_MAP_V1]
+                } else {
+                    vec!["mac.appshot"]
+                };
+                writeln!(
+                    stream.get_mut(),
+                    "{}",
+                    serde_json::json!({
+                        "type": "health",
+                        "ok": true,
+                        "service_socket": "test",
+                        "capabilities": capabilities,
+                        "protocol_version": 1,
+                        "service_version": "0.1.0"
+                    })
+                )
+                .unwrap();
+                line.clear();
+                stream.read_line(&mut line).unwrap();
+                if supported {
+                    let req: ServiceRequest = serde_json::from_str(&line).unwrap();
+                    assert!(matches!(req, ServiceRequest::MacCompactMap { .. }));
+                    writeln!(stream.get_mut(), "{expected_response}").unwrap();
+                } else {
+                    assert!(
+                        line.is_empty(),
+                        "older daemon without mac.compact_map.v1 must never receive the request"
+                    );
+                }
+            }
+        });
+
+        let client = test_client(socket);
+        let supported_reply = client
+            .mac_compact_map(
+                CuaRequestContext {
+                    session_id: "overseer-1".to_string(),
+                    turn_id: "map-1".to_string(),
+                    appshot_id: None,
+                    deadline_ms: None,
+                },
+                Some(MacWindowTarget {
+                    window_id: "34".to_string(),
+                    pid: 77,
+                }),
+                false,
+                MacCompactMapOptions {
+                    max_elements: Some(64),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(supported_reply, ServiceResponse::MacCompactMap { .. }),
+            "unexpected reply from capable daemon: {supported_reply:?}"
+        );
+
+        let older_reply = client
+            .mac_compact_map(
+                CuaRequestContext {
+                    session_id: "overseer-1".to_string(),
+                    turn_id: "map-2".to_string(),
+                    appshot_id: None,
+                    deadline_ms: None,
+                },
+                None,
+                true,
+                MacCompactMapOptions::default(),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                older_reply,
+                ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_CAPABILITY_MISSING"
+            ),
+            "expected SKY_CUA_CAPABILITY_MISSING on older daemon, got {older_reply:?}"
+        );
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(target_os = "macos")]

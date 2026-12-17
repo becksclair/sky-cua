@@ -26,6 +26,7 @@ pub const BROWSER_CONTROL_CAPABILITY_V1: &str = "browser_control.v1";
 pub const APPSHOT_CAPTURE_CAPABILITY_V1: &str = "appshot_capture.v1";
 pub const MAC_EFFECT_V1: &str = "mac.effect.v1";
 pub const MAC_BACKGROUND_ONLY_V1: &str = "mac.background_only.v1";
+pub const MAC_COMPACT_MAP_V1: &str = "mac.compact_map.v1";
 /// A separate set so an old or permission-denied service can never be
 /// mistaken for a Linux input backend. Grants are checked at dispatch.
 pub const MAC_CUA_CAPABILITIES: &[&str] = &[
@@ -34,6 +35,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.list_windows",
     "mac.appshot",
     MAC_BACKGROUND_ONLY_V1,
+    MAC_COMPACT_MAP_V1,
     "mac.activate_window",
     "mac.click",
     "mac.drag",
@@ -581,6 +583,16 @@ pub enum ServiceRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         background_only: bool,
     },
+    #[serde(rename = "mac_compact_map")]
+    MacCompactMap {
+        context: CuaRequestContext,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<MacWindowTarget>,
+        #[serde(default)]
+        frontmost: bool,
+        #[serde(default)]
+        options: super::MacCompactMapOptions,
+    },
     MacSequence {
         context: CuaRequestContext,
         plan: Box<super::MacSequence>,
@@ -792,6 +804,7 @@ impl ServiceRequest {
             | Self::Screenshot { .. }
             | Self::AppShotCapture { .. }
             | Self::MacAppShot { .. }
+            | Self::MacCompactMap { .. }
             | Self::AgentCursorStatus
             | Self::SetAgentCursor { .. }
             | Self::HideAgentCursor { .. }
@@ -835,6 +848,14 @@ pub enum ServiceResponse {
         turn_id: String,
         snapshot_id: String,
         receipt: super::MacSequenceReceipt,
+    },
+    #[serde(rename = "mac_compact_map")]
+    MacCompactMap {
+        session_id: String,
+        turn_id: String,
+        window: MacWindowTarget,
+        update: Box<super::CompactContextUpdate>,
+        ax_round_trips: usize,
     },
     MacAction {
         session_id: String,
@@ -2348,6 +2369,47 @@ mod tests {
                 "message": "invalid"
             })
         );
+    }
+
+    #[test]
+    fn mac_compact_map_wire_fixture_round_trips_and_validates() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/mac-compact-map-v1.json"
+        )))
+        .expect("mac compact map fixture must remain valid JSON");
+        assert_eq!(fixture["capability"], MAC_COMPACT_MAP_V1);
+        assert!(MAC_CUA_CAPABILITIES.contains(&MAC_COMPACT_MAP_V1));
+
+        for key in ["request", "frontmost_request"] {
+            let request: ServiceRequest = serde_json::from_value(fixture[key].clone()).expect(key);
+            assert!(request.is_idempotent());
+            assert_eq!(serde_json::to_value(&request).unwrap(), fixture[key]);
+        }
+
+        let response: ServiceResponse =
+            serde_json::from_value(fixture["response"].clone()).expect("response decodes");
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            fixture["response"]
+        );
+
+        let mut bad = fixture["request"].clone();
+        bad["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<ServiceRequest>(bad).is_err());
+
+        let mut bad_opts = super::super::MacCompactMapOptions {
+            max_elements: Some(0),
+            ..Default::default()
+        };
+        assert!(bad_opts.validate().is_err());
+        bad_opts.max_elements = Some(super::super::COMPACT_MAP_MAX_ELEMENTS_LIMIT + 1);
+        assert!(bad_opts.validate().is_err());
+        bad_opts.max_elements = Some(32);
+        bad_opts.max_response_bytes = Some(128);
+        assert!(bad_opts.validate().is_err());
+        bad_opts.max_response_bytes = Some(8192);
+        assert!(bad_opts.validate().is_ok());
     }
 
     fn phone_status_response() -> ServiceResponse {

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 mod appshot;
 mod browser;
 mod browser_control;
+pub mod compact_context;
 mod content;
 mod observation;
 mod phone;
@@ -42,6 +43,12 @@ pub use browser_control::{
     BrowserControlResponse, BrowserControlSchedulerSnapshot, BrowserControlServerFrame,
     BrowserLeaseReference, BrowserLeaseState, BrowserMigrationMode, BrowserOperationClass,
     BrowserOperationScope, BrowserTabKey,
+};
+pub use compact_context::{
+    COMPACT_MAP_MAX_ELEMENTS_LIMIT, COMPACT_MAP_MAX_RESPONSE_BYTES_LIMIT,
+    COMPACT_MAP_MIN_RESPONSE_BYTES, CompactContextBudget, CompactContextDelta, CompactContextMap,
+    CompactContextUpdate, CompactControl, CompactControlChange, Completeness, ControlLayer,
+    MacCompactMapOptions, ProjectionRequest, ScopeKey, ScopedControlId,
 };
 pub use content::{
     APPSHOT_ARTIFACT_DEFAULT_LEASE_MS, ContentChunkHeader, ContentPersistence, ContentRef,
@@ -114,11 +121,11 @@ pub use service::{
     CUA_SERVICE_CAPABILITIES, CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX, CUA_SERVICE_MAX_DEADLINE_MS,
     CUA_SERVICE_PROTOCOL_VERSION, CUA_SERVICE_VERSION, CuaActionRequest, CuaBackendRequest,
     CuaBackendResponse, CuaCancelStatus, CuaCancellation, CuaMouseButton, CuaRequestContext,
-    CuaScreenshot, CuaScrollDirection, MAC_BACKGROUND_ONLY_V1, MAC_CUA_CAPABILITIES, MAC_EFFECT_V1,
-    MacControlAction, MacDragDestination, MacOperation, MacWindowTarget, ServiceRequest,
-    ServiceResponse, SessionPresenceAction, browser_control_mode_capability,
-    browser_control_mode_from_capabilities, cua_service_capabilities,
-    cua_service_capabilities_for_input_backend,
+    CuaScreenshot, CuaScrollDirection, MAC_BACKGROUND_ONLY_V1, MAC_COMPACT_MAP_V1,
+    MAC_CUA_CAPABILITIES, MAC_EFFECT_V1, MacControlAction, MacDragDestination, MacOperation,
+    MacWindowTarget, ServiceRequest, ServiceResponse, SessionPresenceAction,
+    browser_control_mode_capability, browser_control_mode_from_capabilities,
+    cua_service_capabilities, cua_service_capabilities_for_input_backend,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

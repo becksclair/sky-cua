@@ -24,12 +24,26 @@ content.addSubview(output)
 
 @MainActor final class Handler: NSObject {
     var received = [String]()
+    var activeMenu: NSMenu? = nil
     @objc func pressed(_ sender: NSButton) {
         let tag = sender.identifier?.rawValue ?? sender.title
         received.append(tag)
         try! received.joined(separator: ",").write(to: ledger, atomically: true, encoding: .utf8)
         output.stringValue = "Result " + received.joined(separator: ",")
         NSAccessibility.post(element: output, notification: .valueChanged)
+    }
+
+    @objc func menuItemChosen(_ sender: NSMenuItem) {
+        received.append("menu:" + sender.title)
+        try! received.joined(separator: ",").write(to: ledger, atomically: true, encoding: .utf8)
+    }
+
+    @objc func menuBegan(_ note: Notification) {
+        activeMenu = note.object as? NSMenu
+    }
+
+    @objc func menuEnded(_ note: Notification) {
+        activeMenu = nil
     }
 }
 let handler = Handler()
@@ -100,12 +114,58 @@ for i in 0..<80 {
     listItems.append(item)
 }
 
-for v: NSView in [seven, percent, plus, equals, billingBox, shippingBox, secureField, recycledRow, notes, listContainer] {
+let popupButton = NSPopUpButton(frame: NSRect(x: 20, y: 96, width: 180, height: 32), pullsDown: false)
+popupButton.addItems(withTitles: ["Alpha Option", "Beta Option", "Gamma Option"])
+popupButton.setAccessibilityLabel("Action Choice")
+popupButton.setAccessibilityIdentifier("action-choice")
+
+let popoverButton = makeButton("Show Popover", "show-popover", 216, 96, 140)
+
+// Give the app a standard permanent menu bar so tests can confirm closed
+// menu-bar menus are never mistaken for open window menus.
+let mainMenu = NSMenu()
+let appMenuItem = NSMenuItem()
+mainMenu.addItem(appMenuItem)
+let appMenu = NSMenu(title: "CompactContext")
+appMenu.addItem(withTitle: "About CompactContext", action: nil, keyEquivalent: "")
+appMenuItem.submenu = appMenu
+let fileMenuItem = NSMenuItem()
+mainMenu.addItem(fileMenuItem)
+let fileMenu = NSMenu(title: "File")
+fileMenu.addItem(withTitle: "Bar Open", action: nil, keyEquivalent: "")
+fileMenu.addItem(withTitle: "Bar Close", action: nil, keyEquivalent: "")
+fileMenuItem.submenu = fileMenu
+app.mainMenu = mainMenu
+
+let popover = NSPopover()
+popover.behavior = .semitransient
+popover.animates = false
+let popoverController = NSViewController()
+let popoverView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 96))
+let popoverApply = makeButton("Popover Apply", "popover-apply", 20, 32, 160)
+popoverView.addSubview(popoverApply)
+popoverController.view = popoverView
+popover.contentViewController = popoverController
+
+NotificationCenter.default.addObserver(
+    handler,
+    selector: #selector(Handler.menuBegan(_:)),
+    name: NSMenu.didBeginTrackingNotification,
+    object: nil
+)
+NotificationCenter.default.addObserver(
+    handler,
+    selector: #selector(Handler.menuEnded(_:)),
+    name: NSMenu.didEndTrackingNotification,
+    object: nil
+)
+
+for v: NSView in [seven, percent, plus, equals, billingBox, shippingBox, secureField, recycledRow, notes, listContainer, popupButton, popoverButton] {
     content.addSubview(v)
 }
 
 @MainActor func setKeypadOrder(_ keys: [NSButton]) {
-    let top: [NSView] = [output] + keys + [billingBox, shippingBox, secureField, recycledRow, notes, listContainer]
+    let top: [NSView] = [output] + keys + [billingBox, shippingBox, secureField, recycledRow, notes, listContainer, popupButton, popoverButton]
     content.setAccessibilityChildren(top)
     NSAccessibility.post(element: window, notification: .layoutChanged)
 }
@@ -152,11 +212,37 @@ extension Handler {
         case "recycle-row":
             recycledRow.setAccessibilityLabel("Folder B")
             NSAccessibility.post(element: recycledRow, notification: .layoutChanged)
+        case "open-popup":
+            try! FileManager.default.removeItem(at: command)
+            DispatchQueue.main.async {
+                popupButton.performClick(nil)
+            }
+            return
+        case "open-context-menu":
+            try! FileManager.default.removeItem(at: command)
+            DispatchQueue.main.async {
+                let menu = NSMenu(title: "Row Actions")
+                for title in ["Menu Copy", "Menu Duplicate", "Delete"] {
+                    let item = menu.addItem(withTitle: title, action: #selector(Handler.menuItemChosen(_:)), keyEquivalent: "")
+                    item.target = handler
+                }
+                menu.popUp(positioning: nil, at: NSPoint(x: 40, y: 40), in: content)
+            }
+            return
+        case "open-popover":
+            popover.show(relativeTo: NSRect(x: 20, y: 96, width: 10, height: 10), of: content, preferredEdge: .maxY)
+        case "close-overlays":
+            handler.activeMenu?.cancelTrackingWithoutAnimation()
+            handler.activeMenu = nil
+            if popover.isShown {
+                popover.close()
+            }
         default:
             exit(3)
         }
         try! FileManager.default.removeItem(at: command)
     }
 }
-Timer.scheduledTimer(timeInterval: 0.015, target: handler, selector: #selector(Handler.tick), userInfo: nil, repeats: true)
+let tickTimer = Timer(timeInterval: 0.015, target: handler, selector: #selector(Handler.tick), userInfo: nil, repeats: true)
+RunLoop.main.add(tickTimer, forMode: .common)
 app.run()

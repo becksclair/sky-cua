@@ -4,103 +4,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use serde::{Deserialize, Serialize};
-
-use super::project::{ProjectionRequest, project_snapshot};
+use super::project::project_snapshot;
 use super::{
-    BOUNDS_UNITS, CompactBounds, CompactContextBudget, CompactContextMap, CompactContextOmissions,
-    CompactControl, Completeness, ContextAuthority, DialogSummary, ScopeKey, ScopedControlId,
-    SourceSnapshot, SurfaceSignals, TEXT_RANGE_UNITS, UNTRUSTED_UI_DATA_NOTICE,
+    BOUNDS_UNITS, CompactContextBudget, CompactContextMap, CompactControl, Completeness,
+    ProjectionRequest, ScopeKey, ScopedControlId, SourceSnapshot, TEXT_RANGE_UNITS,
+    UNTRUSTED_UI_DATA_NOTICE,
 };
-
-/// One revisioned context update emitted to an operator/client.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CompactContextUpdate {
-    Reset(CompactContextMap),
-    Delta(CompactContextDelta),
-}
-
-impl CompactContextUpdate {
-    #[must_use]
-    pub fn scope(&self) -> &ScopeKey {
-        match self {
-            Self::Reset(map) => &map.scope,
-            Self::Delta(delta) => &delta.scope,
-        }
-    }
-
-    #[must_use]
-    pub fn revision(&self) -> u64 {
-        match self {
-            Self::Reset(map) => map.revision,
-            Self::Delta(delta) => delta.revision,
-        }
-    }
-
-    #[must_use]
-    pub fn base_revision(&self) -> Option<u64> {
-        match self {
-            Self::Reset(map) => map.base_revision,
-            Self::Delta(delta) => Some(delta.base_revision),
-        }
-    }
-
-    #[must_use]
-    pub fn completeness(&self) -> Completeness {
-        match self {
-            Self::Reset(map) => map.completeness,
-            Self::Delta(delta) => delta.completeness,
-        }
-    }
-
-    #[must_use]
-    pub fn is_reset(&self) -> bool {
-        matches!(self, Self::Reset(_))
-    }
-}
-
-/// Incremental change set between an exact complete/bounded `base_revision`
-/// and `revision` in the same [`ScopeKey`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CompactContextDelta {
-    pub authority: ContextAuthority,
-    pub untrusted_ui_data: bool,
-    pub scope: ScopeKey,
-    pub base_revision: u64,
-    pub revision: u64,
-    pub completeness: Completeness,
-    pub omissions: CompactContextOmissions,
-    pub surface_signals: SurfaceSignals,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_bounds: Option<CompactBounds>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub focus_id: Option<ScopedControlId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_id: Option<ScopedControlId>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_dialogs: Vec<DialogSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refreshed_ids: Option<Vec<ScopedControlId>>,
-    pub changes: Vec<CompactControlChange>,
-    /// Present only when control ordering changed (insert, delete, reparent, or
-    /// sibling reorder). Avoids resending unchanged control payloads solely due
-    /// to observation-local `display_index` shifts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_order: Option<Vec<ScopedControlId>>,
-}
-
-/// Typed operation within a [`CompactContextDelta`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum CompactControlChange {
-    Add { control: CompactControl },
-    Update { control: CompactControl },
-    Reparent { control: CompactControl },
-    Delete { id: ScopedControlId },
-}
+pub use super::{CompactContextDelta, CompactContextUpdate, CompactControlChange};
 
 /// Why [`CompactContextClient::apply`] refused an update without mutating state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,34 +66,6 @@ pub enum ResolveError {
     UnknownControl {
         id: ScopedControlId,
     },
-}
-
-impl CompactContextMap {
-    /// Checks exact structural equivalence between a reconstructed map and a
-    /// freshly projected full map, including omissions, completeness,
-    /// disambiguation, and observation-local display indices (ignoring only
-    /// `base_revision`, which is `None` on a full reset and `Some(prev)` on a
-    /// delta reconstruction).
-    #[must_use]
-    pub fn structurally_equivalent(&self, other: &Self) -> bool {
-        self.authority == other.authority
-            && self.untrusted_ui_data == other.untrusted_ui_data
-            && self.data_notice == other.data_notice
-            && self.scope == other.scope
-            && self.revision == other.revision
-            && self.completeness == other.completeness
-            && self.bounds_units == other.bounds_units
-            && self.text_range_units == other.text_range_units
-            && self.window_title == other.window_title
-            && self.window_bounds == other.window_bounds
-            && self.focus_id == other.focus_id
-            && self.target_id == other.target_id
-            && self.active_dialogs == other.active_dialogs
-            && self.omissions == other.omissions
-            && self.surface_signals == other.surface_signals
-            && self.refreshed_ids == other.refreshed_ids
-            && self.controls == other.controls
-    }
 }
 
 /// Bounded producer retaining recent projected maps per scope so it can emit
@@ -392,6 +274,7 @@ pub fn diff_maps(prev: &CompactContextMap, next: &CompactContextMap) -> CompactC
         focus_id: next.focus_id.clone(),
         target_id: next.target_id.clone(),
         active_dialogs: next.active_dialogs.clone(),
+        active_menus: next.active_menus.clone(),
         refreshed_ids: next.refreshed_ids.clone(),
         changes,
         display_order,
@@ -401,6 +284,7 @@ pub fn diff_maps(prev: &CompactContextMap, next: &CompactContextMap) -> CompactC
 fn same_control_ignoring_display_index(a: &CompactControl, b: &CompactControl) -> bool {
     a.id == b.id
         && a.parent_id == b.parent_id
+        && a.layer == b.layer
         && a.role == b.role
         && a.label == b.label
         && a.label_truncated == b.label_truncated
@@ -656,6 +540,7 @@ impl CompactContextClient {
             focus_id: delta.focus_id.clone(),
             target_id: delta.target_id.clone(),
             active_dialogs: delta.active_dialogs.clone(),
+            active_menus: delta.active_menus.clone(),
             omissions: delta.omissions.clone(),
             surface_signals: delta.surface_signals.clone(),
             refreshed_ids: delta.refreshed_ids.clone(),
@@ -722,6 +607,13 @@ fn validate_map_integrity(map: &CompactContextMap) -> Result<(), ApplyError> {
         if !ids.contains(&dialog.id) {
             return Err(ApplyError::UnknownReference {
                 id: dialog.id.clone(),
+            });
+        }
+    }
+    for menu in &map.active_menus {
+        if !ids.contains(&menu.id) {
+            return Err(ApplyError::UnknownReference {
+                id: menu.id.clone(),
             });
         }
     }

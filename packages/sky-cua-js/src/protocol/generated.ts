@@ -1759,6 +1759,7 @@ export const SERVICE_PROTOCOL = {
       "mac.list_windows",
       "mac.appshot",
       "mac.background_only.v1",
+      "mac.compact_map.v1",
       "mac.activate_window",
       "mac.click",
       "mac.drag",
