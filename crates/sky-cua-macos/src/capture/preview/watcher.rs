@@ -241,6 +241,10 @@ pub struct SystemChangeWatcher {
     run_loop: Arc<Mutex<Option<SendRunLoop>>>,
     space_generation: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    thread_cpu_ns: Arc<AtomicU64>,
+    #[cfg(test)]
+    loop_iterations: Arc<AtomicU64>,
 }
 
 struct SendRunLoop(CFRetained<CFRunLoop>);
@@ -262,11 +266,29 @@ impl SystemChangeWatcher {
         let thread_stop = Arc::clone(&stop);
         let thread_loop = Arc::clone(&run_loop);
         let thread_space = Arc::clone(&space_generation);
+        #[cfg(test)]
+        let thread_cpu_ns = Arc::new(AtomicU64::new(0));
+        #[cfg(test)]
+        let loop_iterations = Arc::new(AtomicU64::new(0));
+        #[cfg(test)]
+        let worker_cpu_ns = Arc::clone(&thread_cpu_ns);
+        #[cfg(test)]
+        let worker_iterations = Arc::clone(&loop_iterations);
         let handle = thread::Builder::new()
             .name("sky-cua-display-watcher".into())
             .spawn(move || {
                 autoreleasepool(|_| {
-                    run_watcher(tx, thread_stop, thread_loop, thread_space, ready_tx);
+                    run_watcher(
+                        tx,
+                        thread_stop,
+                        thread_loop,
+                        thread_space,
+                        ready_tx,
+                        #[cfg(test)]
+                        worker_cpu_ns,
+                        #[cfg(test)]
+                        worker_iterations,
+                    );
                 });
             })
             .map_err(|err| format!("failed to spawn display watcher thread: {err}"))?;
@@ -278,6 +300,10 @@ impl SystemChangeWatcher {
                     run_loop,
                     space_generation,
                     thread: Some(handle),
+                    #[cfg(test)]
+                    thread_cpu_ns,
+                    #[cfg(test)]
+                    loop_iterations,
                 },
                 rx,
             )),
@@ -386,12 +412,27 @@ fn create_keepalive_source() -> Option<CFRetained<CFRunLoopSource>> {
     unsafe { CFRunLoopSource::new(None, 0, &mut ctx) }
 }
 
+#[cfg(test)]
+fn current_thread_cpu_ns() -> u64 {
+    // SAFETY: valid timespec pointer with CLOCK_THREAD_CPUTIME_ID.
+    unsafe {
+        let mut ts = std::mem::zeroed::<libc::timespec>();
+        if libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) == 0 {
+            ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+        } else {
+            0
+        }
+    }
+}
+
 fn run_watcher(
     tx: mpsc::Sender<SystemNotification>,
     stop: Arc<AtomicBool>,
     run_loop_slot: Arc<Mutex<Option<SendRunLoop>>>,
     space_generation: Arc<AtomicU64>,
     ready: std_mpsc::SyncSender<Result<(), String>>,
+    #[cfg(test)] thread_cpu_ns: Arc<AtomicU64>,
+    #[cfg(test)] loop_iterations: Arc<AtomicU64>,
 ) {
     let Some(current_loop) = CFRunLoop::current() else {
         let _ = ready.send(Err("CFRunLoop::current returned None".into()));
@@ -488,7 +529,12 @@ fn run_watcher(
 
     let _ = ready.send(Ok(()));
 
+    #[cfg(test)]
+    let cpu_start_ns = current_thread_cpu_ns();
+
     while !stop.load(Ordering::Acquire) {
+        #[cfg(test)]
+        loop_iterations.fetch_add(1, Ordering::Relaxed);
         let result = autoreleasepool(|_| CFRunLoop::run_in_mode(mode, 1.0, false));
         if matches!(
             result,
@@ -497,6 +543,12 @@ fn run_watcher(
             break;
         }
     }
+
+    #[cfg(test)]
+    thread_cpu_ns.store(
+        current_thread_cpu_ns().saturating_sub(cpu_start_ns),
+        Ordering::Release,
+    );
 }
 
 #[cfg(test)]
@@ -504,18 +556,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    fn process_cpu_ns() -> u64 {
-        // SAFETY: valid timespec pointer with CLOCK_PROCESS_CPUTIME_ID.
-        unsafe {
-            let mut ts = std::mem::zeroed::<libc::timespec>();
-            if libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) == 0 {
-                ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
-            } else {
-                0
-            }
-        }
-    }
 
     #[test]
     fn consent_tracker_bumps_monotonically_and_never_rewinds_on_regrant() {
@@ -541,15 +581,22 @@ mod tests {
     fn watcher_idles_without_busy_spinning() {
         let (watcher, _rx) = SystemChangeWatcher::start().unwrap();
         assert_eq!(watcher.space_generation(), 1);
-        let cpu_before = process_cpu_ns();
+        let thread_cpu_ns = Arc::clone(&watcher.thread_cpu_ns);
+        let loop_iterations = Arc::clone(&watcher.loop_iterations);
         std::thread::sleep(Duration::from_millis(160));
-        let cpu_delta_ms = process_cpu_ns().saturating_sub(cpu_before) / 1_000_000;
         drop(watcher);
-        // A busy-spinning run loop burns ~160 ms of CPU over a 160 ms sleep;
-        // an idle kernel-blocked CFRunLoopSource burns < 5 ms.
+        let cpu_delta_ms = thread_cpu_ns.load(Ordering::Acquire) / 1_000_000;
+        let iterations = loop_iterations.load(Ordering::Acquire);
+        // A busy-spinning run loop burns ~160 ms of thread CPU and thousands of
+        // iterations over a 160 ms sleep; an idle kernel-blocked CFRunLoopSource
+        // burns < 5 ms and completes <= 2 iterations (1.0 s timeout).
         assert!(
             cpu_delta_ms < 40,
-            "watcher thread busy-spun: {cpu_delta_ms} ms CPU over 160 ms sleep"
+            "watcher thread busy-spun: {cpu_delta_ms} ms thread CPU over 160 ms sleep ({iterations} iterations)"
+        );
+        assert!(
+            iterations <= 2,
+            "watcher thread busy-spun: {iterations} run_in_mode iterations over 160 ms sleep"
         );
     }
 
