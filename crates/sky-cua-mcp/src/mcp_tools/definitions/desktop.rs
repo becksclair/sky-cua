@@ -480,7 +480,7 @@ pub(super) fn add_checked_press(schema: &mut Value, advertised: &mut Value) {
     props["window_id"] = non_empty_string_schema();
     let text = json!({"type":"string","minLength":1,"maxLength":256});
     let index = json!({"type":"integer","minimum":0});
-    props["effect"] = json!({
+    let effect_schema = json!({
         "description":"press only. Observe with exact pid and window_id on this connection. Require a transition to an exact value (1–256 UTF-8 bytes) or selection on the same foreground window. Stop on uncertainty. Never retry a possible write.",
         "oneOf":[
             {"type":"object","additionalProperties":false,"required":["kind","expected"],
@@ -491,8 +491,28 @@ pub(super) fn add_checked_press(schema: &mut Value, advertised: &mut Value) {
                 "properties":{"kind":{"const":"selected"},"element_index":index,"expected":{"type":"boolean"}}}
         ]
     });
+    props["effect"] = effect_schema.clone();
+    props["steps"] = json!({
+        "description":"press only. 2 to 4 ordered presses from one observation (mutually exclusive with top-level element_index and effect). Pass [{\"element_index\": ...}, ...] with reversible=true—effect is optional (omit effect for control-only presses that report changed; include effect to report verified).",
+        "type":"array",
+        "minItems":2,
+        "maxItems":4,
+        "items":{
+            "type":"object",
+            "additionalProperties":false,
+            "required":["element_index"],
+            "properties":{
+                "element_index":index,
+                "effect":effect_schema
+            }
+        }
+    });
+    props["reversible"] = json!({
+        "type":"boolean",
+        "description":"press with steps only. Required to be true for 2 to 4 steps: confirms every step is reversible and needs no further approval. Never include approvals, submission, deletion, purchases, or controls not yet seen."
+    });
     advertised["properties"] = props.clone();
-    let fields = [
+    let single_fields = [
         "pid",
         "window_id",
         "appshot_id",
@@ -500,11 +520,32 @@ pub(super) fn add_checked_press(schema: &mut Value, advertised: &mut Value) {
         "element_index",
         "effect",
     ];
-    let branch = exact_branch_schema(props, &[("operation", "press")], &fields, &fields);
-    schema["allOf"][0]["oneOf"]
+    let single_branch = exact_branch_schema(
+        props,
+        &[("operation", "press")],
+        &single_fields,
+        &single_fields,
+    );
+    let steps_required = ["pid", "window_id", "appshot_id", "snapshot_id", "steps"];
+    let steps_allowed = [
+        "pid",
+        "window_id",
+        "appshot_id",
+        "snapshot_id",
+        "steps",
+        "reversible",
+    ];
+    let steps_branch = exact_branch_schema(
+        props,
+        &[("operation", "press")],
+        &steps_required,
+        &steps_allowed,
+    );
+    let branches = schema["allOf"][0]["oneOf"]
         .as_array_mut()
-        .expect("action branches")
-        .push(branch);
+        .expect("action branches");
+    branches.push(single_branch);
+    branches.push(steps_branch);
 }
 
 pub(super) fn desktop_action_properties() -> Value {

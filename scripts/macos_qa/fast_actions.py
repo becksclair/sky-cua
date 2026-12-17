@@ -94,6 +94,81 @@ def press_all(client: Client, app: str, *, look: bool) -> int:
     return calls
 
 
+def press_control_steps(client: Client, app: str) -> int:
+    """Press four known visible buttons in one control-only press(steps=...) call."""
+    shot = client.observe()
+    steps = [
+        {"element_index": control(shot, "button", name)["element_index"]} for name in CASES[app]
+    ]
+    error, result, _ = client.act(shot, "press", steps=steps, reversible=True)
+    assert not error, result
+    assert result["route"] == "control_presses", result
+    assert result["all_completed"] and not result["all_verified"], result
+    assert result["changed_count"] == 4 and result["verified_count"] == 0, result
+    assert [step["status"] for step in result["steps"]] == ["changed"] * 4, result
+    update = result["observation_update"]
+    assert update["available"] and update["status"] == "changed", update
+    assert update["title"] == expected(app)[-1], update
+    return 2
+
+
+def control_only_steps(client: Client, app: str, pid: int) -> None:
+    role = app.replace(" ", "")
+    bring_forward(role, pid)
+    pointer = sample()["pointer"]
+    shot = client.observe()
+    steps = [
+        {"element_index": control(shot, "button", name)["element_index"]} for name in CASES[app]
+    ]
+    for extra in ({}, {"reversible": False}, {"reversible": True, "background_only": True}):
+        error, result, _ = client.act(shot, "press", steps=steps, **extra)
+        assert error and not ledger()["hits"], result
+
+    press_control_steps(client, app)
+    check_hits(app, client.live.owner, ledger()["hits"], 4)
+    assert sample()["pointer"] == pointer
+
+    faults = (
+        [("removed", 3, "control_not_found")]
+        if app == "Keypad"
+        else [("duplicate", 3, "control_ambiguous")]
+    )
+    for mode, count, stop in faults:
+        bring_forward(role, pid, mode)
+        shot = client.observe()
+        steps = [
+            {"element_index": control(shot, "button", name)["element_index"]} for name in CASES[app]
+        ]
+        error, result, _ = client.act(shot, "press", steps=steps, reversible=True)
+        assert error, result
+        assert result["route"] == "control_presses", result
+        assert result["stop_reason"] == stop, result
+        assert result["changed_count"] == count and result["verified_count"] == 0, result
+        assert [step["status"] for step in result["steps"]] == (
+            ["changed"] * count + ["refused"] + ["not_started"] * (4 - count - 1)
+        ), result
+        check_hits(app, client.live.owner, ledger()["hits"], count)
+    print(app, "control-only steps", flush=True)
+
+
+def control_only_no_change(client: Client) -> None:
+    """A control-only step that changes nothing stops immediately and never repeats."""
+    command("check-absent")
+    shot = client.observe()
+    steps = [
+        {"element_index": control(shot, "button", WORDS[0])["element_index"]},
+        {"element_index": control(shot, "button", WORDS[1])["element_index"]},
+    ]
+    error, result, _ = client.act(shot, "press", steps=steps, reversible=True)
+    assert error, result
+    assert result["route"] == "control_presses", result
+    assert result["stop_reason"] == "no_visible_change", result
+    assert result["changed_count"] == 0 and result["verified_count"] == 0, result
+    assert [step["status"] for step in result["steps"]] == ["unchanged", "not_started"], result
+    assert len(ledger()["callbacks"]) == 1, ledger()
+    print("control-only no change", flush=True)
+
+
 def returned_observation(client: Client, app: str, pid: int) -> None:
     role = app.replace(" ", "")
     bring_forward(role, pid)
@@ -155,15 +230,19 @@ def drawn_cursor(client: Client) -> None:
 
 
 def time_routes(client: Client, pid: int, repetitions: int) -> Payload:
-    """Four keypad presses with and without a separate look. Excludes model turns."""
-    routes = {"observe_each_press": True, "returned_observation": False}
+    """Four keypad presses across routes. Excludes model turns."""
+    routes = {
+        "observe_each_press": lambda: press_all(client, "Keypad", look=True),
+        "returned_observation": lambda: press_all(client, "Keypad", look=False),
+        "control_steps": lambda: press_control_steps(client, "Keypad"),
+    }
     samples: dict[str, list[float]] = {name: [] for name in routes}
     calls: dict[str, int] = {}
     for n in range(repetitions + 1):
-        for name, look in routes.items():
+        for name, run in routes.items():
             bring_forward("Keypad", pid)
             start = now()
-            calls[name] = press_all(client, "Keypad", look=look)
+            calls[name] = run()
             elapsed = (now() - start) / MS
             check_hits("Keypad", client.live.owner, ledger()["hits"], 4)
             if n:
@@ -193,9 +272,14 @@ def run_fast_actions(repetitions: int) -> None:
                 try:
                     settle(client, app, role, pid)
                     if app == "Effects":
-                        (drawn_cursor if mode == "drawn" else waiting)(client)
+                        if mode == "drawn":
+                            drawn_cursor(client)
+                        else:
+                            waiting(client)
+                            control_only_no_change(client)
                         continue
                     returned_observation(client, app, pid)
+                    control_only_steps(client, app, pid)
                     if app == "Keypad":
                         timing = time_routes(client, pid, repetitions)
                         (EVIDENCE / "timing.json").write_text(json.dumps(timing, indent=2))

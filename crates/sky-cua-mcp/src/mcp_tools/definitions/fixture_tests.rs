@@ -1594,6 +1594,10 @@ fn macos_surface_prefers_checked_press_and_advertises_observation_opt_out() {
     assert!(mac_action_desc.contains("operation=\"press\""));
     assert!(mac_action_desc.contains("element_index"));
     assert!(mac_action_desc.contains("window_title, value, or selected"));
+    assert!(mac_action_desc.contains("steps"));
+    assert!(mac_action_desc.contains("reversible=true"));
+    assert!(mac_action_desc.contains("reports changed"));
+    assert!(mac_action_desc.contains("approvals, submission, deletion, purchases"));
     assert!(mac_action_desc.contains("operation=\"activate\""));
     assert!(mac_action_desc.contains("operation=\"perform_action\""));
     assert!(mac_action_desc.contains("include_observation=false"));
@@ -1739,6 +1743,198 @@ fn macos_surface_prefers_checked_press_and_advertises_observation_opt_out() {
         assert_eq!(
             advertised, &expected,
             "mac {name} advertised schema drifted from validation schema"
+        );
+    }
+
+    // macOS press steps schema: accepts 2..=4 control-only, checked, or mixed steps;
+    // stays completely absent off macOS.
+    let mac_action_props = &find_tool(&mac, "desktop_action")["inputSchema"]["properties"];
+    assert_eq!(mac_action_props["steps"]["type"], "array");
+    assert_eq!(mac_action_props["steps"]["minItems"], 2);
+    assert_eq!(mac_action_props["steps"]["maxItems"], 4);
+    assert_eq!(mac_action_props["reversible"]["type"], "boolean");
+    assert!(
+        find_tool(&ordinary, "desktop_action")["inputSchema"]["properties"]
+            .get("steps")
+            .is_none()
+    );
+    assert!(
+        find_tool(&ordinary, "desktop_action")["inputSchema"]["properties"]
+            .get("reversible")
+            .is_none()
+    );
+
+    for valid in [
+        // 2 control-only steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0},
+                {"element_index": 1}
+            ]
+        }),
+        // 4 control-only steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0},
+                {"element_index": 1},
+                {"element_index": 2},
+                {"element_index": 3}
+            ]
+        }),
+        // 2 checked steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0, "effect": {"kind": "window_title", "expected": "A"}},
+                {"element_index": 1, "effect": {"kind": "selected", "element_index": 1, "expected": true}}
+            ]
+        }),
+        // Mixed control-only + checked step
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0},
+                {"element_index": 1, "effect": {"kind": "window_title", "expected": "Done"}}
+            ]
+        }),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_action", &valid).is_ok(),
+            "macOS must accept valid press steps: {valid}"
+        );
+        assert!(
+            ordinary
+                .validate_arguments("desktop_action", &valid)
+                .is_err(),
+            "non-macOS must reject press steps: {valid}"
+        );
+    }
+
+    for invalid in [
+        // Mixed single + steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0,
+            "effect": {"kind": "window_title", "expected": "Step 1"},
+            "reversible": true,
+            "steps": [{"element_index": 0}, {"element_index": 1}]
+        }),
+        // Empty steps
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": []
+        }),
+        // Single control-only step (< 2)
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [{"element_index": 0}]
+        }),
+        // Single checked step (< 2)
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [{"element_index": 0, "effect": {"kind": "window_title", "expected": "1"}}]
+        }),
+        // Five steps (> 4)
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [
+                {"element_index": 0},
+                {"element_index": 1},
+                {"element_index": 2},
+                {"element_index": 3},
+                {"element_index": 4}
+            ]
+        }),
+        // steps with operation != press
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [{"element_index": 0}, {"element_index": 1}]
+        }),
+        // reversible with single press
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0,
+            "effect": {"kind": "window_title", "expected": "1"},
+            "reversible": true
+        }),
+        // Unknown field inside step
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [{"element_index": 0, "extra": true}, {"element_index": 1}]
+        }),
+        // Unknown top-level field
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "reversible": true,
+            "steps": [{"element_index": 0}, {"element_index": 1}],
+            "unknown": 1
+        }),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_action", &invalid).is_err(),
+            "must reject invalid press steps: {invalid}"
         );
     }
 }

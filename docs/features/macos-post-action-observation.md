@@ -14,13 +14,15 @@ keep their existing contracts and replies.
 
 When the MCP client advertises the macOS desktop surface:
 
-- `desktop_action` recommends `operation="press"` by `element_index` with an
-  expected `effect` (`window_title`, `value`, or `selected`) to verify the
-  transition in one call. When the control is known but the expected effect is
-  not one of those kinds, it directs agents to `operation="activate"` (which
-  invokes `AXPress`) or `operation="perform_action"` for another named or
-  indexed Accessibility action (such as `showmenu`, `pick`, `increment`, or
-  `decrement`).
+- `desktop_action` recommends `operation="press"` with `reversible=true` and
+  `steps=[{"element_index": ...}, ...]` (2 to 4 known visible reversible
+  controls from one observation, with optional per-step `effect`), or single
+  `operation="press"` by `element_index` with an expected `effect`
+  (`window_title`, `value`, or `selected`) to verify one transition in one
+  call. When pressing a single control without a supported expected effect, it
+  directs agents to `operation="activate"` (which invokes `AXPress`) or
+  `operation="perform_action"` for another named or indexed Accessibility
+  action (such as `showmenu`, `pick`, `increment`, or `decrement`).
 - `desktop_pointer` directs named controls to `desktop_action` and reserves
   image `x`/`y` coordinates for canvases, unlabeled controls, partial trees,
   secondary clicks, and drags (`drag_between` across two observed windows).
@@ -96,9 +98,10 @@ The update runs in the MCP client over the existing service wire contract:
   this update. A raise received by any of its captures is added to the action's
   `diagnostics` (inside `outcome` for a checked press) and to the text, even if
   a later capture replaces the one that received it, or fails.
-- **No false verification.** Post-action updates report `changed` or
-  `unchanged` (or `observed` when no baseline was cached). Only a checked
-  `press` receipt (`effect.outcome`) reports `verified`.
+- **No false verification.** Post-action updates and control-only `press` steps
+  report `changed` or `unchanged` (or `observed` when no baseline was cached).
+  Only a declared expected `effect` receipt (`effect.outcome`) reports
+  `verified`.
 - **No target guessing.** If the window closed or a different window is
   returned, the client never falls back to `frontmost: true`; it reports what
   happened and asks for a fresh observation.
@@ -152,6 +155,56 @@ read-only compact control map directly over the service NDJSON socket:
   ignoring permanent `menu_bar` and closed menus). Every projected control
   carries an explicit `layer` (`window`, `dialog`, `popover`, or `menu`), and
   maps expose `active_menus` and `surface_signals.has_active_menu`.
+
+## Multi-Step Presses (`steps`)
+
+On macOS, `desktop_action(operation="press")` accepts either a single
+`element_index` + `effect` or `steps`: an ordered array of 2 to 4 objects
+referencing the single observation named by `appshot_id` and `snapshot_id`.
+Each step requires `element_index` and may omit `effect` (control-only) or
+declare an expected `effect` (`window_title`, `value`, or `selected`).
+
+- **Reversibility gate.** Every `steps` call requires `reversible: true`,
+  attesting that every step is reversible and needs no further approval. Never
+  include approvals, submission, deletion, purchases, or controls not yet seen.
+- **No mixed or invalid forms.** Mixing top-level `element_index`/`effect` with
+  `steps`, passing fewer than 2 or more than 4 steps, omitting `reversible: true`,
+  passing unknown fields, passing `steps` on another operation, or setting
+  `background_only: true` refuses before any input.
+- **Unambiguous re-matching between steps.** Step 1 presses the control from
+  the caller's observation. Before each subsequent step (`2..=N`), the client
+  inspects the fresh post-step observation and re-finds the target control (and
+  any control referenced by a `value` or `selected` effect) by exact role, name,
+  and hierarchy (unique in both the original and fresh observations). Both
+  control lists must be complete (not partial, truncated, or missing nodes),
+  because a partial list cannot show that a match is unique. Unnamed controls
+  cannot be used after step 1. Missing, duplicated, disabled, hidden/offscreen,
+  or hidden-text controls stop immediately before that press.
+- **Control-only steps wait for an observed change and never claim `verified`.**
+  After each control-only press, the client runs the bounded wait-for-change
+  capture loop against the immediately preceding observation of that window
+  (pauses of 100, 200, and 400 ms within ~1 second; one extra look on a
+  pixel-only change). Only an observed change marks the step `changed` and
+  advances to the next step; if nothing visible changes (`no_visible_change`)
+  or the outcome is uncertain (`outcome_uncertain`, `step_unknown`, capture
+  failure, closed/replaced window, or cancellation), the call stops immediately
+  and never repeats a press.
+- **Sequence route for all-checked `window_title` steps.** Before any input,
+  when all 2 to 4 reversible steps declare distinct consecutive `window_title`
+  effects and the cached observation is a complete tree (without editable text
+  controls) whose targets are uniquely named, enabled, visible buttons, the
+  client routes through `mac_sequence` (`route: "sequence"`). If
+  `mac.sequence.v1` is absent before dispatch, the client falls back to
+  separate checked presses; after dispatch, failures stop without falling back.
+- **Reply and observation.** `isError` is `false` only when all steps complete
+  (`all_completed: true`). `all_verified` and `verified_count` count only
+  declared-effect steps with verified receipts; control-only steps report
+  `status: "changed"` and increment `changed_count` (never `verified`). The
+  reply lists `route` (`"control_presses"`, `"checked_presses"`, `"sequence"`,
+  or `"press_steps"`), every step's status (`changed`, `verified`, `unchanged`,
+  `unknown`, `refused`, or `not_started`), and `stop_reason`, plus one final
+  `observation_update` (compared against the original baseline) when
+  `include_observation` is `true`. Single-press replies stay unchanged.
 
 For chaining two to four reversible steps when `mac_sequence` does not apply
 (`value`/`selected` effects or windows containing editable text), see the
