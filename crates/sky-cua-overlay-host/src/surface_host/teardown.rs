@@ -74,7 +74,12 @@ impl<P: SurfacePlatform> Drop for OverlaySurfaceHost<P> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+        rc::Rc,
+        time::Duration,
+    };
 
     use anyhow::Result;
     use sky_cua_platform::model::{
@@ -102,6 +107,10 @@ mod tests {
         replaced: bool,
         stacking_target: Rc<RefCell<Option<String>>>,
         system_cursor: SystemCursorAdapter,
+        screen_locked: Cell<bool>,
+        live_targets: RefCell<HashMap<String, crate::guidance::TargetLiveState>>,
+        maintain_stacking_calls: Cell<usize>,
+        render_attempts: Cell<usize>,
     }
 
     impl Drop for FakePlatform {
@@ -147,6 +156,24 @@ mod tests {
             *self.stacking_target.borrow_mut() = window_handle.map(str::to_string);
         }
 
+        fn maintain_stacking(&mut self) -> bool {
+            self.maintain_stacking_calls
+                .set(self.maintain_stacking_calls.get() + 1);
+            false
+        }
+
+        fn screen_locked(&self) -> bool {
+            self.screen_locked.get()
+        }
+
+        fn target_live_state(&self, window_id: &str) -> Option<crate::guidance::TargetLiveState> {
+            self.live_targets.borrow().get(window_id).cloned()
+        }
+
+        fn excluded_from_capture(&self) -> bool {
+            true
+        }
+
         fn raw_handles(
             &self,
             _index: usize,
@@ -163,6 +190,7 @@ mod tests {
         }
 
         fn take_surface_change(&mut self, can_rebuild_wgpu_surfaces: bool) -> SurfaceChange {
+            self.render_attempts.set(self.render_attempts.get() + 1);
             if can_rebuild_wgpu_surfaces && std::mem::take(&mut self.replaced) {
                 self.calls.borrow_mut().push("rebound");
                 SurfaceChange::Replaced
@@ -247,6 +275,10 @@ mod tests {
                     sky_cua_platform::model::AgentCursorSystemCursorBackendKind::MacosNative,
                     "fake test platform",
                 ),
+                screen_locked: Cell::new(false),
+                live_targets: RefCell::new(HashMap::new()),
+                maintain_stacking_calls: Cell::new(0),
+                render_attempts: Cell::new(0),
             }),
         }
     }
@@ -437,5 +469,178 @@ mod tests {
         host.last_guidance = clean;
         host.actions.needs_tick = false;
         assert_eq!(host.pointer_tick_interval(), crate::IDLE_TICK_INTERVAL);
+    }
+
+    #[test]
+    fn static_guidance_marks_revalidate_on_idle_tick_and_skip_steady_draws() {
+        use sky_cua_platform::model::{
+            GuidanceAnchor, GuidanceAuthority, GuidanceCommand, GuidanceMarkGeometry,
+            GuidanceMarkSpec, GuidanceRect, GuidanceScope, GuidanceTargetObservation,
+            GuidanceTargetRef, GuidanceTone, Point2,
+        };
+        use std::time::Instant;
+
+        let initial_bounds = GuidanceRect {
+            x: 100.0,
+            y: 120.0,
+            width: 300.0,
+            height: 200.0,
+        };
+
+        let make_host_with_static_mark = || {
+            let mut host = test_host(None);
+            host.platform.live_targets.borrow_mut().insert(
+                "4242".to_string(),
+                crate::guidance::TargetLiveState {
+                    present_on_screen: true,
+                    on_active_space: true,
+                    owner_pid: Some(777),
+                    bounds: Some(initial_bounds),
+                    screen_id: Some("display-1".to_string()),
+                    ambiguous: false,
+                },
+            );
+            assert!(
+                host.handle_message(crate::OverlayHostMessage::guidance_command(
+                    GuidanceCommand::UpdateTarget {
+                        observation: GuidanceTargetObservation {
+                            window_id: "4242".to_string(),
+                            control_id: None,
+                            owner_pid: Some(777),
+                            target_revision: Some(1),
+                            screen_id: Some("display-1".to_string()),
+                            bounds: Some(initial_bounds),
+                            on_active_space: true,
+                            ambiguous: false,
+                            has_reliable_transform: true,
+                        },
+                    },
+                ))
+                .ok
+            );
+            assert!(
+                host.handle_message(crate::OverlayHostMessage::guidance_command(
+                    GuidanceCommand::UpsertMark {
+                        mark: Box::new(GuidanceMarkSpec {
+                            id: "static-mark".to_string(),
+                            scope: GuidanceScope {
+                                session_id: "sess-static".to_string(),
+                                generation: 1,
+                                target: GuidanceTargetRef {
+                                    window_id: Some("4242".to_string()),
+                                    control_id: None,
+                                    target_revision: Some(1),
+                                    owner_pid: Some(777),
+                                },
+                                screen_id: None,
+                            },
+                            anchor: GuidanceAnchor::DesktopLogical,
+                            geometry: GuidanceMarkGeometry::Point {
+                                position: Point2 { x: 150.0, y: 180.0 },
+                                radius_px: Some(8.0),
+                            },
+                            tone: GuidanceTone::Guide,
+                            ttl_ms: Some(15_000),
+                            reduced_motion: Some(true),
+                            require_capture_exclusion: true,
+                            authority: GuidanceAuthority::GuideOnly,
+                        }),
+                    },
+                ))
+                .ok
+            );
+            // Simulate initial paint already completed so `should_animate()` is false.
+            let env = host.presentation_env();
+            let now = Instant::now();
+            let frame = host
+                .guidance
+                .resolve_frame(&env, super::super::current_epoch_ms(), now);
+            assert_eq!(frame.marks.len(), 1);
+            assert!(!frame.animating);
+            host.guidance.record_presented(&frame, now);
+            host.last_guidance = frame;
+            assert!(!host.should_animate());
+            host.platform.render_attempts.set(0);
+            host.platform.maintain_stacking_calls.set(0);
+            host
+        };
+
+        // 1. Steady tick: maintains stacking, performs ZERO redraws.
+        {
+            let mut host = make_host_with_static_mark();
+            host.tick();
+            assert_eq!(host.platform.maintain_stacking_calls.get(), 1);
+            assert_eq!(
+                host.platform.render_attempts.get(),
+                0,
+                "steady static guidance mark must perform 0 idle GPU draws"
+            );
+            assert_eq!(host.guidance.status().active_mark_count, 1);
+        }
+
+        // 2. Target window closes -> static mark removed on idle tick and redraw/hide triggered.
+        {
+            let mut host = make_host_with_static_mark();
+            host.platform
+                .live_targets
+                .borrow_mut()
+                .get_mut("4242")
+                .unwrap()
+                .present_on_screen = false;
+            host.tick();
+            assert_eq!(host.guidance.status().active_mark_count, 0);
+            assert_eq!(host.platform.stacking_target.borrow().as_deref(), None);
+            assert_eq!(host.platform.render_attempts.get(), 1);
+        }
+
+        // 3. Target window moves without reliable transform -> static mark invalidated on idle tick.
+        {
+            let mut host = make_host_with_static_mark();
+            host.platform
+                .live_targets
+                .borrow_mut()
+                .get_mut("4242")
+                .unwrap()
+                .bounds = Some(GuidanceRect {
+                x: 450.0,
+                y: 300.0,
+                width: 300.0,
+                height: 200.0,
+            });
+            host.tick();
+            assert_eq!(host.guidance.status().active_mark_count, 0);
+            assert_eq!(host.platform.stacking_target.borrow().as_deref(), None);
+            assert_eq!(host.platform.render_attempts.get(), 1);
+        }
+
+        // 4. Target window PID changes -> static mark invalidated on idle tick.
+        {
+            let mut host = make_host_with_static_mark();
+            host.platform
+                .live_targets
+                .borrow_mut()
+                .get_mut("4242")
+                .unwrap()
+                .owner_pid = Some(999);
+            host.tick();
+            assert_eq!(host.guidance.status().active_mark_count, 0);
+            assert_eq!(host.platform.stacking_target.borrow().as_deref(), None);
+            assert_eq!(host.platform.render_attempts.get(), 1);
+        }
+
+        // 5. Screen locks -> static mark cleared on idle tick, and never resurrects on unlock.
+        {
+            let mut host = make_host_with_static_mark();
+            host.platform.screen_locked.set(true);
+            host.tick();
+            assert_eq!(host.guidance.status().active_mark_count, 0);
+            assert_eq!(host.platform.stacking_target.borrow().as_deref(), None);
+            assert_eq!(host.platform.render_attempts.get(), 1);
+
+            host.platform.screen_locked.set(false);
+            host.last_guidance = crate::guidance::ResolvedGuidanceFrame::default();
+            host.tick();
+            assert_eq!(host.guidance.status().active_mark_count, 0);
+        }
     }
 }

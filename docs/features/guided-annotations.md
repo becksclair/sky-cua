@@ -79,14 +79,20 @@ Every mark is scoped to `(session_id, generation, target, screen)`:
   lock (`CGSSessionScreenIsLocked`), permission loss, session stop, disconnect,
   target disappearance, TTL expiry, or pending-decision resolution (`approved`,
   `refused`, `stopped`, `superseded`, `target_stale`).
-- **Capture-exclusion fallback (#132):** Marks with
-  `require_capture_exclusion: true` are automatically hidden on hosts where
-  `capture_exclusion` is unverified (`CaptureExclusionUnsupported`). Capture
-  barriers (`Hide` with `sequence`) hide all marks until `Show` restores them.
+- **Capture-exclusion fallback (#132):** `require_capture_exclusion` defaults
+  to `true` (fail-closed), automatically hiding marks on hosts where
+  `capture_exclusion` is unverified (`CaptureExclusionUnsupported`). On hosts
+  relying on capture barriers (`!capture_exclusion`), `OverlayController` issues
+  sequence-bearing `Hide`/`Show` barriers around model captures even in
+  guide-only mode (when the agent cursor is hidden), without unhiding the
+  cursor on restore.
 - **Reduced motion & idle cost:** Enabling `SetReducedMotion { enabled: true }`
   (or per-mark `reduced_motion: true`) freezes `halo` and `pending_decision`
   animation so static frames render bit-identically and the host drops to
-  `IDLE_TICK_INTERVAL` (100 ms) once presented.
+  `IDLE_TICK_INTERVAL` (100 ms) once presented. While static marks remain
+  active, the 100 ms idle tick re-validates live window-server, Space,
+  owner-PID, lock-screen, and stacking state with zero GPU draws when steady,
+  redrawing or hiding immediately on change.
 
 ## Pending-decision feedback
 

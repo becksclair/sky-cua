@@ -152,6 +152,14 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// stack its surfaces with application windows ignores it.
     fn set_stacking_target(&mut self, _window_handle: Option<&str>) {}
 
+    /// Re-verifies window stacking on idle ticks while static marks remain
+    /// presented without requiring a GPU redraw. Returns `true` when stacking
+    /// changed in a way that requires a fresh draw/hide cycle (for example,
+    /// the target vanished or moved to a different display).
+    fn maintain_stacking(&mut self) -> bool {
+        false
+    }
+
     /// A window-scoped cursor and its feedback may be clipped to one output.
     /// The other surfaces still take frames to clear their previous contents.
     fn shows_cursor_on(&self, _index: usize) -> bool {

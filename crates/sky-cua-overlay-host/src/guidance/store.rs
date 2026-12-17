@@ -28,6 +28,13 @@ const MAX_CORNER_RADIUS_PX: f32 = 48.0;
 const MIN_STROKE_WIDTH_PX: f32 = 1.0;
 const MAX_STROKE_WIDTH_PX: f32 = 24.0;
 const DEFAULT_STROKE_WIDTH_PX: f32 = 3.5;
+/// Finite `f32`-safe coordinate/extent bound (logical points or source pixels).
+/// Prevents `f64 -> f32` overflow to `Inf`/`NaN` in GPU primitive buffers.
+const MAX_SAFE_COORD: f64 = 1.0e6;
+/// Strict upper bound on cached target observations.
+const MAX_OBSERVATIONS: usize = GUIDANCE_MAX_MARKS * 4;
+/// Strict upper bound on tracked session generation/rate entries.
+const MAX_TRACKED_SESSIONS: usize = GUIDANCE_MAX_MARKS * 4;
 
 /// One display available for presentation-time screen validation and output-local anchoring.
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +132,15 @@ impl ResolvedGuidanceFrame {
     pub fn is_empty(&self) -> bool {
         self.marks.is_empty()
     }
+
+    /// True when two resolved frames represent the exact same visible marks,
+    /// geometry, animation state, and stacking window (ignoring `revision`).
+    #[must_use]
+    pub fn same_visuals(&self, other: &Self) -> bool {
+        self.marks == other.marks
+            && self.animating == other.animating
+            && self.stacking_window_id == other.stacking_window_id
+    }
 }
 
 /// Result of applying a single [`GuidanceCommand`].
@@ -162,7 +178,10 @@ pub struct GuidanceStore {
     observations: HashMap<TargetKey, GuidanceTargetObservation>,
     reduced_motion: bool,
     capture_hidden: bool,
-    screen_locked: bool,
+    /// Set by explicit `ScreenLocked` / cleared by `ScreenUnlocked` invalidation events.
+    explicit_screen_locked: bool,
+    /// Mirrors live platform `env.screen_locked` polling; clears automatically on unlock.
+    polled_screen_locked: bool,
     permission_lost: bool,
     revision: u64,
     last_presented_revision: u64,
@@ -232,19 +251,19 @@ impl GuidanceStore {
         ids
     }
 
-    /// If every active mark targets the same window, returns that window ID so
-    /// the host can stack its panels directly above it.
+    /// If every visible active mark targets the same window, returns that window ID so
+    /// the host can stack its panels directly above it. Hidden marks do not steer stacking.
     #[must_use]
     pub fn unique_target_window_id(&self) -> Option<String> {
         if self.marks.is_empty()
             || self.capture_hidden
-            || self.screen_locked
+            || self.is_screen_locked()
             || self.permission_lost
         {
             return None;
         }
         let mut unique: Option<Option<&str>> = None;
-        for mark in self.marks.values() {
+        for mark in self.marks.values().filter(|mark| mark.visible) {
             let wid = mark.spec.scope.target.window_id.as_deref();
             unique = match unique {
                 None => Some(wid),
@@ -253,6 +272,11 @@ impl GuidanceStore {
             };
         }
         unique.flatten().map(str::to_string)
+    }
+
+    #[must_use]
+    fn is_screen_locked(&self) -> bool {
+        self.explicit_screen_locked || self.polled_screen_locked
     }
 
     #[must_use]
@@ -327,7 +351,7 @@ impl GuidanceStore {
             memory_bytes: memory_bytes.min(u32::MAX as usize) as u32,
             reduced_motion: self.reduced_motion,
             capture_hidden: self.capture_hidden,
-            screen_locked: self.screen_locked,
+            screen_locked: self.is_screen_locked(),
             permission_lost: self.permission_lost,
             last_first_paint_us: self.last_first_paint_us,
             last_pending_decision_first_paint_us: self.last_pending_decision_first_paint_us,
@@ -407,24 +431,11 @@ impl GuidanceStore {
     ) -> ResolvedGuidanceFrame {
         let _ = self.expire(now_ms, now);
 
-        if env.screen_locked {
-            if !self.screen_locked {
-                self.screen_locked = true;
-            }
-            if !self.marks.is_empty() {
-                let removed = self.marks.len() as u64;
-                self.marks.clear();
-                self.counters.invalidated = self.counters.invalidated.saturating_add(removed);
-                self.pending_clear_started = Some(now);
-                self.bump_revision();
-            }
-            return ResolvedGuidanceFrame {
-                revision: self.revision,
-                ..Default::default()
-            };
-        }
+        // Keep polled lock state synchronized with live platform state so unlock
+        // allows subsequent marks while never resurrecting marks cleared on lock.
+        self.polled_screen_locked = env.screen_locked;
 
-        if self.screen_locked || self.permission_lost {
+        if self.is_screen_locked() || self.permission_lost {
             if !self.marks.is_empty() {
                 let removed = self.marks.len() as u64;
                 self.marks.clear();
@@ -640,7 +651,56 @@ impl GuidanceStore {
             );
         }
 
-        // Per-session update rate limit.
+        // Compute post-supersede budgets BEFORE mutating `session_generations` or `self.marks`,
+        // so a rejected upsert leaves all state and on-screen marks untouched.
+        let advancing_generation = spec.scope.generation > current_gen;
+        let mut kept_count = 0_usize;
+        let mut kept_memory = 0_usize;
+        let mut kept_paint_cost = 0_u32;
+        for (existing_id, existing) in &self.marks {
+            if existing_id == &spec.id {
+                continue;
+            }
+            if advancing_generation
+                && existing.spec.scope.session_id == session_id
+                && existing.spec.scope.generation < spec.scope.generation
+            {
+                continue;
+            }
+            kept_count += 1;
+            kept_memory = kept_memory.saturating_add(existing.memory_bytes);
+            kept_paint_cost = kept_paint_cost.saturating_add(existing.paint_cost_units);
+        }
+
+        if kept_count >= GUIDANCE_MAX_MARKS {
+            self.counters.rejected_bounds = self.counters.rejected_bounds.saturating_add(1);
+            return rejected(
+                "GuidanceMarkLimitReached",
+                "Maximum active guidance mark count reached.",
+                Some(format!("max={GUIDANCE_MAX_MARKS}")),
+            );
+        }
+
+        let new_memory = estimate_mark_memory_bytes(&spec);
+        let new_paint_cost = spec.geometry.paint_cost_units();
+        if kept_memory.saturating_add(new_memory) > GUIDANCE_MAX_TOTAL_MEMORY_BYTES {
+            self.counters.rejected_bounds = self.counters.rejected_bounds.saturating_add(1);
+            return rejected(
+                "GuidanceMemoryBudgetExceeded",
+                "Guidance annotation store memory budget exceeded.",
+                Some(format!("max_bytes={GUIDANCE_MAX_TOTAL_MEMORY_BYTES}")),
+            );
+        }
+        if kept_paint_cost.saturating_add(new_paint_cost) > GUIDANCE_MAX_PAINT_COST_UNITS {
+            self.counters.rejected_bounds = self.counters.rejected_bounds.saturating_add(1);
+            return rejected(
+                "GuidancePaintBudgetExceeded",
+                "Guidance per-frame paint cost budget exceeded.",
+                Some(format!("max_units={GUIDANCE_MAX_PAINT_COST_UNITS}")),
+            );
+        }
+
+        // Per-session update rate limit (checked after bounds, before state mutation).
         if !self.check_and_record_rate(&session_id, now_ms) {
             self.counters.rejected_rate_limit = self.counters.rejected_rate_limit.saturating_add(1);
             return rejected(
@@ -653,8 +713,10 @@ impl GuidanceStore {
             );
         }
 
-        // Advancing session generation invalidates older-generation marks for that session.
-        if spec.scope.generation > current_gen {
+        let replacing = self.marks.contains_key(&spec.id);
+
+        // Commit generation advance and supersede older-generation marks atomically.
+        if advancing_generation {
             self.session_generations
                 .insert(session_id.clone(), spec.scope.generation);
             let before = self.marks.len();
@@ -664,48 +726,7 @@ impl GuidanceStore {
             });
             let superseded = before.saturating_sub(self.marks.len()) as u64;
             self.counters.invalidated = self.counters.invalidated.saturating_add(superseded);
-        }
-
-        let replacing = self.marks.contains_key(&spec.id);
-        if !replacing && self.marks.len() >= GUIDANCE_MAX_MARKS {
-            self.counters.rejected_bounds = self.counters.rejected_bounds.saturating_add(1);
-            return rejected(
-                "GuidanceMarkLimitReached",
-                "Maximum active guidance mark count reached.",
-                Some(format!("max={GUIDANCE_MAX_MARKS}")),
-            );
-        }
-
-        let new_memory = estimate_mark_memory_bytes(&spec);
-        let new_paint_cost = spec.geometry.paint_cost_units();
-        let old_memory = self.marks.get(&spec.id).map_or(0, |m| m.memory_bytes);
-        let old_paint_cost = self.marks.get(&spec.id).map_or(0, |m| m.paint_cost_units);
-        let current_memory: usize = self.marks.values().map(|m| m.memory_bytes).sum();
-        let current_paint_cost: u32 = self.marks.values().map(|m| m.paint_cost_units).sum();
-
-        if current_memory
-            .saturating_sub(old_memory)
-            .saturating_add(new_memory)
-            > GUIDANCE_MAX_TOTAL_MEMORY_BYTES
-        {
-            self.counters.rejected_bounds = self.counters.rejected_bounds.saturating_add(1);
-            return rejected(
-                "GuidanceMemoryBudgetExceeded",
-                "Guidance annotation store memory budget exceeded.",
-                Some(format!("max_bytes={GUIDANCE_MAX_TOTAL_MEMORY_BYTES}")),
-            );
-        }
-        if current_paint_cost
-            .saturating_sub(old_paint_cost)
-            .saturating_add(new_paint_cost)
-            > GUIDANCE_MAX_PAINT_COST_UNITS
-        {
-            self.counters.rejected_bounds = self.counters.rejected_bounds.saturating_add(1);
-            return rejected(
-                "GuidancePaintBudgetExceeded",
-                "Guidance per-frame paint cost budget exceeded.",
-                Some(format!("max_units={GUIDANCE_MAX_PAINT_COST_UNITS}")),
-            );
+            self.prune_tracked_sessions(&session_id);
         }
 
         let max_ttl = match spec.geometry {
@@ -728,9 +749,11 @@ impl GuidanceStore {
         spec.ttl_ms = Some(clamped_ttl);
 
         let initial_target_bounds =
-            lookup_observation(&self.observations, &spec.scope.target).and_then(|obs| obs.bounds);
+            lookup_exact_observation(&self.observations, &spec.scope.target)
+                .and_then(|obs| obs.bounds);
 
         let id = spec.id.clone();
+        let locked = self.is_screen_locked();
         self.marks.insert(
             id,
             StoredMark {
@@ -741,10 +764,8 @@ impl GuidanceStore {
                 memory_bytes: new_memory,
                 paint_cost_units: new_paint_cost,
                 initial_target_bounds,
-                visible: !self.screen_locked,
-                hidden_reason: self
-                    .screen_locked
-                    .then_some(GuidanceClearReason::ScreenLocked),
+                visible: !locked,
+                hidden_reason: locked.then_some(GuidanceClearReason::ScreenLocked),
             },
         );
         self.pending_clear_started = None;
@@ -927,17 +948,34 @@ impl GuidanceStore {
                 });
             }
             GuidanceInvalidationEvent::SpaceBecameInactive { screen_id } => {
-                self.marks.retain(|_, mark| match screen_id.as_deref() {
-                    Some(sid) => mark.spec.scope.screen_id.as_deref() != Some(sid),
-                    None => mark.spec.scope.target.window_id.is_none(),
-                });
+                match screen_id.as_deref() {
+                    None => self.marks.clear(),
+                    Some(sid) => {
+                        let observations = &self.observations;
+                        self.marks.retain(|_, mark| {
+                            if mark.spec.scope.screen_id.as_deref() == Some(sid) {
+                                return false;
+                            }
+                            let obs_on_screen =
+                                lookup_exact_observation(observations, &mark.spec.scope.target)
+                                    .or_else(|| {
+                                        lookup_window_observation(
+                                            observations,
+                                            &mark.spec.scope.target,
+                                        )
+                                    })
+                                    .is_some_and(|obs| obs.screen_id.as_deref() == Some(sid));
+                            !obs_on_screen
+                        });
+                    }
+                }
             }
             GuidanceInvalidationEvent::ScreenLocked => {
-                self.screen_locked = true;
+                self.explicit_screen_locked = true;
                 self.marks.clear();
             }
             GuidanceInvalidationEvent::ScreenUnlocked => {
-                self.screen_locked = false;
+                self.explicit_screen_locked = false;
             }
             GuidanceInvalidationEvent::PermissionLost => {
                 self.permission_lost = true;
@@ -948,6 +986,7 @@ impl GuidanceStore {
                 self.marks
                     .retain(|_, mark| mark.spec.scope.session_id != session_id);
                 self.session_update_timestamps.remove(&session_id);
+                self.session_generations.remove(&session_id);
             }
             GuidanceInvalidationEvent::GenerationSuperseded {
                 session_id,
@@ -964,6 +1003,7 @@ impl GuidanceStore {
                     mark.spec.scope.session_id != session_id
                         || mark.spec.scope.generation >= new_generation
                 });
+                self.prune_tracked_sessions(&session_id);
             }
             GuidanceInvalidationEvent::DecisionResolved {
                 session_id,
@@ -975,6 +1015,34 @@ impl GuidanceStore {
                     | PendingDecisionOutcome::Superseded
                     | PendingDecisionOutcome::TargetStale,
             } => {
+                let mut owned_match = false;
+                let mut foreign_match = false;
+                for mark in self.marks.values() {
+                    if matches!(
+                        &mark.spec.geometry,
+                        GuidanceMarkGeometry::PendingDecision {
+                            decision_id: id,
+                            ..
+                        } if id == &decision_id
+                    ) {
+                        if mark.spec.scope.session_id == session_id {
+                            owned_match = true;
+                        } else {
+                            foreign_match = true;
+                        }
+                    }
+                }
+                if !owned_match && foreign_match {
+                    self.counters.rejected_foreign_session =
+                        self.counters.rejected_foreign_session.saturating_add(1);
+                    return rejected(
+                        "GuidanceForeignSessionRejected",
+                        "Another session owns this pending decision mark and cannot resolve it.",
+                        Some(format!(
+                            "decision_id={decision_id} caller_session={session_id}"
+                        )),
+                    );
+                }
                 self.marks.retain(|_, mark| {
                     if mark.spec.scope.session_id != session_id {
                         return true;
@@ -1019,11 +1087,11 @@ impl GuidanceStore {
             );
         }
         if let Some(bounds) = observation.bounds
-            && !bounds.is_valid()
+            && !rect_is_f32_safe(bounds)
         {
             return rejected(
                 "GuidanceInvalidObservation",
-                "Target observation bounds must be finite and positive.",
+                "Target observation bounds must be finite, positive, and within safe coordinate limits.",
                 Some(observation.window_id),
             );
         }
@@ -1031,25 +1099,42 @@ impl GuidanceStore {
             window_id: observation.window_id.clone(),
             control_id: observation.control_id.clone(),
         };
-        // Record initial bounds for existing marks that did not have one yet.
+        // Record initial bounds only for marks whose exact target key matches this observation.
         for mark in self.marks.values_mut() {
             if mark.initial_target_bounds.is_none()
                 && mark.spec.scope.target.window_id.as_deref() == Some(key.window_id.as_str())
-                && (key.control_id.is_none() || mark.spec.scope.target.control_id == key.control_id)
+                && mark.spec.scope.target.control_id == key.control_id
             {
                 mark.initial_target_bounds = observation.bounds;
             }
         }
-        self.observations.insert(key, observation);
-        // Keep bounded observation cache size.
-        if self.observations.len() > GUIDANCE_MAX_MARKS * 4 {
-            let active_windows: Vec<String> = self
+        self.observations.insert(key.clone(), observation);
+        // Enforce a strict upper bound on cached observations even across many control_ids on one window.
+        if self.observations.len() > MAX_OBSERVATIONS {
+            let referenced: Vec<TargetKey> = self
                 .marks
                 .values()
-                .filter_map(|m| m.spec.scope.target.window_id.clone())
+                .filter_map(|m| {
+                    let window_id = m.spec.scope.target.window_id.clone()?;
+                    Some(TargetKey {
+                        window_id,
+                        control_id: m.spec.scope.target.control_id.clone(),
+                    })
+                })
                 .collect();
-            self.observations
-                .retain(|k, _| active_windows.iter().any(|w| w == &k.window_id));
+            self.observations.retain(|k, _| {
+                k == &key
+                    || referenced
+                        .iter()
+                        .any(|r| r == k || (k.control_id.is_none() && r.window_id == k.window_id))
+            });
+            while self.observations.len() > MAX_OBSERVATIONS {
+                let evict = self.observations.keys().find(|k| *k != &key).cloned();
+                let Some(evict) = evict else {
+                    break;
+                };
+                self.observations.remove(&evict);
+            }
         }
         self.bump_revision();
         GuidanceApplyOutcome {
@@ -1057,6 +1142,20 @@ impl GuidanceStore {
             changed: true,
             diagnostics: Vec::new(),
         }
+    }
+
+    fn prune_tracked_sessions(&mut self, keep_session: &str) {
+        if self.session_generations.len() <= MAX_TRACKED_SESSIONS
+            && self.session_update_timestamps.len() <= MAX_TRACKED_SESSIONS
+        {
+            return;
+        }
+        let marks = &self.marks;
+        let active = |sid: &str| {
+            sid == keep_session || marks.values().any(|m| m.spec.scope.session_id == sid)
+        };
+        self.session_generations.retain(|sid, _| active(sid));
+        self.session_update_timestamps.retain(|sid, _| active(sid));
     }
 
     fn check_and_record_rate(&mut self, session_id: &str, now_ms: u64) -> bool {
@@ -1127,8 +1226,11 @@ fn validate_target_for_entry(
         }
     }
 
-    let obs = lookup_observation(observations, target);
-    if let Some(obs) = obs {
+    let exact_obs = lookup_exact_observation(observations, target);
+    let window_obs = lookup_window_observation(observations, target);
+
+    // Validate window-level observation if distinct from exact control observation.
+    for obs in [window_obs, exact_obs].into_iter().flatten() {
         if !obs.on_active_space {
             return TargetCheck::Remove(GuidanceClearReason::InactiveSpace);
         }
@@ -1139,12 +1241,6 @@ fn validate_target_for_entry(
             && expected_pid != actual_pid
         {
             return TargetCheck::Remove(GuidanceClearReason::OwnerChanged);
-        }
-        if let (Some(expected_rev), Some(actual_rev)) =
-            (target.target_revision, obs.target_revision)
-            && expected_rev != actual_rev
-        {
-            return TargetCheck::Remove(GuidanceClearReason::TargetStale);
         }
         if let (Some(expected_screen), Some(actual_screen)) = (
             entry.spec.scope.screen_id.as_deref(),
@@ -1158,16 +1254,42 @@ fn validate_target_for_entry(
         }
     }
 
-    let current_bounds = obs
-        .and_then(|o| o.bounds)
-        .or_else(|| live.and_then(|l| l.bounds));
+    // Whenever `target_revision` is requested, require a matching observation that proves
+    // the revision is current (never accept `live.bounds` without revision proof).
+    if let Some(expected_rev) = target.target_revision {
+        let rev_obs =
+            exact_obs.or_else(|| target.control_id.is_none().then_some(window_obs).flatten());
+        match rev_obs.and_then(|o| o.target_revision) {
+            Some(actual_rev) if actual_rev == expected_rev => {}
+            Some(_) => return TargetCheck::Remove(GuidanceClearReason::TargetStale),
+            None => return TargetCheck::Hide(GuidanceClearReason::TargetStale),
+        }
+    }
+
+    // Control-scoped marks MUST use control-specific bounds (never stretch over whole-window bounds).
+    // For window-scoped marks, live window-server bounds take precedence over a cached observation
+    // so an untracked user window drag is detected immediately.
+    if target.control_id.is_some()
+        && let (Some(live_bounds), Some(obs_window_bounds)) = (
+            live.and_then(|l| l.bounds),
+            window_obs.and_then(|o| o.bounds),
+        )
+        && rect_moved(obs_window_bounds, live_bounds)
+    {
+        return TargetCheck::Remove(GuidanceClearReason::TargetMovedWithoutTransform);
+    }
+
+    let current_bounds = if target.control_id.is_some() {
+        exact_obs.and_then(|o| o.bounds)
+    } else {
+        live.and_then(|l| l.bounds)
+            .or_else(|| window_obs.and_then(|o| o.bounds))
+    };
 
     if let (Some(initial), Some(current)) = (entry.initial_target_bounds, current_bounds) {
-        let moved = (initial.x - current.x).abs() > 0.5
-            || (initial.y - current.y).abs() > 0.5
-            || (initial.width - current.width).abs() > 0.5
-            || (initial.height - current.height).abs() > 0.5;
-        if moved && !matches!(entry.spec.anchor, GuidanceAnchor::TargetRelative { .. }) {
+        if rect_moved(initial, current)
+            && !matches!(entry.spec.anchor, GuidanceAnchor::TargetRelative { .. })
+        {
             // Moved without a target-relative re-anchoring transform: never retain stale pixels.
             return TargetCheck::Remove(GuidanceClearReason::TargetMovedWithoutTransform);
         }
@@ -1176,7 +1298,7 @@ fn validate_target_for_entry(
     }
 
     if matches!(entry.spec.anchor, GuidanceAnchor::TargetRelative { .. }) {
-        let Some(bounds) = current_bounds.filter(GuidanceRect::is_valid) else {
+        let Some(bounds) = current_bounds.filter(|rect| rect_is_f32_safe(*rect)) else {
             // Re-anchor only when the original control/window is proved current.
             return TargetCheck::Hide(GuidanceClearReason::TargetDisappeared);
         };
@@ -1186,19 +1308,29 @@ fn validate_target_for_entry(
     TargetCheck::Valid(current_bounds)
 }
 
-fn lookup_observation<'a>(
+fn rect_moved(a: GuidanceRect, b: GuidanceRect) -> bool {
+    (a.x - b.x).abs() > 0.5
+        || (a.y - b.y).abs() > 0.5
+        || (a.width - b.width).abs() > 0.5
+        || (a.height - b.height).abs() > 0.5
+}
+
+fn lookup_exact_observation<'a>(
     observations: &'a HashMap<TargetKey, GuidanceTargetObservation>,
     target: &sky_cua_platform::model::GuidanceTargetRef,
 ) -> Option<&'a GuidanceTargetObservation> {
     let window_id = target.window_id.as_deref()?;
-    if let Some(control_id) = target.control_id.as_deref()
-        && let Some(obs) = observations.get(&TargetKey {
-            window_id: window_id.to_string(),
-            control_id: Some(control_id.to_string()),
-        })
-    {
-        return Some(obs);
-    }
+    observations.get(&TargetKey {
+        window_id: window_id.to_string(),
+        control_id: target.control_id.clone(),
+    })
+}
+
+fn lookup_window_observation<'a>(
+    observations: &'a HashMap<TargetKey, GuidanceTargetObservation>,
+    target: &sky_cua_platform::model::GuidanceTargetRef,
+) -> Option<&'a GuidanceTargetObservation> {
+    let window_id = target.window_id.as_deref()?;
     observations.get(&TargetKey {
         window_id: window_id.to_string(),
         control_id: None,
@@ -1211,39 +1343,40 @@ fn resolve_geometry(
     screens: &[ScreenDescriptor],
 ) -> Option<ResolvedMarkGeometry> {
     let map_point = |p: Point2| -> Option<Point2> {
-        match &entry.spec.anchor {
+        let mapped = match &entry.spec.anchor {
             GuidanceAnchor::TargetRelative { normalized } => {
                 let bounds = target_bounds?;
                 if *normalized {
-                    Some(Point2 {
+                    Point2 {
                         x: bounds.x + p.x * bounds.width,
                         y: bounds.y + p.y * bounds.height,
-                    })
+                    }
                 } else {
-                    Some(Point2 {
+                    Point2 {
                         x: bounds.x + p.x,
                         y: bounds.y + p.y,
-                    })
+                    }
                 }
             }
-            GuidanceAnchor::PixelRegion { transform, .. } => transform.to_desktop_logical(p),
-            GuidanceAnchor::DesktopLogical => (p.x.is_finite() && p.y.is_finite()).then_some(p),
+            GuidanceAnchor::PixelRegion { transform, .. } => transform.to_desktop_logical(p)?,
+            GuidanceAnchor::DesktopLogical => p,
             GuidanceAnchor::OutputLocal => {
                 let screen_id = entry.spec.scope.screen_id.as_deref()?;
                 let screen = screens.iter().find(|s| s.screen_id == screen_id)?;
-                Some(Point2 {
+                Point2 {
                     x: screen.origin_x + p.x,
                     y: screen.origin_y + p.y,
-                })
+                }
             }
-        }
+        };
+        point_is_f32_safe(mapped).then_some(mapped)
     };
 
     let map_rect = |r: GuidanceRect| -> Option<GuidanceRect> {
-        match &entry.spec.anchor {
+        let rect = match &entry.spec.anchor {
             GuidanceAnchor::TargetRelative { normalized } => {
                 let bounds = target_bounds?;
-                let rect = if *normalized {
+                if *normalized {
                     GuidanceRect {
                         x: bounds.x + r.x * bounds.width,
                         y: bounds.y + r.y * bounds.height,
@@ -1257,22 +1390,23 @@ fn resolve_geometry(
                         width: r.width,
                         height: r.height,
                     }
-                };
-                rect.is_valid().then_some(rect)
+                }
             }
-            GuidanceAnchor::PixelRegion { transform, .. } => transform.rect_to_desktop_logical(r),
-            GuidanceAnchor::DesktopLogical => r.is_valid().then_some(r),
+            GuidanceAnchor::PixelRegion { transform, .. } => {
+                transform.rect_to_desktop_logical(r)?
+            }
+            GuidanceAnchor::DesktopLogical => r,
             GuidanceAnchor::OutputLocal => {
                 let origin = map_point(Point2 { x: r.x, y: r.y })?;
-                let rect = GuidanceRect {
+                GuidanceRect {
                     x: origin.x,
                     y: origin.y,
                     width: r.width,
                     height: r.height,
-                };
-                rect.is_valid().then_some(rect)
+                }
             }
-        }
+        };
+        rect_is_f32_safe(rect).then_some(rect)
     };
 
     let scale_radius = |r: f32| -> f32 {
@@ -1304,10 +1438,12 @@ fn resolve_geometry(
             bounds: map_rect(*bounds)?,
             corner_radius_px: corner_radius_px.unwrap_or(6.0),
         }),
-        GuidanceMarkGeometry::Arrow { from, to } => Some(ResolvedMarkGeometry::Arrow {
-            from: map_point(*from)?,
-            to: map_point(*to)?,
-        }),
+        GuidanceMarkGeometry::Arrow { from, to } => {
+            let from = map_point(*from)?;
+            let to = map_point(*to)?;
+            let dist = (to.x - from.x).hypot(to.y - from.y);
+            (dist >= 1.0).then_some(ResolvedMarkGeometry::Arrow { from, to })
+        }
         GuidanceMarkGeometry::Label { position, text } => Some(ResolvedMarkGeometry::Label {
             position: map_point(*position)?,
             text: text.clone(),
@@ -1363,8 +1499,15 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             }
         }
         GuidanceAnchor::PixelRegion { transform, .. } => {
-            if !transform.is_valid() {
-                return Err("pixel_region anchor requires a valid finite positive transform");
+            if !transform.is_valid()
+                || transform.origin_x.abs() > MAX_SAFE_COORD
+                || transform.origin_y.abs() > MAX_SAFE_COORD
+                || transform.scale_x > MAX_SAFE_COORD
+                || transform.scale_y > MAX_SAFE_COORD
+            {
+                return Err(
+                    "pixel_region anchor requires a valid finite positive transform within safe bounds",
+                );
             }
         }
         GuidanceAnchor::OutputLocal => {
@@ -1380,8 +1523,8 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             position,
             radius_px,
         } => {
-            if !point_is_finite(*position) {
-                return Err("point position must be finite");
+            if !point_is_f32_safe(*position) {
+                return Err("point position must be finite and within safe coordinate bounds");
             }
             if let Some(r) = radius_px
                 && (!r.is_finite() || !(MIN_POINT_RADIUS_PX..=MAX_POINT_RADIUS_PX).contains(r))
@@ -1390,8 +1533,8 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             }
         }
         GuidanceMarkGeometry::Halo { center, radius_px } => {
-            if !point_is_finite(*center) {
-                return Err("halo center must be finite");
+            if !point_is_f32_safe(*center) {
+                return Err("halo center must be finite and within safe coordinate bounds");
             }
             if !radius_px.is_finite()
                 || !(MIN_HALO_RADIUS_PX..=MAX_HALO_RADIUS_PX).contains(radius_px)
@@ -1403,8 +1546,10 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             bounds,
             corner_radius_px,
         } => {
-            if !bounds.is_valid() {
-                return Err("rectangle bounds must be finite and positive");
+            if !rect_is_f32_safe(*bounds) {
+                return Err(
+                    "rectangle bounds must be finite, positive, and within safe coordinate bounds",
+                );
             }
             if let Some(cr) = corner_radius_px
                 && (!cr.is_finite() || !(0.0..=MAX_CORNER_RADIUS_PX).contains(cr))
@@ -1413,23 +1558,24 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             }
         }
         GuidanceMarkGeometry::Arrow { from, to } => {
-            if !point_is_finite(*from) || !point_is_finite(*to) {
-                return Err("arrow endpoints must be finite");
+            if !point_is_f32_safe(*from) || !point_is_f32_safe(*to) {
+                return Err("arrow endpoints must be finite and within safe coordinate bounds");
             }
-            let dx = to.x - from.x;
-            let dy = to.y - from.y;
-            if (dx * dx + dy * dy).sqrt() < 1.0
-                && !matches!(
-                    spec.anchor,
-                    GuidanceAnchor::TargetRelative { normalized: true }
-                )
-            {
+            let min_dist = if matches!(
+                spec.anchor,
+                GuidanceAnchor::TargetRelative { normalized: true }
+            ) {
+                1.0e-4
+            } else {
+                1.0
+            };
+            if (to.x - from.x).hypot(to.y - from.y) < min_dist {
                 return Err("arrow endpoints must be distinct");
             }
         }
         GuidanceMarkGeometry::Label { position, text } => {
-            if !point_is_finite(*position) {
-                return Err("label position must be finite");
+            if !point_is_f32_safe(*position) {
+                return Err("label position must be finite and within safe coordinate bounds");
             }
             *text = sanitize_inert_label_text(text)?;
         }
@@ -1437,8 +1583,8 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             if points.len() < 2 || points.len() > GUIDANCE_MAX_STROKE_POINTS {
                 return Err("ink_stroke must contain between 2 and 32 points");
             }
-            if !points.iter().copied().all(point_is_finite) {
-                return Err("ink_stroke points must be finite");
+            if !points.iter().copied().all(point_is_f32_safe) {
+                return Err("ink_stroke points must be finite and within safe coordinate bounds");
             }
             if let Some(w) = width_px
                 && (!w.is_finite() || !(MIN_STROKE_WIDTH_PX..=MAX_STROKE_WIDTH_PX).contains(w))
@@ -1451,8 +1597,10 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
             decision_id,
             action_hint,
         } => {
-            if !bounds.is_valid() {
-                return Err("pending_decision bounds must be finite and positive");
+            if !rect_is_f32_safe(*bounds) {
+                return Err(
+                    "pending_decision bounds must be finite, positive, and within safe coordinate bounds",
+                );
             }
             if decision_id.trim().is_empty() || decision_id.len() > GUIDANCE_MAX_ID_BYTES {
                 return Err("pending_decision decision_id must be non-empty and within bounds");
@@ -1469,8 +1617,23 @@ fn validate_and_sanitize_spec(spec: &mut GuidanceMarkSpec) -> Result<(), &'stati
     Ok(())
 }
 
-fn point_is_finite(point: Point2) -> bool {
-    point.x.is_finite() && point.y.is_finite()
+fn point_is_f32_safe(point: Point2) -> bool {
+    point.x.is_finite()
+        && point.y.is_finite()
+        && point.x.abs() <= MAX_SAFE_COORD
+        && point.y.abs() <= MAX_SAFE_COORD
+        && (point.x as f32).is_finite()
+        && (point.y as f32).is_finite()
+}
+
+fn rect_is_f32_safe(rect: GuidanceRect) -> bool {
+    rect.is_valid()
+        && rect.x.abs() <= MAX_SAFE_COORD
+        && rect.y.abs() <= MAX_SAFE_COORD
+        && rect.width <= MAX_SAFE_COORD
+        && rect.height <= MAX_SAFE_COORD
+        && rect.right().abs() <= MAX_SAFE_COORD
+        && rect.bottom().abs() <= MAX_SAFE_COORD
 }
 
 fn estimate_mark_memory_bytes(spec: &GuidanceMarkSpec) -> usize {

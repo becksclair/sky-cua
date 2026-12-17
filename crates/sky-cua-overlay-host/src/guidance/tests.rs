@@ -371,7 +371,7 @@ fn pending_decision_mark_is_feedback_only_and_removed_on_every_terminal_trigger(
         );
 
         // Foreign session cannot resolve session-op's pending decision.
-        let _ = store.apply(
+        let foreign_out = store.apply(
             GuidanceCommand::Invalidate {
                 event: GuidanceInvalidationEvent::DecisionResolved {
                     session_id: "other-session".to_string(),
@@ -382,6 +382,14 @@ fn pending_decision_mark_is_feedback_only_and_removed_on_every_terminal_trigger(
             1_050,
             now,
         );
+        assert!(!foreign_out.ok);
+        assert!(
+            foreign_out
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "GuidanceForeignSessionRejected")
+        );
+        assert_eq!(store.status().counters.rejected_foreign_session, 1);
         assert_eq!(store.status().pending_decision_count, 1);
 
         // Owning session resolves with trigger -> removed immediately.
@@ -976,6 +984,794 @@ fn ordinary_click_pulses_remain_independent_from_durable_guidance_marks() {
     assert!(cleared.state.unwrap().visible);
 }
 
+#[test]
+fn polled_screen_lock_clears_marks_unlock_allows_new_marks_without_resurrecting_old() {
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+    let mut env = default_env();
+
+    let old_mark = mark_spec(
+        "old-before-lock",
+        "sess-lock",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 40.0, y: 40.0 },
+            radius_px: Some(8.0),
+        },
+    );
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(old_mark)
+                },
+                1_000,
+                now
+            )
+            .ok
+    );
+    assert_eq!(store.resolve_frame(&env, 1_010, now).marks.len(), 1);
+
+    // Polled CGSSessionScreenIsLocked == true clears existing marks.
+    env.screen_locked = true;
+    assert!(store.resolve_frame(&env, 1_020, now).is_empty());
+    assert_eq!(store.status().active_mark_count, 0);
+
+    // Unlocking must clear polled lock state, allow new marks, and never resurrect old marks.
+    env.screen_locked = false;
+    assert!(store.resolve_frame(&env, 1_030, now).is_empty());
+    assert_eq!(store.status().active_mark_count, 0);
+
+    let new_mark = mark_spec(
+        "new-after-unlock",
+        "sess-lock",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 80.0, y: 90.0 },
+            radius_px: Some(8.0),
+        },
+    );
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(new_mark)
+                },
+                1_040,
+                now
+            )
+            .ok
+    );
+    let resolved = store.resolve_frame(&env, 1_050, now);
+    assert_eq!(resolved.marks.len(), 1);
+    assert_eq!(resolved.marks[0].id, "new-after-unlock");
+}
+
+#[test]
+fn control_scoped_target_relative_never_falls_back_to_whole_window_or_skips_revision_check() {
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+    let mut env = default_env();
+
+    let whole_window_bounds = GuidanceRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1200.0,
+        height: 800.0,
+    };
+    let control_bounds = GuidanceRect {
+        x: 240.0,
+        y: 180.0,
+        width: 96.0,
+        height: 32.0,
+    };
+
+    // Live window server knows whole-window bounds, and store only has a window-level observation.
+    env.live_targets.insert(
+        "99".to_string(),
+        TargetLiveState {
+            present_on_screen: true,
+            on_active_space: true,
+            owner_pid: Some(420),
+            bounds: Some(whole_window_bounds),
+            screen_id: Some("display-1".to_string()),
+            ambiguous: false,
+        },
+    );
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpdateTarget {
+                    observation: GuidanceTargetObservation {
+                        window_id: "99".to_string(),
+                        control_id: None,
+                        owner_pid: Some(420),
+                        target_revision: Some(5),
+                        screen_id: Some("display-1".to_string()),
+                        bounds: Some(whole_window_bounds),
+                        on_active_space: true,
+                        ambiguous: false,
+                        has_reliable_transform: true,
+                    },
+                },
+                1_000,
+                now,
+            )
+            .ok
+    );
+
+    // 1. Control-scoped TargetRelative mark MUST NOT fall back to whole-window bounds.
+    let mut ctrl_mark = mark_spec(
+        "ctrl-rect",
+        "sess-ctrl",
+        1,
+        GuidanceMarkGeometry::Rectangle {
+            bounds: GuidanceRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            corner_radius_px: Some(4.0),
+        },
+    );
+    ctrl_mark.scope.target = GuidanceTargetRef {
+        window_id: Some("99".to_string()),
+        control_id: Some("btn-submit".to_string()),
+        target_revision: Some(5),
+        owner_pid: Some(420),
+    };
+    ctrl_mark.anchor = GuidanceAnchor::TargetRelative { normalized: true };
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(ctrl_mark)
+                },
+                1_010,
+                now
+            )
+            .ok
+    );
+    let hidden_frame = store.resolve_frame(&env, 1_020, now);
+    assert!(
+        hidden_frame.is_empty(),
+        "control-scoped mark must hide instead of stretching to whole-window bounds"
+    );
+    assert_eq!(
+        store.unique_target_window_id(),
+        None,
+        "hidden marks must not steer stacking"
+    );
+
+    // 2. Window-scoped mark with target_revision on a window with ONLY live.bounds (no obs) MUST hide.
+    env.live_targets.insert(
+        "100".to_string(),
+        TargetLiveState {
+            present_on_screen: true,
+            on_active_space: true,
+            owner_pid: Some(420),
+            bounds: Some(whole_window_bounds),
+            screen_id: Some("display-1".to_string()),
+            ambiguous: false,
+        },
+    );
+    let mut rev_mark = mark_spec(
+        "rev-only",
+        "sess-ctrl",
+        1,
+        GuidanceMarkGeometry::Rectangle {
+            bounds: GuidanceRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            corner_radius_px: None,
+        },
+    );
+    rev_mark.scope.target = GuidanceTargetRef {
+        window_id: Some("100".to_string()),
+        control_id: None,
+        target_revision: Some(7),
+        owner_pid: Some(420),
+    };
+    rev_mark.anchor = GuidanceAnchor::TargetRelative { normalized: true };
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(rev_mark)
+                },
+                1_025,
+                now
+            )
+            .ok
+    );
+    assert!(
+        store.resolve_frame(&env, 1_030, now).is_empty(),
+        "mark requiring target_revision must not accept unverified live.bounds"
+    );
+
+    // 3. Once the exact control observation arrives with matching revision, ctrl-rect resolves to control_bounds.
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpdateTarget {
+                    observation: GuidanceTargetObservation {
+                        window_id: "99".to_string(),
+                        control_id: Some("btn-submit".to_string()),
+                        owner_pid: Some(420),
+                        target_revision: Some(5),
+                        screen_id: Some("display-1".to_string()),
+                        bounds: Some(control_bounds),
+                        on_active_space: true,
+                        ambiguous: false,
+                        has_reliable_transform: true,
+                    },
+                },
+                1_035,
+                now,
+            )
+            .ok
+    );
+    let frame = store.resolve_frame(&env, 1_040, now);
+    assert_eq!(frame.marks.len(), 1);
+    assert_eq!(frame.marks[0].id, "ctrl-rect");
+    assert_eq!(
+        frame.marks[0].geometry,
+        super::ResolvedMarkGeometry::Rectangle {
+            bounds: control_bounds,
+            corner_radius_px: 4.0,
+        }
+    );
+}
+
+#[test]
+fn rejected_generation_bumping_upsert_leaves_generation_and_existing_marks_intact() {
+    use sky_cua_platform::model::GUIDANCE_MAX_PAINT_COST_UNITS;
+
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+
+    // Session A has an active mark at generation 1.
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(mark_spec(
+                        "a-gen1",
+                        "sess-A",
+                        1,
+                        GuidanceMarkGeometry::Point {
+                            position: Point2 { x: 20.0, y: 20.0 },
+                            radius_px: Some(6.0),
+                        },
+                    )),
+                },
+                1_000,
+                now,
+            )
+            .ok
+    );
+
+    // Fill the remaining paint-cost budget with max-length ink strokes from other sessions
+    // so adding one more 32-point ink stroke exceeds GUIDANCE_MAX_PAINT_COST_UNITS even
+    // after `a-gen1` would be superseded.
+    let a_gen1_cost = store.status().paint_cost_units;
+    let stroke_points: Vec<Point2> = (0..GUIDANCE_MAX_STROKE_POINTS)
+        .map(|i| Point2 {
+            x: 10.0 + i as f64 * 2.0,
+            y: 50.0,
+        })
+        .collect();
+    let mut filler_idx = 0_usize;
+    let mut stroke_cost = 0_u32;
+    loop {
+        let current_cost = store.status().paint_cost_units;
+        if stroke_cost > 0 && current_cost + stroke_cost > GUIDANCE_MAX_PAINT_COST_UNITS {
+            break;
+        }
+        let mut s = mark_spec(
+            &format!("fill-{filler_idx}"),
+            &format!("sess-fill-{filler_idx}"),
+            1,
+            GuidanceMarkGeometry::InkStroke {
+                points: stroke_points.clone(),
+                width_px: Some(3.0),
+            },
+        );
+        s.ttl_ms = Some(10_000);
+        let out = store.apply(
+            GuidanceCommand::UpsertMark { mark: Box::new(s) },
+            1_010,
+            now,
+        );
+        assert!(out.ok);
+        if stroke_cost == 0 {
+            stroke_cost = store.status().paint_cost_units - current_cost;
+        }
+        filler_idx += 1;
+    }
+    while store.status().paint_cost_units - a_gen1_cost + stroke_cost
+        <= GUIDANCE_MAX_PAINT_COST_UNITS
+    {
+        let p = mark_spec(
+            &format!("pad-{filler_idx}"),
+            &format!("sess-pad-{filler_idx}"),
+            1,
+            GuidanceMarkGeometry::Point {
+                position: Point2 { x: 10.0, y: 10.0 },
+                radius_px: Some(6.0),
+            },
+        );
+        assert!(
+            store
+                .apply(
+                    GuidanceCommand::UpsertMark { mark: Box::new(p) },
+                    1_015,
+                    now
+                )
+                .ok
+        );
+        filler_idx += 1;
+    }
+
+    let before_count = store.status().active_mark_count;
+
+    // Session A attempts a generation-2 upsert that overflows the paint-cost budget.
+    let overflow = store.apply(
+        GuidanceCommand::UpsertMark {
+            mark: Box::new(mark_spec(
+                "a-gen2-heavy",
+                "sess-A",
+                2,
+                GuidanceMarkGeometry::InkStroke {
+                    points: stroke_points,
+                    width_px: Some(3.0),
+                },
+            )),
+        },
+        1_020,
+        now,
+    );
+    assert!(!overflow.ok);
+    assert!(!overflow.changed);
+    assert!(
+        overflow
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "GuidancePaintBudgetExceeded")
+    );
+    // Existing generation-1 mark MUST remain intact and visible!
+    assert_eq!(store.status().active_mark_count, before_count);
+    assert!(store.status().marks.iter().any(|m| m.id == "a-gen1"));
+
+    // Generation MUST NOT have advanced to 2: a generation-1 update on `a-gen1` still succeeds.
+    let gen1_update = store.apply(
+        GuidanceCommand::UpsertMark {
+            mark: Box::new(mark_spec(
+                "a-gen1",
+                "sess-A",
+                1,
+                GuidanceMarkGeometry::Point {
+                    position: Point2 { x: 30.0, y: 30.0 },
+                    radius_px: Some(8.0),
+                },
+            )),
+        },
+        1_030,
+        now,
+    );
+    assert!(gen1_update.ok && gen1_update.changed);
+}
+
+#[test]
+fn json_deserialized_mark_defaults_require_capture_exclusion_true_and_fails_closed() {
+    let raw = r#"{
+        "id": "default-excl",
+        "scope": {
+            "session_id": "sess-json",
+            "generation": 1,
+            "target": {}
+        },
+        "anchor": { "mode": "desktop_logical" },
+        "geometry": {
+            "kind": "point",
+            "position": { "x": 50.0, "y": 50.0 }
+        }
+    }"#;
+    let spec: GuidanceMarkSpec = serde_json::from_str(raw).expect("deserialize GuidanceMarkSpec");
+    assert!(
+        spec.require_capture_exclusion,
+        "require_capture_exclusion must default to true (fail-closed)"
+    );
+
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(spec)
+                },
+                1_000,
+                now
+            )
+            .ok
+    );
+
+    let mut unverified = default_env();
+    unverified.capture_exclusion_proven = false;
+    assert!(store.resolve_frame(&unverified, 1_010, now).is_empty());
+    assert_eq!(store.status().counters.hidden_on_capture_fallback, 1);
+}
+
+#[test]
+fn rejects_huge_f64_coords_and_zero_length_normalized_arrows() {
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+
+    // Huge f64 coordinate that would overflow f32 to INFINITY.
+    let huge = mark_spec(
+        "huge-coord",
+        "sess-num",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 1.0e40, y: 10.0 },
+            radius_px: Some(8.0),
+        },
+    );
+    assert!(
+        !store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(huge)
+                },
+                1_000,
+                now
+            )
+            .ok
+    );
+
+    // Normalized TargetRelative arrow with identical endpoints (`from == to`).
+    let mut zero_arrow = mark_spec(
+        "zero-arrow",
+        "sess-num",
+        1,
+        GuidanceMarkGeometry::Arrow {
+            from: Point2 { x: 0.5, y: 0.5 },
+            to: Point2 { x: 0.5, y: 0.5 },
+        },
+    );
+    zero_arrow.anchor = GuidanceAnchor::TargetRelative { normalized: true };
+    assert!(
+        !store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(zero_arrow)
+                },
+                1_010,
+                now
+            )
+            .ok
+    );
+}
+
+#[test]
+fn screen_scoped_marks_do_not_spill_across_displays() {
+    use crate::guidance::build_surface_primitives;
+    use crate::surface_host::geometry::OutputGeometry;
+
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+    let mut env = default_env();
+    env.screens.push(ScreenDescriptor {
+        screen_id: "display-2".to_string(),
+        origin_x: 1440.0,
+        origin_y: 0.0,
+        width: 1440.0,
+        height: 900.0,
+    });
+
+    // Place a mark right near the display-1 / display-2 seam, scoped exclusively to display-1.
+    let mut seam_mark = mark_spec(
+        "seam-halo",
+        "sess-multi",
+        1,
+        GuidanceMarkGeometry::Halo {
+            center: Point2 {
+                x: 1438.0,
+                y: 200.0,
+            },
+            radius_px: 30.0,
+        },
+    );
+    seam_mark.scope.screen_id = Some("display-1".to_string());
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(seam_mark)
+                },
+                1_000,
+                now
+            )
+            .ok
+    );
+
+    let frame = store.resolve_frame(&env, 1_010, now);
+    assert_eq!(frame.marks.len(), 1);
+
+    let out1 = Some(OutputGeometry {
+        position: (0, 0),
+        logical_size: Some((1440, 900)),
+        px_per_mm: 4.7,
+        render_scale: 1.0,
+        refresh_mhz: Some(60_000),
+    });
+    let out2 = Some(OutputGeometry {
+        position: (1440, 0),
+        logical_size: Some((1440, 900)),
+        px_per_mm: 4.7,
+        render_scale: 1.0,
+        refresh_mhz: Some(60_000),
+    });
+
+    let prims_d1 = build_surface_primitives(&frame, out1, Some("display-1"), 1440, 900, 1.0);
+    let prims_d2 = build_surface_primitives(&frame, out2, Some("display-2"), 1440, 900, 1.0);
+    assert!(!prims_d1.is_empty(), "display-1 should render seam-halo");
+    assert!(
+        prims_d2.is_empty(),
+        "display-2 must not render a mark scoped exclusively to display-1"
+    );
+    // Verify direct u32 flags carry non-zero primitive kind without f32 bit-packing.
+    assert_ne!(prims_d1[0].flags & 0xFF, 0);
+}
+
+#[test]
+fn space_became_inactive_clears_region_marks_and_observed_screen_marks() {
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+
+    // 1. Region mark (`window_id: None`, `screen_id: None`) cleared on `SpaceBecameInactive { screen_id: None }`.
+    let region_mark = mark_spec(
+        "region-1",
+        "sess-space",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 100.0, y: 100.0 },
+            radius_px: Some(8.0),
+        },
+    );
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(region_mark)
+                },
+                1_000,
+                now
+            )
+            .ok
+    );
+    let cleared = store.apply(
+        GuidanceCommand::Invalidate {
+            event: GuidanceInvalidationEvent::SpaceBecameInactive { screen_id: None },
+        },
+        1_010,
+        now,
+    );
+    assert!(cleared.ok && cleared.changed);
+    assert_eq!(store.status().active_mark_count, 0);
+
+    // 2. Window mark without explicit `scope.screen_id` whose observation lies on `display-1`
+    //    must be cleared when `SpaceBecameInactive { screen_id: Some("display-1") }` fires,
+    //    while a mark on `display-2` remains.
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpdateTarget {
+                    observation: GuidanceTargetObservation {
+                        window_id: "w1".to_string(),
+                        control_id: None,
+                        owner_pid: Some(100),
+                        target_revision: Some(1),
+                        screen_id: Some("display-1".to_string()),
+                        bounds: Some(GuidanceRect {
+                            x: 10.0,
+                            y: 10.0,
+                            width: 100.0,
+                            height: 100.0,
+                        }),
+                        on_active_space: true,
+                        ambiguous: false,
+                        has_reliable_transform: true,
+                    },
+                },
+                1_020,
+                now,
+            )
+            .ok
+    );
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpdateTarget {
+                    observation: GuidanceTargetObservation {
+                        window_id: "w2".to_string(),
+                        control_id: None,
+                        owner_pid: Some(200),
+                        target_revision: Some(1),
+                        screen_id: Some("display-2".to_string()),
+                        bounds: Some(GuidanceRect {
+                            x: 1500.0,
+                            y: 10.0,
+                            width: 100.0,
+                            height: 100.0,
+                        }),
+                        on_active_space: true,
+                        ambiguous: false,
+                        has_reliable_transform: true,
+                    },
+                },
+                1_021,
+                now,
+            )
+            .ok
+    );
+    let mut m1 = mark_spec(
+        "m-w1",
+        "sess-space",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 20.0, y: 20.0 },
+            radius_px: Some(8.0),
+        },
+    );
+    m1.scope.target.window_id = Some("w1".to_string());
+    let mut m2 = mark_spec(
+        "m-w2",
+        "sess-space",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 1520.0, y: 20.0 },
+            radius_px: Some(8.0),
+        },
+    );
+    m2.scope.target.window_id = Some("w2".to_string());
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark { mark: Box::new(m1) },
+                1_022,
+                now
+            )
+            .ok
+    );
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark { mark: Box::new(m2) },
+                1_023,
+                now
+            )
+            .ok
+    );
+
+    let d1_inactive = store.apply(
+        GuidanceCommand::Invalidate {
+            event: GuidanceInvalidationEvent::SpaceBecameInactive {
+                screen_id: Some("display-1".to_string()),
+            },
+        },
+        1_030,
+        now,
+    );
+    assert!(d1_inactive.ok && d1_inactive.changed);
+    let remaining: Vec<_> = store.status().marks.into_iter().map(|m| m.id).collect();
+    assert_eq!(remaining, vec!["m-w2".to_string()]);
+}
+
+#[test]
+fn observations_and_session_generations_stay_strictly_bounded() {
+    let mut store = GuidanceStore::new();
+    let now = Instant::now();
+
+    // Anchor one mark to window "active-w" control "ctrl-0".
+    let mut m = mark_spec(
+        "m-active",
+        "sess-0",
+        1,
+        GuidanceMarkGeometry::Point {
+            position: Point2 { x: 0.5, y: 0.5 },
+            radius_px: Some(6.0),
+        },
+    );
+    m.scope.target.window_id = Some("active-w".to_string());
+    m.scope.target.control_id = Some("ctrl-0".to_string());
+    m.anchor = GuidanceAnchor::TargetRelative { normalized: true };
+    assert!(
+        store
+            .apply(
+                GuidanceCommand::UpsertMark { mark: Box::new(m) },
+                1_000,
+                now
+            )
+            .ok
+    );
+
+    // Spam 220 distinct control_id observations on the same active window.
+    for i in 0..220_u32 {
+        assert!(
+            store
+                .apply(
+                    GuidanceCommand::UpdateTarget {
+                        observation: GuidanceTargetObservation {
+                            window_id: "active-w".to_string(),
+                            control_id: Some(format!("ctrl-{i}")),
+                            owner_pid: Some(10),
+                            target_revision: Some(1),
+                            screen_id: Some("display-1".to_string()),
+                            bounds: Some(GuidanceRect {
+                                x: 10.0,
+                                y: 10.0,
+                                width: 50.0,
+                                height: 20.0,
+                            }),
+                            on_active_space: true,
+                            ambiguous: false,
+                            has_reliable_transform: true,
+                        },
+                    },
+                    1_000 + u64::from(i),
+                    now,
+                )
+                .ok
+        );
+    }
+    // Active mark's own observation ("ctrl-0") was preserved while unreferenced ones were pruned.
+    let frame = store.resolve_frame(&default_env(), 1_300, now);
+    assert_eq!(frame.marks.len(), 1);
+
+    // Cycle 200 short-lived sessions and verify session table pruning does not break active session-0.
+    for i in 1..=200_u32 {
+        let sess = format!("transient-{i}");
+        let tm = mark_spec(
+            &format!("tm-{i}"),
+            &sess,
+            1,
+            GuidanceMarkGeometry::Point {
+                position: Point2 { x: 10.0, y: 10.0 },
+                radius_px: None,
+            },
+        );
+        assert!(
+            store
+                .apply(
+                    GuidanceCommand::UpsertMark { mark: Box::new(tm) },
+                    2_000 + u64::from(i),
+                    now
+                )
+                .ok
+        );
+        assert!(
+            store
+                .apply(
+                    GuidanceCommand::ClearSession {
+                        session_id: sess,
+                        generation: None,
+                        reason: GuidanceClearReason::ExplicitClear,
+                    },
+                    2_000 + u64::from(i),
+                    now
+                )
+                .ok
+        );
+    }
+    assert_eq!(store.status().active_mark_count, 1);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod gpu_tests {
     use super::*;
@@ -1141,14 +1937,16 @@ mod gpu_tests {
             );
             let frame = store.resolve_frame(&env, 1_010, now);
             assert_eq!(frame.marks.len(), 1, "expected 1 resolved mark for {name}");
-            let prims_1x = build_surface_primitives(&frame, output, 320, 240, 1.0);
+            let prims_1x =
+                build_surface_primitives(&frame, output, Some("display-1"), 320, 240, 1.0);
             assert!(!prims_1x.is_empty(), "expected GPU primitives for {name}");
             let rgba_1x = render(&device, &queue, 1.0, 500, false, &prims_1x);
             let lit_1x = non_transparent_pixels(&rgba_1x);
             assert!(lit_1x > 20, "{name} drew too few pixels at 1x: {lit_1x}");
 
             // 2x HiDPI scale check: pixel area grows cleanly (~4x).
-            let prims_2x = build_surface_primitives(&frame, output, 320, 240, 2.0);
+            let prims_2x =
+                build_surface_primitives(&frame, output, Some("display-1"), 320, 240, 2.0);
             let rgba_2x = render(&device, &queue, 2.0, 500, false, &prims_2x);
             let lit_2x = non_transparent_pixels(&rgba_2x);
             assert!(
@@ -1184,7 +1982,8 @@ mod gpu_tests {
             // Expiry leaves ZERO residual pixels.
             let expired_frame = store.resolve_frame(&env, 10_000, now);
             assert!(expired_frame.is_empty());
-            let empty_prims = build_surface_primitives(&expired_frame, output, 320, 240, 1.0);
+            let empty_prims =
+                build_surface_primitives(&expired_frame, output, Some("display-1"), 320, 240, 1.0);
             let cleared_rgba = render(&device, &queue, 1.0, 10_000, false, &empty_prims);
             assert_eq!(
                 non_transparent_pixels(&cleared_rgba),
@@ -1235,7 +2034,7 @@ mod gpu_tests {
             !rm_frame.animating,
             "reduced motion must disable continuous animation ticks"
         );
-        let prims = build_surface_primitives(&rm_frame, output, 320, 240, 1.0);
+        let prims = build_surface_primitives(&rm_frame, output, Some("display-1"), 320, 240, 1.0);
         let frame_a = render(&device, &queue, 1.0, 100, true, &prims);
         let frame_b = render(&device, &queue, 1.0, 1_350, true, &prims);
         assert_eq!(
@@ -1274,7 +2073,7 @@ mod gpu_tests {
                     .ok
             );
             let f = mstore.resolve_frame(&env, 5_000 + iter * 10, Instant::now());
-            let p = build_surface_primitives(&f, output, 320, 240, 1.0);
+            let p = build_surface_primitives(&f, output, Some("display-1"), 320, 240, 1.0);
             let img = render(&device, &queue, 1.0, 500, false, &p);
             assert!(non_transparent_pixels(&img) > 0);
             mstore.record_presented(&f, Instant::now());
@@ -1297,7 +2096,7 @@ mod gpu_tests {
                     .ok
             );
             let cf = mstore.resolve_frame(&env, 5_005 + iter * 10, Instant::now());
-            let cp = build_surface_primitives(&cf, output, 320, 240, 1.0);
+            let cp = build_surface_primitives(&cf, output, Some("display-1"), 320, 240, 1.0);
             let cimg = render(&device, &queue, 1.0, 505, false, &cp);
             assert_eq!(non_transparent_pixels(&cimg), 0);
             mstore.record_presented(&cf, Instant::now());

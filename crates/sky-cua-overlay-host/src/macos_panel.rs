@@ -491,6 +491,15 @@ impl SurfacePlatform for MacosPanelPlatform {
         }
     }
 
+    fn maintain_stacking(&mut self) -> bool {
+        if self.stacking_target.is_none() || self.presence == PanelPresence::OrderedOut {
+            return false;
+        }
+        let previous_panel = self.target_panel;
+        let ok = self.sync_stacking();
+        !ok || self.target_panel != previous_panel
+    }
+
     fn shows_cursor_on(&self, index: usize) -> bool {
         // With separate Spaces the window server clips a spanning window to
         // one display. The part of its frame beyond that edge can belong to
@@ -709,9 +718,17 @@ fn session_screen_is_locked() -> bool {
             objc2_core_foundation::CFType,
         >,
     > = unsafe { objc2_core_foundation::CFRetained::cast_unchecked(dict) };
-    dict.get(&key)
-        .and_then(|value| value.downcast::<objc2_core_foundation::CFBoolean>().ok())
-        .is_some_and(|locked| locked.value())
+    let Some(value) = dict.get(&key) else {
+        return false;
+    };
+    match value.downcast::<objc2_core_foundation::CFBoolean>() {
+        Ok(locked) => locked.value(),
+        Err(value) => value
+            .downcast::<objc2_core_foundation::CFNumber>()
+            .ok()
+            .and_then(|number| number.as_i64())
+            .is_some_and(|v| v != 0),
+    }
 }
 
 /// Marks `changed` whenever a display is attached, detached, rearranged, or

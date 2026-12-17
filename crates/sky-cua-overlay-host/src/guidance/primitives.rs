@@ -48,15 +48,26 @@ pub struct GuidancePrimitive {
     /// - Segment/ArrowHead: `(p0_x, p0_y, p1_x, p1_y)`
     /// - Glyph: `(u_min, v_min, u_max, v_max)`
     pub geom_a: [f32; 4],
-    /// Kind-specific geometry B: `(stroke_or_radius_px, corner_or_aux_px, fill_alpha, packed_flags)`
-    /// where `packed_flags` bit-casts `kind | (animated << 8) | (render_scale_tenths << 16)`.
-    pub geom_b: [f32; 4],
+    /// Stroke width or half-width parameter in physical px.
+    pub stroke_px: f32,
+    /// Corner radius or auxiliary parameter in physical px.
+    pub aux_px: f32,
+    /// Translucent interior fill alpha in `0..=1`.
+    pub fill_alpha: f32,
+    /// Direct integer flags: `kind | (animated << 8) | (render_scale_tenths << 16)`.
+    /// Stored as `u32` (never bitcast through `f32`) to avoid subnormal flush-to-zero.
+    pub flags: u32,
     /// Straight sRGB color `(r, g, b, alpha)` in `0..=1`.
     pub color: [f32; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<GuidancePrimitive>() == 64);
 const _: () = assert!(std::mem::align_of::<GuidancePrimitive>() == 4);
+const _: () = assert!(std::mem::offset_of!(GuidancePrimitive, stroke_px) == 32);
+const _: () = assert!(std::mem::offset_of!(GuidancePrimitive, aux_px) == 36);
+const _: () = assert!(std::mem::offset_of!(GuidancePrimitive, fill_alpha) == 40);
+const _: () = assert!(std::mem::offset_of!(GuidancePrimitive, flags) == 44);
+const _: () = assert!(std::mem::offset_of!(GuidancePrimitive, color) == 48);
 
 /// Uniform header for the guidance shader (32 bytes, 16-byte aligned).
 #[repr(C)]
@@ -85,10 +96,9 @@ pub fn guidance_primitives_as_bytes(values: &[GuidancePrimitive]) -> &[u8] {
     }
 }
 
-fn pack_flags(kind: u32, animated: bool, render_scale: f32) -> f32 {
+pub(crate) fn pack_flags(kind: u32, animated: bool, render_scale: f32) -> u32 {
     let scale_tenths = (render_scale.clamp(1.0, 8.0) * 10.0).round() as u32;
-    let bits = (kind & 0xFF) | (u32::from(animated) << 8) | ((scale_tenths & 0xFF) << 16);
-    f32::from_bits(bits)
+    (kind & 0xFF) | (u32::from(animated) << 8) | ((scale_tenths & 0xFF) << 16)
 }
 
 fn tone_rgba(tone: GuidanceTone) -> [f32; 4] {
@@ -108,6 +118,7 @@ fn tone_rgba(tone: GuidanceTone) -> [f32; 4] {
 pub fn build_surface_primitives(
     frame: &ResolvedGuidanceFrame,
     output: Option<OutputGeometry>,
+    surface_screen_id: Option<&str>,
     surface_width: u32,
     surface_height: u32,
     render_scale: f32,
@@ -122,6 +133,13 @@ pub fn build_surface_primitives(
     for mark in &frame.marks {
         if out.len() >= MAX_GUIDANCE_PRIMITIVES {
             break;
+        }
+        // Keep screen-scoped marks strictly on their scoped display (no seam spill).
+        if let (Some(expected_screen), Some(actual_screen)) =
+            (mark.screen_id.as_deref(), surface_screen_id)
+            && expected_screen != actual_screen
+        {
+            continue;
         }
         let color = tone_rgba(mark.tone);
         let animated = !mark.reduced_motion;
@@ -152,7 +170,10 @@ pub fn build_surface_primitives(
                 out.push(GuidancePrimitive {
                     bounds_px: [cx - pad, cy - pad, cx + pad, cy + pad],
                     geom_a: [cx, cy, r, r],
-                    geom_b: [2.5 * scale, 0.0, 0.30, pack_flags(PRIM_POINT, false, scale)],
+                    stroke_px: 2.5 * scale,
+                    aux_px: 0.0,
+                    fill_alpha: 0.30,
+                    flags: pack_flags(PRIM_POINT, false, scale),
                     color,
                 });
             }
@@ -174,7 +195,10 @@ pub fn build_surface_primitives(
                 out.push(GuidancePrimitive {
                     bounds_px: [cx - pad, cy - pad, cx + pad, cy + pad],
                     geom_a: [cx, cy, r, r],
-                    geom_b: [stroke, 0.0, 0.14, pack_flags(PRIM_HALO, animated, scale)],
+                    stroke_px: stroke,
+                    aux_px: 0.0,
+                    fill_alpha: 0.14,
+                    flags: pack_flags(PRIM_HALO, animated, scale),
                     color,
                 });
             }
@@ -213,7 +237,10 @@ pub fn build_surface_primitives(
                 let (x1, y1) = to_phys(*to);
                 let dx = x1 - x0;
                 let dy = y1 - y0;
-                let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                let len = (dx * dx + dy * dy).sqrt();
+                if !len.is_finite() || len < 1.0 {
+                    continue;
+                }
                 let ux = dx / len;
                 let uy = dy / len;
                 let head_len = (14.0 * scale).min(len * 0.45);
@@ -229,7 +256,10 @@ pub fn build_surface_primitives(
                         y0.max(shaft_end_y) + pad,
                     ],
                     geom_a: [x0, y0, shaft_end_x, shaft_end_y],
-                    geom_b: [stroke, 0.0, 0.0, pack_flags(PRIM_SEGMENT, false, scale)],
+                    stroke_px: stroke,
+                    aux_px: 0.0,
+                    fill_alpha: 0.0,
+                    flags: pack_flags(PRIM_SEGMENT, false, scale),
                     color,
                 });
                 if out.len() < MAX_GUIDANCE_PRIMITIVES {
@@ -244,12 +274,10 @@ pub fn build_surface_primitives(
                             y1.max(base_y) + head_pad,
                         ],
                         geom_a: [base_x, base_y, x1, y1],
-                        geom_b: [
-                            head_len * 0.55,
-                            0.0,
-                            0.0,
-                            pack_flags(PRIM_ARROW_HEAD, false, scale),
-                        ],
+                        stroke_px: head_len * 0.55,
+                        aux_px: 0.0,
+                        fill_alpha: 0.0,
+                        flags: pack_flags(PRIM_ARROW_HEAD, false, scale),
                         color,
                     });
                 }
@@ -298,7 +326,10 @@ pub fn build_surface_primitives(
                             y0.max(y1) + pad,
                         ],
                         geom_a: [x0, y0, x1, y1],
-                        geom_b: [stroke, 0.0, 0.0, pack_flags(PRIM_SEGMENT, false, scale)],
+                        stroke_px: stroke,
+                        aux_px: 0.0,
+                        fill_alpha: 0.0,
+                        flags: pack_flags(PRIM_SEGMENT, false, scale),
                         color,
                     });
                 }
@@ -372,12 +403,10 @@ fn push_rect_primitive(
     out.push(GuidancePrimitive {
         bounds_px: [x - pad, y - pad, x + w + pad, y + h + pad],
         geom_a: [cx, cy, w * 0.5, h * 0.5],
-        geom_b: [
-            stroke,
-            corner_radius_px * scale,
-            fill_alpha,
-            pack_flags(kind, animated, scale),
-        ],
+        stroke_px: stroke,
+        aux_px: corner_radius_px * scale,
+        fill_alpha,
+        flags: pack_flags(kind, animated, scale),
         color,
     });
 }
@@ -424,12 +453,10 @@ fn push_label_primitives(
             anchor_y + box_h + 2.0,
         ],
         geom_a: [cx, cy, box_w * 0.5, box_h * 0.5],
-        geom_b: [
-            1.5 * scale,
-            6.0 * scale,
-            1.0,
-            pack_flags(PRIM_FILLED_PILL, false, scale),
-        ],
+        stroke_px: 1.5 * scale,
+        aux_px: 6.0 * scale,
+        fill_alpha: 1.0,
+        flags: pack_flags(PRIM_FILLED_PILL, false, scale),
         color: bg_color,
     });
 
@@ -451,7 +478,10 @@ fn push_label_primitives(
         out.push(GuidancePrimitive {
             bounds_px: [gx, gy, gx + glyph_w, gy + glyph_h],
             geom_a: [u0, 0.0, u1, 7.0 / FONT_ATLAS_HEIGHT as f32],
-            geom_b: [0.0, 0.0, 0.0, pack_flags(PRIM_GLYPH, false, scale)],
+            stroke_px: 0.0,
+            aux_px: 0.0,
+            fill_alpha: 0.0,
+            flags: pack_flags(PRIM_GLYPH, false, scale),
             color: text_color,
         });
     }

@@ -333,21 +333,30 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
     }
 
     fn sync_stacking_target(&mut self) {
-        let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
         let guidance_window = self.guidance.unique_target_window_id();
+        let _ = self.sync_stacking_target_for(guidance_window.as_deref());
+    }
+
+    fn sync_stacking_target_for(&mut self, guidance_window: Option<&str>) -> Option<String> {
+        let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
         let window_handle = if cursor_visible {
             self.state
                 .as_ref()
                 .and_then(|state| state.window_handle.as_deref())
-                .or(guidance_window.as_deref())
+                .or(guidance_window)
+        } else if guidance_window.is_some() {
+            guidance_window
         } else if self.guidance.has_marks() {
-            guidance_window.as_deref()
+            // Multiple visible windows or desktop-scoped marks float at overlay level
+            // rather than pinning to an unrelated stale cursor window.
+            None
         } else {
             self.state
                 .as_ref()
                 .and_then(|state| state.window_handle.as_deref())
         };
         self.platform.set_stacking_target(window_handle);
+        window_handle.map(str::to_string)
     }
 
     /// Hides the cursor. A sequence-bearing hide is a capture barrier: the
@@ -543,11 +552,42 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         }
         let _ = self.guidance.expire(current_epoch_ms(), Instant::now());
         let _ = self.follow_tracked_pointer();
-        if self.should_animate() {
+        let should_render = if self.should_animate() {
+            true
+        } else {
+            self.revalidate_guidance_on_tick()
+        };
+        if should_render {
             let _ = self.render_current();
         }
         // An error can arrive while this tick renders.
         self.fail_closed_on_late_failure();
+    }
+
+    /// Re-validates static or reduced-motion guidance marks against live window-server,
+    /// Space, owner-PID, lock-screen, and stacking state on the idle tick cadence
+    /// without issuing GPU draws when steady.
+    fn revalidate_guidance_on_tick(&mut self) -> bool {
+        if !self.guidance.has_marks() && self.last_guidance.is_empty() {
+            return false;
+        }
+        let env = self.presentation_env();
+        let resolved = self
+            .guidance
+            .resolve_frame(&env, current_epoch_ms(), Instant::now());
+        let visuals_changed =
+            !resolved.same_visuals(&self.last_guidance) || self.guidance.needs_present();
+        if visuals_changed {
+            let _ = self.sync_stacking_target_for(resolved.stacking_window_id.as_deref());
+            return true;
+        }
+        if !resolved.is_empty() {
+            let _ = self.sync_stacking_target_for(resolved.stacking_window_id.as_deref());
+            if self.platform.maintain_stacking() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Ticks drop render errors, so a late acquire error fails the renderer
@@ -841,7 +881,8 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         let cursor_visible = self.state.as_ref().is_some_and(|state| state.visible);
         let guidance_visible = !resolved_guidance.is_empty();
         let surface_visible = cursor_visible || guidance_visible;
-        self.sync_stacking_target();
+        let active_stacking_target =
+            self.sync_stacking_target_for(resolved_guidance.stacking_window_id.as_deref());
         // A renderer that failed closed presents nothing, so the platform is
         // not asked to bring its surfaces on screen for it.
         if let SelectedRenderer::Unsupported { reason } = &self.renderer {
@@ -872,6 +913,7 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
                 idle,
                 now_ms,
                 cursor_visible,
+                active_stacking_target.as_deref(),
                 &resolved_guidance,
                 &mut motion_frame,
             )
@@ -893,10 +935,10 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             self.last_guidance = resolved_guidance;
             FrameOutcome::NothingToShow
         } else if self.platform.waiting_for_target() {
-            self.last_guidance = resolved_guidance;
+            self.last_guidance.animating = resolved_guidance.animating;
             FrameOutcome::AwaitingTarget
         } else {
-            self.last_guidance = resolved_guidance;
+            self.last_guidance.animating = resolved_guidance.animating;
             FrameOutcome::AwaitingSurfaces
         };
 
@@ -913,11 +955,14 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
         _idle: DeviceIdle,
         now_ms: u64,
         cursor_visible: bool,
+        active_stacking_target: Option<&str>,
         guidance_frame: &ResolvedGuidanceFrame,
         motion_frame: &mut Option<MotionFrame>,
     ) -> Result<()> {
         let glow_active = self.glow_active();
         let guidance_reduced_motion = self.guidance.reduced_motion();
+        let guidance_shares_stacking = guidance_frame.stacking_window_id.is_some()
+            && guidance_frame.stacking_window_id.as_deref() == active_stacking_target;
         for index in 0..self.platform.surface_count() {
             let slot = self.platform.slot(index);
             if !slot.active() {
@@ -932,11 +977,18 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             let render_scale = slot.geometry.map_or(1.0, |geometry| geometry.render_scale);
             self.platform
                 .prepare_surface(index, width, height, render_scale);
+            let surface_screen_id = self.platform.surface_screen_id(index);
             let guidance = if !guidance_frame.is_empty()
-                && (guidance_frame.stacking_window_id.is_none()
-                    || self.platform.shows_cursor_on(index))
+                && (!guidance_shares_stacking || self.platform.shows_cursor_on(index))
             {
-                build_surface_primitives(guidance_frame, slot.geometry, width, height, render_scale)
+                build_surface_primitives(
+                    guidance_frame,
+                    slot.geometry,
+                    surface_screen_id.as_deref(),
+                    width,
+                    height,
+                    render_scale,
+                )
             } else {
                 Vec::new()
             };

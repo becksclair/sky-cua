@@ -329,9 +329,10 @@ pub struct GuidanceMarkSpec {
     pub ttl_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduced_motion: Option<bool>,
-    /// When true, hide this mark automatically if the host cannot prove #132
-    /// pixel-level capture exclusion on the current OS.
-    #[serde(default)]
+    /// When true (the fail-closed default), hide this mark automatically if the
+    /// host cannot prove #132 pixel-level capture exclusion on the current OS.
+    /// Set to `false` only when the caller coordinates an explicit capture barrier.
+    #[serde(default = "default_true")]
     pub require_capture_exclusion: bool,
     #[serde(default)]
     pub authority: GuidanceAuthority,

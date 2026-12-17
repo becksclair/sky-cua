@@ -10,14 +10,20 @@
 //!   cargo run -p sky-cua-overlay-host --example guide_only
 //!   cargo run -p sky-cua-overlay-host --example guide_only -- --socket /path/to/agent-cursor.sock
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use sky_cua_overlay_host::{NoopOverlayBackend, OverlayHostMessage, OverlayHostReply};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(unix)]
+use sky_cua_overlay_host::OverlayHostReply;
+use sky_cua_overlay_host::{NoopOverlayBackend, OverlayHostMessage};
 use sky_cua_platform::model::{
     GuidanceAnchor, GuidanceAuthority, GuidanceClearReason, GuidanceCommand,
     GuidanceInvalidationEvent, GuidanceMarkGeometry, GuidanceMarkSpec, GuidanceRect, GuidanceScope,

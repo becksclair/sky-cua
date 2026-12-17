@@ -28,7 +28,10 @@ struct GuidanceUniform {
 struct GuidancePrimitive {
     bounds_px: vec4<f32>,
     geom_a: vec4<f32>,
-    geom_b: vec4<f32>,
+    stroke_px: f32,
+    aux_px: f32,
+    fill_alpha: f32,
+    flags: u32,
     color: vec4<f32>,
 };
 
@@ -121,7 +124,7 @@ fn vs_guidance(
 fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
     let p = primitives.items[min(in.instance_id, 511u)];
     let pixel = in.position.xy;
-    let flags = bitcast<u32>(p.geom_b.w);
+    let flags = p.flags;
     let kind = flags & 0xFFu;
     let animated = ((flags >> 8u) & 1u) != 0u && gframe.flags.y == 0u;
     let scale = max(f32((flags >> 16u) & 0xFFu) * 0.1, 1.0);
@@ -131,7 +134,7 @@ fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
         let d = length(pixel - p.geom_a.xy);
         let radius = p.geom_a.z;
         let core = 1.0 - smoothstep(radius * 0.42 - aa, radius * 0.42 + aa, d);
-        let ring = 1.0 - smoothstep(p.geom_b.x * 0.5, p.geom_b.x * 0.5 + aa, abs(d - radius));
+        let ring = 1.0 - smoothstep(p.stroke_px * 0.5, p.stroke_px * 0.5 + aa, abs(d - radius));
         let alpha = max(core, ring) * p.color.a;
         let tint = mix(p.color.rgb, vec3<f32>(1.0, 1.0, 1.0), core * 0.45);
         return premul(tint, alpha);
@@ -147,27 +150,27 @@ fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
         }
         let d = length(pixel - p.geom_a.xy);
         let radius = max(p.geom_a.z + radius_mod, 2.0);
-        let stroke = max(p.geom_b.x, 1.5);
+        let stroke = max(p.stroke_px, 1.5);
         let ring = 1.0 - smoothstep(stroke * 0.5, stroke * 0.5 + aa, abs(d - radius));
         let soft = exp(-abs(d - radius) / max(stroke * 2.4, 2.0)) * 0.35;
-        let inner = (1.0 - smoothstep(radius - aa, radius + aa, d)) * p.geom_b.z;
+        let inner = (1.0 - smoothstep(radius - aa, radius + aa, d)) * p.fill_alpha;
         let alpha = saturate(max(max(ring, soft), inner)) * p.color.a * pulse;
         return premul(p.color.rgb, alpha);
     }
 
     if kind == PRIM_RECT {
         let local = pixel - p.geom_a.xy;
-        let d = sd_rounded_box(local, p.geom_a.zw, p.geom_b.y);
-        let stroke = max(p.geom_b.x, 1.5);
+        let d = sd_rounded_box(local, p.geom_a.zw, p.aux_px);
+        let stroke = max(p.stroke_px, 1.5);
         let border = 1.0 - smoothstep(stroke * 0.5, stroke * 0.5 + aa, abs(d));
-        let fill = (1.0 - smoothstep(-aa, aa, d)) * p.geom_b.z;
+        let fill = (1.0 - smoothstep(-aa, aa, d)) * p.fill_alpha;
         let alpha = saturate(max(border, fill)) * p.color.a;
         return premul(p.color.rgb, alpha);
     }
 
     if kind == PRIM_SEGMENT {
         let d = sd_segment(pixel, p.geom_a.xy, p.geom_a.zw);
-        let half_w = max(p.geom_b.x * 0.5, 0.75);
+        let half_w = max(p.stroke_px * 0.5, 0.75);
         let cov = 1.0 - smoothstep(half_w - aa * 0.6, half_w + aa * 0.6, d);
         return premul(p.color.rgb, cov * p.color.a);
     }
@@ -175,9 +178,14 @@ fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
     if kind == PRIM_ARROW_HEAD {
         let base = p.geom_a.xy;
         let tip = p.geom_a.zw;
-        let dir = normalize(tip - base + vec2<f32>(0.0001, 0.0));
+        let delta = tip - base;
+        let len = length(delta);
+        if len < 0.5 {
+            return vec4<f32>(0.0);
+        }
+        let dir = delta / len;
         let perp = vec2<f32>(-dir.y, dir.x);
-        let half_w = max(p.geom_b.x, 2.0);
+        let half_w = max(p.stroke_px, 2.0);
         let left = base + perp * half_w;
         let right = base - perp * half_w;
         let d = sd_triangle(pixel, tip, left, right);
@@ -190,8 +198,8 @@ fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
         // emphasized corner brackets; never resembles an executed click pulse.
         let local = pixel - p.geom_a.xy;
         let half_size = p.geom_a.zw;
-        let d = sd_rounded_box(local, half_size, p.geom_b.y);
-        let stroke = max(p.geom_b.x, 2.0);
+        let d = sd_rounded_box(local, half_size, p.aux_px);
+        let stroke = max(p.stroke_px, 2.0);
         let border = 1.0 - smoothstep(stroke * 0.5, stroke * 0.5 + aa, abs(d));
 
         let dash_period = max(14.0 * scale, 6.0);
@@ -205,7 +213,7 @@ fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
         let edge_mask = max(dash, corner_boost);
 
         let pulse = select(1.0, mix(0.78, 1.0, 0.5 + 0.5 * sin(gframe.viewport.z * 0.005)), animated);
-        let fill = (1.0 - smoothstep(-aa, aa, d)) * p.geom_b.z * pulse;
+        let fill = (1.0 - smoothstep(-aa, aa, d)) * p.fill_alpha * pulse;
         let alpha = saturate(max(border * edge_mask * pulse, fill)) * p.color.a;
         let tint = mix(p.color.rgb, vec3<f32>(1.0, 0.94, 0.72), corner_boost * border * 0.35);
         return premul(tint, alpha);
@@ -213,9 +221,9 @@ fn fs_guidance(in: VertexOut) -> @location(0) vec4<f32> {
 
     if kind == PRIM_FILLED_PILL {
         let local = pixel - p.geom_a.xy;
-        let d = sd_rounded_box(local, p.geom_a.zw, p.geom_b.y);
+        let d = sd_rounded_box(local, p.geom_a.zw, p.aux_px);
         let fill = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
-        let rim = (1.0 - smoothstep(p.geom_b.x * 0.5, p.geom_b.x * 0.5 + aa, abs(d))) * 0.45;
+        let rim = (1.0 - smoothstep(p.stroke_px * 0.5, p.stroke_px * 0.5 + aa, abs(d))) * 0.45;
         let alpha = saturate(fill * p.color.a + rim * 0.3);
         let tint = mix(p.color.rgb, vec3<f32>(0.85, 0.94, 1.0), rim);
         return premul(tint, alpha);
