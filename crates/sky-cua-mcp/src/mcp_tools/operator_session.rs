@@ -280,6 +280,9 @@ fn format_summary(result: &OperatorSessionResult) -> String {
         result.window.window_id,
         result.last_seq,
     );
+    if let Some(caller_token) = &result.caller_token {
+        let _ = write!(out, ", caller_token={caller_token}");
+    }
     if let Some(snapshot_id) = &result.snapshot_id {
         let _ = write!(out, ", snapshot_id={snapshot_id}");
     }
@@ -549,6 +552,66 @@ mod tests {
         assert_eq!(
             err["structuredContent"]["code"],
             "SKY_CUA_CAPABILITY_MISSING"
+        );
+    }
+
+    #[test]
+    fn mcp_operator_session_text_summary_includes_caller_token_only_on_open() {
+        let registry = mac_registry();
+        let mut open_result = base_result(None);
+        open_result.caller_token = Some("secret-tok-1".into());
+        let open_service = FakeOperatorService {
+            mac_session: Some("mcp-1".into()),
+            requests: RefCell::new(Vec::new()),
+            response: RefCell::new(Some(ServiceResponse::MacOperatorSession {
+                session_id: String::new(),
+                turn_id: String::new(),
+                result: Box::new(open_result),
+            })),
+        };
+        let open_args = json!({"operation": "open", "frontmost": true});
+        assert!(
+            registry
+                .validate_arguments("desktop_operator_session", &open_args)
+                .is_ok()
+        );
+        let open_out = handle(&open_service, open_args).unwrap();
+        assert_eq!(open_out["isError"], false);
+        assert!(
+            open_out["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("caller_token=secret-tok-1")
+        );
+
+        let mut poll_result = base_result(None);
+        poll_result.caller_token = None;
+        let poll_service = FakeOperatorService {
+            mac_session: Some("mcp-1".into()),
+            requests: RefCell::new(Vec::new()),
+            response: RefCell::new(Some(ServiceResponse::MacOperatorSession {
+                session_id: String::new(),
+                turn_id: String::new(),
+                result: Box::new(poll_result),
+            })),
+        };
+        let poll_args = json!({
+            "operation": "poll",
+            "session_id": "op-1",
+            "caller_token": "secret-tok-1"
+        });
+        assert!(
+            registry
+                .validate_arguments("desktop_operator_session", &poll_args)
+                .is_ok()
+        );
+        let poll_out = handle(&poll_service, poll_args).unwrap();
+        assert_eq!(poll_out["isError"], false);
+        assert!(
+            !poll_out["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("caller_token=")
         );
     }
 }

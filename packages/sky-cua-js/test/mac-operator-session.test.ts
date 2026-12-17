@@ -407,3 +407,55 @@ test("cancellation aborts cleanly without leaking into the next cell, and local 
   const nextCell = await session.poll({ wait_ms: 100 });
   expect(nextCell.last_seq).toBe(42);
 });
+
+test("post-write propose abort and deadline report SKY_CUA_ACTION_OUTCOME_UNKNOWN", async () => {
+  let releasePropose: (() => void) | undefined;
+  const client = await start(async ({ request }) => {
+    if (request.type === "cancel_turn") {
+      return {
+        type: "cancel_turn",
+        ok: true,
+        session_id: request.session_id,
+        turn_id: request.turn_id,
+        status: "cancel_requested"
+      };
+    }
+    if (request.type !== "mac_operator_session") return undefined;
+    if (request.action.op === "open") {
+      return opResponse(opResult({ caller_token: "tok-1" }));
+    }
+    if (request.action.op === "propose") {
+      await new Promise<void>(resolve => {
+        releasePropose = resolve;
+      });
+      return opResponse(opResult({ last_seq: 9 }));
+    }
+    return undefined;
+  });
+
+  const session = await client.openOperatorSession({ target });
+  const command = {
+    id: 1,
+    basis: session.basis,
+    plan: {
+      kind: "press" as const,
+      window: target,
+      snapshot_id: "snap-1",
+      step: { id: 1, element_index: 0, effect: { kind: "window_title" as const, expected: "North" } }
+    }
+  };
+
+  // Abort after request write -> SKY_CUA_ACTION_OUTCOME_UNKNOWN (matches mac_action).
+  const ac = new AbortController();
+  const abortedPropose = session.propose({ command, wait_ms: 5_000 }, { signal: ac.signal });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  ac.abort();
+  await rejects(abortedPropose, "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+  releasePropose?.();
+
+  // Deadline expiry after request write -> SKY_CUA_ACTION_OUTCOME_UNKNOWN.
+  globalThis.nodeRepl = { requestMeta: { session_id: "s-op", turn_id: "t-deadline", deadline_ms: 40 } };
+  const timedOutPropose = session.propose({ command: { ...command, id: 2 }, wait_ms: 5_000 });
+  await rejects(timedOutPropose, "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+  releasePropose?.();
+});

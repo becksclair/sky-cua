@@ -114,6 +114,7 @@ pub struct Machine {
     /// A server may still have a read, a press or the monitor open.
     served: bool,
     last_command: u64,
+    pre_cancelled: VecDeque<u64>,
     idle_at: Instant,
     journal: VecDeque<Event>,
     seq: u64,
@@ -137,6 +138,7 @@ impl Machine {
             running: None,
             served: false,
             last_command: 0,
+            pre_cancelled: VecDeque::new(),
             idle_at: now + IDLE,
             journal: VecDeque::with_capacity(JOURNAL),
             seq: 0,
@@ -171,10 +173,6 @@ impl Machine {
 
     pub fn window(&self) -> &MacWindowTarget {
         &self.window
-    }
-
-    pub fn last_command(&self) -> u64 {
-        self.last_command
     }
 
     pub fn running_command(&self) -> Option<u64> {
@@ -372,6 +370,23 @@ impl Machine {
         }
     }
 
+    /// Cancels `command` if running, or records it so an unread `Body::Propose`
+    /// already queued in the internal pipe cannot execute when later drained.
+    pub fn cancel_queued_or_running(&mut self, command: u64, now: Instant) {
+        if self.over() {
+            return;
+        }
+        self.touch(now);
+        if let Some(run) = self.running.as_ref().filter(|run| run.command == command) {
+            run.stop.between_steps.cancel();
+        } else if command > self.last_command && !self.pre_cancelled.contains(&command) {
+            if self.pre_cancelled.len() == JOURNAL {
+                self.pre_cancelled.pop_front();
+            }
+            self.pre_cancelled.push_back(command);
+        }
+    }
+
     fn revise(&mut self) {
         if self.over() {
             return;
@@ -387,6 +402,19 @@ impl Machine {
 
     /// The only way to a running command.
     pub fn admit(&mut self, command: Command, now: Instant) -> Result<Admitted, Refusal> {
+        if let Some(pos) = self.pre_cancelled.iter().position(|&id| id == command.id) {
+            self.pre_cancelled.remove(pos);
+            self.last_command = self.last_command.max(command.id);
+            if !self.over() {
+                self.emit(Kind::Cancelled {
+                    command: command.id,
+                    reason: CancelReason::Requested,
+                    verified: vec![],
+                    skipped: command.plan.steps().iter().map(|step| step.id).collect(),
+                });
+            }
+            return Err(Refusal::Stale);
+        }
         let repeated = command.id <= self.last_command;
         self.last_command = self.last_command.max(command.id);
         let checked = if repeated {

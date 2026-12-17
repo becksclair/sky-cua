@@ -297,8 +297,11 @@ export class SkyCuaTransport {
       state.active = true;
       return this.performAction(request, options, state);
     };
+    const isMacMutation =
+      request.type === "mac_action" ||
+      (request.type === "mac_operator_session" && request.action.op === "propose");
     const timed = (work: typeof run) =>
-      this.withDeadline(work, request.type, options.context, state, options.signal);
+      this.withDeadline(work, request.type, isMacMutation, options.context, state, options.signal);
     // Darwin observations can expire while waiting. Legacy desktop calls
     // retain their negotiated budget starting when they own the connection.
     const mac =
@@ -587,6 +590,7 @@ export class SkyCuaTransport {
   private async withDeadline(
     operation: () => Promise<TransportResponse>,
     type: TransportRequest["type"],
+    isMacMutation: boolean,
     context: RequestContext | undefined,
     state: RequestState,
     signal?: AbortSignal
@@ -643,7 +647,7 @@ export class SkyCuaTransport {
         }
         if (draining) {
           const error = cancellationError(reason);
-          const failure = type === "mac_action" ? this.unknownOutcome(context, error) : error;
+          const failure = isMacMutation ? this.unknownOutcome(context, error) : error;
           void this.waitForCancel(context, reason).catch(() => false).then((registered) => {
             // CancelTurn can reach the daemon before dispatch registration.
             // In that case EOF still cancels this specific request.

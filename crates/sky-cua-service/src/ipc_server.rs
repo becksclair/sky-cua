@@ -494,8 +494,8 @@ where
                 | ServiceRequest::MacCompactMap { .. }
                 | ServiceRequest::MacOperatorSession { .. }),
             ) => {
-                // MCP drag_between and checked presses use a dedicated
-                // socket. A half-close still expects a final outcome there.
+                // MCP drag_between, checked presses, and operator sessions use
+                // a dedicated socket. A half-close still expects a final outcome there.
                 let can_read_outcome = matches!(
                     &request,
                     ServiceRequest::MacAction {
@@ -504,7 +504,7 @@ where
                     } | ServiceRequest::MacAction {
                         operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
                         ..
-                    }
+                    } | ServiceRequest::MacOperatorSession { .. }
                 );
                 // A cancelled REPL cell terminates its kernel. Watch the socket
                 // even while the turn is waiting for the desktop. Scope the

@@ -14,7 +14,7 @@ pub use sky_cua_platform::model::operator_session::{
     OperatorPress as Press, OperatorRefusal as Refusal, OperatorRevisionCause as Cause,
 };
 
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+pub(super) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

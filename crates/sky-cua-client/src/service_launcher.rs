@@ -2560,6 +2560,8 @@ mod tests {
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn background_only_checks_the_dispatch_peer_again_on_each_socket() {
         use sky_cua_platform::model::MAC_BACKGROUND_ONLY_V1;

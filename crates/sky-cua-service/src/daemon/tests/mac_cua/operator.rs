@@ -2581,6 +2581,692 @@ async fn public_operator_session_exposes_verified_prefix_on_cancel_and_expires_o
     assert_eq!(expired.phase, OperatorSessionPhase::Closed);
 }
 
+#[tokio::test]
+async fn public_operator_session_cancel_turn_and_deadline_ms() {
+    use sky_cua_platform::model::{
+        CuaCancelStatus, CuaRequestContext, OperatorSessionAction, OperatorSessionMode,
+        OperatorSessionPhase,
+    };
+
+    let desktop = Desktop::new();
+    let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
+    let ctx = |turn: &str, deadline_ms: Option<u32>| CuaRequestContext {
+        session_id: "ct-session".into(),
+        turn_id: turn.into(),
+        appshot_id: None,
+        deadline_ms,
+    };
+
+    let ServiceResponse::MacOperatorSession { result: opened, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("open", None),
+                action: Box::new(OperatorSessionAction::Open {
+                    target: Some(window()),
+                    frontmost: false,
+                    mode: OperatorSessionMode::Full,
+                    ttl_ms: Some(30_000),
+                    wait_ms: Some(2_000),
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected open");
+    };
+    let token = opened.caller_token.clone().unwrap();
+    assert_eq!(opened.phase, OperatorSessionPhase::Ready);
+
+    // 1. In-flight Poll registers in cua_cancellations; CancelTurn returns CancelRequested.
+    let opened_last_seq = opened.last_seq;
+    let poll_task = tokio::spawn({
+        let daemon = daemon.clone();
+        let session_id = opened.session_id.clone();
+        let token = token.clone();
+        async move {
+            daemon
+                .handle_arc_with_peer(
+                    ServiceRequest::MacOperatorSession {
+                        context: CuaRequestContext {
+                            session_id: "ct-session".into(),
+                            turn_id: "poll-cancel".into(),
+                            appshot_id: None,
+                            deadline_ms: None,
+                        },
+                        action: Box::new(OperatorSessionAction::Poll {
+                            session_id,
+                            caller_token: token,
+                            after_seq: opened_last_seq,
+                            wait_ms: 5_000,
+                            include_controls: false,
+                        }),
+                    },
+                    None,
+                )
+                .await
+        }
+    });
+
+    tokio::time::timeout(LIMIT, async {
+        while !daemon
+            .cua_cancellations
+            .lock()
+            .unwrap()
+            .contains_key(&("ct-session".to_string(), "poll-cancel".to_string()))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("poll turn should register in cua_cancellations");
+
+    let cancel_reply = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::CancelTurn {
+                session_id: "ct-session".into(),
+                turn_id: "poll-cancel".into(),
+                reason: "user_cancelled".into(),
+            },
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            cancel_reply,
+            ServiceResponse::CancelTurn {
+                status: CuaCancelStatus::CancelRequested,
+                ..
+            }
+        ),
+        "expected CancelRequested, got {cancel_reply:?}"
+    );
+    let poll_reply = poll_task.await.unwrap();
+    assert!(
+        matches!(
+            poll_reply,
+            ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_TURN_CANCELLED"
+        ),
+        "expected SKY_CUA_TURN_CANCELLED, got {poll_reply:?}"
+    );
+
+    // 2. context.deadline_ms bounds waiting Poll and returns SKY_CUA_DEADLINE_EXCEEDED.
+    let deadline_reply = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("poll-deadline", Some(40)),
+                action: Box::new(OperatorSessionAction::Poll {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    after_seq: opened.last_seq,
+                    wait_ms: 5_000,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            deadline_reply,
+            ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_DEADLINE_EXCEEDED"
+        ),
+        "expected SKY_CUA_DEADLINE_EXCEEDED, got {deadline_reply:?}"
+    );
+    assert!(daemon.cua_cancellations.lock().unwrap().is_empty());
+
+    let _ = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("close", None),
+                action: Box::new(OperatorSessionAction::Close {
+                    session_id: opened.session_id,
+                    caller_token: token,
+                }),
+            },
+            None,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn public_operator_session_propose_duplicate_zero_oversized_and_pre_admit_cancel() {
+    use sky_cua_platform::model::{
+        CuaRequestContext, MacSequenceStep, OperatorCommand, OperatorPlan, OperatorPress,
+        OperatorProposeStatus, OperatorRefusal, OperatorSessionAction, OperatorSessionMode,
+        OperatorSessionPhase,
+    };
+
+    let desktop = Desktop::new();
+    let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
+    let ctx = |turn: &str| CuaRequestContext {
+        session_id: "pipe-safety".into(),
+        turn_id: turn.into(),
+        appshot_id: None,
+        deadline_ms: None,
+    };
+
+    let ServiceResponse::MacOperatorSession { result: opened, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("open"),
+                action: Box::new(OperatorSessionAction::Open {
+                    target: Some(window()),
+                    frontmost: false,
+                    mode: OperatorSessionMode::Full,
+                    ttl_ms: Some(30_000),
+                    wait_ms: Some(2_000),
+                    include_controls: true,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected open");
+    };
+    let token = opened.caller_token.clone().unwrap();
+    let press_cmd = |id: u64, basis: Basis, snapshot_id: String, expected: &str| OperatorCommand {
+        id,
+        basis,
+        plan: OperatorPlan::Press(OperatorPress {
+            window: window(),
+            snapshot_id,
+            step: MacSequenceStep {
+                id: 1,
+                element_index: 0,
+                effect: MacEffect::WindowTitle {
+                    expected: expected.to_owned(),
+                },
+            },
+        }),
+    };
+
+    // 1. command_id == 0 with wait_ms == 0 must return Refused(Duplicate), never Admitted.
+    let ServiceResponse::MacOperatorSession { result: zero, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("zero"),
+                action: Box::new(OperatorSessionAction::Propose {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    command: Box::new(press_cmd(
+                        0,
+                        opened.basis,
+                        opened.snapshot_id.clone().unwrap(),
+                        "0 North",
+                    )),
+                    wait_ms: 0,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected zero reply");
+    };
+    let zero_out = zero.propose.expect("zero propose outcome");
+    assert_eq!(zero_out.status, OperatorProposeStatus::Refused);
+    assert_eq!(zero_out.refusal, Some(OperatorRefusal::Duplicate));
+
+    // 2. Oversized Propose (> 64 KiB) is rejected as SKY_CUA_INVALID_ARGUMENT without closing the session.
+    let oversized = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("oversized"),
+                action: Box::new(OperatorSessionAction::Propose {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    command: Box::new(press_cmd(1, opened.basis, "s".repeat(70_000), "1 North")),
+                    wait_ms: 500,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            oversized,
+            ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_INVALID_ARGUMENT"
+        ),
+        "expected SKY_CUA_INVALID_ARGUMENT for oversized propose, got {oversized:?}"
+    );
+
+    // Session is still healthy and executes command 1.
+    let ServiceResponse::MacOperatorSession { result: first, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("first"),
+                action: Box::new(OperatorSessionAction::Propose {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    command: Box::new(press_cmd(
+                        1,
+                        opened.basis,
+                        opened.snapshot_id.clone().unwrap(),
+                        "1 North",
+                    )),
+                    wait_ms: 2_000,
+                    include_controls: true,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected first press reply");
+    };
+    assert_eq!(
+        first.propose.as_ref().unwrap().status,
+        OperatorProposeStatus::Verified
+    );
+    assert_eq!(first.phase, OperatorSessionPhase::Ready);
+
+    // 3. Duplicate command_id == 1 with wait_ms == 0 must return Refused(Duplicate), never Admitted.
+    let ServiceResponse::MacOperatorSession { result: dup, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("dup"),
+                action: Box::new(OperatorSessionAction::Propose {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    command: Box::new(press_cmd(
+                        1,
+                        first.basis,
+                        first.snapshot_id.clone().unwrap(),
+                        "1 North",
+                    )),
+                    wait_ms: 0,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected dup reply");
+    };
+    let dup_out = dup.propose.expect("dup outcome");
+    assert_eq!(dup_out.status, OperatorProposeStatus::Refused);
+    assert_eq!(dup_out.refusal, Some(OperatorRefusal::Duplicate));
+
+    // 4. Pre-admit cancellation prevents a queued command from executing even when later admitted.
+    let mut machine = crate::daemon::operator::machine::Machine::begin(
+        "m-1".into(),
+        OWNER,
+        window(),
+        tokio::time::Instant::now(),
+    );
+    let now = tokio::time::Instant::now();
+    machine.authorize(Scope::Mutation, TTL, now);
+    let ticket = machine.begin_read().unwrap();
+    machine.observed(
+        ticket.number,
+        Ok(crate::daemon::operator::machine::Observation {
+            appshot_id: "shot-1".into(),
+            snapshot_id: "snap-1".into(),
+            bounds: None,
+            controls: Arc::new(crate::daemon::operator::contract::ControlMap::new(
+                Some("Start"),
+                &[],
+            )),
+            actionable: true,
+            changed: false,
+        }),
+    );
+    let basis = machine.basis();
+    machine.cancel_queued_or_running(2, now);
+    let res = machine.admit(press_cmd(2, basis, "snap-1".into(), "2 North"), now);
+    assert!(res.is_err(), "pre-cancelled command must not be admitted");
+    assert_eq!(
+        machine.phase(),
+        crate::daemon::operator::machine::Phase::Ready,
+        "observation must remain intact when pre-cancelled command is skipped"
+    );
+
+    let _ = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("close"),
+                action: Box::new(OperatorSessionAction::Close {
+                    session_id: opened.session_id,
+                    caller_token: token,
+                }),
+            },
+            None,
+        )
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn public_operator_session_resume_settle_at_max_2000ms_succeeds() {
+    use sky_cua_platform::model::{
+        CuaRequestContext, OPERATOR_SESSION_MAX_SETTLE_MS, OperatorSessionAction,
+        OperatorSessionMode, OperatorSessionPhase,
+    };
+
+    let desktop = Desktop::new();
+    let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
+    let ctx = |turn: &str| CuaRequestContext {
+        session_id: "settle-max".into(),
+        turn_id: turn.into(),
+        appshot_id: None,
+        deadline_ms: None,
+    };
+
+    let ServiceResponse::MacOperatorSession { result: opened, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("open"),
+                action: Box::new(OperatorSessionAction::Open {
+                    target: Some(window()),
+                    frontmost: false,
+                    mode: OperatorSessionMode::Full,
+                    ttl_ms: Some(30_000),
+                    wait_ms: Some(2_000),
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected open");
+    };
+    let token = opened.caller_token.clone().unwrap();
+    assert_eq!(opened.phase, OperatorSessionPhase::Ready);
+
+    // Pause via local activity, leave input idle, and resume with settle_ms == 2000.
+    desktop.person.does(Interruption::Activity);
+    let ServiceResponse::MacOperatorSession { result: paused, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("poll-pause"),
+                action: Box::new(OperatorSessionAction::Poll {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    after_seq: opened.last_seq,
+                    wait_ms: 1_000,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected paused poll");
+    };
+    assert_eq!(paused.phase, OperatorSessionPhase::Paused);
+
+    let ServiceResponse::MacOperatorSession {
+        result: resumed, ..
+    } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("resume-max"),
+                action: Box::new(OperatorSessionAction::Resume {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    settle_ms: Some(OPERATOR_SESSION_MAX_SETTLE_MS),
+                    wait_ms: Some(2_000),
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected resume at settle_ms == 2000 to succeed");
+    };
+    assert_eq!(resumed.phase, OperatorSessionPhase::Ready);
+
+    let _ = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("close"),
+                action: Box::new(OperatorSessionAction::Close {
+                    session_id: opened.session_id,
+                    caller_token: token,
+                }),
+            },
+            None,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn public_operator_session_read_only_resume_cancel_and_concurrent_close() {
+    use sky_cua_platform::model::{
+        CuaCancelStatus, CuaRequestContext, OperatorSessionAction, OperatorSessionMode,
+        OperatorSessionPhase,
+    };
+
+    let mut desktop = Desktop::new();
+    let gate = Gate::default();
+    desktop.pixels = Some(gate.clone());
+    let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
+    let ctx = |turn: &str| CuaRequestContext {
+        session_id: "ro-race".into(),
+        turn_id: turn.into(),
+        appshot_id: None,
+        deadline_ms: None,
+    };
+
+    // Open read_only (release the pixel gate once so initial open completes).
+    let open_task = tokio::spawn({
+        let daemon = daemon.clone();
+        async move {
+            daemon
+                .handle_arc_with_peer(
+                    ServiceRequest::MacOperatorSession {
+                        context: CuaRequestContext {
+                            session_id: "ro-race".into(),
+                            turn_id: "open".into(),
+                            appshot_id: None,
+                            deadline_ms: None,
+                        },
+                        action: Box::new(OperatorSessionAction::Open {
+                            target: Some(window()),
+                            frontmost: false,
+                            mode: OperatorSessionMode::ReadOnly,
+                            ttl_ms: Some(30_000),
+                            wait_ms: None,
+                            include_controls: false,
+                        }),
+                    },
+                    None,
+                )
+                .await
+        }
+    });
+    gate.reached.notified().await;
+    gate.release.notify_one();
+    let ServiceResponse::MacOperatorSession { result: opened, .. } = open_task.await.unwrap()
+    else {
+        panic!("expected read_only open");
+    };
+    let token = opened.caller_token.clone().unwrap();
+    assert_eq!(opened.phase, OperatorSessionPhase::Ready);
+
+    // Pause, then start Resume and cancel it while read_only_observe is blocked.
+    let _ = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("pause-1"),
+                action: Box::new(OperatorSessionAction::Pause {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                }),
+            },
+            None,
+        )
+        .await;
+
+    let resume_cancel_task = tokio::spawn({
+        let daemon = daemon.clone();
+        let sid = opened.session_id.clone();
+        let tok = token.clone();
+        async move {
+            daemon
+                .handle_arc_with_peer(
+                    ServiceRequest::MacOperatorSession {
+                        context: CuaRequestContext {
+                            session_id: "ro-race".into(),
+                            turn_id: "resume-cancel".into(),
+                            appshot_id: None,
+                            deadline_ms: None,
+                        },
+                        action: Box::new(OperatorSessionAction::Resume {
+                            session_id: sid,
+                            caller_token: tok,
+                            settle_ms: None,
+                            wait_ms: None,
+                            include_controls: false,
+                        }),
+                    },
+                    None,
+                )
+                .await
+        }
+    });
+    gate.reached.notified().await;
+    let cancel_reply = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::CancelTurn {
+                session_id: "ro-race".into(),
+                turn_id: "resume-cancel".into(),
+                reason: "user_cancelled".into(),
+            },
+            None,
+        )
+        .await;
+    assert!(matches!(
+        cancel_reply,
+        ServiceResponse::CancelTurn {
+            status: CuaCancelStatus::CancelRequested,
+            ..
+        }
+    ));
+    let cancelled_resume = resume_cancel_task.await.unwrap();
+    assert!(
+        matches!(
+            cancelled_resume,
+            ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_TURN_CANCELLED"
+        ),
+        "expected SKY_CUA_TURN_CANCELLED, got {cancelled_resume:?}"
+    );
+    // Release the abandoned read task's gate so subsequent reads can enter cleanly.
+    gate.release.notify_one();
+
+    // Session must be restored to Paused (not wedged in Observing).
+    let ServiceResponse::MacOperatorSession {
+        result: after_cancel,
+        ..
+    } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("poll-after-cancel"),
+                action: Box::new(OperatorSessionAction::Poll {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    after_seq: 0,
+                    wait_ms: 0,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected poll after cancelled resume");
+    };
+    assert_eq!(after_cancel.phase, OperatorSessionPhase::Paused);
+
+    // Now start Resume again, and while read_only_observe is in flight, Close concurrently.
+    let resume_close_task = tokio::spawn({
+        let daemon = daemon.clone();
+        let sid = opened.session_id.clone();
+        let tok = token.clone();
+        async move {
+            daemon
+                .handle_arc_with_peer(
+                    ServiceRequest::MacOperatorSession {
+                        context: CuaRequestContext {
+                            session_id: "ro-race".into(),
+                            turn_id: "resume-vs-close".into(),
+                            appshot_id: None,
+                            deadline_ms: None,
+                        },
+                        action: Box::new(OperatorSessionAction::Resume {
+                            session_id: sid,
+                            caller_token: tok,
+                            settle_ms: None,
+                            wait_ms: None,
+                            include_controls: false,
+                        }),
+                    },
+                    None,
+                )
+                .await
+        }
+    });
+    gate.reached.notified().await;
+    let ServiceResponse::MacOperatorSession { result: closed, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("close-concurrent"),
+                action: Box::new(OperatorSessionAction::Close {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected concurrent close");
+    };
+    assert_eq!(closed.phase, OperatorSessionPhase::Closed);
+
+    // Let the in-flight observation finish; it must NOT resurrect Closed to Ready.
+    gate.release.notify_one();
+    let ServiceResponse::MacOperatorSession {
+        result: late_resume,
+        ..
+    } = resume_close_task.await.unwrap()
+    else {
+        panic!("expected late resume response");
+    };
+    assert_eq!(late_resume.phase, OperatorSessionPhase::Closed);
+
+    // Session remains removed from read_only map.
+    let gone = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("poll-gone"),
+                action: Box::new(OperatorSessionAction::Poll {
+                    session_id: opened.session_id,
+                    caller_token: token,
+                    after_seq: 0,
+                    wait_ms: 0,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            gone,
+            ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_OPERATOR_NOT_FOUND"
+        ),
+        "expected SKY_CUA_OPERATOR_NOT_FOUND, got {gone:?}"
+    );
+}
+
 fn sequence_plan(command_id: u64, snapshot_id: &str) -> sky_cua_platform::model::MacSequence {
     let deadline_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -490,13 +490,13 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
     let mut pid: Option<u32> = None;
     let mut window_id: Option<String> = None;
     let mut frontmost = false;
-    let mut mode = OperatorSessionMode::Full;
+    let mut mode: Option<OperatorSessionMode> = None;
     let mut ttl_ms: Option<u32> = None;
     let mut wait_ms: Option<u32> = None;
     let mut include_controls: Option<bool> = None;
     let mut session_id: Option<String> = None;
     let mut caller_token: Option<String> = None;
-    let mut after_seq: u64 = 0;
+    let mut after_seq: Option<u64> = None;
     let mut settle_ms: Option<u32> = None;
     let mut command_id: Option<u64> = None;
     let mut command_json: Option<String> = None;
@@ -542,11 +542,11 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             }
             "--window-id" => window_id = Some(value.to_string()),
             "--mode" => {
-                mode = match value {
+                mode = Some(match value {
                     "full" => OperatorSessionMode::Full,
                     "read-only" | "read_only" => OperatorSessionMode::ReadOnly,
                     _ => bail!("unsupported --mode value: {value}"),
-                };
+                });
             }
             "--ttl-ms" => {
                 ttl_ms = Some(
@@ -572,9 +572,11 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             "--session-id" => session_id = Some(value.to_string()),
             "--caller-token" => caller_token = Some(value.to_string()),
             "--after-seq" => {
-                after_seq = value
-                    .parse::<u64>()
-                    .map_err(|_| anyhow!("invalid value for --after-seq: {value}"))?;
+                after_seq = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| anyhow!("invalid value for --after-seq: {value}"))?,
+                );
             }
             "--command-id" => {
                 command_id = Some(
@@ -589,6 +591,19 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
         index += 2;
     }
 
+    let reject = |present: bool, flag: &str| -> Result<()> {
+        if present {
+            bail!("mac-operator-session {op} does not accept {flag}");
+        }
+        Ok(())
+    };
+    let reject_open_flags = || -> Result<()> {
+        reject(pid.is_some(), "--pid")?;
+        reject(window_id.is_some(), "--window-id")?;
+        reject(frontmost, "--frontmost")?;
+        reject(mode.is_some(), "--mode")?;
+        reject(ttl_ms.is_some(), "--ttl-ms")
+    };
     let require_owner =
         |session_id: Option<String>, caller_token: Option<String>| -> Result<(String, String)> {
             let session_id = session_id
@@ -600,6 +615,12 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
 
     let action = match op {
         "open" => {
+            reject(session_id.is_some(), "--session-id")?;
+            reject(caller_token.is_some(), "--caller-token")?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_id.is_some(), "--command-id")?;
+            reject(command_json.is_some(), "--command-json")?;
             let target = match (pid, window_id) {
                 (Some(pid), Some(window_id)) => Some(MacWindowTarget { window_id, pid }),
                 (None, None) => None,
@@ -610,23 +631,31 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             OperatorSessionAction::Open {
                 target,
                 frontmost,
-                mode,
+                mode: mode.unwrap_or(OperatorSessionMode::Full),
                 ttl_ms,
                 wait_ms,
                 include_controls: include_controls.unwrap_or(true),
             }
         }
         "poll" => {
+            reject_open_flags()?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_id.is_some(), "--command-id")?;
+            reject(command_json.is_some(), "--command-json")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             OperatorSessionAction::Poll {
                 session_id,
                 caller_token,
-                after_seq,
+                after_seq: after_seq.unwrap_or(0),
                 wait_ms: wait_ms.unwrap_or(0),
                 include_controls: include_controls.unwrap_or(true),
             }
         }
         "propose" => {
+            reject_open_flags()?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_id.is_some(), "--command-id")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             let raw = command_json
                 .ok_or_else(|| anyhow!("mac-operator-session propose requires --command-json"))?;
@@ -641,6 +670,16 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             }
         }
         "revise" => {
+            reject_open_flags()?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(wait_ms.is_some(), "--wait-ms")?;
+            reject(
+                include_controls.is_some(),
+                "--include-controls/--no-controls",
+            )?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_id.is_some(), "--command-id")?;
+            reject(command_json.is_some(), "--command-json")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             OperatorSessionAction::Revise {
                 session_id,
@@ -648,6 +687,15 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             }
         }
         "cancel" => {
+            reject_open_flags()?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(wait_ms.is_some(), "--wait-ms")?;
+            reject(
+                include_controls.is_some(),
+                "--include-controls/--no-controls",
+            )?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_json.is_some(), "--command-json")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             let command_id = command_id
                 .ok_or_else(|| anyhow!("mac-operator-session cancel requires --command-id"))?;
@@ -658,6 +706,16 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             }
         }
         "pause" => {
+            reject_open_flags()?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(wait_ms.is_some(), "--wait-ms")?;
+            reject(
+                include_controls.is_some(),
+                "--include-controls/--no-controls",
+            )?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_id.is_some(), "--command-id")?;
+            reject(command_json.is_some(), "--command-json")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             OperatorSessionAction::Pause {
                 session_id,
@@ -665,6 +723,10 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             }
         }
         "resume" => {
+            reject_open_flags()?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(command_id.is_some(), "--command-id")?;
+            reject(command_json.is_some(), "--command-json")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             OperatorSessionAction::Resume {
                 session_id,
@@ -675,6 +737,16 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
             }
         }
         "close" => {
+            reject_open_flags()?;
+            reject(after_seq.is_some(), "--after-seq")?;
+            reject(wait_ms.is_some(), "--wait-ms")?;
+            reject(
+                include_controls.is_some(),
+                "--include-controls/--no-controls",
+            )?;
+            reject(settle_ms.is_some(), "--settle-ms")?;
+            reject(command_id.is_some(), "--command-id")?;
+            reject(command_json.is_some(), "--command-json")?;
             let (session_id, caller_token) = require_owner(session_id, caller_token)?;
             OperatorSessionAction::Close {
                 session_id,
@@ -1790,6 +1862,64 @@ mod tests {
                 "tok-1",
                 "--wait-ms",
                 "5001",
+            ],
+            vec![
+                "mac-operator-session",
+                "close",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--wait-ms",
+                "500",
+            ],
+            vec![
+                "mac-operator-session",
+                "open",
+                "--frontmost",
+                "--session-id",
+                "op-1",
+            ],
+            vec![
+                "mac-operator-session",
+                "poll",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--settle-ms",
+                "100",
+            ],
+            vec![
+                "mac-operator-session",
+                "pause",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--no-controls",
+            ],
+            vec![
+                "mac-operator-session",
+                "resume",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--after-seq",
+                "1",
+            ],
+            vec![
+                "mac-operator-session",
+                "cancel",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--command-id",
+                "1",
+                "--wait-ms",
+                "100",
             ],
             vec![
                 "mac-operator-session",

@@ -25,9 +25,12 @@ over the negotiated `mac.operator_session.v1` service socket RPC,
 
 ## Who can do what
 
-- **`Consent` grants and resumes.** It stays with whatever represents the
-  user's decision, away from the planner and its connection. No message can do
-  either. #179 must name its owner before any binding ships.
+- **`Consent` grants and resumes.** On the internal stream protocol, no
+  planner message can grant or resume authority. On the public
+  `mac.operator_session.v1` IPC surface (`public.rs`), `PublicOperatorManager`
+  owns `Consent` for the authenticated local session owner (identified by the
+  session-scoped `caller_token`), granting full authority on `open` in `full`
+  mode and resuming via `resume` after the quiet-input settle window.
 - **`Control` only reduces authority**: stop, pause and revoke. It takes one
   short lock and never waits for the writer, a model, a subscriber or cleanup.
 - **`Operator` is the host connection.** Dropping it stops the session.
@@ -49,7 +52,11 @@ idleness before the drain either.
 
 Limits:
 
-- A daemon that is told to shut down does not drain the session.
+- On daemon shutdown, `ServiceDaemon::shutdown_operator` stops any active
+  public operator session and awaits native drain (bounded by
+  `SHUTDOWN_DRAIN_TIMEOUT`) so local takeover event taps are disarmed before
+  exit. Internal stream callers (`serve_operator`) remain responsible for
+  closing their own stream on shutdown.
 - A read has a deadline of 30 seconds. After that it is abandoned and counts as
   drained, so `closed` can come before the native read has ended. A press has no
   such limit and keeps the slot.
@@ -95,8 +102,12 @@ or button that is still down at the end.
 
 Limits:
 
-- The click that grants or resumes is followed by pointer movement, which can
-  pause the session at once. #179 must decide how a person resumes.
+- Resuming right after physical input can be followed by trailing pointer or
+  key motion, which would pause the session again immediately. Public
+  `mac.operator_session.v1` `resume` therefore waits for a bounded quiet-input
+  settle window (`settle_ms`, default `300 ms`, max `2000 ms`, checking no held
+  keys/buttons and no new interruption ticks) before calling `Consent::resume()`
+  and re-observing.
 - Physical input that another agent sends to another window looks like the
   person's and pauses the session. An Escape sent that way ends it.
 - The session's own presses use Accessibility and create no input events. A
@@ -132,8 +143,10 @@ sheet with its own window ID counts as another window.
 The Accessibility tree is complete before the screenshot is. `planning` then
 announces the snapshot, and `Planner::controls` returns its control map: the
 window title, and the index, role, name, state and actions of each control. It
-leaves out values, text, positions and native references. The map stays in this
-process. How it reaches a model is for #179.
+leaves out values, text, positions and native references. Over the public
+`mac.operator_session.v1` IPC (`open`/`poll`/`propose`/`resume` with
+`include_controls: true`), the daemon returns this `OperatorControlMap` to the
+session owner alongside `basis` and `snapshot_id`.
 
 A command sent before the read has finished is refused as `not_ready`. There is
 one way to a running command: the finished observation.
@@ -298,8 +311,9 @@ The trial runs in the test binary `live_operator_session`, with the grants that
 the guest image already gives `tart-guest-agent`. It reads their status and
 never asks for one. It does not show
 
-- the installed service's permissions or how it would start a session. Both
-  belong to #179
+- the installed service's permissions or public IPC startup path (covered
+  separately in the installed-client proof under [Public API](#public-api-macoperator_sessionv1)
+  below)
 - input from a physical keyboard. The keys are posted at the HID level by
   another process, as in the [local takeover](local-takeover.md) trial
 - a stop while a press is on its way to the app. Both interruptions are placed

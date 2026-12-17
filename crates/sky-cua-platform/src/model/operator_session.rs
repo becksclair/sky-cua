@@ -86,7 +86,12 @@ impl OperatorPlan {
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Sequence(plan) => plan.validate(),
-            Self::Press(press) => press.step.effect.validate(),
+            Self::Press(press) => {
+                if !valid_id(&press.snapshot_id) {
+                    return Err("snapshot_id must be a non-empty bounded string");
+                }
+                press.step.effect.validate()
+            }
         }
     }
 }

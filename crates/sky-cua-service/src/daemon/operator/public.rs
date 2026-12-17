@@ -28,7 +28,7 @@ use sky_cua_platform::model::{
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 
-use super::contract::{Body, CloseReason, Message, PauseReason, Refusal};
+use super::contract::{Body, CloseReason, MAX_MESSAGE_BYTES, Message, PauseReason, Refusal};
 use super::machine::{JOURNAL, Phase, Scope};
 use super::{Consent, Control};
 use crate::daemon::{ServiceDaemon, cua_error_response};
@@ -54,6 +54,47 @@ struct PublicFullSession {
     consent: Consent,
     writer: tokio::sync::Mutex<Option<tokio::io::DuplexStream>>,
     task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    drained: tokio::sync::watch::Receiver<bool>,
+}
+
+struct OperatorTurnGuard<'a> {
+    daemon: &'a ServiceDaemon,
+    key: (String, String),
+    cancellation: CuaCancellation,
+    deadline: Instant,
+}
+
+impl Drop for OperatorTurnGuard<'_> {
+    fn drop(&mut self) {
+        self.daemon
+            .cua_cancellations
+            .lock()
+            .expect("CUA cancellation registry should not be poisoned")
+            .remove(&self.key);
+        self.cancellation.cancel();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendOutcome {
+    Sent,
+    Closed,
+    Cancelled,
+    Deadline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitStop {
+    Settled,
+    Timeout,
+    Cancelled,
+    Deadline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadOnlyAbort {
+    Cancelled,
+    Deadline,
 }
 
 struct PublicReadOnlySession {
@@ -103,29 +144,73 @@ fn next_internal_owner() -> Caller {
 }
 
 impl PublicFullSession {
-    async fn send_message(&self, body: Body) -> bool {
+    fn encode_message(&self, body: Body) -> Result<Vec<u8>, &'static str> {
         let message = Message {
             v: OPERATOR_SESSION_PROTOCOL_VERSION,
             session: self.session_id.clone(),
             body,
         };
-        let Ok(mut line) = serde_json::to_vec(&message) else {
-            return false;
-        };
+        let mut line = serde_json::to_vec(&message).map_err(|_| "failed to serialize command")?;
+        if line.len() + 1 > MAX_MESSAGE_BYTES {
+            return Err("operator command exceeds maximum message size");
+        }
         line.push(b'\n');
-        let mut guard = self.writer.lock().await;
-        let Some(writer) = guard.as_mut() else {
-            return false;
+        Ok(line)
+    }
+
+    async fn send_encoded_line(
+        &self,
+        line: &[u8],
+        cancellation: &CuaCancellation,
+        deadline: Instant,
+    ) -> SendOutcome {
+        let mut guard = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return SendOutcome::Cancelled,
+            () = tokio::time::sleep_until(deadline) => return SendOutcome::Deadline,
+            guard = self.writer.lock() => guard,
         };
-        if writer.write_all(&line).await.is_err() {
+        let Some(writer) = guard.as_mut() else {
+            return SendOutcome::Closed;
+        };
+        let write_result = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return SendOutcome::Cancelled,
+            () = tokio::time::sleep_until(deadline) => return SendOutcome::Deadline,
+            res = async {
+                writer.write_all(line).await?;
+                writer.flush().await
+            } => res,
+        };
+        if write_result.is_err() {
             *guard = None;
-            return false;
+            return SendOutcome::Closed;
         }
-        if writer.flush().await.is_err() {
+        SendOutcome::Sent
+    }
+
+    async fn try_enqueue_cancel(&self, command_id: u64) {
+        let Ok(line) = self.encode_message(Body::Cancel {
+            command: command_id,
+        }) else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let Ok(mut guard) = tokio::time::timeout_at(deadline, self.writer.lock()).await else {
+            return;
+        };
+        let Some(writer) = guard.as_mut() else {
+            return;
+        };
+        if tokio::time::timeout_at(deadline, async {
+            writer.write_all(&line).await?;
+            writer.flush().await
+        })
+        .await
+        .is_err()
+        {
             *guard = None;
-            return false;
         }
-        true
     }
 
     fn snapshot_result(
@@ -169,6 +254,10 @@ impl PublicFullSession {
         self.writer.lock().await.take();
         if let Some(handle) = self.task.lock().await.take() {
             let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, handle).await;
+        } else {
+            let mut drained = self.drained.clone();
+            let _ =
+                tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, drained.wait_for(|&done| done)).await;
         }
     }
 }
@@ -327,6 +416,13 @@ impl ServiceDaemon {
             );
         }
 
+        let turn = match self.register_operator_turn(&context, cancellation) {
+            Ok(turn) => turn,
+            Err(response) => return *response,
+        };
+        let cancellation = turn.cancellation.clone();
+        let turn_deadline = turn.deadline;
+
         match action {
             OperatorSessionAction::Open {
                 target,
@@ -345,6 +441,7 @@ impl ServiceDaemon {
                     wait_ms,
                     include_controls,
                     cancellation,
+                    turn_deadline,
                 )
                 .await
             }
@@ -363,6 +460,7 @@ impl ServiceDaemon {
                     wait_ms,
                     include_controls,
                     cancellation,
+                    turn_deadline,
                 )
                 .await
             }
@@ -381,6 +479,7 @@ impl ServiceDaemon {
                     wait_ms,
                     include_controls,
                     cancellation,
+                    turn_deadline,
                 )
                 .await
             }
@@ -421,6 +520,7 @@ impl ServiceDaemon {
                     wait_ms,
                     include_controls,
                     cancellation,
+                    turn_deadline,
                 )
                 .await
             }
@@ -432,6 +532,36 @@ impl ServiceDaemon {
                     .await
             }
         }
+    }
+
+    fn register_operator_turn(
+        &self,
+        context: &CuaRequestContext,
+        cancellation: CuaCancellation,
+    ) -> Result<OperatorTurnGuard<'_>, Box<ServiceResponse>> {
+        let key = context.turn_key();
+        {
+            let mut active = self
+                .cua_cancellations
+                .lock()
+                .expect("CUA cancellation registry should not be poisoned");
+            if active.contains_key(&key) {
+                return Err(Box::new(cua_error_response(
+                    "SKY_CUA_DUPLICATE_ACTIVE_TURN",
+                    "an action with this session_id and turn_id is already active",
+                    Some(context),
+                    Some("never"),
+                )));
+            }
+            active.insert(key.clone(), cancellation.clone());
+        }
+        let deadline = Instant::now() + Duration::from_millis(u64::from(context.deadline_ms()));
+        Ok(OperatorTurnGuard {
+            daemon: self,
+            key,
+            cancellation,
+            deadline,
+        })
     }
 
     async fn resolve_operator_target(
@@ -571,6 +701,7 @@ impl ServiceDaemon {
         wait_ms: Option<u32>,
         include_controls: bool,
         cancellation: CuaCancellation,
+        turn_deadline: Instant,
     ) -> ServiceResponse {
         let window = match self
             .resolve_operator_target(&context, target, frontmost)
@@ -584,8 +715,15 @@ impl ServiceDaemon {
 
         match mode {
             OperatorSessionMode::ReadOnly => {
-                self.operator_open_read_only(context, window, ttl, include_controls, cancellation)
-                    .await
+                self.operator_open_read_only(
+                    context,
+                    window,
+                    ttl,
+                    include_controls,
+                    cancellation,
+                    turn_deadline,
+                )
+                .await
             }
             OperatorSessionMode::Full => {
                 self.operator_open_full(
@@ -595,9 +733,25 @@ impl ServiceDaemon {
                     wait_ms.unwrap_or(OPERATOR_SESSION_DEFAULT_OPEN_WAIT_MS),
                     include_controls,
                     cancellation,
+                    turn_deadline,
                 )
                 .await
             }
+        }
+    }
+
+    async fn evict_expired_read_only(
+        map: &mut HashMap<String, Arc<tokio::sync::Mutex<PublicReadOnlySession>>>,
+        now: Instant,
+    ) {
+        let mut expired_ids = Vec::new();
+        for (id, entry) in map.iter() {
+            if entry.lock().await.is_expired(now) {
+                expired_ids.push(id.clone());
+            }
+        }
+        for id in expired_ids {
+            map.remove(&id);
         }
     }
 
@@ -608,19 +762,11 @@ impl ServiceDaemon {
         ttl: Duration,
         include_controls: bool,
         cancellation: CuaCancellation,
+        turn_deadline: Instant,
     ) -> ServiceResponse {
-        let now = Instant::now();
         {
             let mut map = self.public_operator.read_only.lock().await;
-            let mut expired_ids = Vec::new();
-            for (id, entry) in map.iter() {
-                if entry.lock().await.is_expired(now) {
-                    expired_ids.push(id.clone());
-                }
-            }
-            for id in expired_ids {
-                map.remove(&id);
-            }
+            Self::evict_expired_read_only(&mut map, Instant::now()).await;
             if map.len() >= MAX_READ_ONLY_SESSIONS {
                 return cua_error_response(
                     "SKY_CUA_OPERATOR_BUSY",
@@ -633,26 +779,45 @@ impl ServiceDaemon {
 
         let session_id = uuid::Uuid::new_v4().to_string();
         let caller_token = generate_caller_token();
-        let observation = self
-            .read_only_observe(&session_id, 1, &window, cancellation.clone())
-            .await;
-        if cancellation.is_cancelled() {
-            return cua_error_response(
-                "SKY_CUA_TURN_CANCELLED",
-                "operator session open cancelled",
-                Some(&context),
-                Some("never"),
-            );
-        }
+        let observation = match self
+            .read_only_observe(&session_id, 1, &window, cancellation.clone(), turn_deadline)
+            .await
+        {
+            Ok(observation) => observation,
+            Err(ReadOnlyAbort::Cancelled) => {
+                return cua_error_response(
+                    "SKY_CUA_TURN_CANCELLED",
+                    "operator session open cancelled",
+                    Some(&context),
+                    Some("never"),
+                );
+            }
+            Err(ReadOnlyAbort::Deadline) => {
+                return cua_error_response(
+                    "SKY_CUA_DEADLINE_EXCEEDED",
+                    "operator session open deadline exceeded",
+                    Some(&context),
+                    Some("never"),
+                );
+            }
+        };
 
         let mut session = PublicReadOnlySession::new(session_id.clone(), caller_token, window, ttl);
         session.apply_observation(observation);
         let result = session.snapshot_result(0, include_controls, true, None);
-        self.public_operator
-            .read_only
-            .lock()
-            .await
-            .insert(session_id, Arc::new(tokio::sync::Mutex::new(session)));
+        {
+            let mut map = self.public_operator.read_only.lock().await;
+            Self::evict_expired_read_only(&mut map, Instant::now()).await;
+            if map.len() >= MAX_READ_ONLY_SESSIONS {
+                return cua_error_response(
+                    "SKY_CUA_OPERATOR_BUSY",
+                    "too many concurrent read_only operator sessions; close one first",
+                    Some(&context),
+                    Some("never"),
+                );
+            }
+            map.insert(session_id, Arc::new(tokio::sync::Mutex::new(session)));
+        }
 
         ServiceResponse::MacOperatorSession {
             session_id: context.session_id,
@@ -667,12 +832,17 @@ impl ServiceDaemon {
         number: u64,
         window: &MacWindowTarget,
         cancellation: CuaCancellation,
-    ) -> Option<super::machine::Observation> {
+        turn_deadline: Instant,
+    ) -> Result<Option<super::machine::Observation>, ReadOnlyAbort> {
+        let remaining_ms = turn_deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
         let context = CuaRequestContext {
             session_id: session_id.to_owned(),
             turn_id: format!("ro-read-{number}"),
             appshot_id: None,
-            deadline_ms: None,
+            deadline_ms: Some(remaining_ms),
         };
         let read_cancel = CuaCancellation::new();
         let capture = self.capture_mac_appshot(
@@ -689,17 +859,27 @@ impl ServiceDaemon {
             biased;
             () = cancellation.cancelled() => {
                 read_cancel.cancel();
-                return None;
+                return Err(ReadOnlyAbort::Cancelled);
+            }
+            () = tokio::time::sleep_until(turn_deadline) => {
+                read_cancel.cancel();
+                return Err(ReadOnlyAbort::Deadline);
             }
             response = capture => response,
         };
+        if cancellation.is_cancelled() {
+            return Err(ReadOnlyAbort::Cancelled);
+        }
         let ServiceResponse::AppShotCapture { result } = response else {
-            return None;
+            return Ok(None);
         };
-        let shot = result.appshot?;
-        self.operator_observation(&shot).await
+        let Some(shot) = result.appshot else {
+            return Ok(None);
+        };
+        Ok(self.operator_observation(&shot).await)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn operator_open_full(
         self: &Arc<Self>,
         context: CuaRequestContext,
@@ -708,6 +888,7 @@ impl ServiceDaemon {
         wait_ms: u32,
         include_controls: bool,
         cancellation: CuaCancellation,
+        turn_deadline: Instant,
     ) -> ServiceResponse {
         // Evict any previously closed public session before reserving the slot.
         let stale = {
@@ -727,10 +908,8 @@ impl ServiceDaemon {
                 None
             }
         };
-        if let Some(existing) = stale
-            && let Some(handle) = existing.task.lock().await.take()
-        {
-            let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, handle).await;
+        if let Some(existing) = stale {
+            existing.close_and_drain().await;
         }
 
         let internal_owner = next_internal_owner();
@@ -773,6 +952,7 @@ impl ServiceDaemon {
         consent.authorize(Scope::Mutation, ttl);
 
         let (pipe_writer, pipe_reader) = tokio::io::duplex(INTERNAL_PIPE_CAPACITY);
+        let (drained_tx, drained_rx) = tokio::sync::watch::channel(false);
         let daemon = Arc::clone(self);
         let expires_at = Instant::now() + ttl;
         let ttl_control = control.clone();
@@ -803,6 +983,7 @@ impl ServiceDaemon {
                 )
                 .await;
             ttl_watchdog.abort();
+            let _ = drained_tx.send(true);
         });
 
         let session = Arc::new(PublicFullSession {
@@ -812,29 +993,43 @@ impl ServiceDaemon {
             consent,
             writer: tokio::sync::Mutex::new(Some(pipe_writer)),
             task: tokio::sync::Mutex::new(Some(task)),
+            drained: drained_rx,
         });
 
         *self.public_operator.full.lock().await = Some(Arc::clone(&session));
 
         if wait_ms > 0 {
-            let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
-            let cancelled =
-                wait_until_ready_or_settled(&session.control, deadline, &cancellation).await;
-            if cancelled {
-                session.close_and_drain().await;
-                let mut slot = self.public_operator.full.lock().await;
-                if slot
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &session))
-                {
-                    *slot = None;
+            let wait_deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
+            match wait_until_ready_or_settled(
+                &session.control,
+                wait_deadline,
+                turn_deadline,
+                &cancellation,
+            )
+            .await
+            {
+                WaitStop::Settled | WaitStop::Timeout => {}
+                abort @ (WaitStop::Cancelled | WaitStop::Deadline) => {
+                    session.close_and_drain().await;
+                    let mut slot = self.public_operator.full.lock().await;
+                    if slot
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &session))
+                    {
+                        *slot = None;
+                    }
+                    let (code, message) = match abort {
+                        WaitStop::Cancelled => {
+                            ("SKY_CUA_TURN_CANCELLED", "operator session open cancelled")
+                        }
+                        WaitStop::Deadline => (
+                            "SKY_CUA_DEADLINE_EXCEEDED",
+                            "operator session open deadline exceeded",
+                        ),
+                        _ => unreachable!(),
+                    };
+                    return cua_error_response(code, message, Some(&context), Some("never"));
                 }
-                return cua_error_response(
-                    "SKY_CUA_TURN_CANCELLED",
-                    "operator session open cancelled",
-                    Some(&context),
-                    Some("never"),
-                );
             }
         }
 
@@ -856,6 +1051,7 @@ impl ServiceDaemon {
         wait_ms: u32,
         include_controls: bool,
         cancellation: CuaCancellation,
+        turn_deadline: Instant,
     ) -> ServiceResponse {
         let session = match self
             .lookup_session(&context, session_id, caller_token)
@@ -868,7 +1064,7 @@ impl ServiceDaemon {
             SessionLookup::Full(session) => {
                 session.control.touch();
                 if wait_ms > 0 && !session.control.closed() && session.control.seq() <= after_seq {
-                    let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
+                    let poll_deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
                     let mut latest = session.control.subscribe_latest();
                     while !session.control.closed() && session.control.seq() <= after_seq {
                         tokio::select! {
@@ -881,7 +1077,15 @@ impl ServiceDaemon {
                                     Some("never"),
                                 );
                             }
-                            () = tokio::time::sleep_until(deadline) => break,
+                            () = tokio::time::sleep_until(turn_deadline), if turn_deadline < poll_deadline => {
+                                return cua_error_response(
+                                    "SKY_CUA_DEADLINE_EXCEEDED",
+                                    "operator session poll deadline exceeded",
+                                    Some(&context),
+                                    Some("never"),
+                                );
+                            }
+                            () = tokio::time::sleep_until(poll_deadline) => break,
                             changed = latest.changed() => {
                                 if changed.is_err() {
                                     break;
@@ -919,6 +1123,7 @@ impl ServiceDaemon {
         wait_ms: u32,
         include_controls: bool,
         cancellation: CuaCancellation,
+        turn_deadline: Instant,
     ) -> ServiceResponse {
         let session = match self
             .lookup_session(&context, session_id, caller_token)
@@ -955,35 +1160,69 @@ impl ServiceDaemon {
                 }
             }
             SessionLookup::Full(session) => {
+                let encoded = match session.encode_message(Body::Propose {
+                    command: Box::new(command),
+                }) {
+                    Ok(line) => line,
+                    Err(message) => {
+                        return cua_error_response(
+                            "SKY_CUA_INVALID_ARGUMENT",
+                            message,
+                            Some(&context),
+                            Some("never"),
+                        );
+                    }
+                };
                 let start_seq = session.control.seq();
-                if session.control.over()
-                    || !session
-                        .send_message(Body::Propose {
-                            command: Box::new(command),
-                        })
-                        .await
-                {
+                let refused_not_ready = |session: &PublicFullSession| {
                     let propose = OperatorProposeOutcome {
                         command_id,
                         status: OperatorProposeStatus::Refused,
                         refusal: Some(OperatorRefusal::NotReady),
                         cancel_reason: None,
                         verified: Vec::new(),
-                        skipped: step_ids,
+                        skipped: step_ids.clone(),
                         possible_write: None,
                     };
                     let result =
                         session.snapshot_result(start_seq, include_controls, false, Some(propose));
-                    return ServiceResponse::MacOperatorSession {
-                        session_id: context.session_id,
-                        turn_id: context.turn_id,
+                    ServiceResponse::MacOperatorSession {
+                        session_id: context.session_id.clone(),
+                        turn_id: context.turn_id.clone(),
                         result: Box::new(result),
-                    };
+                    }
+                };
+                if session.control.over() {
+                    return refused_not_ready(&session);
+                }
+                match session
+                    .send_encoded_line(&encoded, &cancellation, turn_deadline)
+                    .await
+                {
+                    SendOutcome::Sent => {}
+                    SendOutcome::Closed => return refused_not_ready(&session),
+                    SendOutcome::Cancelled => {
+                        return cua_error_response(
+                            "SKY_CUA_TURN_CANCELLED",
+                            "operator session propose cancelled",
+                            Some(&context),
+                            Some("never"),
+                        );
+                    }
+                    SendOutcome::Deadline => {
+                        return cua_error_response(
+                            "SKY_CUA_DEADLINE_EXCEEDED",
+                            "operator session propose deadline exceeded",
+                            Some(&context),
+                            Some("never"),
+                        );
+                    }
                 }
 
                 // Wait for the operator loop to either refuse or admit `command_id`.
                 let mut latest = session.control.subscribe_latest();
-                let admit_deadline = Instant::now() + Duration::from_secs(2);
+                let admit_limit = Instant::now() + Duration::from_secs(2);
+                let admit_deadline = admit_limit.min(turn_deadline);
                 loop {
                     let (_, events) = session.control.with(|m| m.events_since(start_seq));
                     let seen_refusal = events.iter().find_map(|ev| match ev.event {
@@ -1014,22 +1253,28 @@ impl ServiceDaemon {
                             result: Box::new(result),
                         };
                     }
-                    let admitted = session.control.with(|m| {
-                        m.running_command() == Some(command_id)
-                            || m.over()
-                            || m.last_command() >= command_id
-                    });
-                    if admitted
-                        || events
-                            .iter()
-                            .any(|ev| event_belongs_to_command(&ev.event, command_id))
-                    {
+                    let has_event = events
+                        .iter()
+                        .any(|ev| event_belongs_to_command(&ev.event, command_id));
+                    if has_event {
                         break;
+                    }
+                    let (is_running, is_over) = session
+                        .control
+                        .with(|m| (m.running_command() == Some(command_id), m.over()));
+                    if is_running {
+                        break;
+                    }
+                    if is_over {
+                        return refused_not_ready(&session);
                     }
                     tokio::select! {
                         biased;
                         () = cancellation.cancelled() => {
-                            session.control.with(|m| m.cancel_command(command_id, Instant::now()));
+                            session
+                                .control
+                                .with(|m| m.cancel_queued_or_running(command_id, Instant::now()));
+                            session.try_enqueue_cancel(command_id).await;
                             return cua_error_response(
                                 "SKY_CUA_TURN_CANCELLED",
                                 "operator session propose cancelled",
@@ -1037,7 +1282,21 @@ impl ServiceDaemon {
                                 Some("never"),
                             );
                         }
-                        () = tokio::time::sleep_until(admit_deadline) => break,
+                        () = tokio::time::sleep_until(admit_deadline) => {
+                            if turn_deadline <= admit_limit {
+                                session
+                                    .control
+                                    .with(|m| m.cancel_queued_or_running(command_id, Instant::now()));
+                                session.try_enqueue_cancel(command_id).await;
+                                return cua_error_response(
+                                    "SKY_CUA_DEADLINE_EXCEEDED",
+                                    "operator session propose deadline exceeded",
+                                    Some(&context),
+                                    Some("never"),
+                                );
+                            }
+                            break;
+                        }
                         changed = latest.changed() => {
                             if changed.is_err() {
                                 break;
@@ -1048,7 +1307,7 @@ impl ServiceDaemon {
 
                 // Wait for command execution if requested.
                 if wait_ms > 0 {
-                    let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
+                    let wait_deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
                     loop {
                         let (_, events) = session.control.with(|m| m.events_since(start_seq));
                         let outcome = summarize_propose(command_id, &step_ids, &events);
@@ -1057,11 +1316,12 @@ impl ServiceDaemon {
                         {
                             if include_controls
                                 && outcome.status == OperatorProposeStatus::Verified
-                                && Instant::now() < deadline
+                                && Instant::now() < wait_deadline.min(turn_deadline)
                             {
                                 let _ = wait_until_ready_or_settled(
                                     &session.control,
-                                    deadline,
+                                    wait_deadline,
+                                    turn_deadline,
                                     &cancellation,
                                 )
                                 .await;
@@ -1071,7 +1331,10 @@ impl ServiceDaemon {
                         tokio::select! {
                             biased;
                             () = cancellation.cancelled() => {
-                                let _ = session.send_message(Body::Cancel { command: command_id }).await;
+                                session
+                                    .control
+                                    .with(|m| m.cancel_queued_or_running(command_id, Instant::now()));
+                                session.try_enqueue_cancel(command_id).await;
                                 return cua_error_response(
                                     "SKY_CUA_TURN_CANCELLED",
                                     "operator session propose cancelled",
@@ -1079,7 +1342,19 @@ impl ServiceDaemon {
                                     Some("never"),
                                 );
                             }
-                            () = tokio::time::sleep_until(deadline) => break,
+                            () = tokio::time::sleep_until(turn_deadline), if turn_deadline < wait_deadline => {
+                                session
+                                    .control
+                                    .with(|m| m.cancel_queued_or_running(command_id, Instant::now()));
+                                session.try_enqueue_cancel(command_id).await;
+                                return cua_error_response(
+                                    "SKY_CUA_DEADLINE_EXCEEDED",
+                                    "operator session propose deadline exceeded",
+                                    Some(&context),
+                                    Some("never"),
+                                );
+                            }
+                            () = tokio::time::sleep_until(wait_deadline) => break,
                             changed = latest.changed() => {
                                 if changed.is_err() {
                                     break;
@@ -1090,6 +1365,12 @@ impl ServiceDaemon {
                 }
 
                 let (_, events) = session.control.with(|m| m.events_since(start_seq));
+                let has_event = events
+                    .iter()
+                    .any(|ev| event_belongs_to_command(&ev.event, command_id));
+                if !has_event && session.control.over() {
+                    return refused_not_ready(&session);
+                }
                 let propose = summarize_propose(command_id, &step_ids, &events);
                 let result =
                     session.snapshot_result(start_seq, include_controls, false, Some(propose));
@@ -1245,6 +1526,7 @@ impl ServiceDaemon {
         wait_ms: Option<u32>,
         include_controls: bool,
         cancellation: CuaCancellation,
+        turn_deadline: Instant,
     ) -> ServiceResponse {
         let session = match self
             .lookup_session(&context, session_id, caller_token)
@@ -1276,8 +1558,14 @@ impl ServiceDaemon {
                 }
 
                 let settle = settle_ms.unwrap_or(OPERATOR_SESSION_DEFAULT_SETTLE_MS);
-                if let Err(response) =
-                    wait_for_quiet_input(&session.control, settle, &context, &cancellation).await
+                if let Err(response) = wait_for_quiet_input(
+                    &session.control,
+                    settle,
+                    &context,
+                    &cancellation,
+                    turn_deadline,
+                )
+                .await
                 {
                     return *response;
                 }
@@ -1303,15 +1591,32 @@ impl ServiceDaemon {
 
                 let wait = wait_ms.unwrap_or(OPERATOR_SESSION_DEFAULT_OPEN_WAIT_MS);
                 if wait > 0 {
-                    let deadline = Instant::now() + Duration::from_millis(u64::from(wait));
-                    if wait_until_ready_or_settled(&session.control, deadline, &cancellation).await
+                    let wait_deadline = Instant::now() + Duration::from_millis(u64::from(wait));
+                    match wait_until_ready_or_settled(
+                        &session.control,
+                        wait_deadline,
+                        turn_deadline,
+                        &cancellation,
+                    )
+                    .await
                     {
-                        return cua_error_response(
-                            "SKY_CUA_TURN_CANCELLED",
-                            "operator session resume cancelled",
-                            Some(&context),
-                            Some("never"),
-                        );
+                        WaitStop::Settled | WaitStop::Timeout => {}
+                        WaitStop::Cancelled => {
+                            return cua_error_response(
+                                "SKY_CUA_TURN_CANCELLED",
+                                "operator session resume cancelled",
+                                Some(&context),
+                                Some("never"),
+                            );
+                        }
+                        WaitStop::Deadline => {
+                            return cua_error_response(
+                                "SKY_CUA_DEADLINE_EXCEEDED",
+                                "operator session resume deadline exceeded",
+                                Some(&context),
+                                Some("never"),
+                            );
+                        }
                     }
                 }
 
@@ -1323,7 +1628,7 @@ impl ServiceDaemon {
                 }
             }
             SessionLookup::ReadOnly(entry) => {
-                let (window, read_num, start_seq) = {
+                let (window, read_num, start_seq, observing_control) = {
                     let mut guard = entry.lock().await;
                     if guard.phase != OperatorSessionPhase::Paused {
                         return cua_error_response(
@@ -1335,32 +1640,68 @@ impl ServiceDaemon {
                     }
                     let start_seq = guard.seq;
                     guard.basis.control += 1;
+                    let observing_control = guard.basis.control;
                     guard.phase = OperatorSessionPhase::Observing;
                     let basis = guard.basis;
                     guard.emit(OperatorEventKind::Revision {
                         basis,
                         cause: OperatorRevisionCause::Resumed,
                     });
-                    (guard.window.clone(), guard.basis.observation + 1, start_seq)
+                    (
+                        guard.window.clone(),
+                        guard.basis.observation + 1,
+                        start_seq,
+                        observing_control,
+                    )
                 };
-                let observation = self
-                    .read_only_observe(session_id, read_num, &window, cancellation.clone())
-                    .await;
-                if cancellation.is_cancelled() {
-                    return cua_error_response(
-                        "SKY_CUA_TURN_CANCELLED",
-                        "operator session resume cancelled",
-                        Some(&context),
-                        Some("never"),
-                    );
-                }
-                let mut guard = entry.lock().await;
-                guard.apply_observation(observation);
-                let result = guard.snapshot_result(start_seq, include_controls, false, None);
-                ServiceResponse::MacOperatorSession {
-                    session_id: context.session_id,
-                    turn_id: context.turn_id,
-                    result: Box::new(result),
+                match self
+                    .read_only_observe(
+                        session_id,
+                        read_num,
+                        &window,
+                        cancellation.clone(),
+                        turn_deadline,
+                    )
+                    .await
+                {
+                    Err(abort) => {
+                        let mut guard = entry.lock().await;
+                        if guard.phase == OperatorSessionPhase::Observing
+                            && guard.basis.control == observing_control
+                        {
+                            guard.basis.control += 1;
+                            guard.phase = OperatorSessionPhase::Paused;
+                            guard.emit(OperatorEventKind::Paused {
+                                reason: OperatorPauseReason::ObservationFailed,
+                            });
+                        }
+                        let (code, message) = match abort {
+                            ReadOnlyAbort::Cancelled => (
+                                "SKY_CUA_TURN_CANCELLED",
+                                "operator session resume cancelled",
+                            ),
+                            ReadOnlyAbort::Deadline => (
+                                "SKY_CUA_DEADLINE_EXCEEDED",
+                                "operator session resume deadline exceeded",
+                            ),
+                        };
+                        cua_error_response(code, message, Some(&context), Some("never"))
+                    }
+                    Ok(observation) => {
+                        let mut guard = entry.lock().await;
+                        if guard.phase == OperatorSessionPhase::Observing
+                            && guard.basis.control == observing_control
+                        {
+                            guard.apply_observation(observation);
+                        }
+                        let result =
+                            guard.snapshot_result(start_seq, include_controls, false, None);
+                        ServiceResponse::MacOperatorSession {
+                            session_id: context.session_id,
+                            turn_id: context.turn_id,
+                            result: Box::new(result),
+                        }
+                    }
                 }
             }
         }
@@ -1429,12 +1770,13 @@ impl ServiceDaemon {
 }
 
 /// Waits until `control` reaches `Ready`, `Paused`, `Stopped`, or `Closed`, or
-/// until `deadline`. Returns `true` if `cancellation` fired.
+/// until `wait_deadline` / `turn_deadline` / `cancellation`.
 async fn wait_until_ready_or_settled(
     control: &Control,
-    deadline: Instant,
+    wait_deadline: Instant,
+    turn_deadline: Instant,
     cancellation: &CuaCancellation,
-) -> bool {
+) -> WaitStop {
     let mut latest = control.subscribe_latest();
     loop {
         let phase = control.with(|m| m.phase());
@@ -1442,15 +1784,18 @@ async fn wait_until_ready_or_settled(
             phase,
             Phase::Ready | Phase::Paused | Phase::Stopped | Phase::Closed
         ) {
-            return false;
+            return WaitStop::Settled;
         }
         tokio::select! {
             biased;
-            () = cancellation.cancelled() => return true,
-            () = tokio::time::sleep_until(deadline) => return false,
+            () = cancellation.cancelled() => return WaitStop::Cancelled,
+            () = tokio::time::sleep_until(turn_deadline), if turn_deadline < wait_deadline => {
+                return WaitStop::Deadline;
+            }
+            () = tokio::time::sleep_until(wait_deadline) => return WaitStop::Timeout,
             changed = latest.changed() => {
                 if changed.is_err() {
-                    return false;
+                    return WaitStop::Settled;
                 }
             }
         }
@@ -1458,12 +1803,14 @@ async fn wait_until_ready_or_settled(
 }
 
 /// Waits for `settle_ms` of quiet local input (no held keys/buttons and no new
-/// interruption ticks), strictly bounded by `OPERATOR_SESSION_MAX_SETTLE_MS`.
+/// interruption ticks), strictly bounded by `OPERATOR_SESSION_MAX_SETTLE_MS`
+/// and `turn_deadline`.
 async fn wait_for_quiet_input(
     control: &Control,
     settle_ms: u32,
     context: &CuaRequestContext,
     cancellation: &CuaCancellation,
+    turn_deadline: Instant,
 ) -> Result<(), Box<ServiceResponse>> {
     if settle_ms == 0 {
         if let Some((_, false)) = control.local_mark_and_idle() {
@@ -1477,11 +1824,15 @@ async fn wait_for_quiet_input(
         return Ok(());
     }
 
+    let start = Instant::now();
     let quiet_needed = Duration::from_millis(u64::from(settle_ms));
-    let hard_deadline =
-        Instant::now() + Duration::from_millis(u64::from(OPERATOR_SESSION_MAX_SETTLE_MS));
-    let mut last_mark: Option<u64> = None;
-    let mut quiet_since: Option<Instant> = None;
+    let settle_limit = start + Duration::from_millis(u64::from(OPERATOR_SESSION_MAX_SETTLE_MS));
+    let hard_deadline = settle_limit.min(turn_deadline);
+    let (mut last_mark, mut quiet_since) = match control.local_mark_and_idle() {
+        Some((mark, true)) => (Some(mark), Some(start)),
+        Some((mark, false)) => (Some(mark), None),
+        None => (None, Some(start)),
+    };
 
     loop {
         if control.over() {
@@ -1509,6 +1860,14 @@ async fn wait_for_quiet_input(
             }
         }
         if now >= hard_deadline {
+            if turn_deadline < settle_limit && now >= turn_deadline {
+                return Err(Box::new(cua_error_response(
+                    "SKY_CUA_DEADLINE_EXCEEDED",
+                    "operator session resume deadline exceeded while waiting for local input to settle",
+                    Some(context),
+                    Some("never"),
+                )));
+            }
             return Err(Box::new(cua_error_response(
                 "SKY_CUA_OPERATOR_INPUT_BUSY",
                 "local input did not settle before the resume settle window expired",
