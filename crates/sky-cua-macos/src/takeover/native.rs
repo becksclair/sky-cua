@@ -28,6 +28,8 @@ unsafe extern "C" {
     fn clock_gettime_nsec_np(clock_id: libc::clockid_t) -> u64;
 }
 
+const MONITOR_HEALTH_INTERVAL: Duration = Duration::from_millis(50);
+
 const TYPES: &[Kind] = &[
     Kind::KeyDown,
     Kind::KeyUp,
@@ -82,7 +84,14 @@ pub(super) fn idle_input() -> Result<(), Refusal> {
 
 pub(super) fn check_resume(control: &Control) -> Result<(), Refusal> {
     if control.lock().heartbeat.is_some() {
-        if available().is_err() || !autoreleasepool(|_| crate::console::ready()) {
+        let avail_ok = available().is_ok();
+        let console_ok = autoreleasepool(|_| crate::console::active());
+        if !avail_ok || !console_ok {
+            tracing::warn!(
+                available_ok = avail_ok,
+                console_active = console_ok,
+                "takeover check_resume lost monitor"
+            );
             control.interrupt(Reason::MonitorLost);
             return Err(Refusal::MonitoringUnavailable);
         }
@@ -137,8 +146,15 @@ fn monitor(control: &Control, ready: mpsc::SyncSender<()>) -> Reason {
     run_loop.add_source(Some(&source), mode);
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     let on_sleep = control.clone();
-    let block =
-        RcBlock::new(move |_: NonNull<NSNotification>| on_sleep.interrupt(Reason::SessionInactive));
+    let block = RcBlock::new(move |note: NonNull<NSNotification>| {
+        // SAFETY: AppKit passes a valid notification to its observer block.
+        let name = unsafe { note.as_ref().name().to_string() };
+        tracing::warn!(
+            notification = %name,
+            "takeover monitor received workspace session-inactive notification"
+        );
+        on_sleep.interrupt(Reason::SessionInactive);
+    });
     // SAFETY: AppKit names and notification signature match. The block owns its
     // Control and is safe on the posting thread, including during removal.
     let observers = unsafe {
@@ -152,21 +168,57 @@ fn monitor(control: &Control, ready: mpsc::SyncSender<()>) -> Reason {
         })
     };
     let mut startup = Some(ready);
+    let mut last_health_check: Option<Instant> = None;
     let reason = loop {
-        if matches!(control.phase(), Phase::Stopped(_))
-            || !port.is_valid()
-            || !CGEvent::tap_is_enabled(&port)
-            || available().is_err()
-        {
+        if matches!(control.phase(), Phase::Stopped(_)) {
             break Reason::MonitorLost;
         }
-        if !autoreleasepool(|_| crate::console::ready()) {
-            break Reason::SessionInactive;
+        let port_valid = port.is_valid();
+        let tap_enabled = port_valid && CGEvent::tap_is_enabled(&port);
+        if !port_valid || !tap_enabled {
+            tracing::warn!(
+                port_valid,
+                tap_enabled,
+                "takeover monitor loop detected invalid or disabled CGEventTap"
+            );
+            break Reason::MonitorLost;
+        }
+        let check_now = Instant::now();
+        if last_health_check
+            .is_none_or(|prev| check_now.duration_since(prev) >= MONITOR_HEALTH_INTERVAL)
+        {
+            if available().is_err() {
+                // SAFETY: this Carbon query has no arguments or side effects.
+                let secure_input = unsafe { IsSecureEventInputEnabled() } != 0;
+                tracing::warn!(
+                    listen = CGPreflightListenEventAccess(),
+                    post = CGPreflightPostEventAccess(),
+                    secure_input,
+                    "takeover monitor loop lost input monitoring availability"
+                );
+                break Reason::MonitorLost;
+            }
+            if !autoreleasepool(|_| crate::console::active()) {
+                tracing::warn!(
+                    front_pid = ?crate::windows::front_process_pid(),
+                    "takeover monitor loop detected inactive console"
+                );
+                break Reason::SessionInactive;
+            }
+            last_health_check = Some(Instant::now());
         }
         let now = Instant::now();
         {
             let mut state = control.lock();
             if state.expired(now) {
+                let age_ms = state
+                    .heartbeat
+                    .map(|last| now.duration_since(last).as_millis() as u64);
+                tracing::warn!(
+                    heartbeat_age_ms = ?age_ms,
+                    timeout_ms = MONITOR_TIMEOUT.as_millis() as u64,
+                    "takeover monitor loop heartbeat expired"
+                );
                 break Reason::MonitorLost;
             }
             state.heartbeat = Some(now);
@@ -174,6 +226,7 @@ fn monitor(control: &Control, ready: mpsc::SyncSender<()>) -> Reason {
         if let Some(tx) = startup.take()
             && (idle_input().is_err() || tx.send(()).is_err())
         {
+            tracing::warn!("takeover monitor startup handshake failed");
             break Reason::MonitorLost;
         }
         let result = autoreleasepool(|_| CFRunLoop::run_in_mode(mode, 0.01, false));
@@ -181,6 +234,7 @@ fn monitor(control: &Control, ready: mpsc::SyncSender<()>) -> Reason {
             result,
             CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
         ) {
+            tracing::warn!(?result, "takeover monitor CFRunLoop exited unexpectedly");
             break Reason::MonitorLost;
         }
     };
@@ -210,6 +264,7 @@ unsafe extern "C-unwind" fn tap(
         kind,
         Kind::TapDisabledByTimeout | Kind::TapDisabledByUserInput
     ) {
+        tracing::warn!(?kind, "takeover CGEventTap disabled by macOS");
         control.interrupt(Reason::MonitorLost);
     } else {
         activity(control, kind, unsafe { event.as_ref() });
