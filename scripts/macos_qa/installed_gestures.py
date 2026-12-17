@@ -188,7 +188,7 @@ class Target:
                 expected_error="SnapshotStale" if mode == "blocked" else None,
             )
 
-        result, after, trace = measure("native-" + mode, points, before, dispatch)
+        result, after, trace = measure("native-" + mode, points, before, dispatch, hit_test=False)
         assert not events()[prior:]
         verify_peers(before, after, self.sibling, self.cover)
         assert all(t["front"] == self.pid and t["order"][0] == self.owner for t in trace)
@@ -243,7 +243,7 @@ class Target:
                 interrupt(self.desktop.client, mode)
             return response(self.desktop.client)
 
-        result, after, trace = measure("native-" + mode, points, before, dispatch)
+        result, after, trace = measure("native-" + mode, points, before, dispatch, hit_test=False)
         assert result["code"] == "CuaActionOutcomeUnknown", result
         callbacks = events()[prior:]
         assert all(e["window"] == self.owner for e in callbacks), callbacks

@@ -1,5 +1,7 @@
 """Headless checks for the live Mac delivery evidence."""
 
+import json
+import tarfile
 from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -398,3 +400,285 @@ def test_dispatch_failure_survives_failed_presence_readback(
     assert label == "control-failure"
     assert record["before"] == {"front": 20}
     assert "request failed" in record["result"]["failed"]
+
+
+@pytest.mark.parametrize("hit_test", [True, False])
+def test_measure_controls_cover_hit_testing_while_preserving_sampling_gate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hit_test: bool
+) -> None:
+    from macos_qa import gestures
+
+    clock = 100.0
+    ticks: list[dict[str, Any]] = []
+    watched_points: list[Any] = []
+    monkeypatch.setattr(gestures, "CONTROL", tmp_path)
+    watch = tmp_path / "gesture-points"
+
+    def advance(seconds: float) -> None:
+        nonlocal clock
+        end = clock + seconds
+        while (due := (ticks[-1]["time"] if ticks else 99.99) + 0.04) <= end:
+            clock = due
+            row: dict[str, Any] = {"time": due, "order": [1], "buttons": 0, "front": 7}
+            if watch.exists():
+                pts = json.loads(watch.read_text())
+                watched_points.append(pts)
+                row["hits"] = [7] * len(pts)
+            ticks.append(row)
+        clock = end
+
+    monkeypatch.setattr(gestures.time, "time", lambda: clock)
+    monkeypatch.setattr(gestures.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(gestures.time, "sleep", advance)
+    monkeypatch.setattr(gestures, "lines", lambda _: list(ticks))
+    saved: dict[str, Any] = {}
+    monkeypatch.setattr(gestures, "save", saved.__setitem__)
+    state = {"buttons": 0, "front": 7, "pointer": [1, 2]}
+    sampled: list[tuple[float, ...]] = []
+    monkeypatch.setattr(gestures, "sample", lambda *pt: (sampled.append(pt), state)[1])
+
+    points = [(10.0, 20.0), (160.0, 20.0)]
+    result, after, during = gestures.measure(
+        "drag",
+        points,
+        state,
+        lambda: (advance(0.05), {"success": True})[1],
+        hit_test=hit_test,
+    )
+    assert result == {"success": True} and after == state
+    assert sampled == [points[0]]
+    assert watched_points and all(
+        pts == ([[10.0, 20.0], [160.0, 20.0]] if hit_test else []) for pts in watched_points
+    )
+    assert all(t["hits"] == ([7, 7] if hit_test else []) for t in during)
+    assert not watch.exists()
+
+    # The < 0.2s continuity invariant still rejects gaps even when hit_test=False.
+    with pytest.raises(AssertionError, match="gap during gesture"):
+        verify_sampling([{"time": 0.05}, {"time": 0.30}, {"time": 0.85}], 0.0, 0.4)
+
+
+def test_installed_gestures_disables_hit_testing_only_for_unverified_hit_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from macos_qa import installed_gestures as ig
+
+    calls: list[tuple[str, bool]] = []
+
+    def fake_measure(
+        label: str,
+        points: list[tuple[float, float]],
+        before: dict[str, Any],
+        action: Any,
+        *,
+        hit_test: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+        calls.append((label, hit_test))
+        raise RuntimeError("stop after measure")
+
+    monkeypatch.setattr(ig, "measure", fake_measure)
+    monkeypatch.setattr(ig, "command", lambda *_: None)
+    monkeypatch.setattr(ig, "bring_forward", lambda *_: None)
+    monkeypatch.setattr(ig, "events", lambda: [])
+    monkeypatch.setattr(ig, "covered_stack", lambda *_: [9, 2, 1])
+    monkeypatch.setattr(
+        ig,
+        "track_input",
+        lambda *_args, **_kw: (
+            {"appshot_id": "a", "snapshot_id": "s"},
+            [(10.0, 20.0), (160.0, 20.0)],
+            {"from_x": 10, "from_y": 20, "to_x": 160, "to_y": 20},
+        ),
+    )
+    monkeypatch.setattr(
+        ig,
+        "sample",
+        lambda *_: {
+            "front": 1,
+            "hit": 1,
+            "pointer": [0, 0],
+            "buttons": 0,
+            "windows": [
+                {
+                    "id": 100,
+                    "pid": 1,
+                    "layer": 0,
+                    "title": "Gesture target",
+                    "bounds": {"X": 0, "Y": 0, "Width": 300, "Height": 200},
+                },
+                {
+                    "id": 101,
+                    "pid": 1,
+                    "layer": 1,
+                    "title": "Drag obstruction",
+                    "bounds": {"X": 50, "Y": 0, "Width": 150, "Height": 200},
+                },
+            ],
+        },
+    )
+
+    desktop = Mock()
+    target = ig.Target(desktop, Mock(), pid=1, owner=100, sibling=102, cover=9)
+    monkeypatch.setattr(ig.Target, "move", lambda *_: {})
+
+    with pytest.raises(RuntimeError, match="stop after measure"):
+        target.window_drag("blocked")
+    with pytest.raises(RuntimeError, match="stop after measure"):
+        target.interrupt_native("close")
+    with pytest.raises(RuntimeError, match="stop after measure"):
+        target.physical("native-reference-drag", "drag", covered=False)
+    with pytest.raises(RuntimeError, match="stop after measure"):
+        ig.cancel_page_drag(target)
+
+    assert calls == [
+        ("native-blocked", False),
+        ("native-close", False),
+        ("native-reference-drag", True),
+        ("electron-cancel", True),
+    ]
+
+
+def test_fence_percentiles_handles_small_and_benchmark_samples() -> None:
+    from macos_qa.fence import percentiles
+
+    assert percentiles([]) == {"n": 0, "p50": None, "p95": None}
+    assert percentiles([12.34]) == {"n": 1, "p50": 12.3, "p95": 12.3}
+    assert percentiles([30.0, 10.0, 20.0]) == {"n": 3, "p50": 20.0, "p95": 30.0}
+    assert percentiles([50.0, 10.0, 40.0, 20.0, 30.0]) == {"n": 5, "p50": 30.0, "p95": 50.0}
+    assert percentiles([float(i) for i in range(1, 101)]) == {"n": 100, "p50": 50.0, "p95": 95.0}
+
+
+def _make_fence_archives(build_dir: Path) -> None:
+    package = "sky-cua-darwin-arm64"
+    for archive in ("fence-base", package):
+        path = build_dir / f"{archive}.tar.gz"
+        with tarfile.open(path, "w:gz") as bundle:
+            info = tarfile.TarInfo(f"{package}/bin/service")
+            info.size = 0
+            bundle.addfile(info)
+
+
+@pytest.mark.parametrize(
+    ("base_observation", "expected_flag"),
+    [({"confidence": "unverified"}, True), (None, False)],
+)
+def test_fence_latency_accepts_modern_and_legacy_base_and_honors_repetitions(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    base_observation: dict[str, Any] | None,
+    expected_flag: bool,
+) -> None:
+    from macos_qa import fence
+
+    _make_fence_archives(tmp_path)
+    monkeypatch.setattr(fence, "BUILD", tmp_path)
+    monkeypatch.setattr(fence, "scene", lambda: nullcontext((10, 20)))
+    monkeypatch.setattr(fence, "process", lambda *_args, **_kw: nullcontext(1))
+    monkeypatch.setattr(fence, "wait_for", lambda *_args, **_kw: None)
+    monkeypatch.setattr(fence.os, "getloadavg", lambda: (0.5, 0.5, 0.5))
+    monkeypatch.setattr(fence.time, "sleep", lambda _: None)
+
+    clock = 0.0
+
+    def monotonic() -> float:
+        nonlocal clock
+        clock += 0.01
+        return clock
+
+    monkeypatch.setattr(fence.time, "monotonic", monotonic)
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_rpc(endpoint: Path, method: str, **params: Any) -> dict[str, Any]:
+        assert method == "appshot_capture"
+        name = endpoint.parent.parent.name
+        calls.append((name, params["request_id"]))
+        appshot: dict[str, Any] = {"id": params["request_id"]}
+        if name == "head":
+            appshot["observation"] = {"confidence": "unverified"}
+        elif base_observation is not None:
+            appshot["observation"] = base_observation
+        return {"type": "appshot_capture", "result": {"appshot": appshot}}
+
+    monkeypatch.setattr(fence, "rpc", fake_rpc)
+    saved: dict[str, Any] = {}
+    monkeypatch.setattr(fence, "save", saved.__setitem__)
+
+    fence.latency(repetitions=5)
+
+    assert len(calls) == 2 * (fence.WARMUP + 5)
+    # Alternating order per index: even starts with base, odd starts with head.
+    assert [name for name, _ in calls[:4]] == ["base", "head", "head", "base"]
+    receipt = saved["fence-latency"]
+    assert receipt["base_has_observation"] is expected_flag
+    assert receipt["base"]["n"] == 5
+    assert receipt["head"]["n"] == 5
+    assert receipt["paired_added"]["n"] == 5
+    assert not receipt["failures"]
+
+
+@pytest.mark.parametrize("mode", ["head-missing", "base-flips", "base-invalid"])
+def test_fence_latency_rejects_missing_head_or_inconsistent_base_observation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+) -> None:
+    from macos_qa import fence
+
+    _make_fence_archives(tmp_path)
+    monkeypatch.setattr(fence, "BUILD", tmp_path)
+    monkeypatch.setattr(fence, "scene", lambda: nullcontext((10, 20)))
+    monkeypatch.setattr(fence, "process", lambda *_args, **_kw: nullcontext(1))
+    monkeypatch.setattr(fence, "wait_for", lambda *_args, **_kw: None)
+    monkeypatch.setattr(fence.os, "getloadavg", lambda: (0.5, 0.5, 0.5))
+    monkeypatch.setattr(fence.time, "sleep", lambda _: None)
+    monkeypatch.setattr(fence, "save", lambda *_args: None)
+
+    base_calls = 0
+
+    def fake_rpc(endpoint: Path, _method: str, **params: Any) -> dict[str, Any]:
+        nonlocal base_calls
+        name = endpoint.parent.parent.name
+        appshot: dict[str, Any] = {}
+        if name == "head":
+            if mode != "head-missing":
+                appshot["observation"] = {"confidence": "unverified"}
+        else:
+            base_calls += 1
+            if mode == "base-invalid":
+                appshot["observation"] = "bad"
+            elif mode == "base-flips" and base_calls == 2:
+                appshot["observation"] = {"confidence": "unverified"}
+        return {"type": "appshot_capture", "result": {"appshot": appshot}}
+
+    monkeypatch.setattr(fence, "rpc", fake_rpc)
+    with pytest.raises(AssertionError):
+        fence.latency(repetitions=2)
+
+
+def test_fence_latency_rejects_zero_repetitions() -> None:
+    from macos_qa import fence
+
+    with pytest.raises(ValueError, match="at least one warm repetition"):
+        fence.latency(repetitions=0)
+
+
+def test_smoke_runner_forwards_repetitions_to_appshot_fence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from macos_qa import fence, packaging, probes
+
+    seen: list[int] = []
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    monkeypatch.setattr(probes, "EVIDENCE", evidence)
+    monkeypatch.setattr(macos_desktop_smoke, "CONTROL", tmp_path / "control")
+    monkeypatch.setattr(macos_desktop_smoke, "missing_grants", lambda: frozenset())
+    monkeypatch.setattr(packaging, "record_archive", lambda: None)
+    monkeypatch.setattr(
+        fence,
+        "run_fence",
+        lambda _check, repetitions=5: seen.append(repetitions),
+    )
+
+    args = macos_desktop_smoke.parse(["appshot-fence", "--repetitions", "5"])
+    macos_desktop_smoke.run_suite("appshot-fence", args)
+    assert seen == [5]

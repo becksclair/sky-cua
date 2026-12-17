@@ -373,8 +373,31 @@ if role == "Repl", let mode = args.dropFirst(3).first, ["multiline", "replacemen
 if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
     let owner = ProcessInfo.processInfo.processIdentifier
     let gestures = args.dropFirst(5).first == "gestures"
-    let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.1)
+
+    func hitTest(_ point: [Float]) -> Int32 {
+        guard point.count >= 2 else { return 0 }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        if AXUIElementCopyElementAtPosition(system, point[0], point[1], &hit) == .success, let hit {
+            AXUIElementGetPid(hit, &pid)
+        }
+        return pid
+    }
+
+    func hitTests(_ points: [[Float]]) -> [Int32] {
+        if points.isEmpty { return [] }
+        if points.count == 1 { return [hitTest(points[0])] }
+        var hits = [Int32](repeating: 0, count: points.count)
+        hits.withUnsafeMutableBufferPointer { buffer in
+            DispatchQueue.concurrentPerform(iterations: points.count) { index in
+                buffer[index] = hitTest(points[index])
+            }
+        }
+        return hits
+    }
+
     _ = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                 object: app, queue: nil) { _ in
         emit(["resigned": true, "time": Date().timeIntervalSince1970])
@@ -394,14 +417,7 @@ if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
            let data = try? Data(contentsOf: control.appendingPathComponent("gesture-points")),
            let points = try? JSONDecoder().decode([[Float]].self, from: data) {
             tick["front"] = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-            tick["hits"] = points.map { p -> Int32 in
-                var hit: AXUIElement?
-                var pid: pid_t = 0
-                if AXUIElementCopyElementAtPosition(system, p[0], p[1], &hit) == .success, let hit {
-                    AXUIElementGetPid(hit, &pid)
-                }
-                return pid
-            }
+            tick["hits"] = hitTests(points)
         }
         emit(tick)
     }
