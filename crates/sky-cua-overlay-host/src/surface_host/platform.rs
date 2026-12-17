@@ -86,6 +86,24 @@ pub trait SurfacePlatform: std::fmt::Debug {
     /// must not allocate or query the windowing system.
     fn slot(&self, index: usize) -> SurfaceSlot;
 
+    /// Stable screen identifier for the output at `index`, used by presentation-time
+    /// guidance screen validation and output-local anchoring.
+    fn surface_screen_id(&self, _index: usize) -> Option<String> {
+        None
+    }
+
+    /// Whether the session screen is currently locked. Guidance annotations
+    /// never remain visible over a lock screen.
+    fn screen_locked(&self) -> bool {
+        false
+    }
+
+    /// Queries the live window-server state of `window_id` for presentation-time
+    /// guidance validation (presence, active Space, owner PID, bounds, ambiguity).
+    fn target_live_state(&self, _window_id: &str) -> Option<crate::guidance::TargetLiveState> {
+        None
+    }
+
     /// Outputs the windowing system currently advertises. It can exceed the
     /// surface count after a hot-plug the platform has not covered.
     fn advertised_output_count(&self) -> usize;

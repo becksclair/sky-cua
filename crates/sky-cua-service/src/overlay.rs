@@ -399,6 +399,7 @@ impl OverlayController {
                 condition,
                 timeout_ms,
             }),
+            guidance: None,
         };
         match self.host.send_arrival_wait(message).await {
             Ok(reply) => {
@@ -464,6 +465,7 @@ impl OverlayController {
                 sequence: Some(sequence),
                 reason: None,
                 arrival_wait: None,
+                guidance: None,
             };
             match self.host.send(message) {
                 Ok(reply) => {
@@ -602,6 +604,7 @@ impl OverlayController {
                 sequence,
                 reason,
                 arrival_wait: None,
+                guidance: None,
             };
             match self.host.send(message) {
                 Ok(reply) => {
@@ -660,6 +663,7 @@ impl OverlayController {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         };
         match self.host.send(message) {
             Ok(reply) => self.apply_host_reply(reply),
@@ -1053,6 +1057,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         assert!(controller.capabilities().visible_overlay);
@@ -1082,6 +1087,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         assert!(controller.capabilities().visible_overlay);
@@ -1110,6 +1116,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(1, 2));
@@ -1152,6 +1159,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
 
@@ -1191,6 +1199,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
 
@@ -1215,6 +1224,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         assert!(controller.capabilities().visible_overlay);
@@ -1228,6 +1238,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
 
@@ -1822,6 +1833,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(10, 20));
@@ -1853,6 +1865,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(10, 20));
@@ -1884,6 +1897,7 @@ mod tests {
             lifecycle_state: None,
             applied_sequence: None,
             state: None,
+            guidance_status: None,
             diagnostics: Vec::new(),
         });
         controller.set_state(synthetic_state(10, 20));

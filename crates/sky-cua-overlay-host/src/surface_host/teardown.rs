@@ -100,6 +100,8 @@ mod tests {
     struct FakePlatform {
         calls: Rc<RefCell<Vec<&'static str>>>,
         replaced: bool,
+        stacking_target: Rc<RefCell<Option<String>>>,
+        system_cursor: SystemCursorAdapter,
     }
 
     impl Drop for FakePlatform {
@@ -114,19 +116,19 @@ mod tests {
         }
 
         fn system_cursor(&self) -> &SystemCursorAdapter {
-            unreachable!()
+            &self.system_cursor
         }
 
         fn system_cursor_mut(&mut self) -> &mut SystemCursorAdapter {
-            unreachable!()
+            &mut self.system_cursor
         }
 
         fn backend_kind(&self) -> AgentCursorBackendKind {
-            unreachable!()
+            AgentCursorBackendKind::MacosPanel
         }
 
-        fn describe(&self, _open_surfaces: usize) -> String {
-            unreachable!()
+        fn describe(&self, open_surfaces: usize) -> String {
+            format!("fake macOS panel ({open_surfaces} surface(s))")
         }
 
         fn surface_count(&self) -> usize {
@@ -138,7 +140,11 @@ mod tests {
         }
 
         fn advertised_output_count(&self) -> usize {
-            unreachable!()
+            0
+        }
+
+        fn set_stacking_target(&mut self, window_handle: Option<&str>) {
+            *self.stacking_target.borrow_mut() = window_handle.map(str::to_string);
         }
 
         fn raw_handles(
@@ -198,7 +204,11 @@ mod tests {
         }
 
         fn pointer_tracking(&self) -> PointerTrackingInfo<'_> {
-            unreachable!()
+            PointerTrackingInfo {
+                backend: sky_cua_platform::model::AgentCursorPointerTrackingBackendKind::None,
+                exact: false,
+                reason: None,
+            }
         }
 
         fn latest_pointer_position(&mut self) -> Option<SystemPointerPosition> {
@@ -227,9 +237,16 @@ mod tests {
             presentation: Presentation::default(),
             unplayed_gesture: None,
             actions: Default::default(),
+            guidance: crate::guidance::GuidanceStore::new(),
+            last_guidance: crate::guidance::ResolvedGuidanceFrame::default(),
             platform: PlatformOwner::new(FakePlatform {
                 calls: Rc::default(),
                 replaced: false,
+                stacking_target: Rc::default(),
+                system_cursor: SystemCursorAdapter::unsupported_with_backend(
+                    sky_cua_platform::model::AgentCursorSystemCursorBackendKind::MacosNative,
+                    "fake test platform",
+                ),
             }),
         }
     }
@@ -286,5 +303,139 @@ mod tests {
         assert_eq!(tear_down(Some(worker)), ["released"]);
         // A platform that acquires on the host's own thread.
         assert_eq!(tear_down(None), ["released"]);
+    }
+
+    #[test]
+    fn stalled_renderer_never_blocks_guidance_updates_stop_or_clear() {
+        use sky_cua_platform::model::{
+            GuidanceAnchor, GuidanceAuthority, GuidanceClearReason, GuidanceCommand,
+            GuidanceInvalidationEvent, GuidanceMarkGeometry, GuidanceMarkSpec, GuidanceRect,
+            GuidanceScope, GuidanceTargetRef, GuidanceTone, Point2,
+        };
+        use std::time::Instant;
+
+        let (worker, _stalled_acquire) = AcquireWorker::with_running_acquire();
+        let mut host = test_host(Some(worker));
+
+        // Measure rapid guidance commands + stop/clear while Metal acquire is completely stalled.
+        let started = Instant::now();
+        for i in 0..10_u32 {
+            let reply = host.handle_message(crate::OverlayHostMessage::guidance_command(
+                GuidanceCommand::UpsertMark {
+                    mark: Box::new(GuidanceMarkSpec {
+                        id: format!("g-{i}"),
+                        scope: GuidanceScope {
+                            session_id: "sess-stalled".to_string(),
+                            generation: 1,
+                            target: GuidanceTargetRef {
+                                window_id: Some("4242".to_string()),
+                                control_id: None,
+                                target_revision: Some(1),
+                                owner_pid: Some(777),
+                            },
+                            screen_id: None,
+                        },
+                        anchor: GuidanceAnchor::DesktopLogical,
+                        geometry: GuidanceMarkGeometry::Point {
+                            position: Point2 {
+                                x: f64::from(i) * 10.0,
+                                y: 50.0,
+                            },
+                            radius_px: Some(8.0),
+                        },
+                        tone: GuidanceTone::Guide,
+                        ttl_ms: Some(10_000),
+                        reduced_motion: Some(true),
+                        require_capture_exclusion: false,
+                        authority: GuidanceAuthority::GuideOnly,
+                    }),
+                },
+            ));
+            assert!(reply.ok);
+        }
+
+        // Pending decision mark created and then stopped while renderer is stalled.
+        let pending = host.handle_message(crate::OverlayHostMessage::guidance_command(
+            GuidanceCommand::UpsertMark {
+                mark: Box::new(GuidanceMarkSpec {
+                    id: "pending-stall".to_string(),
+                    scope: GuidanceScope {
+                        session_id: "sess-stalled".to_string(),
+                        generation: 1,
+                        target: GuidanceTargetRef {
+                            window_id: Some("4242".to_string()),
+                            control_id: None,
+                            target_revision: Some(1),
+                            owner_pid: Some(777),
+                        },
+                        screen_id: None,
+                    },
+                    anchor: GuidanceAnchor::DesktopLogical,
+                    geometry: GuidanceMarkGeometry::PendingDecision {
+                        bounds: GuidanceRect {
+                            x: 10.0,
+                            y: 10.0,
+                            width: 60.0,
+                            height: 30.0,
+                        },
+                        decision_id: "dec-stall".to_string(),
+                        action_hint: Some("Approve".to_string()),
+                    },
+                    tone: GuidanceTone::PendingDecision,
+                    ttl_ms: Some(10_000),
+                    reduced_motion: None,
+                    require_capture_exclusion: false,
+                    authority: GuidanceAuthority::PendingDecisionFeedbackOnly,
+                }),
+            },
+        ));
+        assert!(pending.ok);
+        assert_eq!(
+            pending.guidance_status.as_ref().unwrap().active_mark_count,
+            11
+        );
+        assert_eq!(
+            host.platform.stacking_target.borrow().as_deref(),
+            Some("4242")
+        );
+        assert!(
+            !host.glow_active(),
+            "guide-only marks must never enable agent-in-control edge glow"
+        );
+
+        let stopped = host.handle_message(crate::OverlayHostMessage::guidance_command(
+            GuidanceCommand::Invalidate {
+                event: GuidanceInvalidationEvent::SessionStopped {
+                    session_id: "sess-stalled".to_string(),
+                },
+            },
+        ));
+        assert!(stopped.ok);
+        assert_eq!(
+            stopped.guidance_status.as_ref().unwrap().active_mark_count,
+            0
+        );
+
+        let clear = host.handle_message(crate::OverlayHostMessage::guidance_command(
+            GuidanceCommand::ClearAll {
+                reason: GuidanceClearReason::ExplicitClear,
+            },
+        ));
+        assert!(clear.ok);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "stalled renderer must never delay guidance or stop/clear requests: elapsed={elapsed:?}"
+        );
+        // Simulate presentation catching up on a clean frame -> idle tick cadence resumes.
+        let clean = host.guidance.resolve_frame(
+            &crate::guidance::PresentationEnv::default(),
+            0,
+            Instant::now(),
+        );
+        host.guidance.record_presented(&clean, Instant::now());
+        host.last_guidance = clean;
+        host.actions.needs_tick = false;
+        assert_eq!(host.pointer_tick_interval(), crate::IDLE_TICK_INTERVAL);
     }
 }

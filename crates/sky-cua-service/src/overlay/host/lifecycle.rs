@@ -293,6 +293,7 @@ impl<E: OverlayHostEndpoint> Drop for ManagedOverlayHost<E> {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         });
         let deadline = Instant::now() + HOST_STOP_TIMEOUT;
         while Instant::now() < deadline {

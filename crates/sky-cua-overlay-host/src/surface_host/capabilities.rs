@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use sky_cua_platform::model::{
     AgentCursorBackendKind, AgentCursorCapabilities, AgentCursorRendererBackendKind,
     AgentOverlayCoverageKind, AgentOverlayEffectsCapabilities, CoordinateSpace,
+    GuidanceCapabilities,
 };
 
 use super::{
@@ -32,6 +33,7 @@ struct CapabilityInputs<'a> {
     frames_submitted: u64,
     pointer_tracking: PointerTrackingInfo<'a>,
     system_cursor: &'a SystemCursorAdapter,
+    guidance: Option<GuidanceCapabilities>,
 }
 
 impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
@@ -52,6 +54,11 @@ impl<P: SurfacePlatform> OverlaySurfaceHost<P> {
             frames_submitted: self.frames_submitted,
             pointer_tracking: self.platform.pointer_tracking(),
             system_cursor: self.platform.system_cursor(),
+            guidance: Some(self.guidance.capabilities(
+                self.visible_overlay_supported(),
+                self.platform.excluded_from_capture(),
+                true,
+            )),
         })
     }
 
@@ -127,6 +134,7 @@ fn surface_host_capabilities(inputs: CapabilityInputs<'_>) -> AgentCursorCapabil
         frames_submitted,
         pointer_tracking,
         system_cursor,
+        guidance,
     } = inputs;
     if let Some(system_cursor_reason) = system_cursor.reason() {
         if system_cursor.supported() {
@@ -191,6 +199,7 @@ fn surface_host_capabilities(inputs: CapabilityInputs<'_>) -> AgentCursorCapabil
         active_output_count: Some(active_output_count.min(u32::MAX as usize) as u32),
         rendered_output_count: Some(rendered_output_count.min(u32::MAX as usize) as u32),
         adapter_name: adapter_name.map(str::to_string),
+        guidance,
     }
 }
 
@@ -227,6 +236,7 @@ mod tests {
                 reason: None,
             },
             system_cursor,
+            guidance: None,
         }
     }
 

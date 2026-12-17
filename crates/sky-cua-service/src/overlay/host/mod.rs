@@ -118,6 +118,7 @@ impl OverlayHostConnection {
                         applied_sequence: None,
                         state: None,
                         arrival_wait: None,
+                        guidance_status: None,
                         diagnostics: Vec::new(),
                     })
                 }
@@ -153,6 +154,7 @@ impl OverlayHostConnection {
                         lifecycle_state: None,
                         applied_sequence: None,
                         state: None,
+                        guidance_status: None,
                         diagnostics: Vec::new(),
                     })
                 }
@@ -375,6 +377,7 @@ mod tests {
             sequence: None,
             reason: None,
             arrival_wait: None,
+            guidance: None,
         }
     }
 

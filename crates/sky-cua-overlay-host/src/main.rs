@@ -53,6 +53,7 @@ fn set_cursor_from_args(args: Vec<String>) -> Result<()> {
         sequence: None,
         reason: None,
         arrival_wait: None,
+        guidance: None,
     });
     print_reply(&reply)
 }

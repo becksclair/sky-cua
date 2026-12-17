@@ -18,6 +18,7 @@ pub mod acquire_worker;
 pub mod animation;
 pub mod buffers;
 mod cursor_texture;
+pub mod guidance_shader;
 #[cfg(test)]
 mod motion_capture;
 pub mod scene;

@@ -869,6 +869,7 @@ fn agent_cursor_capabilities_serializes_nested_effects_and_coverage() {
         active_output_count: Some(1),
         rendered_output_count: Some(1),
         adapter_name: Some("test-adapter".to_string()),
+        guidance: None,
     };
     let rendered = serde_json::to_value(&caps).expect("serialize caps");
     assert_eq!(rendered["coverage"], "full");

@@ -504,6 +504,8 @@ impl PlaygroundApp {
                 render_scale,
                 cursor_rotation_deg: motion_frame.rotation_deg,
                 cursor_cloud_alpha: motion_frame.cloud_alpha,
+                guidance: Vec::new(),
+                guidance_reduced_motion: false,
             }));
         }
 

@@ -141,6 +141,8 @@ pub struct MacosPanelPlatform {
 struct OverlayPanel {
     panel: Retained<NSPanel>,
     view: Retained<NSView>,
+    /// CoreGraphics display identifier (`NSScreenNumber`).
+    display_id: u32,
     /// The panel's window-server identifier.
     window_id: Option<u32>,
     geometry: OutputGeometry,
@@ -361,6 +363,26 @@ impl SurfacePlatform for MacosPanelPlatform {
             height: entry.height,
             geometry: Some(entry.geometry),
         }
+    }
+
+    fn surface_screen_id(&self, index: usize) -> Option<String> {
+        self.panels
+            .get(index)
+            .map(|entry| entry.display_id.to_string())
+    }
+
+    fn screen_locked(&self) -> bool {
+        session_screen_is_locked()
+    }
+
+    fn target_live_state(&self, window_id: &str) -> Option<crate::guidance::TargetLiveState> {
+        let target = window_id.parse::<u32>().ok()?;
+        let panels: Vec<_> = self
+            .panels
+            .iter()
+            .filter_map(|entry| Some((entry.window_id?, entry.display_id, entry.geometry)))
+            .collect();
+        display::target_window_live_state(target, &panels, self.separate_spaces, self.mtm)
     }
 
     fn advertised_output_count(&self) -> usize {
@@ -664,6 +686,7 @@ fn create_panel(
         .logical_size
         .context("screen has no logical size")?;
     Ok(OverlayPanel {
+        display_id: screen.display_id,
         window_id: u32::try_from(panel.windowNumber()).ok(),
         panel,
         view,
@@ -671,6 +694,24 @@ fn create_panel(
         width: u32::try_from(width).unwrap_or(1).max(1),
         height: u32::try_from(height).unwrap_or(1).max(1),
     })
+}
+
+/// Checks whether the current CoreGraphics login session reports the screen as locked.
+fn session_screen_is_locked() -> bool {
+    let Some(dict) = CGSessionCopyCurrentDictionary() else {
+        return false;
+    };
+    let key = objc2_core_foundation::CFString::from_static_str("CGSSessionScreenIsLocked");
+    // SAFETY: `CGSessionCopyCurrentDictionary` returns a CFDictionary keyed by CFString.
+    let dict: objc2_core_foundation::CFRetained<
+        objc2_core_foundation::CFDictionary<
+            objc2_core_foundation::CFString,
+            objc2_core_foundation::CFType,
+        >,
+    > = unsafe { objc2_core_foundation::CFRetained::cast_unchecked(dict) };
+    dict.get(&key)
+        .and_then(|value| value.downcast::<objc2_core_foundation::CFBoolean>().ok())
+        .is_some_and(|locked| locked.value())
 }
 
 /// Marks `changed` whenever a display is attached, detached, rearranged, or

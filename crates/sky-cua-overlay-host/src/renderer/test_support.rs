@@ -279,3 +279,139 @@ pub(crate) fn read_bytes(
     buffer.unmap();
     data
 }
+
+/// Parameters for rendering one offscreen guidance frame in tests.
+pub(crate) struct GuidanceRenderInput<'a> {
+    pub logical_width: u32,
+    pub logical_height: u32,
+    pub render_scale: f32,
+    pub now_ms: u64,
+    pub reduced_motion: bool,
+    pub primitives: &'a [crate::guidance::GuidancePrimitive],
+}
+
+/// Renders bounded guidance primitives (with optional reduced-motion and scale)
+/// through the production `GUIDANCE_SHADER` pipeline into a tightly-packed
+/// premultiplied RGBA8 buffer over transparent clear.
+pub(crate) fn render_guidance_rgba(
+    device: &::wgpu::Device,
+    queue: &::wgpu::Queue,
+    input: GuidanceRenderInput<'_>,
+) -> Vec<u8> {
+    use crate::guidance::primitives::{
+        GuidanceUniform, MAX_GUIDANCE_PRIMITIVES, guidance_primitives_as_bytes,
+        guidance_uniform_as_bytes,
+    };
+    use crate::renderer::guidance_shader::{GuidanceGpuResources, create_guidance_pipeline};
+
+    let GuidanceRenderInput {
+        logical_width,
+        logical_height,
+        render_scale,
+        now_ms,
+        reduced_motion,
+        primitives,
+    } = input;
+
+    let scale = render_scale.max(1.0);
+    let width = ((logical_width.max(1) as f32) * scale).round().max(1.0) as u32;
+    let height = ((logical_height.max(1) as f32) * scale).round().max(1.0) as u32;
+
+    let gpu = GuidanceGpuResources::new(device, queue);
+    let pipeline = create_guidance_pipeline(
+        device,
+        &gpu.bind_group_layout,
+        ::wgpu::TextureFormat::Rgba8Unorm,
+    );
+
+    let target = device.create_texture(&::wgpu::TextureDescriptor {
+        label: Some("sky-cua guidance test target"),
+        size: ::wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: ::wgpu::TextureDimension::D2,
+        format: ::wgpu::TextureFormat::Rgba8Unorm,
+        usage: ::wgpu::TextureUsages::RENDER_ATTACHMENT | ::wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let bytes_per_row = (width * 4).next_multiple_of(256);
+    let readback = device.create_buffer(&::wgpu::BufferDescriptor {
+        label: Some("sky-cua guidance test readback"),
+        size: u64::from(bytes_per_row * height),
+        usage: ::wgpu::BufferUsages::MAP_READ | ::wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let target_view = target.create_view(&::wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&::wgpu::CommandEncoderDescriptor {
+        label: Some("sky-cua guidance test encoder"),
+    });
+    {
+        let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
+            label: Some("sky-cua guidance test pass"),
+            color_attachments: &[Some(::wgpu::RenderPassColorAttachment {
+                view: &target_view,
+                resolve_target: None,
+                ops: ::wgpu::Operations {
+                    load: ::wgpu::LoadOp::Clear(::wgpu::Color::TRANSPARENT),
+                    store: ::wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        let count = primitives.len().min(MAX_GUIDANCE_PRIMITIVES);
+        if count > 0 {
+            let uniform = GuidanceUniform {
+                viewport: [
+                    width as f32,
+                    height as f32,
+                    (now_ms % 104_000) as f32,
+                    scale,
+                ],
+                flags: [count as u32, u32::from(reduced_motion), 0, 0],
+            };
+            queue.write_buffer(&gpu.uniform_buffer, 0, guidance_uniform_as_bytes(&uniform));
+            queue.write_buffer(
+                &gpu.primitive_buffer,
+                0,
+                guidance_primitives_as_bytes(&primitives[..count]),
+            );
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &gpu.bind_group, &[]);
+            pass.draw(0..6, 0..count as u32);
+        }
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        ::wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: ::wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        ::wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let padded = read_bytes(device, &readback, (bytes_per_row * height) as usize);
+    let row_bytes = (width * 4) as usize;
+    let mut tight = Vec::with_capacity(row_bytes * height as usize);
+    for row in 0..height as usize {
+        let start = row * bytes_per_row as usize;
+        tight.extend_from_slice(&padded[start..start + row_bytes]);
+    }
+    tight
+}
