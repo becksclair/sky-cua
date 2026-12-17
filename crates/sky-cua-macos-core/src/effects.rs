@@ -125,6 +125,26 @@ impl Effects {
         })))
     }
 
+    /// Marks `pid` as having an unsettled write whose outcome is unknown.
+    pub fn taint_process(&self, pid: u32) {
+        let Some(owner) = process_generation(pid) else {
+            return;
+        };
+        let mut state = self.state();
+        state
+            .processes
+            .retain(|pid, process| process_generation(*pid) == Some(process.owner));
+        let process = state.processes.entry(pid).or_insert_with(|| Process {
+            owner,
+            windows: Vec::new(),
+            older: None,
+        });
+        process.sent(None, 0);
+        if let Some((_, effect)) = process.windows.last_mut() {
+            effect.lost = true;
+        }
+    }
+
     /// Whether a read of `owner` may predate an effect. `frame` is when the
     /// preview frame that equals the screenshot was shown, or zero if none
     /// does. Pass `None` without a preview. Nothing can then show an effect,
@@ -442,5 +462,21 @@ mod tests {
         assert!(!effects.pending(owner(), UNMATCHED));
         writer.posting(posting_event);
         assert!(effects.pending(owner(), None));
+    }
+
+    #[test]
+    fn taint_process_marks_owner_permanently_pending() {
+        let effects = Effects::default();
+        act(&effects, "1", proven);
+        assert!(!effects.pending(owner(), later()));
+        assert!(!effects.pending(owner(), None));
+
+        effects.taint_process(std::process::id());
+        assert!(effects.pending(owner(), None));
+        assert!(effects.pending(owner(), later()));
+        // Later proven writes to a window do not clear a lost process taint.
+        act(&effects, "1", proven);
+        assert!(effects.pending(owner(), None));
+        assert!(effects.pending(owner(), later()));
     }
 }

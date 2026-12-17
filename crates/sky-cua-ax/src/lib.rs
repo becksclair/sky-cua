@@ -414,8 +414,8 @@ impl AxRuntime {
 
     /// Waits for any still-returning native `AXPress` calls for `pid` to
     /// finish before releasing the desktop lane after an early sequence stop.
-    pub async fn drain_sequence(&self, pid: i32) {
-        self.inner.lanes.drain_pending_presses(pid).await;
+    pub async fn drain_sequence(&self, pid: i32) -> Result<(), BackendError> {
+        self.inner.lanes.drain_pending_presses(pid).await
     }
 
     /// Drops retained element handles and worker lanes after a request was

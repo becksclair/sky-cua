@@ -304,7 +304,9 @@ pub trait DesktopBackend: Send + Sync {
     }
     /// Wait for any in-flight native sequence press calls for `pid` to return
     /// before releasing the desktop lane after an early stop between steps.
-    async fn drain_sequence(&self, _pid: u32) {}
+    async fn drain_sequence(&self, _pid: u32) -> Result<(), BackendError> {
+        Ok(())
+    }
     async fn execute_cua_action(
         &self,
         _request: CuaBackendRequest,

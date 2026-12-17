@@ -145,11 +145,7 @@ impl AxRuntime {
             .inner
             .lanes
             .run_effect(pid, deadline, move |context, guard| {
-                if position == 0 {
-                    let _ = context.drain_pending_presses();
-                } else if context.reap_finished_presses().is_err() {
-                    return Err(refusal("prior_press"));
-                }
+                check_prior_presses(context, position)?;
                 let step_result =
                     (|| -> Result<(Option<usize>, MacEffectReceipt), BackendError> {
                         if crate::windows::front_process_pid() != Some(pid) {
@@ -337,10 +333,7 @@ impl AxRuntime {
                         }
                         Ok((label, receipt))
                     })();
-                if step_result.is_err() {
-                    let _ = context.drain_pending_presses();
-                }
-                step_result
+                finalize_step_result(context, step_result)
             })
             .await
             .map_err(|error| {
@@ -357,6 +350,29 @@ impl AxRuntime {
             Err(unknown())
         }
     }
+}
+
+fn check_prior_presses(context: &crate::LaneContext, position: usize) -> Result<(), BackendError> {
+    if position == 0 {
+        let _ = context.drain_pending_presses();
+        Ok(())
+    } else if context.reap_finished_presses().is_err() {
+        denied("prior_press");
+        Err(unknown())
+    } else {
+        Ok(())
+    }
+}
+
+fn finalize_step_result<T>(
+    context: &crate::LaneContext,
+    step_result: Result<T, BackendError>,
+) -> Result<T, BackendError> {
+    if step_result.is_err() && context.drain_pending_presses().is_err() {
+        denied("prior_press");
+        return Err(unknown());
+    }
+    step_result
 }
 
 enum TitleChange<'a> {
@@ -510,4 +526,45 @@ fn sequence_linked_static_title_can_only_resize_with_verified_text() {
         alter(&mut changed);
         assert!(!unchanged(&before, &changed, label()));
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prior_press_failure_before_next_step_returns_unknown_not_refused() {
+    let lanes = crate::lane::Lanes::default();
+    let before_step = lanes
+        .run_effect(-197, Instant::now() + Duration::from_secs(2), |ctx, _| {
+            let err_status = Arc::new(AtomicU8::new(PRESS_ERR));
+            ctx.push_pending_press(std::thread::spawn(|| {}), err_status);
+            Ok(check_prior_presses(ctx, 1))
+        })
+        .await
+        .unwrap();
+    let error = before_step.unwrap_err();
+    assert_eq!(
+        error.code,
+        sky_cua_platform::diagnostics::BackendErrorCode::CuaActionOutcomeUnknown.as_str(),
+        "late prior-press failure must fail closed with Unknown, never SnapshotStale/Refused"
+    );
+
+    // A pre-dispatch refusal on step k+1 must also upgrade to Unknown if
+    // draining an in-flight prior press reveals an error.
+    let upgraded = lanes
+        .run_effect(-197, Instant::now() + Duration::from_secs(2), |ctx, _| {
+            let err_status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+            let worker = Arc::clone(&err_status);
+            ctx.push_pending_press(
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(5));
+                    worker.store(PRESS_ERR, Ordering::Release);
+                }),
+                err_status,
+            );
+            Ok(finalize_step_result::<()>(ctx, Err(refusal("focus"))))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        upgraded.unwrap_err().code,
+        sky_cua_platform::diagnostics::BackendErrorCode::CuaActionOutcomeUnknown.as_str()
+    );
 }

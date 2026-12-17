@@ -94,6 +94,13 @@ impl LaneContext {
                     let _ = entry.handle.join();
                     failed = true;
                 }
+                _ if entry.handle.is_finished() => {
+                    if entry.handle.join().is_err()
+                        || entry.status.load(Ordering::Acquire) != PRESS_OK
+                    {
+                        failed = true;
+                    }
+                }
                 _ => still_running.push(entry),
             }
         }
@@ -484,17 +491,41 @@ impl Lanes {
     }
 
     /// Drains any pending sequence press handles on `pid`'s live lane without
-    /// spawning a new lane when none is running.
-    pub(crate) async fn drain_pending_presses(&self, pid: i32) {
-        let has_lane = self
-            .map
-            .lanes
-            .lock()
-            .is_ok_and(|lanes| lanes.contains_key(&pid));
-        if !has_lane {
-            return;
+    /// spawning a new lane, timing out, or abandoning an in-flight write.
+    pub(crate) async fn drain_pending_presses(&self, pid: i32) -> Result<(), BackendError> {
+        let receiver = {
+            let mut lanes = self.map.lanes.lock().map_err(|_| poisoned())?;
+            let Some(entry) = lanes.get(&pid) else {
+                return Ok(());
+            };
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let job: Job = Box::new(move |context| {
+                let result = context.drain_pending_presses().map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        "macOS press call failed after verification; observe again",
+                    )
+                });
+                let _ = sender.send(result);
+            });
+            match entry.sender.send(job) {
+                Ok(()) => receiver,
+                Err(_) => {
+                    lanes.remove(&pid);
+                    return Err(BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        "macOS Accessibility lane exited while draining presses; observe again",
+                    ));
+                }
+            }
+        };
+        match receiver.await {
+            Ok(result) => result,
+            Err(_) => Err(BackendError::new(
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "macOS Accessibility lane exited while draining presses; observe again",
+            )),
         }
-        let _ = self.run(pid, DEADLINE_GRACE, |_, _| Ok(())).await;
     }
 
     /// Detaches lane `id` of `pid` if it is still the current one.
@@ -971,7 +1002,7 @@ mod tests {
     async fn pending_presses_reap_completed_report_errors_and_drain_before_next_lane_job() {
         let lanes = Lanes::default();
         // Draining a pid without a live lane is a no-op and spawns nothing.
-        lanes.drain_pending_presses(-199).await;
+        lanes.drain_pending_presses(-199).await.unwrap();
         assert_eq!(lanes.live(), 0);
 
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1007,17 +1038,14 @@ mod tests {
 
         assert!(!finished.load(Ordering::SeqCst));
         let drained = Arc::clone(&finished);
-        let next = tokio::spawn({
-            let lanes = lanes.clone();
-            async move {
-                lanes
-                    .run(-199, Duration::from_secs(2), move |_, _| {
-                        Ok(drained.load(Ordering::SeqCst))
-                    })
-                    .await
-                    .unwrap()
-            }
-        });
+        let mut next = std::pin::pin!(lanes.run(-199, Duration::from_secs(2), move |_, _| {
+            Ok(drained.load(Ordering::SeqCst))
+        }));
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("subsequent lane job ran while pending press was still in flight"),
+            () = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
         release.send(()).unwrap();
         assert!(
             next.await.unwrap(),
@@ -1046,17 +1074,78 @@ mod tests {
             .unwrap();
         assert_eq!(err_reap, (true, true));
 
-        // A panicked press leaves PRESS_RUNNING and fails drain_pending_presses.
-        let panic_drain = lanes
+        // A panicked press leaves PRESS_RUNNING, yet reap_finished_presses
+        // catches it immediately via JoinHandle::is_finished and drains peers.
+        let panic_reap = lanes
             .run_effect(-199, Instant::now() + Duration::from_secs(2), |ctx, _| {
                 let status = Arc::new(AtomicU8::new(PRESS_RUNNING));
-                ctx.push_pending_press(std::thread::spawn(|| panic!("press panic")), status);
-                Ok(ctx.drain_pending_presses().is_err())
+                let handle = std::thread::spawn(|| panic!("press panic"));
+                while !handle.is_finished() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                ctx.push_pending_press(handle, status);
+                let failed = ctx.reap_finished_presses().is_err();
+                let empty = ctx.pending_presses.borrow().is_empty();
+                Ok((failed, empty))
             })
             .await
             .unwrap();
-        assert!(panic_drain);
+        assert_eq!(panic_reap, (true, true));
 
-        lanes.drain_pending_presses(-199).await;
+        // A panicked press also fails Lanes::drain_pending_presses with Unknown.
+        lanes
+            .run_effect(-199, Instant::now() + Duration::from_secs(2), |ctx, _| {
+                let status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+                ctx.push_pending_press(std::thread::spawn(|| panic!("press panic")), status);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let drain_err = lanes.drain_pending_presses(-199).await.unwrap_err();
+        assert_eq!(
+            drain_err.code,
+            BackendErrorCode::CuaActionOutcomeUnknown.as_str()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn drain_pending_presses_waits_past_deadline_grace_without_abandoning_lane() {
+        let lanes = Lanes::default();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark_done = Arc::clone(&completed);
+        let thread_id = lanes
+            .run_effect(
+                -198,
+                Instant::now() + Duration::from_secs(3),
+                move |ctx, _| {
+                    let status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+                    let worker = Arc::clone(&status);
+                    let handle = std::thread::spawn(move || {
+                        std::thread::sleep(DEADLINE_GRACE + Duration::from_millis(150));
+                        mark_done.store(true, Ordering::SeqCst);
+                        worker.store(PRESS_OK, Ordering::Release);
+                    });
+                    ctx.push_pending_press(handle, status);
+                    Ok(std::thread::current().id())
+                },
+            )
+            .await
+            .unwrap();
+
+        lanes.drain_pending_presses(-198).await.unwrap();
+        assert!(
+            completed.load(Ordering::SeqCst),
+            "drain_pending_presses must wait until the in-flight press finishes"
+        );
+        let after = lanes
+            .run(-198, Duration::from_secs(1), |_, _| {
+                Ok(std::thread::current().id())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            after, thread_id,
+            "drain_pending_presses must not abandon the lane when a drain exceeds DEADLINE_GRACE"
+        );
     }
 }
