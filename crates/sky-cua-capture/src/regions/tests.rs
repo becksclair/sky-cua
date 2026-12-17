@@ -1136,8 +1136,12 @@ fn newly_revealed_random_target_rebuilds_and_crops_cleanly() {
             assert!(
                 target_visible(&decoded, target, |x, y| {
                     (
-                        ((x * csx) as u32).saturating_sub(image.area.x),
-                        ((y * csy) as u32).saturating_sub(image.area.y),
+                        ((x * csx) as u32)
+                            .checked_sub(image.area.x)
+                            .expect("target x inside standalone crop"),
+                        ((y * csy) as u32)
+                            .checked_sub(image.area.y)
+                            .expect("target y inside standalone crop"),
                     )
                 }),
                 "standalone crop target missing at seed {seed} scale {scale}x"

@@ -268,18 +268,35 @@ fn region_costs() {
     encoder_effort();
 }
 
-fn decode_standalone(update: &Update) -> Option<RgbImage> {
-    let image = update.images().first()?;
+fn decode_standalone(update: &Update) -> Result<Option<RgbImage>, String> {
+    let Some(image) = update.images().first() else {
+        return Ok(None);
+    };
     let format = match image.format {
         ModelScreenshotFormat::Jpeg => image::ImageFormat::Jpeg,
         ModelScreenshotFormat::Webp => image::ImageFormat::WebP,
     };
-    Some(
+    let expected = (image.area.width, image.area.height);
+    let header_dims =
         image::ImageReader::with_format(std::io::Cursor::new(&image.bytes[..]), format)
-            .decode()
-            .unwrap()
-            .into_rgb8(),
-    )
+            .into_dimensions()
+            .map_err(|err| format!("header dimensions failed: {err}"))?;
+    if header_dims != expected {
+        return Err(format!(
+            "header dimensions {header_dims:?} != expected {expected:?}"
+        ));
+    }
+    let decoded = image::ImageReader::with_format(std::io::Cursor::new(&image.bytes[..]), format)
+        .decode()
+        .map_err(|err| format!("decode failed: {err}"))?
+        .into_rgb8();
+    if decoded.dimensions() != expected {
+        return Err(format!(
+            "decoded dimensions {:?} != expected {expected:?}",
+            decoded.dimensions()
+        ));
+    }
+    Ok(Some(decoded))
 }
 
 fn measure_reset(scale: u32, format: ModelScreenshotFormat) {
@@ -402,13 +419,21 @@ fn measure_workload(
         let decoded = decode.run(|| {
             if composite {
                 canvas.apply(&update).unwrap();
-                None
+                Ok(None)
             } else {
                 decode_standalone(&update)
             }
         });
         total.cpu.push(cpu() - t_cpu);
         total.wall.push(t_wall.elapsed());
+
+        let decoded = match decoded {
+            Ok(img) => img,
+            Err(_) => {
+                errors += 1;
+                None
+            }
+        };
 
         copied_samples.push(copied);
         encoded_samples.push(update.encoded_bytes());
@@ -429,12 +454,20 @@ fn measure_workload(
             } else if let (Some(img), Some(region)) = (decoded.as_ref(), update.images().first()) {
                 let sx = f64::from(region.whole.0) / 1440.0;
                 let sy = f64::from(region.whole.1) / 900.0;
-                target_visible(img, target, |x, y| {
-                    (
-                        ((x * sx) as u32).saturating_sub(region.area.x),
-                        ((y * sy) as u32).saturating_sub(region.area.y),
-                    )
-                })
+                let rx = (f64::from(target.0) * sx) as u32;
+                let ry = (f64::from(target.1) * sy) as u32;
+                rx >= region.area.x
+                    && ry >= region.area.y
+                    && target_visible(img, target, |x, y| {
+                        (
+                            ((x * sx) as u32)
+                                .checked_sub(region.area.x)
+                                .expect("target x inside standalone crop"),
+                            ((y * sy) as u32)
+                                .checked_sub(region.area.y)
+                                .expect("target y inside standalone crop"),
+                        )
+                    })
             } else {
                 false
             };
