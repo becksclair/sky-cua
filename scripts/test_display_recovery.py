@@ -129,7 +129,7 @@ def test_guest_settles_after_first_capture_before_input(
     run = Mock()
     run.target.read.return_value = {"active": False}
     run.layout.return_value = [PRIMARY]
-    monkeypatch.setattr(display_recovery, "time", run.clock)
+    monkeypatch.setattr(display_recovery, "let_sharing_notice_pass", run.notice)
     run.click.side_effect = StopIteration
     with pytest.raises(StopIteration):
         display_recovery.Run.exercise(run, phase, 0)
@@ -137,7 +137,7 @@ def test_guest_settles_after_first_capture_before_input(
         [
             call.target.place(100, 150),
             call.observe(PRIMARY),
-            call.clock.sleep(2),
+            call.notice(),
             call.counts(),
             call.target.read(),
             call.record("first-capture", active=False, target=0, decoy=0),

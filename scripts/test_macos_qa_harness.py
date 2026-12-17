@@ -325,6 +325,36 @@ def binary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable
     probes.live_tests.cache_clear()
 
 
+@pytest.mark.parametrize(("shown", "ends"), [([], 6), ([(0, 3), (3.5, 8)], 14)])
+def test_the_sharing_notice_may_hide_and_return(
+    monkeypatch: pytest.MonkeyPatch, shown: list[tuple[float, float]], ends: float
+) -> None:
+    clock = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal clock
+        clock += seconds
+
+    def sample() -> dict[str, list[dict[str, str]]]:
+        visible = any(start <= clock < end for start, end in shown)
+        return {"windows": [{"owner": "SSMenuAgent"}] if visible else []}
+
+    monkeypatch.setattr(probes, "time", SimpleNamespace(monotonic=lambda: clock, sleep=sleep))
+    monkeypatch.setattr(probes, "sample", sample)
+    probes.let_sharing_notice_pass()
+    assert clock == pytest.approx(ends, abs=0.2)
+
+
+def test_a_sharing_notice_that_stays_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter(range(100))
+    monkeypatch.setattr(
+        probes, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda _: None)
+    )
+    monkeypatch.setattr(probes, "sample", lambda: {"windows": [{"owner": "SSMenuAgent"}]})
+    with pytest.raises(AssertionError, match="stayed"):
+        probes.let_sharing_notice_pass()
+
+
 def test_a_probe_runs_one_exact_test_in_its_package(binary: Callable[..., None]) -> None:
     binary("sky-cua-macos", "ax::live_tests::live_ax", "ax::live_ax_walk", "ax::unrelated")
     binary("sky-cua-service", "daemon::live_preview_authority")
