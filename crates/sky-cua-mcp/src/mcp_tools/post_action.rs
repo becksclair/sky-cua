@@ -51,7 +51,7 @@ const CHANGE_WAIT_PAUSES_MS: [u64; 3] = [100, 200, 400];
 
 /// The service reports each raise once, to the next action or capture. A look
 /// that receives one must pass it on, because no later request will repeat it.
-const WINDOW_RAISED: &str = "WindowOrderChanged";
+pub(super) const WINDOW_RAISED: &str = "WindowOrderChanged";
 
 #[derive(Debug, Default)]
 pub struct DesktopObservationCache {
@@ -77,7 +77,7 @@ impl DesktopObservationCache {
         self.insert(entry);
     }
 
-    fn lookup(
+    pub(super) fn lookup(
         &self,
         appshot_id: &str,
         snapshot_id: Option<&str>,
@@ -115,20 +115,284 @@ impl DesktopObservationCache {
 }
 
 #[derive(Debug, Clone)]
-struct RecordedDesktopObservation {
-    appshot_id: String,
-    snapshot_id: String,
-    session_id: Option<String>,
-    pid: Option<u32>,
-    window_id: String,
+pub(super) struct RecordedDesktopObservation {
+    pub(super) appshot_id: String,
+    pub(super) snapshot_id: String,
+    pub(super) session_id: Option<String>,
+    pub(super) pid: Option<u32>,
+    pub(super) window_id: String,
     app_id: String,
     title: Option<String>,
+    raw_title: Option<String>,
     image_sha256: Option<String>,
     controls: Vec<ControlEntry>,
     total_semantic_nodes: Option<u64>,
+    semantics_complete: bool,
+    projection_truncated: bool,
+    has_partial_ax_diagnostic: bool,
+}
+
+pub(super) struct SequenceEligibilityRequest<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) pid: u32,
+    pub(super) window_id: &'a str,
+    pub(super) appshot_id: &'a str,
+    pub(super) snapshot_id: &'a str,
+    pub(super) step_indices: &'a [usize],
+    pub(super) first_expected_title: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ControlLocator {
+    role: String,
+    name: String,
+    /// Ancestor `(role, name)` from immediate parent up to root.
+    /// Root window omits its title because a press may change the window title.
+    ancestors: Vec<(String, Option<String>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ControlMatchFailure {
+    /// A partial or truncated tree cannot show that a match is the only one.
+    TreeIncomplete,
+    Missing,
+    Unnamed,
+    Ambiguous,
+    Disabled,
+    Hidden,
+    HiddenText,
+}
+
+impl ControlMatchFailure {
+    pub(super) fn stop_reason(self) -> &'static str {
+        match self {
+            Self::TreeIncomplete => "tree_incomplete",
+            Self::Missing => "control_not_found",
+            Self::Unnamed => "control_unnamed",
+            Self::Ambiguous => "control_ambiguous",
+            Self::Disabled => "control_disabled",
+            Self::Hidden => "control_hidden",
+            Self::HiddenText => "control_hidden_text",
+        }
+    }
+
+    pub(super) fn describe(self, subject: &str) -> String {
+        match self {
+            Self::TreeIncomplete => {
+                format!("{subject} cannot be matched safely because the control list is incomplete")
+            }
+            Self::Missing => format!("{subject} was not found in the observation"),
+            Self::Unnamed => format!("{subject} has no name and cannot be matched after step 1"),
+            Self::Ambiguous => format!("{subject} matched multiple controls; refusing to guess"),
+            Self::Disabled => format!("{subject} is disabled"),
+            Self::Hidden => format!("{subject} is hidden or offscreen"),
+            Self::HiddenText => format!("{subject} contains hidden or password-protected text"),
+        }
+    }
 }
 
 impl RecordedDesktopObservation {
+    fn tree_complete(&self) -> bool {
+        self.semantics_complete
+            && !self.projection_truncated
+            && !self.has_partial_ax_diagnostic
+            && self.total_semantic_nodes.is_none_or(|total| {
+                usize::try_from(total).is_ok_and(|total| total <= self.controls.len())
+            })
+    }
+
+    fn control_at(&self, element_index: usize) -> Option<&ControlEntry> {
+        self.controls
+            .iter()
+            .find(|control| control.element_index == element_index)
+    }
+
+    pub(super) fn control_has_hidden_text(&self, element_index: usize) -> bool {
+        self.control_at(element_index)
+            .is_some_and(|control| control.content_suppressed)
+    }
+
+    fn ancestor_chain(&self, control: &ControlEntry) -> Vec<(String, Option<String>)> {
+        const MAX_ANCESTOR_DEPTH: usize = 64;
+        let mut chain = Vec::new();
+        let mut visited = vec![control.element_index];
+        let mut current = control.parent_index;
+        while let Some(parent_index) = current {
+            if chain.len() >= MAX_ANCESTOR_DEPTH || visited.contains(&parent_index) {
+                chain.push(("__cycle".to_string(), None));
+                break;
+            }
+            visited.push(parent_index);
+            let Some(parent) = self.control_at(parent_index) else {
+                chain.push(("__missing_parent".to_string(), None));
+                break;
+            };
+            let parent_name = if (parent.role == "window" && parent.parent_index.is_none())
+                || parent.content_suppressed
+            {
+                None
+            } else {
+                parent.raw_name.clone()
+            };
+            chain.push((parent.role.clone(), parent_name));
+            current = parent.parent_index;
+        }
+        chain
+    }
+
+    fn count_matches(&self, locator: &ControlLocator) -> usize {
+        self.controls
+            .iter()
+            .filter(|control| {
+                control.role == locator.role
+                    && control.raw_name.as_deref() == Some(locator.name.as_str())
+                    && self.ancestor_chain(control) == locator.ancestors
+            })
+            .count()
+    }
+
+    pub(super) fn unique_locator_for_index(
+        &self,
+        element_index: usize,
+    ) -> Result<ControlLocator, ControlMatchFailure> {
+        if !self.tree_complete() {
+            return Err(ControlMatchFailure::TreeIncomplete);
+        }
+        let control = self
+            .control_at(element_index)
+            .ok_or(ControlMatchFailure::Missing)?;
+        if control.content_suppressed {
+            return Err(ControlMatchFailure::HiddenText);
+        }
+        let Some(name) = control.raw_name.clone() else {
+            return Err(ControlMatchFailure::Unnamed);
+        };
+        let locator = ControlLocator {
+            role: control.role.clone(),
+            name,
+            ancestors: self.ancestor_chain(control),
+        };
+        if self.count_matches(&locator) != 1 {
+            return Err(ControlMatchFailure::Ambiguous);
+        }
+        Ok(locator)
+    }
+
+    pub(super) fn resolve_unique_control(
+        &self,
+        locator: &ControlLocator,
+        require_pressable: bool,
+    ) -> Result<usize, ControlMatchFailure> {
+        if !self.tree_complete() {
+            return Err(ControlMatchFailure::TreeIncomplete);
+        }
+        let mut matched: Option<&ControlEntry> = None;
+        for control in &self.controls {
+            if control.role == locator.role
+                && control.raw_name.as_deref() == Some(locator.name.as_str())
+                && self.ancestor_chain(control) == locator.ancestors
+            {
+                if matched.is_some() {
+                    return Err(ControlMatchFailure::Ambiguous);
+                }
+                matched = Some(control);
+            }
+        }
+        let control = matched.ok_or(ControlMatchFailure::Missing)?;
+        if control.content_suppressed {
+            return Err(ControlMatchFailure::HiddenText);
+        }
+        if require_pressable && control.hidden {
+            return Err(ControlMatchFailure::Hidden);
+        }
+        if control.disabled || (require_pressable && !control.enabled) {
+            return Err(ControlMatchFailure::Disabled);
+        }
+        Ok(control.element_index)
+    }
+
+    /// Returns the deduplicated button names for `MacSequence.reversible_presses`
+    /// only when this cached observation satisfies every client-visible requirement
+    /// of the daemon's sequence executor. When in doubt, returns `None`.
+    pub(super) fn sequence_reversible_presses(
+        &self,
+        req: &SequenceEligibilityRequest<'_>,
+    ) -> Option<Vec<String>> {
+        const MAX_SEQUENCE_NODES: usize = 96;
+        if self.appshot_id != req.appshot_id
+            || self.snapshot_id != req.snapshot_id
+            || self.session_id.as_deref() != Some(req.session_id)
+            || self.pid != Some(req.pid)
+            || self.window_id != req.window_id
+            || !(1..=128).contains(&req.appshot_id.len())
+            || !(1..=128).contains(&req.snapshot_id.len())
+            || !(1..=128).contains(&req.session_id.len())
+        {
+            return None;
+        }
+        if !self.tree_complete()
+            || self.controls.is_empty()
+            || self.controls.len() > MAX_SEQUENCE_NODES
+        {
+            return None;
+        }
+        let current_title = self.raw_title.as_deref()?;
+        if !(1..=256).contains(&current_title.len()) || current_title == req.first_expected_title {
+            return None;
+        }
+        if self.controls.iter().any(|control| {
+            control.supports_editable_text
+                || control.content_suppressed
+                || matches!(
+                    control.role.as_str(),
+                    "text_field"
+                        | "text_area"
+                        | "search_field"
+                        | "secure_text_field"
+                        | "combo_box"
+                        | "web_area"
+                )
+        }) {
+            return None;
+        }
+        let mut reversible_presses = Vec::with_capacity(req.step_indices.len());
+        for &element_index in req.step_indices {
+            let node = self.controls.get(element_index)?;
+            if node.element_index != element_index || node.role != "button" {
+                return None;
+            }
+            let name = node.raw_name.as_deref()?;
+            if name.trim().is_empty() || name.len() > 256 {
+                return None;
+            }
+            if node.backend_ref.is_none()
+                || !node.has_bounds
+                || !node.has_click_action
+                || !node.enabled
+                || node.disabled
+                || node.hidden
+                || node.content_suppressed
+            {
+                return None;
+            }
+            let matches = self
+                .controls
+                .iter()
+                .filter(|other| {
+                    other.backend_ref == node.backend_ref
+                        || (other.role == node.role && other.raw_name == node.raw_name)
+                })
+                .count();
+            if matches != 1 {
+                return None;
+            }
+            if !reversible_presses.iter().any(|existing| existing == name) {
+                reversible_presses.push(name.to_string());
+            }
+        }
+        (!reversible_presses.is_empty()).then_some(reversible_presses)
+    }
+
     fn from_appshot(appshot: &AppShotEnvelope, pid_hint: Option<u32>) -> Option<Self> {
         let AppShotCapture::Desktop {
             app_id,
@@ -155,6 +419,18 @@ impl RecordedDesktopObservation {
             .filter(|digest| !digest.is_empty())
             .map(ToOwned::to_owned);
         let controls = extract_controls(semantic_projection);
+        let has_partial_ax_diagnostic = appshot.diagnostics.iter().any(|entry| {
+            matches!(
+                entry.code.as_str(),
+                "AccessibilityTreeTimedOut"
+                    | "AccessibilityTreeTruncated"
+                    | "AccessibilityTreePartial"
+                    | "AccessibilityTreeUnavailable"
+                    | "AccessibilityUnavailable"
+                    | "BrowserWebGapContent"
+                    | "BrowserWebGapActions"
+            )
+        });
         Some(Self {
             appshot_id: appshot.appshot_id.clone(),
             snapshot_id: appshot.action_snapshot.snapshot_id.clone(),
@@ -165,9 +441,13 @@ impl RecordedDesktopObservation {
             title: title
                 .as_deref()
                 .map(|raw| truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES).0),
+            raw_title: title.clone(),
             image_sha256,
             controls,
             total_semantic_nodes: appshot.coverage.total_semantic_nodes,
+            semantics_complete: appshot.coverage.semantics_complete,
+            projection_truncated: appshot.coverage.projection_truncated,
+            has_partial_ax_diagnostic,
         })
     }
 }
@@ -177,9 +457,18 @@ struct ControlEntry {
     element_index: usize,
     role: String,
     name: Option<String>,
+    /// Exact, uncut name used to match controls and name sequence presses.
+    raw_name: Option<String>,
     value: Option<String>,
     state_flags: Vec<String>,
+    enabled: bool,
+    disabled: bool,
+    hidden: bool,
     content_suppressed: bool,
+    supports_editable_text: bool,
+    has_click_action: bool,
+    has_bounds: bool,
+    backend_ref: Option<String>,
     description_key: Option<String>,
     truncated: bool,
     /// Covers the full visible text and state, including what the reply cuts.
@@ -311,25 +600,25 @@ pub(crate) enum PostActionWaitPolicy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WaitStats {
-    waited_ms: u64,
-    captures: usize,
+pub(super) struct WaitStats {
+    pub(super) waited_ms: u64,
+    pub(super) captures: usize,
 }
 
-struct CaptureWindowSpec<'a> {
-    session_id: &'a str,
-    expected_pid: Option<u32>,
-    window_id: &'a str,
-    require_session_scoped: bool,
-    background_only: bool,
+pub(super) struct CaptureWindowSpec<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) expected_pid: Option<u32>,
+    pub(super) window_id: &'a str,
+    pub(super) require_session_scoped: bool,
+    pub(super) background_only: bool,
 }
 
-struct CapturedWindow {
-    after: RecordedDesktopObservation,
-    capture_result: Box<AppShotCaptureResult>,
+pub(super) struct CapturedWindow {
+    pub(super) after: RecordedDesktopObservation,
+    pub(super) capture_result: Box<AppShotCaptureResult>,
 }
 
-enum SingleCaptureOutcome {
+pub(super) enum SingleCaptureOutcome {
     Captured(Box<CapturedWindow>),
     Cancelled,
     Unavailable {
@@ -340,12 +629,141 @@ enum SingleCaptureOutcome {
     },
 }
 
+pub(super) enum WindowObserveOutcome {
+    Captured {
+        captured: Box<CapturedWindow>,
+        comparison: Comparison,
+        wait_stats: WaitStats,
+    },
+    Cancelled,
+    Unavailable {
+        reason: &'static str,
+        code: Option<String>,
+        message: String,
+        stats: Option<WaitStats>,
+    },
+}
+
 struct UpdateContext<'a> {
     model: &'a ModelSessionInfo,
     before: Option<&'a RecordedDesktopObservation>,
     wait_stats: WaitStats,
     cross_window_note: Option<&'a str>,
     raised: bool,
+}
+
+pub(super) fn attach_captured_observation(
+    result: &mut Value,
+    model: &ModelSessionInfo,
+    before: Option<&RecordedDesktopObservation>,
+    captured: &CapturedWindow,
+    wait_stats: WaitStats,
+    raised: bool,
+) {
+    let comparison = compare_observations(before, &captured.after);
+    let ctx = UpdateContext {
+        model,
+        before,
+        wait_stats,
+        cross_window_note: None,
+        raised,
+    };
+    apply_successful_update(result, &ctx, captured, &comparison);
+}
+
+pub(super) fn attach_unavailable_observation(
+    result: &mut Value,
+    reason: &str,
+    code: Option<&str>,
+    note: &str,
+    stats: Option<WaitStats>,
+) {
+    apply_unavailable_note(result, reason, code, note, stats);
+}
+
+pub(super) fn observe_window_with_policy(
+    service: &impl McpService,
+    spec: &CaptureWindowSpec<'_>,
+    before: Option<&RecordedDesktopObservation>,
+    wait_policy: PostActionWaitPolicy,
+    raises: &mut Vec<DiagnosticEntry>,
+) -> WindowObserveOutcome {
+    let phase_start_ms = service.now_ms();
+    let should_wait = wait_policy == PostActionWaitPolicy::WaitForChange && before.is_some();
+
+    let mut captures: usize = 0;
+    let mut seen_pixel_only = false;
+
+    let (latest_captured, latest_comparison) = loop {
+        let elapsed_ms = service.now_ms().saturating_sub(phase_start_ms);
+        let remaining_total_ms = FOLLOW_UP_BUDGET_MS.saturating_sub(elapsed_ms);
+        let deadline_ms = u32::try_from(remaining_total_ms).unwrap_or(u32::MAX);
+
+        let captured = match capture_exact_window(service, spec, deadline_ms, raises) {
+            SingleCaptureOutcome::Captured(captured) => {
+                captures += 1;
+                captured
+            }
+            SingleCaptureOutcome::Cancelled => return WindowObserveOutcome::Cancelled,
+            SingleCaptureOutcome::Unavailable {
+                reason,
+                code,
+                message,
+                attempted,
+            } => {
+                let stats = attempted.then(|| WaitStats {
+                    waited_ms: service.now_ms().saturating_sub(phase_start_ms),
+                    captures: captures + 1,
+                });
+                return WindowObserveOutcome::Unavailable {
+                    reason,
+                    code,
+                    message,
+                    stats,
+                };
+            }
+        };
+
+        let comparison = compare_observations(before, &captured.after);
+        if !should_wait || comparison.title_changed || comparison.controls_changed {
+            break (captured, comparison);
+        }
+        if seen_pixel_only {
+            break (captured, comparison);
+        }
+        if comparison.pixels_changed == Some(true) {
+            seen_pixel_only = true;
+        }
+
+        let extra_index = captures - 1;
+        let Some(&pause_ms) = CHANGE_WAIT_PAUSES_MS.get(extra_index) else {
+            break (captured, comparison);
+        };
+        let elapsed_ms = service.now_ms().saturating_sub(phase_start_ms);
+        let remaining_wait_ms = CHANGE_WAIT_LIMIT_MS.saturating_sub(elapsed_ms);
+        let remaining_total_ms = FOLLOW_UP_BUDGET_MS.saturating_sub(elapsed_ms);
+        if remaining_wait_ms == 0 || remaining_total_ms == 0 {
+            break (captured, comparison);
+        }
+        let sleep_ms = pause_ms.min(remaining_wait_ms).min(remaining_total_ms);
+        if !service.sleep_cancellable_ms(sleep_ms) {
+            return WindowObserveOutcome::Cancelled;
+        }
+        let after_pause_elapsed = service.now_ms().saturating_sub(phase_start_ms);
+        if FOLLOW_UP_BUDGET_MS.saturating_sub(after_pause_elapsed) == 0 {
+            break (captured, comparison);
+        }
+    };
+
+    let wait_stats = WaitStats {
+        waited_ms: service.now_ms().saturating_sub(phase_start_ms),
+        captures,
+    };
+    WindowObserveOutcome::Captured {
+        captured: latest_captured,
+        comparison: latest_comparison,
+        wait_stats,
+    }
 }
 
 /// Captures a fresh exact-window AppShot on macOS after an action returns,
@@ -417,8 +835,6 @@ fn observe_after_action(
         return;
     };
 
-    let phase_start_ms = service.now_ms();
-    let should_wait = wait_policy == PostActionWaitPolicy::WaitForChange && before.is_some();
     let spec = CaptureWindowSpec {
         session_id,
         expected_pid,
@@ -427,81 +843,34 @@ fn observe_after_action(
         background_only: target.background_only,
     };
 
-    let mut captures: usize = 0;
-    let mut seen_pixel_only = false;
-
-    let (latest_captured, latest_comparison) = loop {
-        let elapsed_ms = service.now_ms().saturating_sub(phase_start_ms);
-        let remaining_total_ms = FOLLOW_UP_BUDGET_MS.saturating_sub(elapsed_ms);
-        let deadline_ms = u32::try_from(remaining_total_ms).unwrap_or(u32::MAX);
-
-        let captured = match capture_exact_window(service, &spec, deadline_ms, raises) {
-            SingleCaptureOutcome::Captured(captured) => {
-                captures += 1;
-                captured
-            }
-            SingleCaptureOutcome::Cancelled => return,
-            SingleCaptureOutcome::Unavailable {
-                reason,
-                code,
-                message,
-                attempted,
-            } => {
-                let stats = attempted.then(|| WaitStats {
-                    waited_ms: service.now_ms().saturating_sub(phase_start_ms),
-                    captures: captures + 1,
-                });
-                apply_unavailable_note(result, reason, code.as_deref(), &message, stats);
-                return;
-            }
-        };
-
-        let comparison = compare_observations(before.as_ref(), &captured.after);
-        if !should_wait || comparison.title_changed || comparison.controls_changed {
-            break (captured, comparison);
+    match observe_window_with_policy(service, &spec, before.as_ref(), wait_policy, raises) {
+        WindowObserveOutcome::Captured {
+            captured,
+            comparison,
+            wait_stats,
+        } => {
+            let ctx = UpdateContext {
+                model,
+                before: before.as_ref(),
+                wait_stats,
+                cross_window_note: target.cross_window_note.as_deref(),
+                raised: !raises.is_empty(),
+            };
+            apply_successful_update(result, &ctx, &captured, &comparison);
         }
-        if seen_pixel_only {
-            break (captured, comparison);
+        WindowObserveOutcome::Cancelled => {}
+        WindowObserveOutcome::Unavailable {
+            reason,
+            code,
+            message,
+            stats,
+        } => {
+            apply_unavailable_note(result, reason, code.as_deref(), &message, stats);
         }
-        if comparison.pixels_changed == Some(true) {
-            seen_pixel_only = true;
-        }
-
-        let extra_index = captures - 1;
-        let Some(&pause_ms) = CHANGE_WAIT_PAUSES_MS.get(extra_index) else {
-            break (captured, comparison);
-        };
-        let elapsed_ms = service.now_ms().saturating_sub(phase_start_ms);
-        let remaining_wait_ms = CHANGE_WAIT_LIMIT_MS.saturating_sub(elapsed_ms);
-        let remaining_total_ms = FOLLOW_UP_BUDGET_MS.saturating_sub(elapsed_ms);
-        if remaining_wait_ms == 0 || remaining_total_ms == 0 {
-            break (captured, comparison);
-        }
-        let sleep_ms = pause_ms.min(remaining_wait_ms).min(remaining_total_ms);
-        if !service.sleep_cancellable_ms(sleep_ms) {
-            return;
-        }
-        let after_pause_elapsed = service.now_ms().saturating_sub(phase_start_ms);
-        if FOLLOW_UP_BUDGET_MS.saturating_sub(after_pause_elapsed) == 0 {
-            break (captured, comparison);
-        }
-    };
-
-    let wait_stats = WaitStats {
-        waited_ms: service.now_ms().saturating_sub(phase_start_ms),
-        captures,
-    };
-    let ctx = UpdateContext {
-        model,
-        before: before.as_ref(),
-        wait_stats,
-        cross_window_note: target.cross_window_note.as_deref(),
-        raised: !raises.is_empty(),
-    };
-    apply_successful_update(result, &ctx, &latest_captured, &latest_comparison);
+    }
 }
 
-fn capture_exact_window(
+pub(super) fn capture_exact_window(
     service: &impl McpService,
     spec: &CaptureWindowSpec<'_>,
     deadline_ms: u32,
@@ -787,14 +1156,14 @@ impl ChangedControl {
     }
 }
 
-struct Comparison {
+pub(super) struct Comparison {
     mode: UpdateMode,
     list_reason: Option<&'static str>,
-    status: &'static str,
-    title_changed: bool,
+    pub(super) status: &'static str,
+    pub(super) title_changed: bool,
     previous_title: Option<String>,
-    controls_changed: bool,
-    pixels_changed: Option<bool>,
+    pub(super) controls_changed: bool,
+    pub(super) pixels_changed: Option<bool>,
     added: Vec<ControlEntry>,
     removed: Vec<ControlEntry>,
     changed: Vec<ChangedControl>,
@@ -819,7 +1188,7 @@ fn compare_observations(
         };
     };
 
-    let title_changed = before.title != after.title;
+    let title_changed = before.raw_title != after.raw_title;
     let pixels_changed = match (&before.image_sha256, &after.image_sha256) {
         (Some(prev), Some(next)) => Some(prev != next),
         _ => None,
@@ -1528,7 +1897,7 @@ fn append_result_text(result: &mut Value, addition: &str) {
 
 /// Adds raises to the diagnostics of the action, which a checked press nests in
 /// its `outcome`.
-fn report_raises(result: &mut Value, raises: &[DiagnosticEntry]) {
+pub(super) fn report_raises(result: &mut Value, raises: &[DiagnosticEntry]) {
     if raises.is_empty() {
         return;
     }
@@ -1599,6 +1968,33 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     let has_password_flag = raw_states
         .iter()
         .any(|flag| flag.eq_ignore_ascii_case("password"));
+    let enabled = raw_states
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("enabled"));
+    let disabled = raw_states
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("disabled"));
+    let hidden = raw_states.iter().any(|flag| {
+        flag.eq_ignore_ascii_case("offscreen")
+            || flag.eq_ignore_ascii_case("hidden")
+            || flag.eq_ignore_ascii_case("invisible")
+    });
+    let supports_editable_text = element
+        .get("supports_editable_text")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let semantic_actions = element.get("semantic_actions").and_then(Value::as_array);
+    let has_click_action = semantic_actions.is_some_and(|actions| {
+        actions
+            .iter()
+            .any(|action| action.as_str() == Some("click"))
+    });
+    let has_bounds = element.get("bounds").is_some_and(Value::is_object);
+    let backend_ref = element
+        .get("backend_ref")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
     let role_lower = role.to_ascii_lowercase();
     let is_password_role = role_lower.contains("password") || role_lower.contains("secure");
     let description_is_secure = element
@@ -1642,16 +2038,16 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
     }
 
     let mut truncated = false;
-    let name = element
+    let raw_name = element
         .get("name")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|raw| {
-            let (short, cut) = truncate_utf8_with_ellipsis(raw, MAX_LABEL_BYTES);
-            truncated |= cut;
-            short
-        });
+        .filter(|value| !value.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let name = raw_name.as_deref().map(|raw| {
+        let (short, cut) = truncate_utf8_with_ellipsis(raw.trim(), MAX_LABEL_BYTES);
+        truncated |= cut;
+        short
+    });
 
     let value = if content_suppressed {
         None
@@ -1678,9 +2074,17 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
         element_index,
         role,
         name,
+        raw_name,
         value,
         state_flags,
+        enabled,
+        disabled,
+        hidden,
         content_suppressed,
+        supports_editable_text,
+        has_click_action,
+        has_bounds,
+        backend_ref,
         description_key,
         truncated,
         content_key,
@@ -1688,10 +2092,7 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
             .get("parent_index")
             .and_then(Value::as_u64)
             .and_then(|value| usize::try_from(value).ok()),
-        actionable: element
-            .get("semantic_actions")
-            .and_then(Value::as_array)
-            .is_some_and(|actions| !actions.is_empty()),
+        actionable: semantic_actions.is_some_and(|actions| !actions.is_empty()),
     })
 }
 

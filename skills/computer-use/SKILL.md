@@ -15,15 +15,24 @@ Load `references/platform-linux.md` only for Linux, KDE/KWin, XWayland, or nativ
 On Apple Silicon Macs, run `doctor` to check Sky CUA Service permissions.
 Screen Recording controls images. Accessibility controls the tree and input.
 Choose a specific window by exact PID and window ID with
-`observe(surface="desktop")`. For named controls, prefer `desktop_action` with
-`operation="press"` by `element_index` and an expected `effect`
-(`window_title`, `value`, or `selected`); when the expected effect is not known
-or not one of those kinds, use `operation="activate"` or
-`operation="perform_action"`. For two to four known reversible steps outside
-`mac_sequence`'s button-and-title-only envelope (such as `value`/`selected`
-effects or windows with editable text), run separate checked `press` actions
-with a fresh local observation between them and stop at the first non-verified
-result without replaying. Reserve `desktop_pointer` image pixels for
+`observe(surface="desktop")`. For named controls, prefer `desktop_action`:
+- **2 to 4 known visible reversible buttons in one call:** pass
+  `operation="press"` with exact `pid`, `window_id`, `appshot_id`,
+  `snapshot_id`, `reversible=true`, and
+  `steps=[{"element_index": ...}, ...]` (for example a keypad code or
+  filter/item buttons). You do not need to predict each `effect`—control-only
+  steps re-find each later button by role, name, and hierarchy, stop if a press
+  changes nothing visible or a later control disappears, duplicates, disables,
+  or hides, and report `changed` (never `verified`). You may also add an
+  optional `effect` (`window_title`, `value`, or `selected`) on any step to
+  require `verified`. Never include approvals, submission, deletion, purchases,
+  or controls not yet seen.
+- **Single control (or when the next control is not known yet or not
+  reversible):** use `operation="press"` by `element_index` and an expected
+  `effect` (`window_title`, `value`, or `selected`) to verify in one call, or
+  use `operation="activate"` / `operation="perform_action"` when no supported
+  effect is declared.
+Reserve `desktop_pointer` image pixels for
 canvases, unlabeled controls, partial trees, secondary clicks, and drags.
 State-changing macOS MCP actions return fresh `appshot_id`, `snapshot_id`, and
 what changed in the controls by default (with an image only when controls cannot
@@ -31,8 +40,8 @@ explain the result; pass `include_observation=false` to opt out), so a separate
 `observe` after each action is not needed unless the update is unavailable, the
 window closed, another window opened, or the app updates more than about a
 second later. An accepted input alone never proves the intended result:
-post-action updates report `changed` or `unchanged`, and only a checked `press`
-receipt reports `verified`. If using the installed Node REPL, start the service
+post-action updates and control-only `press` steps report `changed` or
+`unchanged`, and only a declared expected `effect` receipt reports `verified`. If using the installed Node REPL, start the service
 through the desktop client first and use
 `const {sky} = await import('@heliasar/sky-cua')` with a fresh
 `sky.get_app_state` observation (JavaScript actions return outcomes only).

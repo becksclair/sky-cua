@@ -249,6 +249,14 @@ fn schema_rejection_hint(name: &str, arguments: &Value) -> Option<&'static str> 
              target: either `element_identifier`, or `snapshot_id` with \
              `element_index`, `name`, or `text`.",
         ),
+        "desktop_action" if arguments.get("operation").and_then(Value::as_str) == Some("press") => {
+            Some(
+                "`desktop_action(operation=\"press\")` expects `pid`, `window_id`, `appshot_id`, \
+                 `snapshot_id`, plus either `element_index` + `effect` (single checked press) or \
+                 `steps` (2 to 4 items, each `{element_index}` or `{element_index, effect}`) with \
+                 `reversible: true`. Do not mix top-level `element_index`/`effect` with `steps`.",
+            )
+        }
         "desktop_action" => Some(
             "`desktop_action` expects top-level `operation` plus a semantic target. \
              `perform_action` also needs top-level `action_name` or `action_index`.",
@@ -575,12 +583,12 @@ fn apply_desktop_surface(
             if name == "desktop_pointer" {
                 add_drag_between(validation, &mut tool["inputSchema"]);
                 tool["description"] = json!(
-                    "Click, secondary-click, or drag on macOS. For named Accessibility controls, prefer desktop_action (operation=\"press\" by element_index with an effect when the expected window title, value, or selected state is known, or operation=\"activate\" / \"perform_action\" otherwise). Use desktop_pointer with appshot_id, snapshot_id, and image x/y pixels for canvases, unlabeled controls, partial trees, secondary clicks, and drags (or drag_between across two observed windows). capture_desktop snapshot ids are rejected; observe again after any capture. Bare x/y with no snapshot_id are raw screen coordinates and should be used only when you have no snapshot. By default on macOS, returns what changed and fresh appshot_id/snapshot_id for the next action (set include_observation=false to opt out). Do not call with only operation."
+                    "Click, secondary-click, or drag on macOS. For named Accessibility controls, prefer desktop_action (operation=\"press\" with steps and reversible=true for 2 to 4 visible reversible buttons in one call, operation=\"press\" by element_index with an effect when verifying one control, or operation=\"activate\" / \"perform_action\" otherwise). Use desktop_pointer with appshot_id, snapshot_id, and image x/y pixels for canvases, unlabeled controls, partial trees, secondary clicks, and drags (or drag_between across two observed windows). capture_desktop snapshot ids are rejected; observe again after any capture. Bare x/y with no snapshot_id are raw screen coordinates and should be used only when you have no snapshot. By default on macOS, returns what changed and fresh appshot_id/snapshot_id for the next action (set include_observation=false to opt out). Do not call with only operation."
                 );
             } else if name == "desktop_action" {
                 add_checked_press(validation, &mut tool["inputSchema"]);
                 tool["description"] = json!(
-                    "Preferred for named macOS controls. Use operation=\"press\" by element_index with exact pid, window_id, appshot_id, snapshot_id, and an expected effect (window_title, value, or selected) to verify the result in one call. When you know the control but not a supported effect, use operation=\"activate\" (invokes AXPress) or operation=\"perform_action\" for another named or indexed Accessibility action (e.g. showmenu, pick, increment, decrement). By default on macOS, returns what changed and fresh appshot_id/snapshot_id for the next action (set include_observation=false to opt out). Do not call with only operation."
+                    "Preferred for named macOS controls. When you already know the next 2 to 4 visible reversible buttons to press in order (for example a keypad sequence or filter/item buttons), press them in one call with operation=\"press\", exact pid, window_id, appshot_id, snapshot_id, reversible=true, and steps=[{\"element_index\": ...}, ...]—no expected effect is needed (each step reports changed; optional effect per step reports verified). Sky re-finds each later control by role, name, and hierarchy and stops if any press changes nothing visible or a later control disappears, duplicates, disables, or hides; never include approvals, submission, deletion, purchases, or controls not yet seen. For one control, use operation=\"press\" with element_index and an expected effect (window_title, value, or selected) to verify in one call, or operation=\"activate\" (invokes AXPress) / operation=\"perform_action\" (e.g. showmenu, pick, increment, decrement) when the next control is not known yet or the action is not reversible. By default on macOS, returns what changed and fresh appshot_id/snapshot_id for the next action (set include_observation=false to opt out). Do not call with only operation."
                 );
             } else if name == "desktop_scroll" {
                 tool["description"] = json!(

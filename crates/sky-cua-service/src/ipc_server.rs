@@ -502,6 +502,9 @@ where
                         effect: Some(_),
                         ..
                     } | ServiceRequest::MacAction {
+                        operation: sky_cua_platform::model::MacOperation::Press { .. },
+                        ..
+                    } | ServiceRequest::MacAction {
                         operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
                         ..
                     } | ServiceRequest::MacOperatorSession { .. }
