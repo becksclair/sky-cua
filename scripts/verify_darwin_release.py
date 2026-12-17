@@ -15,14 +15,21 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 from xml.parsers.expat import ExpatError
 
 from _artifact_helpers import canonical_json_bytes, sha256_file
 from _cua_node_inputs import ASSEMBLER_SOURCES
 from _cua_node_tree import _canonical_json
-from _plugin_bundle import DARWIN_ARM64, DARWIN_SERVICE, REPO_ROOT, UNIX_RUNTIME_ENTRYPOINT_PATHS
+from _plugin_bundle import (
+    DARWIN_APP,
+    DARWIN_ARM64,
+    DARWIN_SERVICE,
+    REPO_ROOT,
+    UNIX_RUNTIME_ENTRYPOINT_PATHS,
+)
 from _standalone_release_command import (
     PRODUCT_VERSION_ASSIGNMENT,
     STABLE_VERSION_PATTERN,
@@ -53,6 +60,161 @@ GENERATED = {
     "lib/node_repl/cli.js": "runtime/cua-node/dist/cli.js",
     "lib/node_modules/@heliasar/browser-use/build/": "packages/browser-use/build/",
     "lib/node_modules/@heliasar/sky-cua/dist/": "packages/sky-cua-js/dist/",
+}
+
+PROVENANCE = "licenses/PROVENANCE.json"
+SBOM = "sbom.cdx.json"
+RUNTIME_LOCK = "share/locks/runtime-lock.json"
+
+# The longest matching path names a file's component. A trailing "/" covers a folder.
+COMPONENTS = {
+    "rust_service": ("bin/sky-cua-service", f"bin/runtimes/{DARWIN_ARM64}/{DARWIN_APP}/"),
+    "rust_client": ("bin/sky-cua-client", f"bin/runtimes/{DARWIN_ARM64}/sky-cua-client"),
+    "rust_overlay_host": (
+        "bin/sky-cua-overlay-host",
+        f"bin/runtimes/{DARWIN_ARM64}/sky-cua-overlay-host",
+    ),
+    "cua_node": ("bin/node", "bin/node_repl", "lib/", "share/", "licenses/"),
+    "browser_client": (
+        "browser/browser-client.mjs",
+        "lib/node_modules/@heliasar/browser-use/",
+    ),
+    "sky_cua_js": ("lib/node_modules/@heliasar/sky-cua/",),
+    "skills": ("skills/",),
+    "installer": ("install.py", "scripts/", "resources/"),
+}
+# These repeat the hashes of other files or name the producer, so they change with
+# any of them. The checks above bind them to the payload, and the suites that read
+# them run on every new archive.
+DERIVED = (
+    ATTESTATION,
+    PROVENANCE,
+    SBOM,
+    "licenses/LICENSES.json",
+    "manifest.json",
+    "RELEASE.json",
+)
+
+# Git inputs of the debug binaries and probes that some suites compile.
+RUST_SOURCES = (
+    ".cargo",
+    ".config",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates",
+    "rust-toolchain.toml",
+)
+ADAPTER = ".sky-box.toml"
+HARNESS = (ADAPTER, "scripts/macos_desktop_smoke.py", "scripts/macos_qa")
+
+
+class Suite(NamedTuple):
+    """What a macOS QA suite exercises. Any change to it calls for a fresh run."""
+
+    components: tuple[str, ...]
+    source: bool = False  # runs probes or daemons compiled from the checkout
+
+    @property
+    def archive(self) -> bool:
+        """Whether the suite runs files from the archive under test."""
+        return not self.source or "installer" in self.components
+
+
+RUST = ("rust_service", "rust_client", "rust_overlay_host")
+INSTALLED = (*RUST, "installer")
+REPL = (*INSTALLED, "cua_node", "sky_cua_js")
+WHOLE = tuple(COMPONENTS)
+SUITES = {
+    # Debug builds. A changed release binary also reruns them, since it can mean
+    # a different toolchain with the same sources.
+    **dict.fromkeys(
+        (
+            "appshot",
+            "ax-revisions",
+            "cold",
+            "compact-context",
+            "dialogs",
+            "menu",
+            "native-timing",
+            "observation",
+            "overlay",
+            "presence",
+            "preview",
+            "preview-regions",
+            "scroll",
+            "takeover",
+        ),
+        Suite(RUST, source=True),
+    ),
+    # The installed client and service.
+    **dict.fromkeys(
+        ("cua-cancellation", "display-recovery", "exclusion", "launch", "signed-observation"),
+        Suite(INSTALLED),
+    ),
+    "shortcuts": Suite(INSTALLED, source=True),
+    "panel-recovery": Suite(("rust_overlay_host",)),
+    # The installed Node REPL as well.
+    **dict.fromkeys(
+        (
+            "background_editor",
+            "background_only",
+            "background_pointer",
+            "background_typing",
+            "background_web",
+            "checked-effects",
+            "cross-drag",
+            "cua",
+            "cua-denied",
+            "cua-screen-only",
+            "effects",
+            "fast-actions",
+            "gestures",
+            "indexed",
+            "sequence",
+        ),
+        Suite(REPL),
+    ),
+    "appshot-fence": Suite(REPL, source=True),
+    "dialogs-installed": Suite(REPL, source=True),
+    # The package as a whole.
+    **dict.fromkeys(("browse", "packaging", "upgrade", "upgrade-denied"), Suite(WHOLE)),
+}
+# They bind the archive's identity, its installation and its receipts.
+ALWAYS_FRESH = ("packaging", "upgrade", "upgrade-denied")
+
+# Harness files that only these suites load. Any other harness file is shared, and a
+# change to it reruns everything.
+HARNESS_OWNERS = {
+    f"scripts/macos_qa/{name}": owners
+    for names, owners in (
+        (
+            ("BrowseToolbar.swift", "browse.mjs", "browse.py", "browse_profiles.py"),
+            ("browse",),
+        ),
+        (("checked_effects.py",), ("checked-effects",)),
+        (("ColdCover.swift", "cold.html", "cold.py"), ("cold",)),
+        (("CompactContext.swift",), ("compact-context",)),
+        (("CrossDrag.swift", "cross_drag.py"), ("cross-drag",)),
+        (("DisplayRecovery.swift", "display_recovery.py"), ("display-recovery",)),
+        (("Effects.swift",), ("checked-effects", "effects", "fast-actions")),
+        (("effects.py",), ("checked-effects", "effects", "fast-actions", "sequence")),
+        (("exclusion.py",), ("exclusion",)),
+        (("fast_actions.py",), ("fast-actions",)),
+        (("Fence.swift", "fence.py"), ("appshot-fence",)),
+        (("Gestures.swift", "installed_gestures.py"), ("gestures",)),
+        (("Indexed.swift", "indexed.py"), ("indexed",)),
+        (("LaunchFixture.swift",), ("launch",)),
+        (("PanelRecovery.swift", "panel_guest.py"), ("panel-recovery",)),
+        (("RegionStage.swift", "RegionTransfer.swift", "preview_regions.py"), ("preview-regions",)),
+        (("ScrollFixture.swift",), ("scroll",)),
+        (("Sequence.swift", "sequence.py"), ("fast-actions", "sequence")),
+        (("SignedObservation.swift", "signed_observation.py"), ("signed-observation",)),
+        (("Timing.swift", "timing.html", "timing.py"), ("native-timing",)),
+        (("preview.py",), ("preview",)),
+        (("takeover.py",), ("takeover",)),
+        (("upgrade.py",), ("browse", "upgrade", "upgrade-denied")),
+    )
+    for name in names
 }
 
 
@@ -109,6 +271,25 @@ def _git_files(revision: str) -> dict[str, bytes]:
         files[path] = batch.read(size)
         batch.read(1)  # Git terminates each blob with a newline.
     return files
+
+
+def _tree(revision: str, *paths: str, recursive: bool = False) -> dict[str, str]:
+    """Git object IDs of the paths that exist at the revision."""
+    flags = "-rz" if recursive else "-z"
+    entries = _git("ls-tree", flags, revision, "--", *paths).rstrip(b"\0").split(b"\0")
+    rows = [entry.split(b"\t", 1) for entry in entries if entry]
+    # The mode matters too: an executable bit changes what a script does.
+    return {name.decode(): b" ".join(meta.split()[::2]).decode() for meta, name in rows}
+
+
+def qa_inputs(revision: str) -> dict[str, dict[str, str]]:
+    """Git identities of everything outside the archive that decides a QA result."""
+    harness: dict[str, str] = {}
+    if _tree(revision, ADAPTER):
+        adapter = tomllib.loads(_git("cat-file", "blob", f"{revision}:{ADAPTER}").decode())
+        staged = [path for path in adapter["stage"] if path != "target/macos-qa"]
+        harness = _tree(revision, *HARNESS, *staged, recursive=True)
+    return {"harness": harness, "sources": _tree(revision, *RUST_SOURCES)}
 
 
 def _extract(archive: BinaryIO, work: Path) -> tuple[set[str], dict[str, int]]:
@@ -199,7 +380,7 @@ def _sources(
 
 
 def _locks(root: Path, git: dict[str, bytes], hashes: dict[str, str], node: dict[str, Any]) -> None:
-    uncovered = {p for p in node if not p.startswith("licenses/")} - {ATTESTATION, "sbom.cdx.json"}
+    uncovered = {p for p in node if not p.startswith("licenses/")} - {ATTESTATION, SBOM}
     for name, key in (
         ("runtime-lock.json", "runtime_lock_sha256"),
         ("native-assets.lock.json", "native_assets_lock_sha256"),
@@ -323,6 +504,110 @@ def _verify(root: Path, files: set[str], expected: str, report: dict[str, Any]) 
     )
 
 
+def _component(path: str) -> str | None:
+    matches = [
+        (len(prefix), name)
+        for name, prefixes in COMPONENTS.items()
+        for prefix in prefixes
+        if path == prefix or (prefix.endswith("/") and path.startswith(prefix))
+    ]
+    return max(matches)[1] if matches else None
+
+
+def _component_bytes(root: Path, path: str) -> bytes:
+    """A file's contents without the facts that belong to the release or another component."""
+    data = (root / path).read_bytes()
+    if path == str(VERSION_PATH):
+        # Every release changes this line. The suites in ALWAYS_FRESH cover it.
+        return PRODUCT_VERSION_ASSIGNMENT.sub("", data.decode()).encode()
+    if path == RUNTIME_LOCK:
+        lock = json.loads(data)
+        lock["packages"] = [
+            item for item in lock["packages"] if _component(item["destination"] + "/") == "cua_node"
+        ]
+        return canonical_json_bytes(lock)
+    return data
+
+
+def _components(root: Path, files: set[str], modes: dict[str, int]) -> dict[str, Any]:
+    entries: dict[str, list[list[str]]] = {name: [] for name in COMPONENTS}
+    unclassified = []
+    for path in sorted(files.difference(DERIVED)):
+        name = _component(path)
+        if name is None:
+            unclassified.append(path)
+            continue
+        digest = hashlib.sha256(_component_bytes(root, path)).hexdigest()
+        entries[name].append([path, oct(modes[f"{PACKAGE}/{path}"]), digest])
+    digests = {
+        name: hashlib.sha256(canonical_json_bytes(rows)).hexdigest()
+        for name, rows in entries.items()
+    }
+    return {"components": digests, "unclassified_files": unclassified}
+
+
+def _changes(before: Any, after: Any) -> list[str] | None:
+    """Names that differ, or None when either side recorded nothing to compare."""
+    if not (isinstance(before, dict) and isinstance(after, dict) and before and after):
+        return None
+    return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+
+
+def compare_components(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Decide which suites may reuse a passing receipt from the earlier archive.
+
+    Anything missing or unrecognized reruns every suite it could affect. The result
+    covers the archive and the Git inputs only. The caller still has to match the
+    arguments, external inputs and guest of each earlier run.
+    """
+    reasons: dict[str, list[str]] = {name: [] for name in SUITES}
+
+    def rerun(suites: Any, reason: str) -> None:
+        for name in suites:
+            reasons[name].append(reason)
+
+    components = _changes(before.get("components"), after.get("components"))
+    if components is None or any(
+        report["components"].keys() != COMPONENTS.keys() for report in (before, after)
+    ):
+        rerun(SUITES, "component digests are missing or incomplete")
+        components = list(COMPONENTS)
+    for name in components:
+        rerun((s for s, suite in SUITES.items() if name in suite.components), f"changed {name}")
+    for report in (before, after):
+        unclassified = report.get("unclassified_files")
+        if unclassified is None:
+            rerun(SUITES, "file classification is missing")
+        elif unclassified:
+            rerun(SUITES, f"unclassified archive file {unclassified[0]}")
+
+    harness = _changes(before.get("harness"), after.get("harness"))
+    if harness is None:
+        rerun(SUITES, "harness inputs are missing")
+    for path in harness or ():
+        rerun(HARNESS_OWNERS.get(path, SUITES), f"changed {path}")
+    sources = _changes(before.get("sources"), after.get("sources"))
+    compiled = [name for name, suite in SUITES.items() if suite.source]
+    if sources is None:
+        rerun(compiled, "source inputs are missing")
+    for path in sources or ():
+        rerun(compiled, f"changed {path}")
+
+    if not before.get("sha256") or before.get("sha256") != after.get("sha256"):
+        rerun(ALWAYS_FRESH, "checks the identity and installation of each archive")
+    return {
+        "baseline_sha256": before.get("sha256"),
+        "unchanged_components": sorted(COMPONENTS.keys() - set(components)),
+        "changed_components": components,
+        "changed_harness": harness,
+        "changed_sources": sources,
+        "reusable_suites": sorted(name for name, why in reasons.items() if not why),
+        "required_suites": {
+            name: list(dict.fromkeys(why)) for name, why in sorted(reasons.items()) if why
+        },
+    }
+
+
 def _installed(root: Path, installed: Path, files: set[str]) -> None:
     installed = installed.resolve(strict=True)
     for path in sorted(files):
@@ -362,6 +647,7 @@ def _check_archive(
         archive.seek(0)
         files, modes = _extract(archive, work)
     _verify(work / PACKAGE, files, expected, report)
+    report.update(_components(work / PACKAGE, files, modes), **qa_inputs(report["producer_commit"]))
     if installed:
         _installed(work / PACKAGE, installed, files)
         report["installed_files"] = len(files)
@@ -402,7 +688,7 @@ def _compare_candidate(
     if parse_stable_version(before["version"]) >= parse_stable_version(after["version"]):
         raise Mismatch("standalone version did not increase")
 
-    linked = (ATTESTATION, "licenses/PROVENANCE.json", "sbom.cdx.json")
+    linked = (ATTESTATION, PROVENANCE, SBOM)
     changes = (*linked, "manifest.json", "RELEASE.json", str(VERSION_PATH))
     identical = {}
     for name in sorted(files.difference(changes)):
@@ -420,7 +706,7 @@ def _compare_candidate(
         original = (tested / path).read_bytes()
         if path in linked:
             record = json.loads(original)
-            if path == "sbom.cdx.json":
+            if path == SBOM:
                 commits = [
                     prop["value"]
                     for prop in record["metadata"]["properties"]
@@ -471,6 +757,12 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="require a matching candidate archive receipt (repeatable)",
     )
+    parser.add_argument(
+        "--compare-components",
+        type=Path,
+        metavar="REPORT",
+        help="earlier report from this command. Lists the QA suites that must run again",
+    )
     args = parser.parse_args(argv)
     report: dict[str, Any] = {"target": DARWIN_ARM64}
     try:
@@ -490,6 +782,8 @@ def main(argv: list[str] | None = None) -> int:
                     raise Mismatch(
                         "comparison requires a release tag, candidate archive and candidate receipt"
                     )
+                if args.compare_components:
+                    raise Mismatch("--candidate-archive already compares the components")
                 parent = _candidate_parent(args.expected, report["producer_commit"])
                 candidate: dict[str, Any] = {"target": DARWIN_ARM64}
                 tested = folder / "tested"
@@ -502,6 +796,17 @@ def main(argv: list[str] | None = None) -> int:
                 report["candidate_comparison"] = _compare_candidate(
                     tested / PACKAGE, folder / PACKAGE, files, candidate, report
                 )
+                report["component_comparison"] = compare_components(candidate, report)
+            elif args.compare_components:
+                prior = json.loads(args.compare_components.read_bytes())
+                if (
+                    not isinstance(prior, dict)
+                    or prior.get("release_eligible") is not True
+                    or prior.get("target") != DARWIN_ARM64
+                    or "first_mismatch" in prior
+                ):
+                    raise Mismatch("--compare-components needs a passing archive report")
+                report["component_comparison"] = compare_components(prior, report)
     except Mismatch as error:
         report["first_mismatch"] = str(error)
     except FileNotFoundError as error:

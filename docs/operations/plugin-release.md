@@ -323,6 +323,127 @@ establish package identity or bound the affected set, run the full relevant
 suite again. This applies to every platform, including those without a
 comparison tool. A failed release verification blocks installation.
 
+### Compare components between archives
+
+The candidate comparison above accepts a version-only child of the candidate.
+For any other pair of archives, compare their components. The report of every
+verified archive holds one SHA-256 per component, plus the Git identities of
+the QA harness and of the Rust sources that some suites compile.
+
+```bash
+verify_darwin_release --compare-components "$earlier/archive.json" > "$work/archive.json"
+```
+
+| Component | Contents |
+| --- | --- |
+| `rust_service`, `rust_client`, `rust_overlay_host` | Native binaries, the service app and their launchers |
+| `cua_node` | Node, `node_repl`, native addons, locks and licenses |
+| `browser_client`, `sky_cua_js` | First-party JavaScript |
+| `skills` | Shipped skills |
+| `installer` | `install.py`, its scripts and packaged resources |
+
+`component_comparison` lists `reusable_suites` and gives the reasons for each
+entry in `required_suites`. The rules fail closed:
+
+- A changed component reruns every suite that uses it.
+- A changed harness file reruns the suites that own it. A shared, added or
+  removed file reruns every suite.
+- Changed Rust sources rerun the suites that compile probes or daemons.
+- A file that belongs to no component reruns every suite. So does a report
+  without digests.
+- `packaging`, `upgrade` and `upgrade-denied` run on every new archive. They
+  bind its identity, installation and receipts.
+
+The product version line and the first-party hashes in `runtime-lock.json` do
+not count as component changes. The comparison says nothing about arguments,
+external applications or the guest. `run_wave.py` checks those too.
+
+When you add a suite or a harness file, update `SUITES` and `HARNESS_OWNERS`
+in `scripts/verify_darwin_release.py`. Tests compare both with the smoke
+runner's imports and with what `build.sh` stages.
+
+### Run the macOS QA wave
+
+`scripts/macos_qa/run_wave.py` runs the suites for one archive and writes the
+record that the next wave can reuse. Print the plan first. It needs no guest
+and lists missing inputs.
+
+```bash
+python3 scripts/macos_qa/run_wave.py --dry-run --json \
+  --archive "$archive" --expected "$expected" --reuse-from "$earlier/wave.json"
+```
+
+Then repeat the command without `--dry-run`. The wave has two phases:
+
+1. **Functional suites** use up to two guests, each leased by its own worktree.
+   `--max-functional-guests 1` uses one. The second worktree is temporary
+   unless `--lane` names one.
+2. **Timed suites** start after both guests are released and no functional
+   suite has failed. `sequence`, `checked-effects`, `effects`,
+   `fast-actions`, `appshot-fence`, `preview-regions` and `native-timing`
+   each run alone in a new guest. The runner waits for a host without other
+   virtual machines and with a load below 75% of its cores. It rejects a result
+   if another one ran beside it.
+
+Start from a clean commit and leave both worktrees alone until the wave ends.
+The wave runs its own copy of the archive. It rejects a result if the worktree
+or an external input changed during the run. Ctrl-C, SIGTERM and SIGHUP stop the
+suites, then release the guests and remove the temporary worktree.
+
+The wave leaves out `native`, `engines`, `probes` and the other source probes in
+`NOT_IN_WAVE`. Some native clicks, slow reads and engine checks exist only there.
+Run them with `just verify-macos-smokes` when a change affects them.
+
+It also leaves out `exclusion`, which only measures captures in the guest. Its
+verdict needs a recording of the guest's display from the host, and Sky Box does
+not serve that display. When the component comparison requires `exclusion`,
+[record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host).
+The plan and `wave.json` list every suite that the wave leaves out as
+`not_in_wave`.
+
+| Mode | Use | `sequence` and `checked-effects` | `native-timing` and `preview-regions` |
+| --- | --- | --- | --- |
+| `--mode fast` | Pull requests and candidates in progress | 5 repetitions | Deferred, or reused |
+| `--mode full` | Release evidence and published timings | 100 repetitions | Run, or reused |
+
+Both modes run every functional suite and every fault case. Fast mode cannot
+support a claim about latency. The total time depends on what can be reused. A
+wave with nothing to reuse takes about an hour of guest time, which
+`estimated_guest_seconds` in the plan shows before you start.
+
+**Inputs.** Set these to the same files that earlier runs used. The runner
+passes each suite only the ones it declares.
+
+| Variable | Suites |
+| --- | --- |
+| `MACOS_QA_CHROMIUM_APP` (Brave), `MACOS_QA_ELECTRON_ZIP` | `gestures`, `native-timing`, `cold`, `scroll`, `shortcuts`, `background_web`, `background_pointer` |
+| `MACOS_QA_BROWSE_CHROMIUM_APP` (Chrome for Testing), `MACOS_QA_BROWSE_EXTENSION`, `MACOS_QA_BROWSE_BINARY` | `browse` |
+| `MACOS_QA_FENCE_BASE` | `appshot-fence` |
+| `MACOS_QA_NODE_ONLY`, `MACOS_QA_CODEX_BINARY` | `upgrade-denied`, `upgrade` |
+
+**Permissions.** `cua-screen-only`, `upgrade`, `cua` and `launch` need a
+person or a guest specialist to approve the app in the guest.
+`--consent-command` names a program that gets `screen-recording` or
+`accessibility` as its argument and exits zero once that is approved. Without
+it, those suites end as `needs-consent` and the wave stays incomplete.
+
+**Reuse.** A result carries over only if the component comparison allows it and
+the repetitions, external inputs, guest image and evidence digest match. Timed
+suites also need the same Mac model and macOS version. A reused result keeps
+its original archive digest, run ID and evidence path. To resume a failed wave,
+pass its own `wave.json` with the same archive.
+
+`wave.json` goes to a new folder under `~/.local/state/sky-cua/waves`, or to
+`--output`. It records each suite as `passed`, `failed`, `reused`, `deferred`,
+`blocked`, `needs-consent` or `not-selected`, with the reason.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every suite passed, was reused or was deferred by fast mode |
+| 1 | A suite failed, a guest could not be released or the archive changed |
+| 2 | Refused before any guest started |
+| 3 | Incomplete: an approval is missing, the host was never quiet or `--only` was used |
+
 ### Consumer contract and local evidence
 
 - Select the target archive and compare its embedded product, target and
@@ -415,7 +536,7 @@ uv run ruff check scripts
 uv run ty check scripts
 uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py \
   scripts/test_verify_darwin_release.py scripts/test_darwin_release_comparison.py \
-  scripts/test_release_pipeline.py
+  scripts/test_release_pipeline.py scripts/test_macos_wave_runner.py
 python3 install.py build
 tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
 ```
