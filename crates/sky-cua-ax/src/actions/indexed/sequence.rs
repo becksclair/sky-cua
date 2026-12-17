@@ -1,9 +1,12 @@
 //! Recheck the small document against the original retained objects. The
 //! private walk publishes no references and never replaces an AppShot.
+use std::sync::atomic::AtomicU8;
+
 use super::*;
+use crate::TreeBudget;
 use crate::element::{AxErr, as_element};
-use crate::{TreeBudget, lane::DEADLINE_GRACE};
-use sky_cua_platform::model::MacSequenceDispatch;
+use crate::lane::{PRESS_ERR, PRESS_OK, PRESS_RUNNING};
+use sky_cua_platform::model::{MacEffectOutcome, MacSequenceDispatch};
 
 const MAX_NODES: usize = 96;
 
@@ -72,16 +75,25 @@ impl AxRuntime {
         {
             return Err(refusal("document"));
         }
-        let rights = permissions::status();
-        if !rights.accessibility || !rights.screen_capture {
+        if !permissions::accessibility() {
             return Err(refusal("permissions"));
         }
         let pid = observed.window.pid;
+        if snapshot.focused_app.as_ref().and_then(|app| app.pid) != Some(pid as u32) {
+            return Err(refusal("observation"));
+        }
         let capture = snapshot
             .capture
             .as_ref()
+            .filter(|c| c.capture_scope == CaptureScope::Window)
             .ok_or_else(|| refusal("capture"))?
             .clone();
+        if coords::CaptureGeometry::from_capture(&capture)
+            .inspect_err(|_| denied("capture"))?
+            .is_none()
+        {
+            return Err(refusal("capture"));
+        }
         let original = snapshot.elements.clone();
         let retained = {
             let refs = self.inner.refs.lock().map_err(|_| refusal("references"))?;
@@ -99,6 +111,14 @@ impl AxRuntime {
                 })
                 .collect::<Result<Vec<_>, BackendError>>()?
         };
+        let step = &plan.steps[position];
+        let step_index = step.element_index;
+        let step_node = control(&original, step_index).inspect_err(|_| denied("checked_press"))?;
+        let step_ref = step_node
+            .backend_ref
+            .as_deref()
+            .and_then(AxRef::parse)
+            .ok_or_else(|| refusal("reference_key"))?;
         let indices: Vec<_> = plan.steps.iter().map(|s| s.element_index).collect();
         let prior = position.checked_sub(1).and_then(|i| plan.steps[i].title());
         let initial = snapshot
@@ -107,156 +127,235 @@ impl AxRuntime {
             .and_then(|app| app.window_title.clone())
             .ok_or_else(|| refusal("baseline"))?;
         let title = prior.unwrap_or(&initial).to_owned();
-        let pinned = *title_label;
-        *title_label = self
-            .inner
-            .lanes
-            .run_validation(pid, deadline, DEADLINE_GRACE, move |context, guard| {
-                if observed
-                    .validate(context, guard, None, None)
-                    .inspect_err(|_| denied("authority"))?
-                    != Some(pid)
-                    || crate::windows::front_process_pid() != Some(pid)
-                {
-                    return Err(refusal("focus"));
-                }
-                // Ask the original window directly. Never infer a title label
-                // from its name, location or position in the live walk.
-                let link = observed
-                    .scope
-                    .root
-                    .copy_attribute(&cf_string("AXTitleUIElement"));
-                guard.ensure_wanted()?;
-                let label = title_label_index(
-                    link.map(|value| {
-                        let target = as_element(value)?;
-                        retained.iter().position(|(handle, ..)| handle == &target)
-                    }),
-                    position,
-                    pinned,
-                )?;
-                let budget = TreeBudget {
-                    deadline: deadline.saturating_duration_since(Instant::now()),
-                    max_elements: MAX_NODES,
-                    max_depth: 16,
-                };
-                let mut live = tree::walk(
-                    &tree::Names::new(),
-                    &observed.scope.root,
-                    pid,
-                    tree::Output::Snapshot(0),
-                    deadline,
-                    budget,
-                    Some(&[]),
-                )
-                .inspect_err(|_| denied("walk"))?;
-                guard.ensure_wanted()?;
-                if !live.stats.standard_window
-                    || live.stats.incomplete
-                    || live.stats.identity_gap
-                    || live.stats.web_areas != 0
-                    || live.tree.truncated
-                    || live.tree.timed_out
-                    || live.handles.len() != original.len()
-                {
-                    return Err(refusal("coverage"));
-                }
-                coords::project_element_bounds(&mut live.tree.elements, &capture)
-                    .inspect_err(|_| denied("projection"))?;
-                let generation = crate::process_generation(pid as u32);
-                let mut seen = [false; MAX_NODES];
-                for (i, (handle, stamp, owner)) in retained.iter().enumerate() {
-                    let mut matches = live
-                        .handles
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, h)| *h == handle);
-                    let Some((j, _)) = matches.next() else {
-                        return Err(refusal("object"));
-                    };
-                    let before = &original[i];
-                    let after = &live.tree.elements[j];
-                    let root = handle == &observed.scope.root;
-                    let stamp_matches = if root {
-                        stamp.matches_document(&live.stamps[j], &initial, &title)
-                    } else {
-                        stamp == &live.stamps[j]
-                    };
-                    let title_change = if root {
-                        TitleChange::Window(&title)
-                    } else if label == Some(i) {
-                        let Some(parent) = before.parent_index else {
-                            return Err(refusal("title_parent"));
-                        };
-                        if !stamp.is_static_label() || retained[parent].0 != observed.scope.root {
-                            return Err(refusal("title_role"));
-                        }
-                        TitleChange::Label {
-                            initial: &initial,
-                            current: &title,
-                            window: &original[parent],
-                        }
-                    } else {
-                        TitleChange::None
-                    };
-                    if std::mem::replace(&mut seen[j], true)
-                        || matches.next().is_some()
-                        || generation != Some(*owner)
-                        || !stamp.reusable()
-                    {
-                        return Err(refusal("identity"));
-                    }
-                    if !stamp_matches {
-                        return Err(refusal(if root {
-                            "window_stamp"
-                        } else {
-                            "control_stamp"
-                        }));
-                    }
-                    if before.supports_editable_text
-                        || before.parent_index.map(|p| &retained[p].0)
-                            != after.parent_index.map(|p| &live.handles[p])
-                    {
-                        return Err(refusal("lineage_or_editable"));
-                    }
-                    if !unchanged(before, after, title_change) {
-                        return Err(refusal(if root {
-                            "window_state"
-                        } else if label == Some(i) {
-                            "title_state"
-                        } else {
-                            "control_state"
-                        }));
-                    }
-                    if indices.contains(&i) {
-                        guard.ensure_wanted()?;
-                        let attrs =
-                            read(handle, deadline).inspect_err(|_| denied("control_read"))?;
-                        if attrs.role.as_deref() != Some("AXButton") || attrs.subrole.is_some() {
-                            denied("button_role");
-                            return Err(unsupported("Only ordinary buttons support sequences"));
-                        }
-                        validate_control(before, &attrs, &capture, IndexedAction::Press)
-                            .inspect_err(|_| denied("button_eligibility"))?;
-                    }
-                }
-                Ok(label)
-            })
-            .await?;
-        // This is a key into the pinned, immutable read. The live ordinal
-        // may differ and is never used to select the dispatch recipient.
-        let step = &plan.steps[position];
-        self.indexed_action_with_effect(
+        let evidence = effect::Target::bind(
+            self,
             snapshot,
-            window,
-            step.element_index,
-            IndexedAction::Press,
+            &observed,
+            step_ref,
+            retained[step_index].2,
             &step.effect,
             prior,
-            deadline,
         )
-        .await
-        .inspect_err(|_| denied("checked_press"))
+        .inspect_err(|_| denied("checked_press"))?;
+        let last_step = position + 1 == plan.steps.len();
+        let pinned = *title_label;
+        let sent = Arc::new(AtomicBool::new(false));
+        let writing = Arc::clone(&sent);
+        let result = self
+            .inner
+            .lanes
+            .run_effect(pid, deadline, move |context, guard| {
+                if position == 0 {
+                    let _ = context.drain_pending_presses();
+                } else if context.reap_finished_presses().is_err() {
+                    return Err(refusal("prior_press"));
+                }
+                let step_result =
+                    (|| -> Result<(Option<usize>, MacEffectReceipt), BackendError> {
+                        if crate::windows::front_process_pid() != Some(pid) {
+                            return Err(refusal("focus"));
+                        }
+                        // Ask the original window directly. Never infer a title label
+                        // from its name, location or position in the live walk.
+                        let link = observed
+                            .scope
+                            .root
+                            .copy_attribute(&cf_string("AXTitleUIElement"));
+                        guard.ensure_wanted()?;
+                        let label = title_label_index(
+                            link.map(|value| {
+                                let target = as_element(value)?;
+                                retained.iter().position(|(handle, ..)| handle == &target)
+                            }),
+                            position,
+                            pinned,
+                        )?;
+                        let budget = TreeBudget {
+                            deadline: deadline.saturating_duration_since(Instant::now()),
+                            max_elements: MAX_NODES,
+                            max_depth: 16,
+                        };
+                        let mut live = tree::walk(
+                            &tree::Names::new(),
+                            &observed.scope.root,
+                            pid,
+                            tree::Output::Sequence,
+                            deadline,
+                            budget,
+                            Some(&[]),
+                        )
+                        .inspect_err(|_| denied("walk"))?;
+                        guard.ensure_wanted()?;
+                        if !live.stats.standard_window
+                            || live.stats.incomplete
+                            || live.stats.identity_gap
+                            || live.stats.web_areas != 0
+                            || live.tree.truncated
+                            || live.tree.timed_out
+                            || live.handles.len() != original.len()
+                            || live.attrs.len() != original.len()
+                        {
+                            return Err(refusal("coverage"));
+                        }
+                        coords::project_element_bounds(&mut live.tree.elements, &capture)
+                            .inspect_err(|_| denied("projection"))?;
+                        let generation = crate::process_generation(pid as u32);
+                        let mut seen = [false; MAX_NODES];
+                        for (i, (handle, stamp, owner)) in retained.iter().enumerate() {
+                            let mut matches = live
+                                .handles
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, h)| *h == handle);
+                            let Some((j, _)) = matches.next() else {
+                                return Err(refusal("object"));
+                            };
+                            let before = &original[i];
+                            let after = &live.tree.elements[j];
+                            let root = handle == &observed.scope.root;
+                            let stamp_matches = if root {
+                                stamp.matches_document(&live.stamps[j], &initial, &title)
+                            } else {
+                                stamp == &live.stamps[j]
+                            };
+                            let title_change = if root {
+                                TitleChange::Window(&title)
+                            } else if label == Some(i) {
+                                let Some(parent) = before.parent_index else {
+                                    return Err(refusal("title_parent"));
+                                };
+                                if !stamp.is_static_label()
+                                    || retained[parent].0 != observed.scope.root
+                                {
+                                    return Err(refusal("title_role"));
+                                }
+                                TitleChange::Label {
+                                    initial: &initial,
+                                    current: &title,
+                                    window: &original[parent],
+                                }
+                            } else {
+                                TitleChange::None
+                            };
+                            if std::mem::replace(&mut seen[j], true)
+                                || matches.next().is_some()
+                                || generation != Some(*owner)
+                                || !stamp.reusable()
+                            {
+                                return Err(refusal("identity"));
+                            }
+                            if !stamp_matches {
+                                return Err(refusal(if root {
+                                    "window_stamp"
+                                } else {
+                                    "control_stamp"
+                                }));
+                            }
+                            if before.supports_editable_text
+                                || before.parent_index.map(|p| &retained[p].0)
+                                    != after.parent_index.map(|p| &live.handles[p])
+                            {
+                                return Err(refusal("lineage_or_editable"));
+                            }
+                            if !unchanged(before, after, title_change) {
+                                return Err(refusal(if root {
+                                    "window_state"
+                                } else if label == Some(i) {
+                                    "title_state"
+                                } else {
+                                    "control_state"
+                                }));
+                            }
+                            if indices.contains(&i) {
+                                let attrs = &live.attrs[j];
+                                if attrs.role.as_deref() != Some("AXButton")
+                                    || attrs.subrole.is_some()
+                                {
+                                    denied("button_role");
+                                    return Err(unsupported(
+                                        "Only ordinary buttons support sequences",
+                                    ));
+                                }
+                                validate_control(before, attrs, &capture, IndexedAction::Press)
+                                    .inspect_err(|_| denied("button_eligibility"))?;
+                            }
+                        }
+                        let watch = evidence.watch(context, deadline);
+                        watch
+                            .baseline(guard)
+                            .inspect_err(|_| denied("checked_press"))?;
+                        // This is a key into the pinned, immutable read. The live ordinal
+                        // may differ and is never used to select the dispatch recipient.
+                        let (element, stamp, _) = &retained[step_index];
+                        let attrs =
+                            read(element, deadline).inspect_err(|_| denied("checked_press"))?;
+                        validate_control(
+                            &original[step_index],
+                            &attrs,
+                            &capture,
+                            IndexedAction::Press,
+                        )
+                        .inspect_err(|_| denied("checked_press"))?;
+                        watch
+                            .before_press(context, guard, &observed, element, stamp)
+                            .inspect_err(|_| denied("checked_press"))?;
+                        begin_write(&writing, guard)?;
+                        // AppKit runs a button highlight delay inside AXPress after
+                        // invoking the action and updating AXTitle, while pumping its
+                        // run loop. Run AXPress on a helper thread so the lane can
+                        // verify the effect immediately, and drain every press handle
+                        // on completion, failure, or any subsequent lane job.
+                        let press_status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+                        let worker_status = Arc::clone(&press_status);
+                        let press_el = element.clone();
+                        let handle = std::thread::Builder::new()
+                            .name(format!("sky-cua-ax-press-{pid}"))
+                            .spawn(move || {
+                                let ok = press_el.perform(&cf_string("AXPress")).is_ok();
+                                sky_cua_platform::effect_trace::record(
+                                    0,
+                                    sky_cua_platform::effect_trace::Event::AxActionReturn,
+                                );
+                                worker_status.store(
+                                    if ok { PRESS_OK } else { PRESS_ERR },
+                                    Ordering::Release,
+                                );
+                            })
+                            .map_err(|_| unknown())?;
+                        context.push_pending_press(handle, Arc::clone(&press_status));
+                        let mut receipt = watch.verify_with_press(
+                            context,
+                            guard,
+                            &observed,
+                            Some(press_status.as_ref()),
+                        );
+                        drop(watch);
+                        if (last_step || receipt.outcome != MacEffectOutcome::Verified)
+                            && context.drain_pending_presses().is_err()
+                        {
+                            receipt.outcome = MacEffectOutcome::Unknown;
+                        }
+                        Ok((label, receipt))
+                    })();
+                if step_result.is_err() {
+                    let _ = context.drain_pending_presses();
+                }
+                step_result
+            })
+            .await
+            .map_err(|error| {
+                if sent.load(Ordering::SeqCst) {
+                    unknown()
+                } else {
+                    error
+                }
+            })?;
+        *title_label = result.0;
+        if Instant::now() < deadline {
+            Ok(result.1)
+        } else {
+            Err(unknown())
+        }
     }
 }
 

@@ -13,6 +13,7 @@ fn walk(rows: &[(i32, usize, &str)]) -> WalkOutput {
         },
         handles: vec![],
         stamps: vec![],
+        attrs: vec![],
         stats: Default::default(),
     };
     for (i, &(token, parent, title)) in rows.iter().enumerate() {

@@ -9,7 +9,7 @@
 //! timeout).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
@@ -43,6 +43,15 @@ const IDLE_EXIT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const IDLE_EXIT: Duration = Duration::from_millis(100);
 
+pub(super) const PRESS_RUNNING: u8 = 0;
+pub(super) const PRESS_OK: u8 = 1;
+pub(super) const PRESS_ERR: u8 = 2;
+
+pub(super) struct PendingPress {
+    handle: std::thread::JoinHandle<()>,
+    status: Arc<AtomicU8>,
+}
+
 /// State a lane job runs against.
 pub(crate) struct LaneContext {
     pub pid: i32,
@@ -51,6 +60,67 @@ pub(crate) struct LaneContext {
     pub(super) tracker: std::cell::RefCell<Option<super::revision::Tracker>>,
     /// The subscription of one observation read in progress.
     pub(super) watch: std::cell::RefCell<Option<super::fence::Watch>>,
+    /// In-flight `AXPress` calls from an active sequence whose effects have
+    /// already been verified; drained before the sequence ends or any other
+    /// lane job runs.
+    pending_presses: std::cell::RefCell<Vec<PendingPress>>,
+}
+
+impl LaneContext {
+    pub(super) fn push_pending_press(
+        &self,
+        handle: std::thread::JoinHandle<()>,
+        status: Arc<AtomicU8>,
+    ) {
+        self.pending_presses
+            .borrow_mut()
+            .push(PendingPress { handle, status });
+    }
+
+    /// Reap any already-completed press threads without blocking. If an
+    /// earlier press returned an error, drain the rest and report failure.
+    pub(super) fn reap_finished_presses(&self) -> Result<(), super::element::AxErr> {
+        let pending = std::mem::take(&mut *self.pending_presses.borrow_mut());
+        let mut still_running = Vec::new();
+        let mut failed = false;
+        for entry in pending {
+            match entry.status.load(Ordering::Acquire) {
+                PRESS_OK => {
+                    if entry.handle.join().is_err() {
+                        failed = true;
+                    }
+                }
+                PRESS_ERR => {
+                    let _ = entry.handle.join();
+                    failed = true;
+                }
+                _ => still_running.push(entry),
+            }
+        }
+        if failed {
+            for entry in still_running {
+                let _ = entry.handle.join();
+            }
+            return Err(super::element::AxErr::FAILURE);
+        }
+        *self.pending_presses.borrow_mut() = still_running;
+        Ok(())
+    }
+
+    pub(super) fn drain_pending_presses(&self) -> Result<(), super::element::AxErr> {
+        let handles = std::mem::take(&mut *self.pending_presses.borrow_mut());
+        let mut failed = false;
+        for entry in handles {
+            if entry.handle.join().is_err() || entry.status.load(Ordering::Acquire) != PRESS_OK {
+                failed = true;
+            }
+        }
+        if failed {
+            Err(super::element::AxErr::FAILURE)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Lets a running job see that its caller has stopped waiting for it.
@@ -207,6 +277,7 @@ impl Lanes {
                 {
                     return;
                 }
+                let _ = context.drain_pending_presses();
                 let result = {
                     let abandoned = || sender.is_closed();
                     job(
@@ -327,6 +398,7 @@ impl Lanes {
             Admission::Preview,
             Box::new(move |context| {
                 if !sender.is_closed() {
+                    let _ = context.drain_pending_presses();
                     let guard = JobGuard {
                         abandoned: &|| sender.is_closed(),
                         turn: None,
@@ -411,6 +483,20 @@ impl Lanes {
         Ok(id)
     }
 
+    /// Drains any pending sequence press handles on `pid`'s live lane without
+    /// spawning a new lane when none is running.
+    pub(crate) async fn drain_pending_presses(&self, pid: i32) {
+        let has_lane = self
+            .map
+            .lanes
+            .lock()
+            .is_ok_and(|lanes| lanes.contains_key(&pid));
+        if !has_lane {
+            return;
+        }
+        let _ = self.run(pid, DEADLINE_GRACE, |_, _| Ok(())).await;
+    }
+
     /// Detaches lane `id` of `pid` if it is still the current one.
     pub(crate) fn abandon(&self, pid: i32, id: u64) {
         if let Ok(mut lanes) = self.map.lanes.lock()
@@ -473,6 +559,7 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
         app,
         tracker: Default::default(),
         watch: Default::default(),
+        pending_presses: Default::default(),
     };
     let mut last_pump = std::time::Instant::now();
     loop {
@@ -496,11 +583,15 @@ fn lane_main(map: &LaneMap, pid: i32, id: u64, receiver: &mpsc::Receiver<Job>) {
         };
         match receiver.recv_timeout(wait) {
             Ok(job) => job(&context),
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = context.drain_pending_presses();
+                return;
+            }
             Err(RecvTimeoutError::Timeout) => {
                 if watching {
                     continue;
                 }
+                let _ = context.drain_pending_presses();
                 // Senders only send while holding the map lock, so checking
                 // the queue and removing ourselves under the same lock cannot
                 // lose a job.
@@ -874,5 +965,98 @@ mod tests {
         let (first, second) = tokio::join!(first, second);
         assert_eq!(first.unwrap(), second.unwrap());
         assert_eq!(lanes.live(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pending_presses_reap_completed_report_errors_and_drain_before_next_lane_job() {
+        let lanes = Lanes::default();
+        // Draining a pid without a live lane is a no-op and spawns nothing.
+        lanes.drain_pending_presses(-199).await;
+        assert_eq!(lanes.live(), 0);
+
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark_done = Arc::clone(&finished);
+        let (release, gate) = mpsc::channel();
+        lanes
+            .run_effect(
+                -199,
+                Instant::now() + Duration::from_secs(2),
+                move |ctx, _| {
+                    // One already-completed press is reaped without blocking on a
+                    // still-running peer.
+                    let ok_status = Arc::new(AtomicU8::new(PRESS_OK));
+                    let ok_handle = std::thread::spawn(|| {});
+                    ctx.push_pending_press(ok_handle, ok_status);
+
+                    let slow_status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+                    let worker_status = Arc::clone(&slow_status);
+                    let slow_handle = std::thread::spawn(move || {
+                        let _ = gate.recv_timeout(Duration::from_secs(2));
+                        mark_done.store(true, Ordering::SeqCst);
+                        worker_status.store(PRESS_OK, Ordering::Release);
+                    });
+                    ctx.push_pending_press(slow_handle, slow_status);
+
+                    assert!(ctx.reap_finished_presses().is_ok());
+                    assert_eq!(ctx.pending_presses.borrow().len(), 1);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(!finished.load(Ordering::SeqCst));
+        let drained = Arc::clone(&finished);
+        let next = tokio::spawn({
+            let lanes = lanes.clone();
+            async move {
+                lanes
+                    .run(-199, Duration::from_secs(2), move |_, _| {
+                        Ok(drained.load(Ordering::SeqCst))
+                    })
+                    .await
+                    .unwrap()
+            }
+        });
+        release.send(()).unwrap();
+        assert!(
+            next.await.unwrap(),
+            "subsequent lane job must not run until pending presses finish"
+        );
+
+        // An errored press causes reap_finished_presses to drain peers and fail.
+        let err_reap = lanes
+            .run_effect(-199, Instant::now() + Duration::from_secs(2), |ctx, _| {
+                let err_status = Arc::new(AtomicU8::new(PRESS_ERR));
+                ctx.push_pending_press(std::thread::spawn(|| {}), err_status);
+                let peer_status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+                let worker = Arc::clone(&peer_status);
+                ctx.push_pending_press(
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(5));
+                        worker.store(PRESS_OK, Ordering::Release);
+                    }),
+                    peer_status,
+                );
+                let failed = ctx.reap_finished_presses().is_err();
+                let empty = ctx.pending_presses.borrow().is_empty();
+                Ok((failed, empty))
+            })
+            .await
+            .unwrap();
+        assert_eq!(err_reap, (true, true));
+
+        // A panicked press leaves PRESS_RUNNING and fails drain_pending_presses.
+        let panic_drain = lanes
+            .run_effect(-199, Instant::now() + Duration::from_secs(2), |ctx, _| {
+                let status = Arc::new(AtomicU8::new(PRESS_RUNNING));
+                ctx.push_pending_press(std::thread::spawn(|| panic!("press panic")), status);
+                Ok(ctx.drain_pending_presses().is_err())
+            })
+            .await
+            .unwrap();
+        assert!(panic_drain);
+
+        lanes.drain_pending_presses(-199).await;
     }
 }

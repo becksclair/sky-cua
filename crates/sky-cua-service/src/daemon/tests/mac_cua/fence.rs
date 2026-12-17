@@ -98,6 +98,9 @@ impl DesktopBackend for Shared {
     ) -> Result<MacEffectReceipt, BackendError> {
         self.0.execute_sequence_step(dispatch, cancel).await
     }
+    async fn drain_sequence(&self, pid: u32) {
+        self.0.drain_sequence(pid).await;
+    }
     async fn arm_local_control(
         &self,
         interrupted: OnInterrupt,

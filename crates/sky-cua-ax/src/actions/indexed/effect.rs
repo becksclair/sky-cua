@@ -3,13 +3,13 @@
 use super::*;
 use crate::element::{as_bool, as_f64, as_string};
 use crate::identity::Stamp;
-use crate::lane::{JobGuard, LaneContext};
+use crate::lane::{JobGuard, LaneContext, PRESS_ERR};
 use crate::observer::Observer;
 use crate::ownership::descends_from;
 use crate::target::Observation;
 use sky_cua_platform::model::MacEffectOutcome;
 use sky_cua_platform::process::darwin::ProcessGeneration;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU8, AtomicU64};
 
 const FALLBACK: Duration = Duration::from_millis(16);
 const MAX_READS: u32 = 96;
@@ -188,11 +188,9 @@ impl Target {
         }
         let control = press.map(|(control, _)| control);
         if observed.validate(context, guard, control, None)? != Some(context.pid)
-            || optional_element(&context.app, "AXFocusedWindow")?.as_ref()
-                != Some(&observed.scope.root)
             || crate::windows::front_process_pid() != Some(context.pid)
             || crate::process_generation(self.owner.pid) != Some(self.owner)
-            || !permissions::status().accessibility
+            || !permissions::accessibility()
         {
             return Err(stale("effect window lost focus, ownership or permission"));
         }
@@ -244,10 +242,12 @@ impl Watch<'_> {
         )
     }
 
-    fn wait(&self, guard: &JobGuard<'_>) -> Option<bool> {
+    fn wait(&self, guard: &JobGuard<'_>, press_status: Option<&AtomicU8>) -> Option<bool> {
         let until = self.deadline.min(Instant::now() + FALLBACK);
         while Instant::now() < until {
-            if guard.is_abandoned() {
+            if guard.is_abandoned()
+                || press_status.is_some_and(|s| s.load(Ordering::Acquire) == PRESS_ERR)
+            {
                 return None;
             }
             let slice = until
@@ -278,6 +278,16 @@ impl Watch<'_> {
         guard: &JobGuard<'_>,
         observed: &Observation,
     ) -> MacEffectReceipt {
+        self.verify_with_press(context, guard, observed, None)
+    }
+
+    pub(super) fn verify_with_press(
+        &self,
+        context: &LaneContext,
+        guard: &JobGuard<'_>,
+        observed: &Observation,
+        press_status: Option<&AtomicU8>,
+    ) -> MacEffectReceipt {
         let mut receipt = MacEffectReceipt {
             outcome: MacEffectOutcome::Unknown,
             possible_write: true,
@@ -285,12 +295,13 @@ impl Watch<'_> {
             reads: 0,
             fallback_reads: 0,
         };
-        while !guard.is_abandoned() && receipt.reads < MAX_READS {
+        let press_failed = || press_status.is_some_and(|s| s.load(Ordering::Acquire) == PRESS_ERR);
+        while !guard.is_abandoned() && !press_failed() && receipt.reads < MAX_READS {
             if receipt.reads != 0 {
-                let Some(fallback) = self.wait(guard) else {
+                let Some(fallback) = self.wait(guard, press_status) else {
                     break;
                 };
-                if guard.is_abandoned() {
+                if guard.is_abandoned() || press_failed() {
                     break;
                 }
                 receipt.fallback_reads += u32::from(fallback);
@@ -310,10 +321,12 @@ impl Watch<'_> {
                 0,
                 sky_cua_platform::effect_trace::Event::AxEffectRead,
             );
-            if self
-                .target
-                .validate(context, guard, observed, None, self.deadline)
-                .is_ok()
+            if !press_failed()
+                && self
+                    .target
+                    .validate(context, guard, observed, None, self.deadline)
+                    .is_ok()
+                && !press_failed()
             {
                 receipt.outcome = MacEffectOutcome::Verified;
                 guard.confirm_effect();

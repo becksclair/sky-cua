@@ -796,6 +796,10 @@ impl DesktopBackend for MacosDesktopBackend {
         cua::Turn::run(cancellation, writer, self.ax.sequence_press(dispatch)).await
     }
 
+    async fn drain_sequence(&self, pid: u32) {
+        self.ax.drain_sequence(pid as i32).await;
+    }
+
     async fn execute_cua_action(
         &self,
         request: sky_cua_platform::model::CuaBackendRequest,

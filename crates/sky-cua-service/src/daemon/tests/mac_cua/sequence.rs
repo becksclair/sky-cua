@@ -276,6 +276,11 @@ async fn sequence_checks_the_observation_before_every_press() {
                 backend.samples.load(Ordering::SeqCst) - before,
                 (after + 1).min(4)
             );
+            assert_eq!(
+                backend.drains.load(Ordering::SeqCst),
+                usize::from(after < 4),
+                "early stop between steps must drain pending native presses"
+            );
 
             // The observation was used up, so nothing can press again.
             let again = receipt(daemon.handle(request(&frame)).await);

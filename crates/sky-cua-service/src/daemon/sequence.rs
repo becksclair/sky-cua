@@ -260,6 +260,11 @@ impl ServiceDaemon {
         }
         if receipt.verified.len() == plan.steps.len() {
             receipt.stop = Stop::Complete;
+        } else if !receipt.verified.is_empty() {
+            // An early stop between steps skips the final step's drain. Wait
+            // for any still-returning native press calls before releasing the
+            // desktop lane.
+            self.backend.drain_sequence(plan.window.pid).await;
         }
         response(receipt)
     }

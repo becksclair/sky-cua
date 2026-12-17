@@ -117,7 +117,7 @@ impl Names {
 
 /// Maps an AX error from a call that must succeed to the contract error.
 pub(crate) fn ax_error(error: AxErr, what: &str) -> BackendError {
-    if error == AxErr::API_DISABLED && !permissions::status().accessibility {
+    if error == AxErr::API_DISABLED && !permissions::accessibility() {
         return permissions::missing_permission_error(Permission::Accessibility);
     }
     let code = if error.is_timeout() {
@@ -137,6 +137,7 @@ struct Visited {
     children: Vec<usize>,
     draft: vocab::NodeDraft,
     stamp: Stamp,
+    attrs: Option<RawAttrs>,
 }
 
 /// Per-walk measurements, for diagnostics and live probes.
@@ -164,6 +165,7 @@ pub(crate) struct WalkOutput {
     pub tree: AxTree,
     pub handles: Vec<AxElement>,
     pub(super) stamps: Vec<Stamp>,
+    pub(super) attrs: Vec<RawAttrs>,
     pub stats: WalkStats,
 }
 
@@ -172,6 +174,7 @@ pub(crate) struct WalkOutput {
 #[derive(Clone, Copy)]
 pub(super) enum Output {
     Snapshot(u64),
+    Sequence,
     Structure,
 }
 
@@ -283,6 +286,7 @@ pub(crate) fn walk(
             children: Vec::new(),
             stamp: Stamp::from_attrs(&attrs),
             draft,
+            attrs: matches!(output, Output::Sequence).then_some(attrs),
         });
         if !children.is_empty() {
             if depth + 1 > budget.max_depth {
@@ -313,7 +317,7 @@ pub(crate) fn walk(
         truncated = true;
     }
 
-    if matches!(output, Output::Snapshot(_))
+    if matches!(output, Output::Snapshot(_) | Output::Sequence)
         && !truncated
         && !timed_out
         && !stats.incomplete
@@ -321,7 +325,8 @@ pub(crate) fn walk(
     {
         bind_identified_rows(&mut visited);
     }
-    let (elements, handles, stamps) = emit_pre_order(visited, pid, output, budget.max_elements);
+    let (elements, handles, stamps, attrs) =
+        emit_pre_order(visited, pid, output, budget.max_elements);
     Ok(WalkOutput {
         tree: AxTree {
             elements,
@@ -331,6 +336,7 @@ pub(crate) fn walk(
         },
         handles,
         stamps,
+        attrs,
         stats,
     })
 }
@@ -422,10 +428,12 @@ fn emit_pre_order(
     Vec<sky_cua_platform::model::ElementNode>,
     Vec<AxElement>,
     Vec<Stamp>,
+    Vec<RawAttrs>,
 ) {
     let mut elements = Vec::new();
     let mut handles = Vec::new();
     let mut stamps = Vec::new();
+    let mut attrs = Vec::new();
     // Carry row/cell ancestry even through wrappers omitted from the output.
     let mut stack = vec![(0usize, None, false)];
     while let Some((index, parent_out, virtualized_parent)) = stack.pop() {
@@ -445,11 +453,20 @@ fn emit_pre_order(
                     index: out,
                 }
                 .format(),
+                Output::Sequence => AxRef {
+                    pid,
+                    generation: 0,
+                    index: out,
+                }
+                .format(),
                 Output::Structure => String::new(),
             };
             elements.push(draft.into_node(out, parent_out, reference));
             handles.push(node.element.clone());
             stamps.push(std::mem::take(&mut node.stamp));
+            if let Some(raw) = node.attrs.take() {
+                attrs.push(raw);
+            }
             Some(out)
         } else if keep {
             // Over the emission cap: drop this subtree.
@@ -461,7 +478,7 @@ fn emit_pre_order(
             stack.push((child, child_parent, unstable));
         }
     }
-    (elements, handles, stamps)
+    (elements, handles, stamps, attrs)
 }
 
 fn empty_draft() -> vocab::NodeDraft {
@@ -886,6 +903,7 @@ mod tests {
                 children: Vec::new(),
                 draft: named(*name),
                 stamp: Stamp::default(),
+                attrs: None,
             });
         }
         visited
@@ -894,7 +912,7 @@ mod tests {
     #[test]
     fn structure_keeps_the_direct_child_lists_needed_for_targeted_refresh() {
         let nodes = visited(&[(None, None), (Some(0), None), (Some(1), Some("7"))]);
-        let (rows, _, _) = emit_pre_order(nodes, 42, Output::Structure, 100);
+        let (rows, _, _, _) = emit_pre_order(nodes, 42, Output::Structure, 100);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].parent_index, Some(1));
     }
@@ -995,7 +1013,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let (_, _, stamps) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
+        let (_, _, stamps, _) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
         assert_eq!(stamps.len(), 2);
         assert!(stamps[0].reusable());
         assert!(!stamps[1].reusable());
@@ -1014,7 +1032,7 @@ mod tests {
             (Some(1), Some("Back")),
             (Some(2), Some("Content")),
         ]);
-        let (elements, handles, stamps) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
+        let (elements, handles, stamps, _) = emit_pre_order(nodes, 42, Output::Snapshot(9), 100);
         let summary: Vec<(usize, Option<usize>, Option<&str>)> = elements
             .iter()
             .map(|node| (node.element_index, node.parent_index, node.name.as_deref()))
@@ -1045,9 +1063,31 @@ mod tests {
             (Some(0), Some("B")),
             (Some(1), Some("A1")),
         ]);
-        let (elements, _, _) = emit_pre_order(nodes, 1, Output::Snapshot(1), 2);
+        let (elements, _, _, _) = emit_pre_order(nodes, 1, Output::Snapshot(1), 2);
         let names: Vec<Option<&str>> = elements.iter().map(|node| node.name.as_deref()).collect();
         assert_eq!(names, vec![None, Some("A")]);
+    }
+
+    #[test]
+    fn sequence_output_emits_aligned_raw_attrs_and_skips_pruned_wrappers() {
+        let mut nodes = visited(&[
+            (None, Some("Window")),
+            (Some(0), None),
+            (Some(1), Some("Press")),
+        ]);
+        for (node, role) in nodes.iter_mut().zip(["AXWindow", "AXGroup", "AXButton"]) {
+            node.attrs = Some(RawAttrs {
+                role: Some(role.into()),
+                ..Default::default()
+            });
+        }
+        let (elements, handles, stamps, attrs) = emit_pre_order(nodes, 7, Output::Sequence, 10);
+        assert_eq!(elements.len(), 2);
+        assert_eq!(handles.len(), 2);
+        assert_eq!(stamps.len(), 2);
+        assert_eq!(attrs.len(), 2);
+        assert_eq!(attrs[0].role.as_deref(), Some("AXWindow"));
+        assert_eq!(attrs[1].role.as_deref(), Some("AXButton"));
     }
 
     #[test]
