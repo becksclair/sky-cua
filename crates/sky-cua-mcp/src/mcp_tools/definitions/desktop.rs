@@ -749,3 +749,183 @@ pub(super) fn keyboard_target_properties(mut properties: Value) -> Value {
     }
     properties
 }
+
+pub(super) fn macos_operator_session_tool() -> (Value, Value) {
+    let properties = json!({
+        "operation": {
+            "type": "string",
+            "enum": ["open", "poll", "propose", "revise", "cancel", "pause", "resume", "close"],
+            "description": "Operator session lifecycle operation."
+        },
+        "pid": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "open only. Target process ID paired with window_id."
+        },
+        "window_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "open only. Target macOS window ID paired with pid."
+        },
+        "frontmost": {
+            "type": "boolean",
+            "description": "open only. Target the frontmost window instead of pid and window_id."
+        },
+        "mode": {
+            "type": "string",
+            "enum": ["full", "read_only"],
+            "description": "open only. full (default) grants immediate mutation authority with local takeover; read_only observes without mutation authority or takeover."
+        },
+        "ttl_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 600000,
+            "description": "open only. Session lifetime in ms (default 60000)."
+        },
+        "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Operator session ID returned by open."
+        },
+        "caller_token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Owner token returned by open. Required on all operations after open."
+        },
+        "after_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "poll only. Return events strictly after this sequence number."
+        },
+        "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "Bounded wait in ms (<= 5000) for open, poll, propose, or resume."
+        },
+        "include_controls": {
+            "type": "boolean",
+            "description": "Include the current compact control map when ready."
+        },
+        "command": {
+            "type": "object",
+            "description": "propose only. Checked press or 2-4 step sequence command: {id, basis: {observation, intent, control}, plan: {kind: \"press\"|\"sequence\", ...}}."
+        },
+        "command_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "cancel only. Command ID to stop at the next step boundary."
+        },
+        "settle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000,
+            "description": "resume only. Quiet-input settle window in ms before re-observing (default 300, max 2000)."
+        }
+    });
+
+    let constraints = json!({
+        "oneOf": [
+            exact_branch_schema(
+                &properties,
+                &[("operation", "open")],
+                &["operation"],
+                &[
+                    "operation",
+                    "pid",
+                    "window_id",
+                    "frontmost",
+                    "mode",
+                    "ttl_ms",
+                    "wait_ms",
+                    "include_controls"
+                ]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "poll")],
+                &["operation", "session_id", "caller_token"],
+                &[
+                    "operation",
+                    "session_id",
+                    "caller_token",
+                    "after_seq",
+                    "wait_ms",
+                    "include_controls"
+                ]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "propose")],
+                &["operation", "session_id", "caller_token", "command"],
+                &[
+                    "operation",
+                    "session_id",
+                    "caller_token",
+                    "command",
+                    "wait_ms",
+                    "include_controls"
+                ]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "revise")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "cancel")],
+                &["operation", "session_id", "caller_token", "command_id"],
+                &["operation", "session_id", "caller_token", "command_id"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "pause")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "resume")],
+                &["operation", "session_id", "caller_token"],
+                &[
+                    "operation",
+                    "session_id",
+                    "caller_token",
+                    "settle_ms",
+                    "wait_ms",
+                    "include_controls"
+                ]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "close")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token"]
+            )
+        ]
+    });
+
+    let rich = super::grouped_tool_with_constraints(
+        "desktop_operator_session",
+        "macOS fast interruptible operator session for one shared window. Open in full mode (immediate authority + local takeover: Escape stops, user activity pauses) or read_only mode (observe without mutation authority), poll compact controls and events, propose one checked press or a verified 2-4 step button sequence at the current basis (returning the verified prefix on partial failure without splitting), revise/cancel/pause, resume directly after a brief quiet-input settle window, and close to release the window and disarm takeover.",
+        super::super::annotations::LOCAL_DESTRUCTIVE_ACTION,
+        properties,
+        json!(["operation"]),
+        constraints,
+    );
+    let validation = rich["inputSchema"].clone();
+    let mut advertised = rich;
+    if let Some(schema) = advertised
+        .get_mut("inputSchema")
+        .and_then(Value::as_object_mut)
+    {
+        for key in ["allOf", "oneOf", "anyOf", "not"] {
+            schema.remove(key);
+        }
+    }
+    (advertised, validation)
+}

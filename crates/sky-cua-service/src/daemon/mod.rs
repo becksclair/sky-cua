@@ -108,6 +108,7 @@ pub struct ServiceDaemon {
     socket_path: PathBuf,
     cua_cancellations: std::sync::Mutex<HashMap<(String, String), CuaCancellation>>,
     operator: std::sync::Mutex<Option<operator::Control>>,
+    public_operator: operator::PublicOperatorManager,
     cua_screenshot_planes: std::sync::Mutex<HashMap<String, CuaScreenshotCoordinatePlane>>,
     browser_health_paths: BTreeMap<String, String>,
     browser_control_mode: Result<crate::browser::BrowserControlMode, DiagnosticEntry>,
@@ -176,8 +177,6 @@ mod mac_cua;
 mod sequence;
 use mac_cua::PendingAction;
 mod observation;
-// Only tests reach it until a host binding exists (#179).
-#[cfg_attr(not(test), allow(dead_code))]
 mod operator;
 mod phone;
 mod session_presence;
@@ -233,6 +232,7 @@ impl ServiceDaemon {
             socket_path,
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
             operator: Default::default(),
+            public_operator: Default::default(),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
             browser_health_paths: sky_cua_platform::config::browser_health_paths(None)
                 .unwrap_or_default(),
@@ -474,11 +474,33 @@ impl ServiceDaemon {
         })
     }
 
+    #[cfg(test)]
     pub fn handle(
         &self,
         request: ServiceRequest,
     ) -> impl std::future::Future<Output = ServiceResponse> + '_ {
         self.handle_with_peer(request, None)
+    }
+
+    pub(crate) async fn handle_arc_with_peer(
+        self: &std::sync::Arc<Self>,
+        request: ServiceRequest,
+        peer: Option<CuaCancellation>,
+    ) -> ServiceResponse {
+        if let ServiceRequest::MacOperatorSession { context, action } = request {
+            self.sessions.touch().await;
+            let presence_request = ServiceRequest::MacOperatorSession {
+                context: context.clone(),
+                action: action.clone(),
+            };
+            let _presence_activity = self.track_session_presence_activity(&presence_request);
+            self.ensure_session_presence_for_request(&presence_request)
+                .await;
+            return self
+                .handle_mac_operator_session(context, *action, peer.unwrap_or_default())
+                .await;
+        }
+        self.handle_with_peer(request, peer).await
     }
 
     pub(crate) async fn handle_with_peer(
@@ -561,6 +583,22 @@ impl ServiceDaemon {
                     peer.unwrap_or_default(),
                 )
                 .await
+            }
+            ServiceRequest::MacOperatorSession { context, .. } => {
+                if !self.backend.supports_mac_cua() {
+                    return cua_error_response(
+                        "SKY_CUA_TARGET_UNAVAILABLE",
+                        "macOS operator sessions are unavailable on this service",
+                        Some(&context),
+                        Some("never"),
+                    );
+                }
+                cua_error_response(
+                    "SKY_CUA_INTERNAL",
+                    "mac_operator_session must be dispatched through Arc<ServiceDaemon>",
+                    Some(&context),
+                    Some("never"),
+                )
             }
             ServiceRequest::MacAction {
                 background_only,

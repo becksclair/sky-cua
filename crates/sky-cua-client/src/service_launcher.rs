@@ -566,6 +566,21 @@ impl ServiceClient {
         self.call_negotiated(&request, &[sky_cua_platform::model::MAC_COMPACT_MAP_V1])
     }
 
+    pub fn mac_operator_session(
+        &self,
+        context: sky_cua_platform::model::CuaRequestContext,
+        action: sky_cua_platform::model::OperatorSessionAction,
+    ) -> Result<ServiceResponse> {
+        let request = ServiceRequest::MacOperatorSession {
+            context,
+            action: Box::new(action),
+        };
+        self.call_negotiated(
+            &request,
+            &[sky_cua_platform::model::MAC_OPERATOR_SESSION_V1],
+        )
+    }
+
     pub fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
         let read_timeout = read_timeout_for(request);
         match self.call_with_timeouts(request, read_timeout, SERVICE_WRITE_TIMEOUT) {
@@ -2447,7 +2462,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
+    #[test]
+    fn mac_operator_session_negotiates_capability_and_refuses_older_daemons() {
+        use sky_cua_platform::model::{
+            CuaRequestContext, MAC_OPERATOR_SESSION_V1, MacWindowTarget, OperatorSessionAction,
+            OperatorSessionMode,
+        };
+
+        let dir = test_temp_dir("operator-session-negotiation");
+        let socket = dir.join("service.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../sky-cua-platform/tests/fixtures/mac-operator-session-v1.json"
+        ))
+        .unwrap();
+        let expected_response = fixture["open_response"].clone();
+
+        let server = thread::spawn(move || {
+            for supported in [true, false] {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ServiceRequest>(&line).unwrap(),
+                    ServiceRequest::Health
+                );
+                let capabilities = if supported {
+                    vec![MAC_OPERATOR_SESSION_V1]
+                } else {
+                    vec!["mac.appshot"]
+                };
+                writeln!(
+                    stream.get_mut(),
+                    "{}",
+                    serde_json::json!({
+                        "type": "health",
+                        "ok": true,
+                        "service_socket": "test",
+                        "capabilities": capabilities,
+                        "protocol_version": 1,
+                        "service_version": "0.1.0"
+                    })
+                )
+                .unwrap();
+                line.clear();
+                stream.read_line(&mut line).unwrap();
+                if supported {
+                    let req: ServiceRequest = serde_json::from_str(&line).unwrap();
+                    assert!(matches!(req, ServiceRequest::MacOperatorSession { .. }));
+                    writeln!(stream.get_mut(), "{expected_response}").unwrap();
+                } else {
+                    assert!(
+                        line.is_empty(),
+                        "older daemon without mac.operator_session.v1 must never receive the request"
+                    );
+                }
+            }
+        });
+
+        let client = test_client(socket);
+        let ctx = CuaRequestContext {
+            session_id: "s".to_string(),
+            turn_id: "t-open".to_string(),
+            appshot_id: None,
+            deadline_ms: None,
+        };
+        let open_action = OperatorSessionAction::Open {
+            target: Some(MacWindowTarget {
+                window_id: "34".to_string(),
+                pid: 77,
+            }),
+            frontmost: false,
+            mode: OperatorSessionMode::Full,
+            ttl_ms: Some(60_000),
+            wait_ms: Some(2_000),
+            include_controls: true,
+        };
+
+        let supported_reply = client
+            .mac_operator_session(ctx.clone(), open_action.clone())
+            .unwrap();
+        assert!(
+            matches!(supported_reply, ServiceResponse::MacOperatorSession { .. }),
+            "unexpected reply from capable daemon: {supported_reply:?}"
+        );
+
+        let older_reply = client.mac_operator_session(ctx, open_action).unwrap();
+        assert!(
+            matches!(
+                older_reply,
+                ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_CAPABILITY_MISSING"
+            ),
+            "expected SKY_CUA_CAPABILITY_MISSING on older daemon, got {older_reply:?}"
+        );
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[tokio::test]
     async fn background_only_checks_the_dispatch_peer_again_on_each_socket() {
         use sky_cua_platform::model::MAC_BACKGROUND_ONLY_V1;

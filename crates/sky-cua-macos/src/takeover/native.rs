@@ -70,7 +70,7 @@ fn preflight(listen: bool, post: bool, secure: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn idle_input() -> Result<(), Refusal> {
+pub(super) fn idle_input() -> Result<(), Refusal> {
     let source = SourceId::CombinedSessionState;
     if Source::flags_state(source).intersects(modifiers())
         || (0..32).any(|button| Source::button_state(source, CGMouseButton(button)))

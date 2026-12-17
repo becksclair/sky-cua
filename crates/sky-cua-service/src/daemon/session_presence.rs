@@ -295,6 +295,14 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         // This runs before dispatch can refuse a strict action. It must not
         // wake a display, acquire an inhibitor or extend an existing hold.
         ServiceRequest::MacSequence { plan, .. } => !plan.background_only,
+        ServiceRequest::MacOperatorSession { action, .. } => matches!(
+            action.as_ref(),
+            sky_cua_platform::model::OperatorSessionAction::Open {
+                mode: sky_cua_platform::model::OperatorSessionMode::Full,
+                ..
+            } | sky_cua_platform::model::OperatorSessionAction::Propose { .. }
+                | sky_cua_platform::model::OperatorSessionAction::Resume { .. }
+        ),
         ServiceRequest::ActivateWindow {
             background_only, ..
         }

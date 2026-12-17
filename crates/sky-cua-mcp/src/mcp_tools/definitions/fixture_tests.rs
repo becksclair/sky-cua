@@ -1742,3 +1742,63 @@ fn macos_surface_prefers_checked_press_and_advertises_observation_opt_out() {
         );
     }
 }
+
+#[test]
+fn macos_desktop_operator_session_advertises_only_on_macos_desktop_and_validates_branches() {
+    let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+    assert!(!ordinary.contains("desktop_operator_session"));
+
+    let mut mac_desktop_off = process_config_with_surfaces(false, true, true, false);
+    mac_desktop_off.desktop_launch = super::DesktopLaunchSurface::MacosBundle { enabled: false };
+    let off_reg = build_tool_registry(&mac_desktop_off, &ModelSessionInfo::default());
+    assert!(!off_reg.contains("desktop_operator_session"));
+
+    let mut mac_config = process_config(false);
+    mac_config.desktop_launch = super::DesktopLaunchSurface::MacosBundle { enabled: false };
+    let mac = build_tool_registry(&mac_config, &ModelSessionInfo::default());
+    assert!(mac.contains("desktop_operator_session"));
+
+    let tool = mac
+        .tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "desktop_operator_session")
+        .expect("desktop_operator_session");
+    assert!(
+        serde_json::to_string(&tool["inputSchema"]).unwrap().len() <= 8192,
+        "desktop_operator_session schema must stay compact"
+    );
+
+    for valid in [
+        json!({"operation": "open", "pid": 77, "window_id": "34", "mode": "full", "ttl_ms": 60000, "wait_ms": 2000}),
+        json!({"operation": "open", "frontmost": true, "mode": "read_only"}),
+        json!({"operation": "poll", "session_id": "op-1", "caller_token": "tok-1", "after_seq": 2, "wait_ms": 500}),
+        json!({"operation": "propose", "session_id": "op-1", "caller_token": "tok-1", "command": {"id": 1, "basis": {"observation": 1, "intent": 0, "control": 1}, "plan": {"kind": "press", "window": {"pid": 77, "window_id": "34"}, "snapshot_id": "s1", "step": {"id": 1, "element_index": 0, "effect": {"kind": "window_title", "expected": "Done"}}}}}),
+        json!({"operation": "revise", "session_id": "op-1", "caller_token": "tok-1"}),
+        json!({"operation": "cancel", "session_id": "op-1", "caller_token": "tok-1", "command_id": 1}),
+        json!({"operation": "pause", "session_id": "op-1", "caller_token": "tok-1"}),
+        json!({"operation": "resume", "session_id": "op-1", "caller_token": "tok-1", "settle_ms": 300, "wait_ms": 2000}),
+        json!({"operation": "close", "session_id": "op-1", "caller_token": "tok-1"}),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_operator_session", &valid)
+                .is_ok(),
+            "expected valid branch: {valid}"
+        );
+    }
+
+    for invalid in [
+        json!({"operation": "poll", "session_id": "op-1"}),
+        json!({"operation": "poll", "session_id": "op-1", "caller_token": "tok-1", "wait_ms": 5001}),
+        json!({"operation": "resume", "session_id": "op-1", "caller_token": "tok-1", "settle_ms": 2001}),
+        json!({"operation": "close", "session_id": "op-1", "caller_token": "tok-1", "command_id": 1}),
+        json!({"operation": "cancel", "session_id": "op-1", "caller_token": "tok-1", "command_id": 0}),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_operator_session", &invalid)
+                .is_err(),
+            "expected invalid branch to fail: {invalid}"
+        );
+    }
+}

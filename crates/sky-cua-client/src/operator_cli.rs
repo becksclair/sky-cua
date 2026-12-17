@@ -4,6 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
     AppSelector, CaptureScreenMode, CuaRequestContext, MacCompactMapOptions, MacWindowTarget,
+    OperatorCommand as OperatorSessionCommand, OperatorSessionAction, OperatorSessionMode,
     PHONE_SMS_QUERY_SCHEMA, PhoneRequest, PhoneResponse, PhoneSmsQueryRequest,
     PhoneSmsQueryResponse, ServiceRequest, ServiceResponse, SessionPresenceAction,
     SessionPresenceIntent, compact_context::PruningMode,
@@ -36,6 +37,7 @@ pub(crate) enum OperatorCommand {
     FocusedWindow,
     GetAppState(GetAppStateArgs),
     MacCompactMap(Box<MacCompactMapArgs>),
+    MacOperatorSession(Box<MacOperatorSessionArgs>),
     SessionPresence(SessionPresenceAction),
     CuaRequest(Box<ServiceRequest>),
     SmsQuery(PhoneSmsQueryArgs),
@@ -54,6 +56,12 @@ pub(crate) struct MacCompactMapArgs {
     target: Option<MacWindowTarget>,
     frontmost: bool,
     options: MacCompactMapOptions,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MacOperatorSessionArgs {
+    context: CuaRequestContext,
+    action: OperatorSessionAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +98,10 @@ impl OperatorCommand {
                 target: args.target.clone(),
                 frontmost: args.frontmost,
                 options: args.options.clone(),
+            },
+            Self::MacOperatorSession(args) => ServiceRequest::MacOperatorSession {
+                context: args.context.clone(),
+                action: Box::new(args.action.clone()),
             },
             Self::SessionPresence(action) => ServiceRequest::SessionPresence {
                 action: action.clone(),
@@ -140,6 +152,9 @@ where
         "mac-compact-map" => Ok(CliMode::Operator(OperatorCommand::MacCompactMap(Box::new(
             parse_mac_compact_map_args(&rest)?,
         )))),
+        "mac-operator-session" => Ok(CliMode::Operator(OperatorCommand::MacOperatorSession(
+            Box::new(parse_mac_operator_session_args(&rest)?),
+        ))),
         "session-presence" => Ok(CliMode::Operator(OperatorCommand::SessionPresence(
             parse_session_presence_action(&rest)?,
         ))),
@@ -178,6 +193,9 @@ pub(crate) fn run_operator_command(command: OperatorCommand) -> Result<ExitCode>
             args.frontmost,
             args.options.clone(),
         )?,
+        OperatorCommand::MacOperatorSession(args) => {
+            service.mac_operator_session(args.context.clone(), args.action.clone())?
+        }
         _ => service.call(&command.service_request())?,
     };
     let heuristics = match (&command, &response) {
@@ -225,6 +243,7 @@ fn command_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::FocusedWindow => "focused-window",
         OperatorCommand::GetAppState(_) => "get-app-state",
         OperatorCommand::MacCompactMap(_) => "mac-compact-map",
+        OperatorCommand::MacOperatorSession(_) => "mac-operator-session",
         OperatorCommand::SessionPresence(_) => "session-presence",
         OperatorCommand::CuaRequest(_) => "cua-request",
         OperatorCommand::SmsQuery(_) => "phone sms query",
@@ -457,6 +476,230 @@ fn parse_mac_compact_map_args(args: &[String]) -> Result<MacCompactMapArgs> {
     })
 }
 
+fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSessionArgs> {
+    let Some(op) = args.first().map(String::as_str) else {
+        bail!(
+            "mac-operator-session requires one of open, poll, propose, revise, cancel, pause, resume, or close"
+        );
+    };
+    let rest = &args[1..];
+    let mut context_session_id = "cli-operator-session".to_string();
+    let mut turn_id = format!("operator-{op}");
+    let mut deadline_ms: Option<u32> = None;
+
+    let mut pid: Option<u32> = None;
+    let mut window_id: Option<String> = None;
+    let mut frontmost = false;
+    let mut mode = OperatorSessionMode::Full;
+    let mut ttl_ms: Option<u32> = None;
+    let mut wait_ms: Option<u32> = None;
+    let mut include_controls: Option<bool> = None;
+    let mut session_id: Option<String> = None;
+    let mut caller_token: Option<String> = None;
+    let mut after_seq: u64 = 0;
+    let mut settle_ms: Option<u32> = None;
+    let mut command_id: Option<u64> = None;
+    let mut command_json: Option<String> = None;
+
+    let mut index = 0;
+    while index < rest.len() {
+        let flag = rest[index].as_str();
+        match flag {
+            "--frontmost" => {
+                frontmost = true;
+                index += 1;
+                continue;
+            }
+            "--include-controls" => {
+                include_controls = Some(true);
+                index += 1;
+                continue;
+            }
+            "--no-controls" => {
+                include_controls = Some(false);
+                index += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let value = next_arg_value(rest, index, flag)?;
+        match flag {
+            "--context-session-id" => context_session_id = value.to_string(),
+            "--turn-id" => turn_id = value.to_string(),
+            "--deadline-ms" => {
+                deadline_ms = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --deadline-ms: {value}"))?,
+                );
+            }
+            "--pid" => {
+                pid = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --pid: {value}"))?,
+                );
+            }
+            "--window-id" => window_id = Some(value.to_string()),
+            "--mode" => {
+                mode = match value {
+                    "full" => OperatorSessionMode::Full,
+                    "read-only" | "read_only" => OperatorSessionMode::ReadOnly,
+                    _ => bail!("unsupported --mode value: {value}"),
+                };
+            }
+            "--ttl-ms" => {
+                ttl_ms = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --ttl-ms: {value}"))?,
+                );
+            }
+            "--wait-ms" => {
+                wait_ms = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --wait-ms: {value}"))?,
+                );
+            }
+            "--settle-ms" => {
+                settle_ms = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| anyhow!("invalid value for --settle-ms: {value}"))?,
+                );
+            }
+            "--session-id" => session_id = Some(value.to_string()),
+            "--caller-token" => caller_token = Some(value.to_string()),
+            "--after-seq" => {
+                after_seq = value
+                    .parse::<u64>()
+                    .map_err(|_| anyhow!("invalid value for --after-seq: {value}"))?;
+            }
+            "--command-id" => {
+                command_id = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| anyhow!("invalid value for --command-id: {value}"))?,
+                );
+            }
+            "--command-json" => command_json = Some(value.to_string()),
+            other => bail!("unsupported mac-operator-session flag: {other}"),
+        }
+        index += 2;
+    }
+
+    let require_owner =
+        |session_id: Option<String>, caller_token: Option<String>| -> Result<(String, String)> {
+            let session_id = session_id
+                .ok_or_else(|| anyhow!("mac-operator-session {op} requires --session-id"))?;
+            let caller_token = caller_token
+                .ok_or_else(|| anyhow!("mac-operator-session {op} requires --caller-token"))?;
+            Ok((session_id, caller_token))
+        };
+
+    let action = match op {
+        "open" => {
+            let target = match (pid, window_id) {
+                (Some(pid), Some(window_id)) => Some(MacWindowTarget { window_id, pid }),
+                (None, None) => None,
+                _ => bail!(
+                    "mac-operator-session open requires both --pid and --window-id when targeting a window"
+                ),
+            };
+            OperatorSessionAction::Open {
+                target,
+                frontmost,
+                mode,
+                ttl_ms,
+                wait_ms,
+                include_controls: include_controls.unwrap_or(true),
+            }
+        }
+        "poll" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            OperatorSessionAction::Poll {
+                session_id,
+                caller_token,
+                after_seq,
+                wait_ms: wait_ms.unwrap_or(0),
+                include_controls: include_controls.unwrap_or(true),
+            }
+        }
+        "propose" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            let raw = command_json
+                .ok_or_else(|| anyhow!("mac-operator-session propose requires --command-json"))?;
+            let command: OperatorSessionCommand = serde_json::from_str(&raw)
+                .map_err(|error| anyhow!("invalid --command-json: {error}"))?;
+            OperatorSessionAction::Propose {
+                session_id,
+                caller_token,
+                command: Box::new(command),
+                wait_ms: wait_ms.unwrap_or(0),
+                include_controls: include_controls.unwrap_or(false),
+            }
+        }
+        "revise" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            OperatorSessionAction::Revise {
+                session_id,
+                caller_token,
+            }
+        }
+        "cancel" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            let command_id = command_id
+                .ok_or_else(|| anyhow!("mac-operator-session cancel requires --command-id"))?;
+            OperatorSessionAction::Cancel {
+                session_id,
+                caller_token,
+                command_id,
+            }
+        }
+        "pause" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            OperatorSessionAction::Pause {
+                session_id,
+                caller_token,
+            }
+        }
+        "resume" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            OperatorSessionAction::Resume {
+                session_id,
+                caller_token,
+                settle_ms,
+                wait_ms,
+                include_controls: include_controls.unwrap_or(true),
+            }
+        }
+        "close" => {
+            let (session_id, caller_token) = require_owner(session_id, caller_token)?;
+            OperatorSessionAction::Close {
+                session_id,
+                caller_token,
+            }
+        }
+        other => bail!("unsupported mac-operator-session action: {other}"),
+    };
+
+    let context = CuaRequestContext {
+        session_id: context_session_id,
+        turn_id,
+        appshot_id: None,
+        deadline_ms,
+    };
+    context
+        .validate()
+        .map_err(|message| anyhow!("invalid mac-operator-session context: {message}"))?;
+    action
+        .validate()
+        .map_err(|message| anyhow!("invalid mac-operator-session arguments: {message}"))?;
+
+    Ok(MacOperatorSessionArgs { context, action })
+}
+
 fn next_arg_value<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a str> {
     args.get(index + 1)
         .map(String::as_str)
@@ -639,6 +882,13 @@ fn render_operator_response(
                 exit_code: ExitCode::SUCCESS,
             })
         }
+        (
+            OperatorCommand::MacOperatorSession(_),
+            response @ ServiceResponse::MacOperatorSession { .. },
+        ) => Ok(RenderedResponse {
+            payload: serde_json::to_value(response)?,
+            exit_code: ExitCode::SUCCESS,
+        }),
         (OperatorCommand::SessionPresence(_), ServiceResponse::SessionPresence { status }) => {
             Ok(RenderedResponse {
                 payload: serde_json::to_value(status)?,
@@ -1444,6 +1694,127 @@ mod tests {
             assert!(
                 parse_cli_mode(invalid.into_iter().map(str::to_string)).is_err(),
                 "expected invalid mac-compact-map args to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn mac_operator_session_cli_mode_parses_and_validates_actions() {
+        let open = parse_cli_mode(
+            [
+                "mac-operator-session",
+                "open",
+                "--pid",
+                "77",
+                "--window-id",
+                "34",
+                "--mode",
+                "read_only",
+                "--ttl-ms",
+                "15000",
+                "--wait-ms",
+                "1000",
+                "--no-controls",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .unwrap();
+        let CliMode::Operator(OperatorCommand::MacOperatorSession(open_args)) = open else {
+            panic!("expected MacOperatorSession");
+        };
+        assert_eq!(
+            open_args.action,
+            OperatorSessionAction::Open {
+                target: Some(MacWindowTarget {
+                    window_id: "34".to_string(),
+                    pid: 77,
+                }),
+                frontmost: false,
+                mode: OperatorSessionMode::ReadOnly,
+                ttl_ms: Some(15_000),
+                wait_ms: Some(1_000),
+                include_controls: false,
+            }
+        );
+
+        let resume = parse_cli_mode(
+            [
+                "mac-operator-session",
+                "resume",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--settle-ms",
+                "300",
+                "--wait-ms",
+                "2000",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .unwrap();
+        let CliMode::Operator(OperatorCommand::MacOperatorSession(resume_args)) = resume else {
+            panic!("expected MacOperatorSession");
+        };
+        assert_eq!(
+            resume_args.action,
+            OperatorSessionAction::Resume {
+                session_id: "op-1".to_string(),
+                caller_token: "tok-1".to_string(),
+                settle_ms: Some(300),
+                wait_ms: Some(2_000),
+                include_controls: true,
+            }
+        );
+
+        for invalid in [
+            vec!["mac-operator-session"],
+            vec!["mac-operator-session", "open"],
+            vec![
+                "mac-operator-session",
+                "open",
+                "--frontmost",
+                "--pid",
+                "77",
+                "--window-id",
+                "34",
+            ],
+            vec![
+                "mac-operator-session",
+                "poll",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--wait-ms",
+                "5001",
+            ],
+            vec![
+                "mac-operator-session",
+                "resume",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--settle-ms",
+                "2001",
+            ],
+            vec![
+                "mac-operator-session",
+                "cancel",
+                "--session-id",
+                "op-1",
+                "--caller-token",
+                "tok-1",
+                "--command-id",
+                "0",
+            ],
+        ] {
+            assert!(
+                parse_cli_mode(invalid.iter().map(|s| (*s).to_string())).is_err(),
+                "expected invalid mac-operator-session args to fail: {invalid:?}"
             );
         }
     }

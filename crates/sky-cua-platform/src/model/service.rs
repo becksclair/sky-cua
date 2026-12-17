@@ -27,6 +27,7 @@ pub const APPSHOT_CAPTURE_CAPABILITY_V1: &str = "appshot_capture.v1";
 pub const MAC_EFFECT_V1: &str = "mac.effect.v1";
 pub const MAC_BACKGROUND_ONLY_V1: &str = "mac.background_only.v1";
 pub const MAC_COMPACT_MAP_V1: &str = "mac.compact_map.v1";
+pub const MAC_OPERATOR_SESSION_V1: &str = "mac.operator_session.v1";
 /// A separate set so an old or permission-denied service can never be
 /// mistaken for a Linux input backend. Grants are checked at dispatch.
 pub const MAC_CUA_CAPABILITIES: &[&str] = &[
@@ -42,6 +43,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.drag_between.v1",
     MAC_EFFECT_V1,
     "mac.move",
+    MAC_OPERATOR_SESSION_V1,
     "mac.perform_action",
     "mac.press",
     "mac.press_key",
@@ -593,6 +595,11 @@ pub enum ServiceRequest {
         #[serde(default)]
         options: super::MacCompactMapOptions,
     },
+    #[serde(rename = "mac_operator_session")]
+    MacOperatorSession {
+        context: CuaRequestContext,
+        action: Box<super::OperatorSessionAction>,
+    },
     MacSequence {
         context: CuaRequestContext,
         plan: Box<super::MacSequence>,
@@ -832,6 +839,7 @@ impl ServiceRequest {
             | Self::Scroll { .. }
             | Self::TypeText { .. } => false,
             Self::CancelTurn { .. } => true,
+            Self::MacOperatorSession { action, .. } => action.is_idempotent(),
             Self::Browser { request, .. } => request.is_idempotent(),
             Self::Phone { request, .. } => request.is_idempotent(),
         }
@@ -856,6 +864,12 @@ pub enum ServiceResponse {
         window: MacWindowTarget,
         update: Box<super::CompactContextUpdate>,
         ax_round_trips: usize,
+    },
+    #[serde(rename = "mac_operator_session")]
+    MacOperatorSession {
+        session_id: String,
+        turn_id: String,
+        result: Box<super::OperatorSessionResult>,
     },
     MacAction {
         session_id: String,
@@ -2410,6 +2424,76 @@ mod tests {
         assert!(bad_opts.validate().is_err());
         bad_opts.max_response_bytes = Some(8192);
         assert!(bad_opts.validate().is_ok());
+    }
+
+    #[test]
+    fn mac_operator_session_wire_fixture_round_trips_and_validates() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/mac-operator-session-v1.json"
+        )))
+        .expect("mac operator session fixture must remain valid JSON");
+        assert_eq!(fixture["capability"], MAC_OPERATOR_SESSION_V1);
+        assert!(MAC_CUA_CAPABILITIES.contains(&MAC_OPERATOR_SESSION_V1));
+
+        for (key, expected_idempotent) in [
+            ("open_request", false),
+            ("poll_request", true),
+            ("propose_request", false),
+            ("resume_request", false),
+            ("close_request", false),
+        ] {
+            let request: ServiceRequest = serde_json::from_value(fixture[key].clone()).expect(key);
+            assert_eq!(request.is_idempotent(), expected_idempotent, "{key}");
+            if let ServiceRequest::MacOperatorSession { action, .. } = &request {
+                action.validate().expect(key);
+            } else {
+                panic!("expected MacOperatorSession for {key}");
+            }
+            assert_eq!(serde_json::to_value(&request).unwrap(), fixture[key]);
+        }
+
+        for key in ["open_response", "propose_response"] {
+            let response: ServiceResponse =
+                serde_json::from_value(fixture[key].clone()).expect(key);
+            assert_eq!(serde_json::to_value(&response).unwrap(), fixture[key]);
+        }
+
+        let mut bad = fixture["open_request"].clone();
+        bad["action"]["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<ServiceRequest>(bad).is_err());
+
+        let bad_wait: ServiceRequest = serde_json::from_value(json!({
+            "type": "mac_operator_session",
+            "context": { "session_id": "s", "turn_id": "t" },
+            "action": {
+                "op": "poll",
+                "session_id": "op-1",
+                "caller_token": "tok-1",
+                "wait_ms": 5001
+            }
+        }))
+        .unwrap();
+        let ServiceRequest::MacOperatorSession { action, .. } = bad_wait else {
+            unreachable!()
+        };
+        assert!(action.validate().is_err());
+
+        let bad_settle: ServiceRequest = serde_json::from_value(json!({
+            "type": "mac_operator_session",
+            "context": { "session_id": "s", "turn_id": "t" },
+            "action": {
+                "op": "resume",
+                "session_id": "op-1",
+                "caller_token": "tok-1",
+                "settle_ms": 2001
+            }
+        }))
+        .unwrap();
+        let ServiceRequest::MacOperatorSession { action, .. } = bad_settle else {
+            unreachable!()
+        };
+        assert!(action.validate().is_err());
     }
 
     fn phone_status_response() -> ServiceResponse {

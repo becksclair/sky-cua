@@ -253,6 +253,12 @@ fn schema_rejection_hint(name: &str, arguments: &Value) -> Option<&'static str> 
             "`desktop_action` expects top-level `operation` plus a semantic target. \
              `perform_action` also needs top-level `action_name` or `action_index`.",
         ),
+        "desktop_operator_session" => Some(
+            "`desktop_operator_session` expects top-level `operation` (`open`, `poll`, \
+             `propose`, `revise`, `cancel`, `pause`, `resume`, or `close`). `open` takes \
+             `pid`+`window_id` or `frontmost=true`; all other operations require `session_id` \
+             and `caller_token` returned by `open`.",
+        ),
         "setup_desktop" => Some(
             "`setup_desktop` expects top-level `operation` set to `accessibility` or \
              `window_targeting`.",
@@ -441,6 +447,7 @@ pub(crate) fn build_tool_registry(
     let mut inactive_names = BTreeSet::new();
     apply_desktop_surface(
         process.desktop_launch,
+        process.surfaces,
         &mut tools,
         &mut validation_schemas,
         &mut inactive_names,
@@ -534,6 +541,7 @@ fn add_include_observation(schema: &mut Value) {
 /// while the macOS opt-in is off. The Linux contract is left untouched.
 fn apply_desktop_surface(
     surface: DesktopLaunchSurface,
+    surfaces: AgentSurfacePolicy,
     tools: &mut Value,
     validation_schemas: &mut BTreeMap<String, Value>,
     inactive_names: &mut BTreeSet<String>,
@@ -542,6 +550,11 @@ fn apply_desktop_surface(
         return;
     };
     let tools = tools.as_array_mut().expect("tool array");
+    if surfaces.desktop {
+        let (advertised, validation) = macos_operator_session_tool();
+        validation_schemas.insert("desktop_operator_session".to_string(), validation);
+        tools.push(advertised);
+    }
     for tool in &mut *tools {
         let Some(name) = tool["name"].as_str() else {
             continue;

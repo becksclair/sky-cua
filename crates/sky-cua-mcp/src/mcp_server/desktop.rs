@@ -81,6 +81,16 @@ impl<S: DaemonClient> McpService for Call<S> {
     }
 
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        if matches!(request, ServiceRequest::MacOperatorSession { .. }) {
+            return self.service.call_mcp_action(
+                request,
+                self.cancel.clone(),
+                &[
+                    sky_cua_platform::model::MAC_OPERATOR_SESSION_V1,
+                    "turn.cancel",
+                ],
+            );
+        }
         if let ServiceRequest::MacAction {
             effect: Some(_), ..
         } = request

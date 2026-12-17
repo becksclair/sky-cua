@@ -1,20 +1,27 @@
 # Operator session
 
-An internal session that lets a host plan while the daemon reads one shared
-Mac window and runs verified presses. It is the base for
-[#178](https://github.com/becksclair/sky-cua/issues/178). No socket request or
-binding reaches it yet. [#179](https://github.com/becksclair/sky-cua/issues/179)
-owns the public binding.
+An interruptible macOS session that lets a host plan while the daemon reads one
+shared window and runs verified presses or short sequences.
+[#178](https://github.com/becksclair/sky-cua/issues/178) built the internal
+state machine and native drain loop;
+[#179](https://github.com/becksclair/sky-cua/issues/179) exposes it publicly
+over the negotiated `mac.operator_session.v1` service socket RPC,
+`sky-cua-client`, the macOS `desktop_operator_session` MCP tool, and
+`@heliasar/sky-cua` (`sky.openOperatorSession` / `sky.compactMap`).
 
-| File under `crates/sky-cua-service/src/daemon` | Owns |
+| File | Owns |
 | --- | --- |
-| `operator/contract.rs` | Version 1 messages and events, and the line reader |
-| `operator/machine.rs` | `Machine`: phases, grants, admission and the event journal. No I/O |
-| `operator/mod.rs` | `Operator`, `Control`, `Consent`, `Subscriber` and the session loop |
-| `operator/transcript-v1.json` | One synthetic session that contains every event type |
-| `../../../sky-cua-platform/src/early_read.rs` | The hook that hands out a tree before its pixels |
-| `../../../sky-cua-platform/src/local_control.rs` | What the session needs from the [local takeover guard](local-takeover.md) |
-| `sequence.rs` | `SequenceWatch`, which reports steps and ends a plan between them |
+| `crates/sky-cua-platform/src/model/operator_session.rs` | Shared `mac.operator_session.v1` wire models, bounds, and action validation |
+| `crates/sky-cua-service/src/daemon/operator/contract.rs` | Version 1 internal framing and line reader |
+| `crates/sky-cua-service/src/daemon/operator/machine.rs` | `Machine`: phases, grants, admission and the event journal. No I/O |
+| `crates/sky-cua-service/src/daemon/operator/mod.rs` | `Operator`, `Control`, `Consent`, `Subscriber` and the session loop |
+| `crates/sky-cua-service/src/daemon/operator/public.rs` | Public `mac.operator_session.v1` manager, direct full-access grants, `read_only` sessions, settle-window `Resume`, and `caller_token` isolation |
+| `crates/sky-cua-service/src/daemon/operator/transcript-v1.json` | One synthetic session that contains every event type |
+| `crates/sky-cua-platform/src/early_read.rs` | The hook that hands out a tree before its pixels |
+| `crates/sky-cua-platform/src/local_control.rs` | What the session needs from the [local takeover guard](local-takeover.md) |
+| `crates/sky-cua-service/src/daemon/sequence.rs` | `SequenceWatch`, which reports steps and ends a plan between them |
+| `crates/sky-cua-mcp/src/mcp_tools/operator_session.rs` | macOS-only `desktop_operator_session` MCP tool handler |
+| `packages/sky-cua-js/src/targets/mac.ts` | Typed `openOperatorSession(...)` handle and `compactMap(...)` client API |
 
 ## Who can do what
 
@@ -383,6 +390,98 @@ subsequent lane job). Apps whose `AXPress` blocks the main run loop without
 servicing AX messages until after returning will still wait per step while
 keeping the ~125–145 ms preflight/validation speedup.
 
+## Public socket, CLI, MCP, and JavaScript API (`mac.operator_session.v1`)
+
+`ServiceRequest::MacOperatorSession` / `ServiceResponse::MacOperatorSession`
+are negotiated behind the `mac.operator_session.v1` capability in `Health`.
+Older or non-Mac daemons omit the capability so negotiated clients fail closed
+with `SKY_CUA_CAPABILITY_MISSING` before sending the RPC (and non-Mac daemons
+refuse direct requests with `SKY_CUA_TARGET_UNAVAILABLE`).
+
+### Authority policy and safety invariants
+
+- **Direct full access on `open` (`mode: "full"`, the default):** opening a
+  session immediately grants `Mutation`, `Preview`, and `Guidance` authority
+  for `ttl_ms` (default `60_000`, bounded `100..=600_000`) to the
+  authenticated local caller with no confirmation dialog or separate
+  consent-owner process.
+- **Explicit `read_only` mode (`mode: "read_only"`):** observes the window and
+  returns compact controls without mutation authority, without reserving the
+  single-writer mutation slot, and without arming the local takeover tap.
+  `propose` is refused cleanly with `refusal: "no_grant"`.
+- **Cross-caller handle isolation:** `open` mints a 256-bit session-scoped
+  `caller_token`. Every subsequent operation (`poll`, `propose`, `revise`,
+  `cancel`, `pause`, `resume`, `close`) verifies `(session_id, caller_token)`
+  in constant time; foreign callers receive `SKY_CUA_OPERATOR_FOREIGN` without
+  closing or disturbing the owner's session.
+- **Local takeover and direct owner `resume`:** Escape closes the session
+  immediately (`Closed { reason: "escape" }`); any other local input pauses it
+  (`Paused { reason: "activity" }`). The session owner can call `resume`
+  directly with a configurable quiet-input `settle_ms` window (default
+  `300 ms`, bounded `<= 2000 ms`, checking that no keys or mouse buttons are
+  held and no new interruption ticks arrive) before calling `Consent::resume()`
+  and re-observing the live window. Held or unsettled input returns
+  `SKY_CUA_OPERATOR_INPUT_BUSY`. Pre-pause plans are rejected as `stale`.
+- **Verified prefix without silent splitting:** `propose` runs one checked
+  `press` or a 2–4 step `sequence` at the exact current `basis`. On partial
+  failure, cancellation, or superseding intent, the reply reports the exact
+  `verified` prefix, `skipped` step IDs, and `possible_write` (if uncertain)
+  without ever splitting or replaying a failed plan as single actions.
+- **Bounded lifecycle:** `poll`, `open`, `propose`, and `resume` waits are
+  bounded to `<= 5000 ms`. Sessions close automatically on `ttl_ms` expiry,
+  Escape, disconnect/cancellation drain, or daemon shutdown (`shutdown_operator`).
+
+### Client surfaces
+
+- **Rust client & CLI:** `ServiceClient::mac_operator_session(context, action)`
+  and `sky-cua-client mac-operator-session <open|poll|propose|revise|cancel|pause|resume|close> ...`.
+- **MCP (macOS desktop only):** `desktop_operator_session` with `operation` in
+  `open`, `poll`, `propose`, `revise`, `cancel`, `pause`, `resume`, `close`.
+  Negotiates `mac.operator_session.v1` + `turn.cancel`, defaults `propose` to
+  `wait_ms: 4500` and `include_controls: true`, and fills omitted sequence
+  `deadline_unix_ms` automatically. Not advertised on Linux/Windows or when the
+  desktop surface is disabled.
+- **JavaScript (`@heliasar/sky-cua`):**
+  - `const session = await sky.openOperatorSession({ target, mode: "full" })`
+    returns a typed handle with `poll`, `propose`, `revise`, `cancel`, `pause`,
+    `resume`, and `close` (all supporting `{ signal }` cancellation and
+    re-negotiating `mac.operator_session.v1` across reconnects).
+  - `const map = await sky.compactMap({ target, options })` negotiates
+    `mac.compact_map.v1` for read-only compact control maps.
+
+### Live installed-client proof (Sky Box)
+
+Verified inside a disposable macOS Sky Box Tart guest against the installed
+`sky-cua-darwin-arm64.tar.gz` release archive (`Sky CUA Service.app` started
+under the guest runner's existing `tart-guest-agent` grants:
+`accessibility`, `screen_capture`, `post_event`) and a real AppKit `Operator`
+fixture window with an independent press log and `CGGetEventTapList` tap
+counter:
+
+- **Installed `sky-cua-client` CLI (`full` mode):** `open` armed 1 event tap
+  (`taps == 1`) and reached `ready` with all four buttons (`North`, `South`,
+  `East`, `West`). A 4-press sequence verified all 4 presses in `348.1 ms`
+  without per-step images. Sending a real HID key (`Operator person` key `0`)
+  paused the session cleanly; direct owner `resume --settle-ms 300` settled and
+  re-observed in `439.2 ms` with no confirmation dialog. Reusing the pre-pause
+  `basis` was refused as `stale`; a fresh post-resume press verified press #5;
+  a foreign `caller_token` failed with `SKY_CUA_OPERATOR_FOREIGN` without
+  affecting the owner session; `close` disarmed the event tap (`taps == 0`).
+- **Installed `sky-cua-client` CLI (`read_only` mode):** `open` armed 0 event
+  taps, `propose` was refused with `no_grant` (no window effect), and `close`
+  left `taps == 0`.
+- **Installed `sky-cua-mcp` (`desktop_operator_session`):** advertised in
+  `tools/list` on macOS desktop, opened a `full` session, ran a 2-step sequence
+  with omitted `deadline_unix_ms` (presses #6–#7 verified), paused, resumed,
+  and closed cleanly (`taps == 0`).
+- **Installed `node_repl` / `@heliasar/sky-cua` JS:** `sky.compactMap` returned
+  all four buttons over `mac.compact_map.v1`, and `sky.openOperatorSession`
+  completed a 4-press sequence (presses #8–#11 verified), `pause`, `resume`,
+  and `close`. Across all four surfaces, the `Operator` window's independent
+  log recorded all 11 expected presses in exact order, with 0 remaining event
+  taps and 0 held keys/buttons at teardown.
+
 ## Not built yet
 
-- **Session presence.** The loop does not hold or refresh it.
+- **Session presence refresh inside long internal loops.** Individual public
+  `open`/`propose`/`resume` requests hold session presence on dispatch.
