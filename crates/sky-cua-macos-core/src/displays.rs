@@ -5,20 +5,52 @@
 //! it is main-thread-only, refreshed by run-loop notifications, and uses a
 //! bottom-left origin.
 
+use std::ptr::NonNull;
+
+use objc2_core_foundation::{CFRetained, CFUUID};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
-    CGDisplayMode, CGError, CGGetActiveDisplayList, CGMainDisplayID,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsActive,
+    CGDisplayIsAsleep, CGDisplayIsBuiltin, CGDisplayIsInMirrorSet, CGDisplayIsOnline,
+    CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayModelNumber, CGDisplayRotation,
+    CGDisplaySerialNumber, CGDisplayUnitNumber, CGDisplayVendorNumber, CGError,
+    CGGetActiveDisplayList, CGMainDisplayID,
 };
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{DisplayInfo, DisplayTarget, PixelSize};
 
 use crate::coords::desktop_rect;
+use crate::display_topology::{DisplayDescriptor, DisplayIdentity, canonical_rotation};
 use crate::types::WINDOW_BACKEND;
+
+#[link(name = "ColorSync", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: CGDirectDisplayID) -> *const CFUUID;
+}
 
 /// The name macOS gives the internal panel. External panels have no name
 /// reachable through CoreGraphics; their `name` stays `None` rather than a
 /// fabricated label.
 const BUILT_IN_DISPLAY_NAME: &str = "Built-in Display";
+
+/// Enumerates active displays with full hardware identity, mode, backing
+/// scale, rotation, mirroring, and availability metadata.
+#[must_use]
+pub fn enumerate_display_descriptors() -> Vec<DisplayDescriptor> {
+    let main = CGMainDisplayID();
+    let mut displays: Vec<DisplayDescriptor> = active_display_ids()
+        .into_iter()
+        .filter_map(|id| display_descriptor(id, id == main))
+        .collect();
+    if !displays.iter().any(|display| display.primary)
+        && let Some(first) = displays.first_mut()
+    {
+        first.primary = true;
+    }
+    for (index, display) in displays.iter_mut().enumerate() {
+        display.index = u32::try_from(index).unwrap_or(u32::MAX);
+    }
+    displays
+}
 
 /// Enumerates active displays. `logical_rect` is in global points with a
 /// top-left origin; `scale_factor` is the backing scale (pixels per point).
@@ -38,6 +70,75 @@ pub fn enumerate_displays() -> Vec<DisplayInfo> {
         display.index = u32::try_from(index).unwrap_or(u32::MAX);
     }
     displays
+}
+
+fn display_uuid(id: CGDirectDisplayID) -> Option<String> {
+    // SAFETY: `CGDisplayCreateUUIDFromDisplayID` returns an owned `CFUUIDRef`
+    // (Create rule) or null; wrapping in `CFRetained::from_raw` releases it on
+    // drop.
+    let raw = unsafe { CGDisplayCreateUUIDFromDisplayID(id) };
+    let uuid = NonNull::new(raw.cast_mut()).map(|ptr| unsafe { CFRetained::from_raw(ptr) })?;
+    let string = CFUUID::new_string(None, Some(&uuid))?;
+    let text = string.to_string();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn display_descriptor(id: CGDirectDisplayID, primary: bool) -> Option<DisplayDescriptor> {
+    let bounds = CGDisplayBounds(id);
+    if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        return None;
+    }
+    let mode = CGDisplayCopyDisplayMode(id);
+    let mode = mode.as_deref();
+    let pixel_width = CGDisplayMode::pixel_width(mode);
+    let pixel_height = CGDisplayMode::pixel_height(mode);
+    let point_width = CGDisplayMode::width(mode);
+    let scale = backing_scale(pixel_width, point_width).unwrap_or(1.0);
+    let pixel_size = if pixel_width > 0 && pixel_height > 0 {
+        PixelSize {
+            width: u32::try_from(pixel_width).unwrap_or(u32::MAX),
+            height: u32::try_from(pixel_height).unwrap_or(u32::MAX),
+        }
+    } else {
+        PixelSize {
+            width: (bounds.size.width * scale).round().max(1.0) as u32,
+            height: (bounds.size.height * scale).round().max(1.0) as u32,
+        }
+    };
+    let builtin = CGDisplayIsBuiltin(id);
+    let mirrored_of = CGDisplayIsInMirrorSet(id)
+        .then(|| CGDisplayMirrorsDisplay(id))
+        .filter(|master| *master != 0 && *master != id);
+
+    Some(DisplayDescriptor {
+        identity: DisplayIdentity {
+            cg_display_id: id,
+            uuid: display_uuid(id),
+            vendor: CGDisplayVendorNumber(id),
+            model: CGDisplayModelNumber(id),
+            serial: CGDisplaySerialNumber(id),
+            unit: CGDisplayUnitNumber(id),
+            builtin,
+        },
+        index: 0,
+        name: builtin.then(|| BUILT_IN_DISPLAY_NAME.to_string()),
+        primary,
+        logical_rect: desktop_rect(
+            bounds.origin.x,
+            bounds.origin.y,
+            bounds.size.width,
+            bounds.size.height,
+        ),
+        pixel_size,
+        backing_scale: scale,
+        rotation_degrees: canonical_rotation(CGDisplayRotation(id)),
+        mode_id: CGDisplayMode::io_display_mode_id(mode),
+        refresh_hz: CGDisplayMode::refresh_rate(mode),
+        online: CGDisplayIsOnline(id),
+        active: CGDisplayIsActive(id),
+        asleep: CGDisplayIsAsleep(id),
+        mirrored_of,
+    })
 }
 
 /// Active display IDs; CoreGraphics lists the main display first.

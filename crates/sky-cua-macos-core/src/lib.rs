@@ -9,6 +9,7 @@
 
 pub mod compact_context;
 pub mod coords;
+pub mod display_topology;
 pub mod keymap;
 pub mod types;
 pub mod window_match;

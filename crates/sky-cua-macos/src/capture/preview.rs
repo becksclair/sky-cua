@@ -5,6 +5,8 @@ mod latest;
 mod ledger;
 mod native;
 pub mod regions;
+pub mod routing;
+pub mod watcher;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
