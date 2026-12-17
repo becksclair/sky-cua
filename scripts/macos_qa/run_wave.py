@@ -117,7 +117,7 @@ NOT_IN_WAVE = (
     "sampler",
 )
 
-REPEATED = ("sequence", "checked-effects")
+REPEATED = ("sequence", "checked-effects", "appshot-fence")
 
 ENGINES = ("MACOS_QA_CHROMIUM_APP", "MACOS_QA_ELECTRON_ZIP")
 # Browse needs Chrome for Testing where the other suites need Brave.
@@ -172,7 +172,7 @@ SECONDS = {
     "sequence": 810,
     "shortcuts": 140,
 }
-FAST_SECONDS = {"sequence": 130, "checked-effects": 70}
+FAST_SECONDS = {"sequence": 130, "checked-effects": 70, "appshot-fence": 35}
 
 DONE = ("passed", "reused")
 QUIET_LOAD = 0.75  # of the host's cores

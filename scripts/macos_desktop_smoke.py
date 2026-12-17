@@ -145,6 +145,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("sequence needs at least one warm repetition")
     if args.repetitions < 1 and "fast-actions" in args.suites:
         parser.error("fast-actions needs at least one timed repetition")
+    if args.repetitions < 1 and "appshot-fence" in args.suites:
+        parser.error("appshot-fence needs at least one warm repetition")
     if (args.repetitions < 1 or args.block < 0) and "effects" in args.suites:
         parser.error("effects needs a nonnegative block and at least one warm repetition")
     if args.duration_seconds is not None:
@@ -460,7 +462,7 @@ def run_suite(suite: str, args: argparse.Namespace) -> None:
             from macos_qa.fence import run_fence
 
             blocked = ", ".join(sorted(missing))
-            run_fence(lambda name, test: report.check(name, test, blocked))
+            run_fence(lambda name, test: report.check(name, test, blocked), args.repetitions)
         elif suite == "dialogs-installed":
             from macos_qa.attachments import installed
 

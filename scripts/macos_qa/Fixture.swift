@@ -374,7 +374,9 @@ if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
     let owner = ProcessInfo.processInfo.processIdentifier
     let gestures = args.dropFirst(5).first == "gestures"
     let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.1)
+    // Keep sequential two-point hit-testing below verify_sampling's 0.2 s gap
+    // ceiling without parking Cover's main run loop on off-main AX calls.
+    AXUIElementSetMessagingTimeout(system, 0.04)
     _ = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                 object: app, queue: nil) { _ in
         emit(["resigned": true, "time": Date().timeIntervalSince1970])
@@ -394,10 +396,12 @@ if role == "Cover", args.count >= 5, let target = Int32(args[4]) {
            let data = try? Data(contentsOf: control.appendingPathComponent("gesture-points")),
            let points = try? JSONDecoder().decode([[Float]].self, from: data) {
             tick["front"] = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-            tick["hits"] = points.map { p -> Int32 in
+            tick["hits"] = points.map { point -> Int32 in
+                guard point.count >= 2 else { return 0 }
                 var hit: AXUIElement?
                 var pid: pid_t = 0
-                if AXUIElementCopyElementAtPosition(system, p[0], p[1], &hit) == .success, let hit {
+                if AXUIElementCopyElementAtPosition(system, point[0], point[1], &hit) == .success,
+                   let hit {
                     AXUIElementGetPid(hit, &pid)
                 }
                 return pid

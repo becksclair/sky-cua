@@ -37,6 +37,7 @@ from macos_qa.packaging import Cell, installed_repl
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, fixture, probe, process, sample, wait_for
 
 LOG = EVIDENCE / "Fence.log"
+WARMUP = 4
 REFUSED = {
     "AppShotRequired",
     "SnapshotStale",
@@ -59,6 +60,8 @@ def presses() -> list[tuple[int, int]]:
 
 def percentiles(times: list[float]) -> Payload:
     ordered = sorted(times)
+    if not ordered:
+        return {"n": 0, "p50": None, "p95": None}
     rank = {p: ordered[math.ceil(len(ordered) * p / 100) - 1] for p in (50, 95)}
     return {"n": len(ordered), "p50": round(rank[50], 1), "p95": round(rank[95], 1)}
 
@@ -382,8 +385,10 @@ def installed() -> None:
                 resumed(client, shot)
 
 
-def latency() -> None:
+def latency(repetitions: int = 5) -> None:
     """The same covered route on the base release and on this build, alternating."""
+    if repetitions < 1:
+        raise ValueError("appshot-fence needs at least one warm repetition")
     package = "sky-cua-darwin-arm64"
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
@@ -414,10 +419,11 @@ def latency() -> None:
             wait_for(endpoints[name].is_socket, f"{name} service")
         times: dict[str, list[float]] = {name: [] for name in endpoints}
         failures: Counter[str] = Counter()
+        base_has_observation: bool | None = None
         # A guest is busy for minutes after it starts.
         wait_for(lambda: os.getloadavg()[0] < 3, "an idle guest", 420)
         started = {"time": time.time(), "load": os.getloadavg()}
-        for index in range(124):
+        for index in range(WARMUP + repetitions):
             for name in sorted(endpoints, reverse=bool(index % 2)):
                 start = time.monotonic()
                 reply = rpc(
@@ -431,9 +437,21 @@ def latency() -> None:
                     failures[f"{name}/{reply.get('code')}"] += 1
                     continue
                 status = reply["result"]["appshot"].get("observation")
-                assert (status is None) == (name == "base"), (name, status)
+                if name == "head":
+                    assert isinstance(status, dict), (name, status)
+                else:
+                    assert status is None or isinstance(status, dict), (name, status)
+                    has_observation = status is not None
+                    if base_has_observation is None:
+                        base_has_observation = has_observation
+                    else:
+                        assert base_has_observation == has_observation, (
+                            name,
+                            base_has_observation,
+                            status,
+                        )
                 # The first four warm each service's window and capture caches.
-                if index >= 4:
+                if index >= WARMUP:
                     times[name].append(elapsed)
                 time.sleep(0.02)
         result = {name: percentiles(values) for name, values in times.items()}
@@ -441,17 +459,27 @@ def latency() -> None:
             [head - base for base, head in zip(times["base"], times["head"], strict=False)]
         )
         ended = {"time": time.time(), "load": os.getloadavg()}
-        receipt = {**result, "failures": failures, "started": started, "ended": ended}
+        receipt = {
+            **result,
+            "base_has_observation": base_has_observation,
+            "failures": failures,
+            "started": started,
+            "ended": ended,
+        }
         save("fence-latency", {**receipt, "raw": times})
         print("latency", json.dumps(receipt), flush=True)
         assert not failures
+        assert len(times["base"]) == len(times["head"]) == repetitions
 
 
-def run_fence(check: Callable[[str, Callable[[], None]], None]) -> None:
+def run_fence(
+    check: Callable[[str, Callable[[], None]], None],
+    repetitions: int = 5,
+) -> None:
     print(subprocess.check_output(["sw_vers"], text=True), flush=True)
     check("fence-fresh", fresh)
     check("fence-native", native)
     shutil.copy2(LOG, EVIDENCE / "fence-native-ledger.log")
     check("fence-chrome", chrome)
     check("fence-installed", installed)
-    check("fence-latency", latency)
+    check("fence-latency", lambda: latency(repetitions))

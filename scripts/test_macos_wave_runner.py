@@ -187,6 +187,9 @@ def test_every_smoke_suite_has_one_place_in_the_wave() -> None:
     assert set(run_wave.WAVE) <= verify.SUITES.keys()
     assert {"exclusion", "operator-soak"} <= set(run_wave.NOT_IN_WAVE)
     assert run_wave.SECONDS.keys() <= set(run_wave.WAVE)
+    assert set(run_wave.FAST_SECONDS) == set(run_wave.REPEATED)
+    for suite in run_wave.REPEATED:
+        assert run_wave.FAST_SECONDS[suite] < run_wave.SECONDS[suite]
 
 
 def test_operator_soak_is_never_scheduled_by_default_or_benchmark_wave() -> None:
@@ -355,11 +358,12 @@ def test_suites_after_the_consent_chain_get_a_new_guest(tmp_path: Path) -> None:
 def test_default_and_benchmark_waves_run_every_suite_and_differ_only_in_repetitions(
     tmp_path: Path,
 ) -> None:
+    assert run_wave.REPEATED == ("sequence", "checked-effects", "appshot-fence")
     for benchmark, repetitions, name in ((False, "5", "default"), (True, "100", "benchmark")):
         box = FakeBox(tmp_path)
         code, summary = _wave(_plan(benchmark=benchmark), box, tmp_path, name)
         assert code == 0 and summary["benchmark"] is benchmark
-        for suite in ("sequence", "checked-effects"):
+        for suite in ("sequence", "checked-effects", "appshot-fence"):
             assert box.arguments[suite] == ["--repetitions", repetitions]
             assert summary["suites"][suite]["repetitions"] == int(repetitions)
         assert box.arguments["effects"] == []
@@ -697,7 +701,8 @@ def test_reuse_fails_closed(tmp_path: Path) -> None:
         assert _fresh(earlier) == always | {"dialogs"}
     earlier = _baseline(tmp_path)
     earlier["suites"]["sequence"]["repetitions"] = 5
-    assert _fresh(earlier, benchmark=True) == always | {"sequence"}
+    earlier["suites"]["appshot-fence"]["repetitions"] = 5
+    assert _fresh(earlier, benchmark=True) == always | {"sequence", "appshot-fence"}
     assert _fresh(earlier, benchmark=False) == always
     del earlier["suites"]["menu"]
     assert _fresh(earlier, benchmark=False) == always | {"menu"}
@@ -803,6 +808,7 @@ def test_dry_run_prints_the_plan_without_a_guest(
     assert plan["reused"] == [] and len(plan["fresh"]) == len(run_wave.WAVE)
     assert result["suites"]["sequence"]["repetitions"] == 5
     assert result["suites"]["checked-effects"]["repetitions"] == 5
+    assert result["suites"]["appshot-fence"]["repetitions"] == 5
     default_seconds = plan["estimated_guest_seconds"]
     assert default_seconds > 0
     assert plan["not_in_wave"] == list(run_wave.NOT_IN_WAVE)
@@ -814,6 +820,7 @@ def test_dry_run_prints_the_plan_without_a_guest(
     assert bench["plan"]["benchmark"] is True
     assert bench["suites"]["sequence"]["repetitions"] == 100
     assert bench["suites"]["checked-effects"]["repetitions"] == 100
+    assert bench["suites"]["appshot-fence"]["repetitions"] == 100
     assert bench["plan"]["estimated_guest_seconds"] > default_seconds
 
     assert run_wave.main(["--dry-run"], box) == 0

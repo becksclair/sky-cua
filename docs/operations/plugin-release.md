@@ -402,18 +402,18 @@ It also leaves out `operator-soak`, an opt-in standalone soak harness documented
 below. The plan and `wave.json` list every suite that the wave leaves out as
 `not_in_wave`.
 
-| Invocation | Use | Suites run | `sequence` and `checked-effects` |
+| Invocation | Use | Suites run | `sequence`, `checked-effects`, and `appshot-fence` |
 | --- | --- | --- | --- |
 | Default (`run_wave.py`) | Pull requests, candidates, and release waves | Every suite in `WAVE` (including `native-timing` and `preview-regions`) | 5 warm repetitions + every fault case |
 | `--benchmark` | Published latency tails and statistical benchmarks | Every suite in `WAVE` | 100 warm repetitions + every fault case |
 
 There is no deferred-suite mode: the default wave runs every functional suite,
 every timed solo suite, and every fault case. Pass `--benchmark` only when you
-need 100-repetition statistical tails for `sequence` and `checked-effects`. A
-passing `--benchmark` (100-rep) result satisfies a default (5-rep) wave on
-reuse, whereas a 5-rep result reruns when `--benchmark` is requested. The total
-time depends on what can be reused, which `estimated_guest_seconds` in the plan
-shows before you start.
+need 100-repetition statistical tails for `sequence`, `checked-effects`, and
+`appshot-fence`. A passing `--benchmark` (100-rep) result satisfies a default
+(5-rep) wave on reuse, whereas a 5-rep result reruns when `--benchmark` is
+requested. The total time depends on what can be reused, which
+`estimated_guest_seconds` in the plan shows before you start.
 
 **Inputs.** Set these to the same files that earlier runs used. The runner
 passes each suite only the ones it declares.

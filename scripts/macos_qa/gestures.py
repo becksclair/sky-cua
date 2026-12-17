@@ -88,13 +88,15 @@ def measure(
     points: list[Point],
     before: Payload,
     action: Callable[[], Payload],
+    *,
+    hit_test: bool = True,
 ) -> tuple[Payload, Payload, list[Payload]]:
-    """One dispatch. The independent cover samples both AX hits during a drag."""
+    """One dispatch. The cover samples front/order/pointer and optionally AX hits."""
     save(label + "-before", before)
     watch = CONTROL / "gesture-points"
     cover = EVIDENCE / "Cover.log"
     armed = time.time()
-    watch.write_text(json.dumps(points))
+    watch.write_text(json.dumps(points if hit_test else []))
     try:
         wait_for(
             lambda: any("hits" in t and t["time"] >= armed for t in lines(cover)),
