@@ -31,7 +31,7 @@ from macos_qa.app_launch import (
 )
 from macos_qa.appshot import rpc
 from macos_qa.overlay import lines
-from macos_qa.packaging import executable, quit_service, service_pid
+from macos_qa.packaging import executable, service_pid
 from macos_qa.probes import (
     BUILD,
     CONTROL,
@@ -685,17 +685,21 @@ class ManagedDaemon:
         ), cli_health
         return peer
 
-    def stop(self) -> None:
+    def stop(self, *, timeout: float = 12.0) -> None:
         if self.proc is None:
             return
         proc, self.proc = self.proc, None
-        if proc.poll() is None and self.endpoint.is_socket():
-            quit_service(self.endpoint, SERVICE, proc.pid)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise RuntimeError(
+                    f"service {proc.pid} did not exit within {timeout}s of SIGTERM"
+                ) from exc
+            wait_for(lambda: not self.endpoint.exists(), "service socket release", 5)
 
     def restart(self) -> tuple[int, int]:
         old_pid = self.pid
@@ -795,6 +799,10 @@ class OperatorHarness:
         assert result["mode"] == mode, result
         assert result["session_id"] and result.get("caller_token"), result
         self.active_session = (result["session_id"], result["caller_token"])
+        if result["phase"] == "closed":
+            raise RuntimeError(
+                f"operator session {result['session_id']} closed during open: {result}"
+            )
         if result["phase"] != "ready":
             result = self.wait_phase(
                 result["session_id"],
@@ -845,6 +853,11 @@ class OperatorHarness:
             cursor = max(cursor, int(result["last_seq"]))
             if result["phase"] in target_phases:
                 return result, collected
+            if result["phase"] == "closed":
+                raise RuntimeError(
+                    f"operator session {session_id} closed before reaching {target_phases}; "
+                    f"last={last_result}; events={collected}"
+                )
         raise TimeoutError(
             f"operator session {session_id} did not reach {target_phases}; last={last_result}"
         )
@@ -1081,6 +1094,8 @@ class OperatorHarness:
                 "--include-controls",
             )
             resumed = resumed_reply["result"]
+            if resumed["phase"] == "closed":
+                raise RuntimeError(f"operator session {sid} closed during resume: {resumed}")
             if resumed["phase"] != "ready":
                 resumed = self.wait_phase(
                     sid,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -362,3 +364,35 @@ def test_evaluate_soak_detects_incomplete_samples_and_missing_cycle_kinds() -> N
     kind_summary = soak.evaluate_soak(one_kind, duration_seconds=20)
     assert kind_summary["passed"] is False
     assert any("missing cycle kinds" in f for f in kind_summary["failures"])
+
+
+def test_managed_daemon_stop_reaps_direct_child_and_checks_socket_release(
+    tmp_path: Path,
+) -> None:
+    endpoint = tmp_path / "service.sock"
+    log_path = tmp_path / "daemon.log"
+    child_code = (
+        "import pathlib, signal, sys, time\n"
+        "p = pathlib.Path(sys.argv[1])\n"
+        "p.write_text('open')\n"
+        "def _term(_signum, _frame):\n"
+        "    p.unlink(missing_ok=True)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, _term)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n"
+    )
+    with log_path.open("w") as log:
+        daemon = soak.ManagedDaemon(tmp_path, endpoint, {}, log)
+        daemon.proc = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(endpoint)],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        soak.wait_for(endpoint.exists, "mock socket file", 5)
+        proc = daemon.proc
+        daemon.stop(timeout=5.0)
+        assert daemon.proc is None
+        assert proc.poll() == 0
+        assert not endpoint.exists()
