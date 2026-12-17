@@ -13,7 +13,7 @@ from pathlib import Path
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.appshot import rpc
-from macos_qa.delivery import Desktop, Payload, control, daemon, save
+from macos_qa.delivery import Desktop, Payload, ToolFailure, control, daemon, save
 from macos_qa.overlay import command, labelled, lines
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, process, sample, wait_for
 
@@ -80,11 +80,12 @@ def follow_up(desktop: Desktop, shot: Payload, then: str) -> list[str]:
             result = desktop.call(
                 "desktop_pointer", operation="click", **fences, element_index=count
             )
-        except RuntimeError as error:
+        except ToolFailure as error:
             # An opening menu can hold up the app's answer to this press.
-            if UNKNOWN not in str(error):
+            if error.result.get("code") != UNKNOWN:
                 raise
-            return [UNKNOWN]
+            result = error.result
+            return [UNKNOWN, *(d["code"] for d in result.get("diagnostics", []))]
     else:
         refusal = "ActionRequiresPhysicalInput"
         result = desktop.call(

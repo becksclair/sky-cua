@@ -93,9 +93,9 @@ The update runs in the MCP client over the existing service wire contract:
   reports `waited_ms` and `captures`.
 - **Window raises keep their name.** The service reports each
   `WindowOrderChanged` once, to the next action or capture, which is now often
-  this update. A raise received by any of its captures is added to the reply's
-  `diagnostics` and text, even if a later capture replaces or fails after the
-  one that received it.
+  this update. A raise received by any of its captures is added to the action's
+  `diagnostics` (inside `outcome` for a checked press) and to the text, even if
+  a later capture replaces the one that received it, or fails.
 - **No false verification.** Post-action updates report `changed` or
   `unchanged` (or `observed` when no baseline was cached). Only a checked
   `press` receipt (`effect.outcome`) reports `verified`.

@@ -1526,6 +1526,8 @@ fn append_result_text(result: &mut Value, addition: &str) {
     }
 }
 
+/// Adds raises to the diagnostics of the action, which a checked press nests in
+/// its `outcome`.
 fn report_raises(result: &mut Value, raises: &[DiagnosticEntry]) {
     if raises.is_empty() {
         return;
@@ -1535,10 +1537,16 @@ fn report_raises(result: &mut Value, raises: &[DiagnosticEntry]) {
         .map(|entry| format!("{}: {}", entry.code, entry.message))
         .collect();
     append_result_text(result, &lines.join("\n"));
-    if let Some(structured) = result
-        .get_mut("structuredContent")
-        .and_then(Value::as_object_mut)
-        && let Some(diagnostics) = structured
+    let Some(structured) = result.get_mut("structuredContent") else {
+        return;
+    };
+    let outcome = if structured.get("outcome").is_some() {
+        &mut structured["outcome"]
+    } else {
+        structured
+    };
+    if let Some(outcome) = outcome.as_object_mut()
+        && let Some(diagnostics) = outcome
             .entry("diagnostics")
             .or_insert_with(|| json!([]))
             .as_array_mut()
