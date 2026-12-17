@@ -1,4 +1,4 @@
-use super::fixture::{Frame, Scene, read_mark};
+use super::fixture::{Frame, Scene, read_mark, target_visible};
 use super::*;
 
 type Screens = [((u32, u32), u32); 3];
@@ -1074,4 +1074,75 @@ fn jpeg_hosts_get_jpeg_patches() {
         canvas.apply(&update).unwrap();
     }
     assert_eq!(canvas_mark(&canvas, (1440, 900)), Some(5));
+}
+
+#[test]
+fn newly_revealed_random_target_rebuilds_and_crops_cleanly() {
+    for scale in [1, 2] {
+        let base_scene = Scene::new((1440, 900), scale);
+        let base_frame = base_scene.draw();
+        let mut composite_regions = Regions::new(limits());
+        let mut standalone_regions = Regions::new(limits());
+        let mut canvas = Canvas::default();
+
+        let full_c = step(
+            &mut composite_regions,
+            base_frame.source(1, scale),
+            &base_frame,
+            Request::Composite(None),
+        );
+        canvas.apply(&full_c).unwrap();
+        let full_s = step(
+            &mut standalone_regions,
+            base_frame.source(1, scale),
+            &base_frame,
+            Request::Standalone(None),
+        );
+        let mut held_s = Some(full_s.revision());
+
+        for seed in 1..=5 {
+            let (after, target) = base_scene.with_random_target(seed);
+            let frame = after.draw();
+            let seq = u64::from(seed) + 1;
+
+            let update_c = step(
+                &mut composite_regions,
+                frame.source(seq, scale),
+                &frame,
+                Request::Composite(canvas.held()),
+            );
+            assert!(matches!(update_c.body, Body::Patches { .. }));
+            canvas.apply(&update_c).unwrap();
+            let pixels = canvas.pixels().unwrap();
+            let sx = f64::from(pixels.width()) / 1440.0;
+            let sy = f64::from(pixels.height()) / 900.0;
+            assert!(
+                target_visible(pixels, target, |x, y| ((x * sx) as u32, (y * sy) as u32)),
+                "composite target missing at seed {seed} scale {scale}x"
+            );
+
+            let update_s = step(
+                &mut standalone_regions,
+                frame.source(seq, scale),
+                &frame,
+                Request::Standalone(held_s),
+            );
+            let Body::Crop { image, .. } = &update_s.body else {
+                panic!("expected standalone crop, got {:?}", update_s.body);
+            };
+            let decoded = image::load_from_memory(&image.bytes).unwrap().to_rgb8();
+            let csx = f64::from(image.whole.0) / 1440.0;
+            let csy = f64::from(image.whole.1) / 900.0;
+            assert!(
+                target_visible(&decoded, target, |x, y| {
+                    (
+                        ((x * csx) as u32).saturating_sub(image.area.x),
+                        ((y * csy) as u32).saturating_sub(image.area.y),
+                    )
+                }),
+                "standalone crop target missing at seed {seed} scale {scale}x"
+            );
+            held_s = Some(update_s.revision());
+        }
+    }
 }
