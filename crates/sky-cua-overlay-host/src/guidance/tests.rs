@@ -8,10 +8,12 @@ use sky_cua_platform::model::{
     ActionName, AgentCursorPoint, AgentCursorState, AgentOverlayGestureEvent,
     AgentOverlayGestureKind, CoordinateSpace, GUIDANCE_MAX_MARKS, GUIDANCE_MAX_STROKE_POINTS,
     GUIDANCE_MAX_TEXT_BYTES, GUIDANCE_MAX_UPDATES_PER_SEC, GuidanceAnchor, GuidanceAuthority,
-    GuidanceClearReason, GuidanceCommand, GuidanceCoordinateUnit, GuidanceInvalidationEvent,
-    GuidanceMarkGeometry, GuidanceMarkSpec, GuidancePixelTransform, GuidanceRect, GuidanceScope,
-    GuidanceTargetObservation, GuidanceTargetRef, GuidanceTone, PendingDecisionOutcome, Point2,
+    GuidanceClearReason, GuidanceCommand, GuidanceInvalidationEvent, GuidanceMarkGeometry,
+    GuidanceMarkSpec, GuidanceRect, GuidanceScope, GuidanceTargetObservation, GuidanceTargetRef,
+    GuidanceTone, PendingDecisionOutcome, Point2,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use sky_cua_platform::model::{GuidanceCoordinateUnit, GuidancePixelTransform};
 
 use super::store::{GuidanceStore, PresentationEnv, ScreenDescriptor, TargetLiveState};
 use crate::{
@@ -1458,6 +1460,7 @@ fn rejects_huge_f64_coords_and_zero_length_normalized_arrows() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn screen_scoped_marks_do_not_spill_across_displays() {
     use crate::guidance::build_surface_primitives;

@@ -726,8 +726,8 @@ impl GuidanceStore {
             });
             let superseded = before.saturating_sub(self.marks.len()) as u64;
             self.counters.invalidated = self.counters.invalidated.saturating_add(superseded);
-            self.prune_tracked_sessions(&session_id);
         }
+        self.prune_tracked_sessions(&session_id);
 
         let max_ttl = match spec.geometry {
             GuidanceMarkGeometry::PendingDecision { .. } => GUIDANCE_MAX_PENDING_DECISION_TTL_MS,
