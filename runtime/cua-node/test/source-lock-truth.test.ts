@@ -101,3 +101,24 @@ test("Darwin verifier rejects a Linux lock even with an otherwise valid schema",
   assert.equal(inspectCuaNodeLock(darwin, "darwin-arm64").status, "passed");
   assert.equal(inspectCuaNodeLock(darwin, "linux-x64-glibc").status, "failed");
 });
+
+test("source lock truth rejects cross-platform drift in runtime, outputs, and packages", async () => {
+  const snapshot = clone(await loadSourceTruthSnapshot());
+  const darwinPlatform = { os: "darwin", arch: "arm64", libc: null, glibc_max_required: null };
+  (snapshot.runtimeLock.runtime as Record<string, unknown>).platform = darwinPlatform;
+  const outputs = snapshot.runtimeLock.outputs as Array<Record<string, unknown>>;
+  const launcher = outputs.find((item) => item.name === "node_repl");
+  assert.ok(launcher);
+  (launcher.source as Record<string, unknown>).uri = "runtime/cua-node/native/node_repl_darwin.c";
+  const packages = snapshot.runtimeLock.packages as Array<Record<string, unknown>>;
+  const officePkg = packages.find((item) => item.name === "@heliasar/office-tools");
+  assert.ok(officePkg);
+  officePkg.platform = darwinPlatform;
+
+  const errors = validateSourceTruth(snapshot);
+  assert.ok(errors.some((error) => error.startsWith("runtime platform drifted:")));
+  assert.ok(errors.some((error) => error.startsWith("node_repl source URI drifted:")));
+  assert.ok(
+    errors.some((error) => error.startsWith("package @heliasar/office-tools platform drifted:")),
+  );
+});

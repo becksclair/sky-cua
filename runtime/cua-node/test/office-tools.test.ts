@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, test } from "bun:test";
 
 import {
+  DEFAULT_PDF_CSS,
   markdownToHtml,
   readDocx,
   readOffice,
@@ -1245,4 +1246,89 @@ test("writeOffice creates missing nested parent directories and returns metadata
   assert.equal(bare.ok, true);
   assert.equal(bare.format, "xlsx");
   assert.equal(bare.path, resolve(bareDest));
+
+  const tempDest = join(dir, "report.docx.tmp");
+  const tempRes = await writeOffice(tempDest, {
+    format: "docx",
+    markdown: "# Atomic Temp",
+  });
+  assert.equal(tempRes.ok, true);
+  assert.equal(tempRes.format, "docx");
+  const tempRead = await readOffice(tempDest, { format: "docx" });
+  assert.equal(tempRead.markdown, "# Atomic Temp");
+
+  await assert.rejects(
+    writeOffice(join(dir, "legacy.doc"), { format: "docx", markdown: "# No" }),
+    /Legacy Office format \(\.doc\) is not supported/,
+  );
+});
+
+test("DEFAULT_PDF_CSS leaves page size and margins to Playwright pdf options", () => {
+  assert.equal(DEFAULT_PDF_CSS.includes("@page"), false);
+});
+
+test("parseMarkdownBlocks preserves trailing # in headings unless preceded by whitespace", () => {
+  assert.deepEqual(parseMarkdownBlocks("# C#\n\n## Intro to F#\n\n### Title ###"), [
+    { type: "heading", level: 1, text: "C#" },
+    { type: "heading", level: 2, text: "Intro to F#" },
+    { type: "heading", level: 3, text: "Title" },
+  ]);
+});
+
+test("isSafeUrl rejects protocol-relative URLs and control-character obfuscation", () => {
+  assert.equal(isSafeUrl("//evil.example/path"), false);
+  assert.equal(isSafeUrl("java\tscript:alert(1)"), false);
+  assert.equal(isSafeUrl("java\nscript:alert(1)"), false);
+  assert.equal(isSafeUrl("/relative/path"), true);
+});
+
+test("readDocx extracts body-level <w:sdt><w:sdtContent> paragraphs and tables in document order", () => {
+  const bytes = zipOoxml({
+    "word/document.xml":
+      '<?xml version="1.0"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      "<w:body>" +
+      "<w:sdt><w:sdtContent>" +
+      '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Cover Title</w:t></w:r></w:p>' +
+      "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Key</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Val</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" +
+      "</w:sdtContent></w:sdt>" +
+      "<w:p><w:r><w:t>Body text</w:t></w:r></w:p>" +
+      "</w:body></w:document>",
+  });
+
+  const result = readDocx(bytes);
+  assert.deepEqual(result.paragraphs, ["# Cover Title", "Body text"]);
+  assert.deepEqual(result.tables, [[["Key", "Val"]]]);
+  assert.ok(result.markdown.indexOf("# Cover Title") < result.markdown.indexOf("| Key | Val |"));
+  assert.ok(result.markdown.indexOf("| Key | Val |") < result.markdown.indexOf("Body text"));
+});
+
+test("readPptx prefers explicit title placeholder over preceding non-title shape", () => {
+  const bytes = zipOoxml({
+    "ppt/presentation.xml":
+      '<?xml version="1.0"?>' +
+      '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>' +
+      "</p:presentation>",
+    "ppt/_rels/presentation.xml.rels":
+      '<?xml version="1.0"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>' +
+      "</Relationships>",
+    "ppt/slides/slide1.xml":
+      '<?xml version="1.0"?>' +
+      '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' +
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+      "<p:cSld><p:spTree>" +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Badge"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+      "<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Q4 Badge</a:t></a:r></a:p></p:txBody></p:sp>" +
+      '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>' +
+      "<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Real Slide Title</a:t></a:r></a:p></p:txBody></p:sp>" +
+      "</p:spTree></p:cSld></p:sld>",
+  });
+
+  const result = readPptx(bytes);
+  assert.equal(result.slides[0]?.title, "Real Slide Title");
+  assert.deepEqual(result.slides[0]?.body, ["Q4 Badge"]);
 });

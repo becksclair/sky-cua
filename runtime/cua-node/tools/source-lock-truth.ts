@@ -170,6 +170,40 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
   expectEqual(errors, "production target", pins.target, snapshot.target);
   expectEqual(errors, "runtime target", snapshot.runtimeLock.target, snapshot.target);
   expectEqual(errors, "native target", snapshot.nativeLock.target, snapshot.target);
+  const expectedPlatform = darwin
+    ? { os: "darwin", arch: "arm64", libc: null, glibc_max_required: null }
+    : { os: "linux", arch: "x64", libc: "glibc", glibc_max_required: "2.28" };
+  expectEqual(errors, "runtime platform", runtime.platform, expectedPlatform);
+  for (const output of outputs) {
+    expectEqual(errors, `output ${String(output.name)} platform`, output.platform, expectedPlatform);
+  }
+  for (const pkg of runtimePackages) {
+    expectEqual(errors, `package ${String(pkg.name)} platform`, pkg.platform, expectedPlatform);
+  }
+  const launcherOutput = byField(outputs, "name", "node_repl");
+  const launcherSource = record(launcherOutput.source, "node_repl source");
+  const launcherAudit = record(launcherOutput.native_dependency_audit, "node_repl audit");
+  const launcherFiles = records(launcherOutput.native_files, "node_repl native_files");
+  expectEqual(
+    errors,
+    "node_repl source URI",
+    launcherSource.uri,
+    darwin ? "runtime/cua-node/native/node_repl_darwin.c" : "runtime/cua-node/native/node_repl.c",
+  );
+  expectEqual(
+    errors,
+    "node_repl ABI",
+    launcherAudit.abi,
+    darwin
+      ? { format: "mach-o", class: "Mach-O64", machine: "arm64" }
+      : { format: "elf", class: "ELF64", machine: "x86-64" },
+  );
+  expectEqual(
+    errors,
+    "node_repl native file format",
+    launcherFiles.map((file) => file.format),
+    [darwin ? "mach-o-executable" : "elf-executable"],
+  );
 
   expectEqual(errors, "canonical dist SHA-256", runtime.sha256, snapshot.distSha256);
   expectEqual(errors, "canonical dist size", runtime.size_bytes, snapshot.distSizeBytes);

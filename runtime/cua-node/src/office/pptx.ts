@@ -212,20 +212,33 @@ export function readPptxEntries(entries: Record<string, Uint8Array>): PptxReadRe
     let title = "";
     const body: string[] = [];
     const tables: string[][][] = [];
+    const shapeEntries: Array<{ isTitle: boolean; texts: string[] }> = [];
 
     for (const sp of descendants(root, "sp")) {
       const phType = shapePlaceholderType(sp).toLowerCase();
       if (phType === "sldnum" || phType === "ftr" || phType === "dt") continue;
       const texts = extractShapeParagraphs(sp);
       if (texts.length === 0) continue;
-      const isTitle = phType === "title" || phType === "ctrtitle";
-      if (isTitle && !title) {
-        title = stripMarkdownFormatting(texts.join(" "));
-      } else if (!title && body.length === 0) {
-        title = stripMarkdownFormatting(texts[0] ?? "");
-        if (texts.length > 1) body.push(...texts.slice(1));
+      shapeEntries.push({
+        isTitle: phType === "title" || phType === "ctrtitle",
+        texts,
+      });
+    }
+
+    const explicitTitleIdx = shapeEntries.findIndex((entry) => entry.isTitle);
+    const titleIdx = explicitTitleIdx !== -1 ? explicitTitleIdx : 0;
+    for (let s = 0; s < shapeEntries.length; s += 1) {
+      const entry = shapeEntries[s];
+      if (!entry) continue;
+      if (s === titleIdx) {
+        if (entry.isTitle) {
+          title = stripMarkdownFormatting(entry.texts.join(" "));
+        } else {
+          title = stripMarkdownFormatting(entry.texts[0] ?? "");
+          if (entry.texts.length > 1) body.push(...entry.texts.slice(1));
+        }
       } else {
-        body.push(...texts);
+        body.push(...entry.texts);
       }
     }
 

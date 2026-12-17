@@ -23,7 +23,8 @@ export type MarkdownBlock =
 
 export function isSafeUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[\u0000-\u001f\u007f]/u.test(trimmed)) return false;
+  if (trimmed.startsWith("//")) return false;
   if (trimmed.startsWith("#") || trimmed.startsWith("/")) return true;
   const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):/u.exec(trimmed);
   if (!schemeMatch) return true;
@@ -110,7 +111,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/u.exec(trimmed);
+    const headingMatch = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u.exec(trimmed);
     if (headingMatch) {
       const level = Math.min(6, Math.max(1, (headingMatch[1] ?? "#").length)) as
         | 1

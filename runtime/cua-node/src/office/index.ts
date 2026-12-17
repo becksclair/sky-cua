@@ -87,13 +87,18 @@ function parseReadFormatFromExtension(ext: string): OfficeReadFormat {
   throw new Error(`Unsupported Office read format: ${ext || "(none)"}. Supported: .docx, .xlsx, .pptx`);
 }
 
-function parseWriteFormatFromExtension(ext: string): OfficeWriteFormat {
+function parseKnownWriteFormatFromExtension(ext: string): OfficeWriteFormat | undefined {
   const lower = ext.toLowerCase();
+  if (LEGACY_EXTENSIONS.has(lower)) {
+    throw new Error(
+      `Legacy Office format (${lower}) is not supported; re-save as ${lower}x (OOXML) first`,
+    );
+  }
   if (lower === ".docx") return "docx";
   if (lower === ".xlsx") return "xlsx";
   if (lower === ".pptx") return "pptx";
   if (lower === ".pdf") return "pdf";
-  throw new Error(`Unsupported Office write format: ${ext || "(none)"}. Supported: .docx, .xlsx, .pptx, .pdf`);
+  return undefined;
 }
 
 function detectOoxmlFormat(entries: Record<string, Uint8Array>): OfficeReadFormat {
@@ -235,9 +240,14 @@ export async function writeOffice(
 ): Promise<OfficeWriteResult> {
   const resolvedPath = normalizePathInput(destPath);
   const ext = extname(resolvedPath);
-  const inferred = ext ? parseWriteFormatFromExtension(ext) : undefined;
+  const inferred = ext ? parseKnownWriteFormatFromExtension(ext) : undefined;
   const format = input.format ?? inferred;
   if (!format) {
+    if (ext) {
+      throw new Error(
+        `Unsupported Office write format: ${ext}. Supported: .docx, .xlsx, .pptx, .pdf`,
+      );
+    }
     throw new Error(
       `Could not infer Office format from path (${resolvedPath}); use .docx, .xlsx, .pptx, or .pdf, or specify format`,
     );

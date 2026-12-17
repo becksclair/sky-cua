@@ -24,11 +24,7 @@ export interface PdfWriteInput {
   readonly timeoutMs?: number | undefined;
 }
 
-export const DEFAULT_PDF_CSS = `@page {
-  size: A4;
-  margin: 2.54cm;
-}
-* { box-sizing: border-box; }
+export const DEFAULT_PDF_CSS = `* { box-sizing: border-box; }
 body {
   font-family: Calibri, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
   font-size: 11pt;

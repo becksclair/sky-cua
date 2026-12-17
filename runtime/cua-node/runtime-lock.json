@@ -25,10 +25,10 @@
       "redistribution_status": "approved"
     },
     "platform": {
-      "os": "darwin",
-      "arch": "arm64",
-      "libc": null,
-      "glibc_max_required": null
+      "os": "linux",
+      "arch": "x64",
+      "libc": "glibc",
+      "glibc_max_required": "2.28"
     },
     "native_dependency_audit": {
       "status": "not-applicable",
@@ -323,9 +323,9 @@
         "provenance": "verified sky-cua-owned release input",
         "resolved": true
       },
-      "sha256": "a7846398d2753428d0866b8e3acac7bcfaccb76fb49e0168882dce42a91fa562",
+      "sha256": "ebe48d1d534572cc2eb24a6a94685923c320a28fe116cfbcb397b8038636a555",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 105032,
+      "size_bytes": 106082,
       "license": {
         "expression": "LicenseRef-Heliasar-Proprietary",
         "notice_files": [
@@ -334,10 +334,10 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "darwin",
-        "arch": "arm64",
-        "libc": null,
-        "glibc_max_required": null
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
         "status": "not-applicable",
@@ -364,7 +364,7 @@
         "approval": "first-party sky-cua component"
       },
       "destination": "lib/node_modules/@heliasar/office-tools",
-      "integrity": "sha512-b0HHCg5avGsa3pngLyVUIdVsa6wOi7jSOybtqbl8jv7I4poqU35tySMx2/MC0669cudY2C2XhdBY7OSKb9XX3Q=="
+      "integrity": "sha512-3umZxAlyfPfq9fA1qrK1G16J84r9V4T5G7Ck63awo45HjGiGQ3Qy7vApmanyjjs5cM2FbItx0adapIIku1ykAw=="
     },
     {
       "name": "@heliasar/sky-cua",
@@ -752,10 +752,10 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "darwin",
-        "arch": "arm64",
-        "libc": null,
-        "glibc_max_required": null
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
         "status": "not-applicable",
@@ -1831,13 +1831,13 @@
       "version": "0.1.0",
       "source": {
         "type": "first-party-build",
-        "uri": "runtime/cua-node/native/node_repl_darwin.c",
+        "uri": "runtime/cua-node/native/node_repl.c",
         "provenance": "reproducible first-party sky-cua output",
         "resolved": true
       },
-      "sha256": "ed9bc3f51816a752242596ee02c479b315e8a59770bb2c9e2a0568324ca92291",
+      "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
       "sha256_scope": "artifact",
-      "size_bytes": 34248,
+      "size_bytes": 9320,
       "license": {
         "expression": "Apache-2.0",
         "notice_files": [
@@ -1846,42 +1846,38 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "darwin",
-        "arch": "arm64",
-        "libc": null,
-        "glibc_max_required": null
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
         "status": "passed",
         "abi": {
-          "format": "mach-o",
-          "class": "Mach-O64",
-          "machine": "arm64"
+          "format": "elf",
+          "class": "ELF64",
+          "machine": "x86-64"
         },
         "files": [
           {
             "path": "bin/node_repl",
-            "format": "mach-o-executable",
-            "sha256": "ed9bc3f51816a752242596ee02c479b315e8a59770bb2c9e2a0568324ca92291",
-            "size_bytes": 34248,
-            "needed": [
-              "/usr/lib/libSystem.B.dylib"
-            ],
+            "format": "elf-executable",
+            "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+            "size_bytes": 9320,
+            "needed": [],
             "rpath": [],
             "runpath": [],
-            "glibc_max_required": null,
-            "ldd": "not-applicable"
+            "glibc_max_required": "0.0",
+            "ldd": "passed"
           }
         ],
-        "needed": [
-          "/usr/lib/libSystem.B.dylib"
-        ],
+        "needed": [],
         "rpath": [],
         "runpath": [],
-        "glibc_max_required": null,
-        "ldd": "not-applicable",
+        "glibc_max_required": "0.0",
+        "ldd": "passed",
         "notes": [
-          "Generated from Mach-O load commands against the exact assembled bytes."
+          "Generated from readelf and ldd against the exact assembled bytes."
         ]
       },
       "redistribution": {
@@ -1897,16 +1893,14 @@
       "native_files": [
         {
           "path": "bin/node_repl",
-          "format": "mach-o-executable",
-          "sha256": "ed9bc3f51816a752242596ee02c479b315e8a59770bb2c9e2a0568324ca92291",
-          "size_bytes": 34248,
-          "needed": [
-            "/usr/lib/libSystem.B.dylib"
-          ],
+          "format": "elf-executable",
+          "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+          "size_bytes": 9320,
+          "needed": [],
           "rpath": [],
           "runpath": [],
-          "glibc_max_required": null,
-          "ldd": "not-applicable"
+          "glibc_max_required": "0.0",
+          "ldd": "passed"
         }
       ]
     },
@@ -1930,10 +1924,10 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "darwin",
-        "arch": "arm64",
-        "libc": null,
-        "glibc_max_required": null
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
         "status": "not-applicable",
@@ -1981,10 +1975,10 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "darwin",
-        "arch": "arm64",
-        "libc": null,
-        "glibc_max_required": null
+        "os": "linux",
+        "arch": "x64",
+        "libc": "glibc",
+        "glibc_max_required": "2.28"
       },
       "native_dependency_audit": {
         "status": "not-applicable",

@@ -213,6 +213,18 @@ function extractDocxTable(
   return rows;
 }
 
+function collectDocxBodyBlocks(container: XmlElement, out: XmlElement[]): void {
+  for (const child of container.children) {
+    if (!isXmlElement(child)) continue;
+    if (child.localName === "tbl" || child.localName === "p") {
+      out.push(child);
+    } else if (child.localName === "sdt") {
+      const content = firstChild(child, "sdtContent");
+      if (content) collectDocxBodyBlocks(content, out);
+    }
+  }
+}
+
 export function readDocxEntries(entries: Record<string, Uint8Array>): DocxReadResult {
   const docXml = readZipText(entries, "word/document.xml");
   if (!docXml) throw new Error("Invalid .docx archive: missing word/document.xml");
@@ -227,9 +239,10 @@ export function readDocxEntries(entries: Record<string, Uint8Array>): DocxReadRe
   const lines: string[] = [];
   const paragraphs: string[] = [];
   const tables: string[][][] = [];
+  const blocks: XmlElement[] = [];
+  collectDocxBodyBlocks(body, blocks);
 
-  for (const child of body.children) {
-    if (!isXmlElement(child)) continue;
+  for (const child of blocks) {
     if (child.localName === "tbl") {
       const rows = extractDocxTable(child, rels);
       if (rows.length > 0) {
