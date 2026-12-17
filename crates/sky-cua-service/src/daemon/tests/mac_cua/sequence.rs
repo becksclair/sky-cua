@@ -20,6 +20,10 @@ pub(super) enum Fault {
     BadCounts,
     Contradiction,
     Pending,
+    /// Fails step 0 with `Unknown` after dispatch (leaving `verified` empty).
+    FirstUnknown,
+    /// Waits during step 0 until cancelled after dispatch (leaving `verified` empty).
+    WaitAfterFirst,
     /// Changes what the observation depends on after this many presses.
     Lose(usize, fn(&mut ObservationMark)),
 }
@@ -79,10 +83,10 @@ pub(super) async fn dispatch(
     assert!(!dispatch.plan.background_only);
     assert_eq!(dispatch.snapshot.snapshot_id, dispatch.plan.snapshot_id);
     assert_eq!(dispatch.plan.steps[pos].element_index, [0, 3, 1, 2][pos]);
-    let fault = if pos == 2 {
-        backend.fault.unwrap()
-    } else {
-        Fault::None
+    let fault = match (pos, backend.fault.unwrap()) {
+        (0, fault @ (Fault::FirstUnknown | Fault::WaitAfterFirst)) => fault,
+        (2, fault) if !matches!(fault, Fault::FirstUnknown | Fault::WaitAfterFirst) => fault,
+        _ => Fault::None,
     };
     if matches!(fault, Fault::WaitBeforeThird) {
         backend.down.notify_one();
@@ -103,7 +107,7 @@ pub(super) async fn dispatch(
         fallback_reads: 0,
     };
     match fault {
-        Fault::WaitAfterThird => {
+        Fault::WaitAfterThird | Fault::WaitAfterFirst => {
             backend.down.notify_one();
             cancel.cancelled().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -115,7 +119,7 @@ pub(super) async fn dispatch(
             std::thread::sleep(dispatch.deadline.saturating_duration_since(now));
             assert!(!cancel.is_cancelled());
         }
-        Fault::Unknown => {
+        Fault::Unknown | Fault::FirstUnknown => {
             return Err(BackendError::new(
                 BackendErrorCode::CuaActionOutcomeUnknown,
                 "lost",
@@ -131,11 +135,9 @@ pub(super) async fn dispatch(
     Ok(effect)
 }
 
-async fn setup(fault: Fault) -> (WindowBackend, Arc<ServiceDaemon>, serde_json::Value) {
-    let backend = WindowBackend {
-        fault: Some(fault),
-        ..WindowBackend::new()
-    };
+async fn setup_backend(
+    backend: WindowBackend,
+) -> (WindowBackend, Arc<ServiceDaemon>, serde_json::Value) {
     let daemon = Arc::new(backend.daemon());
     let mut observation = capture();
     let ServiceRequest::MacAppShot { flags, .. } = &mut observation else {
@@ -155,6 +157,14 @@ async fn setup(fault: Fault) -> (WindowBackend, Arc<ServiceDaemon>, serde_json::
     frame["context"]["appshot_id"] = json!(shot.appshot_id);
     frame["plan"]["deadline_unix_ms"] = json!(chrono::Utc::now().timestamp_millis() + 4000);
     (backend, daemon, frame.take())
+}
+
+async fn setup(fault: Fault) -> (WindowBackend, Arc<ServiceDaemon>, serde_json::Value) {
+    setup_backend(WindowBackend {
+        fault: Some(fault),
+        ..WindowBackend::new()
+    })
+    .await
 }
 
 fn receipt(reply: ServiceResponse) -> MacSequenceReceipt {
@@ -275,6 +285,11 @@ async fn sequence_checks_the_observation_before_every_press() {
             assert_eq!(
                 backend.samples.load(Ordering::SeqCst) - before,
                 (after + 1).min(4)
+            );
+            assert_eq!(
+                backend.drains.load(Ordering::SeqCst),
+                usize::from(after < 4),
+                "early stop between steps must drain pending native presses"
             );
 
             // The observation was used up, so nothing can press again.
@@ -422,4 +437,46 @@ async fn sequence_requires_original_authority_and_latest_observation_at_each_bou
     authority.coverage.projection_truncated = false;
     daemon.snapshots.lock().await.store(backend.image());
     assert!(!daemon.sequence_current(&context, &plan, &authority).await);
+}
+
+#[tokio::test]
+async fn sequence_step_zero_unknown_or_cancel_still_drains_in_flight_presses() {
+    for fault in [Fault::FirstUnknown, Fault::WaitAfterFirst] {
+        let (backend, daemon, mut frame) = setup(fault).await;
+        if matches!(fault, Fault::WaitAfterFirst) {
+            frame["context"]["deadline_ms"] = json!(80);
+        }
+        let r = receipt(daemon.handle(request(&frame)).await);
+        assert_eq!(r.stop, Stop::Unknown, "{fault:?}");
+        assert!(r.verified.is_empty(), "{fault:?}");
+        assert_eq!(r.last_possible_write, Some(11), "{fault:?}");
+        assert_eq!(r.skipped, [12, 13, 14], "{fault:?}");
+        assert_eq!(
+            backend.drains.load(Ordering::SeqCst),
+            1,
+            "step-0 post-dispatch exit must drain in-flight native presses ({fault:?})"
+        );
+        assert!(daemon.desktop_lane.try_lock().is_ok());
+    }
+}
+
+#[tokio::test]
+async fn sequence_failed_drain_after_early_refusal_surfaces_as_unknown() {
+    let unplugged: fn(&mut ObservationMark) = |m| m.displays.clear();
+    let (backend, daemon, frame) = setup_backend(WindowBackend {
+        fault: Some(Fault::Lose(2, unplugged)),
+        drain_error: true,
+        ..WindowBackend::new()
+    })
+    .await;
+
+    let r = receipt(daemon.handle(request(&frame)).await);
+    assert_eq!(
+        r.stop,
+        Stop::Unknown,
+        "failed drain_sequence must fail closed to Stop::Unknown instead of Stop::Refused"
+    );
+    assert_eq!(backend.drains.load(Ordering::SeqCst), 1);
+    assert_eq!(r.last_possible_write, Some(12));
+    assert_eq!(r.skipped, [13, 14]);
 }

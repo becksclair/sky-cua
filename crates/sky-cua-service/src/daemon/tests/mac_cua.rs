@@ -12,6 +12,8 @@ struct WindowBackend {
     releases: Arc<AtomicUsize>,
     down: Arc<Notify>,
     samples: Arc<AtomicUsize>,
+    drains: Arc<AtomicUsize>,
+    drain_error: bool,
     fault: Option<sequence::Fault>,
 }
 
@@ -23,6 +25,8 @@ impl WindowBackend {
             releases: Arc::default(),
             down: Arc::default(),
             samples: Arc::default(),
+            drains: Arc::default(),
+            drain_error: false,
             fault: None,
         }
     }
@@ -258,6 +262,17 @@ impl DesktopBackend for WindowBackend {
         cancellation: CuaCancellation,
     ) -> Result<sky_cua_platform::model::MacEffectReceipt, BackendError> {
         sequence::dispatch(self, dispatch, cancellation).await
+    }
+
+    async fn drain_sequence(&self, _pid: u32) -> Result<(), BackendError> {
+        self.drains.fetch_add(1, Ordering::SeqCst);
+        if self.drain_error {
+            return Err(BackendError::new(
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "drained press failed",
+            ));
+        }
+        Ok(())
     }
 
     async fn execute_cua_action(

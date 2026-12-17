@@ -921,11 +921,30 @@ impl DesktopBackend for MacosDesktopBackend {
         dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,
         cancellation: sky_cua_platform::model::CuaCancellation,
     ) -> Result<sky_cua_platform::model::MacEffectReceipt, BackendError> {
+        let pid = dispatch.plan.window.pid;
         let writer = self
             .observations
             .effects
             .writer([dispatch.snapshot.focused_app.as_ref()]);
-        cua::Turn::run(cancellation, writer, self.ax.sequence_press(dispatch)).await
+        let result = cua::Turn::run(cancellation, writer, self.ax.sequence_press(dispatch)).await;
+        let unknown = result
+            .as_ref()
+            .is_err_and(|e| e.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str())
+            || result.as_ref().is_ok_and(|r| {
+                r.possible_write && r.outcome != sky_cua_platform::model::MacEffectOutcome::Verified
+            });
+        if unknown {
+            self.observations.effects.taint_process(pid);
+        }
+        result
+    }
+
+    async fn drain_sequence(&self, pid: u32) -> Result<(), BackendError> {
+        let result = self.ax.drain_sequence(pid as i32).await;
+        if result.is_err() {
+            self.observations.effects.taint_process(pid);
+        }
+        result
     }
 
     async fn execute_cua_action(

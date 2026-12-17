@@ -13,6 +13,7 @@ fn walk(rows: &[(i32, usize, &str)]) -> WalkOutput {
         },
         handles: vec![],
         stamps: vec![],
+        attrs: vec![],
         stats: Default::default(),
     };
     for (i, &(token, parent, title)) in rows.iter().enumerate() {
@@ -298,6 +299,7 @@ fn incremental_refresh_keeps_protruding_ax_menu_and_items_onscreen() {
         },
         handles: handles.clone(),
         stamps: Vec::new(),
+        attrs: Vec::new(),
         stats: Default::default(),
     };
     for i in 0..4 {

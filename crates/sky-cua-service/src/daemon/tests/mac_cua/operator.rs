@@ -474,6 +474,10 @@ impl DesktopBackend for Desktop {
         self.press(title, step, &cancel).await
     }
 
+    async fn drain_sequence(&self, pid: u32) -> Result<(), BackendError> {
+        self.window.drain_sequence(pid).await
+    }
+
     async fn execute_cua_action(
         &self,
         request: CuaBackendRequest,

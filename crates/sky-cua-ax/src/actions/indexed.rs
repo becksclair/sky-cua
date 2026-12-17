@@ -272,10 +272,15 @@ impl AxRuntime {
             })
             .transpose()?;
         let job = move |context: &crate::LaneContext, guard: &crate::JobGuard<'_>| {
+            let _ = context.drain_pending_presses();
             let watch = evidence
                 .as_ref()
                 .map(|target| target.watch(context, deadline));
-            let initial_focus = observed.validate(context, guard, Some(&element), None)?;
+            let initial_focus = if watch.is_none() {
+                observed.validate(context, guard, Some(&element), None)?
+            } else {
+                None
+            };
             let check_editor = || {
                 guard.ensure_wanted()?;
                 if !crate::unprotected_element(&element)? {
@@ -326,7 +331,7 @@ impl AxRuntime {
             if crate::process_generation(owner.pid) != Some(owner) {
                 return Err(stale("control process identity changed"));
             }
-            if !permissions::status().accessibility {
+            if !permissions::accessibility() {
                 return Err(permissions::missing_permission_error(
                     permissions::Permission::Accessibility,
                 ));

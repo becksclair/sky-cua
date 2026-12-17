@@ -299,7 +299,7 @@ impl AxRuntime {
                     .find(|o| Some(o.snapshot.as_str()) == snapshot && o.window.window_id == id)
                     .cloned()
             })
-            .ok_or_else(|| missing_observation(permissions::status().accessibility))?;
+            .ok_or_else(|| missing_observation(permissions::accessibility()))?;
         Ok(observed)
     }
 
@@ -601,10 +601,7 @@ impl Observation {
             return Err(stale("element belongs to another process"));
         }
         let pid = self.window.pid;
-        let rows: Vec<_> = windows::candidates()
-            .into_iter()
-            .filter(|w| w.pid == pid)
-            .collect();
+        let rows = windows::candidates_for(Some(pid));
         // The JS observation pins the whole window even for non-point actions.
         // Ordinary MCP keyboard input can follow a moved document.
         let pin_frame = guard.requires_snapshot_frame()
