@@ -1168,7 +1168,11 @@ def test_assembled_package_graph_and_notice_drift(
         json.dumps({"packages": {"node_modules/example": {"version": "1"}}})
     )
     modules = tmp_path / "lib/node_modules"
-    for name, version in (("@heliasar/browser-use", "1.0.0"), ("example", "2")):
+    for name, version in (
+        ("@heliasar/browser-use", "1.0.0"),
+        ("@heliasar/office-tools", "0.1.0"),
+        ("example", "2"),
+    ):
         (modules / name).mkdir(parents=True)
         (modules / name / "package.json").write_text(json.dumps({"name": name, "version": version}))
     with pytest.raises(AssemblyError, match="production package drift at node_modules/example"):

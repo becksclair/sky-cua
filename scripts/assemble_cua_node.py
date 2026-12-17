@@ -83,10 +83,11 @@ def _rebuild_first_party_outputs() -> dict[str, object]:
         ["cc", "--version"], check=True, capture_output=True, text=True
     ).stdout.splitlines()[0]
     runtime_cli = REPO_ROOT / "runtime" / "cua-node" / "dist" / "cli.js"
+    office_tools = REPO_ROOT / "runtime" / "cua-node" / "dist" / "office-tools.mjs"
     browser_build = REPO_ROOT / "packages" / "browser-use" / "build"
     browser_client = browser_build / "browser-client.mjs"
     sky_tarball = REPO_ROOT / "packages" / "sky-cua-js" / "out" / "sky-cua-0.1.0.tgz"
-    for path in (runtime_cli, browser_client, sky_tarball):
+    for path in (runtime_cli, office_tools, browser_client, sky_tarball):
         if not path.is_file() or path.is_symlink():
             raise AssemblyError(
                 f"first-party build output is missing: {path.relative_to(REPO_ROOT)}"
@@ -101,6 +102,11 @@ def _rebuild_first_party_outputs() -> dict[str, object]:
                 "path": "runtime/cua-node/dist/cli.js",
                 "sha256": sha256_file(runtime_cli),
                 "size_bytes": runtime_cli.stat().st_size,
+            },
+            "office_tools": {
+                "path": "runtime/cua-node/dist/office-tools.mjs",
+                "sha256": sha256_file(office_tools),
+                "size_bytes": office_tools.stat().st_size,
             },
             "browser_client": {
                 "path": "packages/browser-use/build/browser-client.mjs",
@@ -629,6 +635,7 @@ def _assert_producer_sources(commit: str, *, allow_development_dirty: bool) -> b
         "runtime/cua-node/src/cli.ts",
         "runtime/cua-node/src/host/runtime-manager.ts",
         "runtime/cua-node/src/kernel/kernel.ts",
+        "runtime/cua-node/src/office/index.ts",
         "runtime/cua-node/native/node_repl_darwin.c"
         if DARWIN
         else "runtime/cua-node/native/node_repl.c",

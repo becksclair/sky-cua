@@ -118,6 +118,7 @@ test("runtime capability contract has no process or loader escape hatch", () => 
       "acorn",
       "acornWalk",
       "canvas",
+      "office",
       "pdfjs",
       "pixelmatch",
       "playwright",

@@ -30,6 +30,18 @@
 			"gate_ids": []
 		},
 		{
+			"id": "fflate-license",
+			"component_ids": [
+				"fflate"
+			],
+			"kind": "license",
+			"status": "collected",
+			"planned_path": "notices/fflate-0.8.4.LICENSE",
+			"source_uri": "https://github.com/101arrowz/fflate/blob/v0.8.4/LICENSE",
+			"release_required": true,
+			"gate_ids": []
+		},
+		{
 			"id": "node-license",
 			"component_ids": [
 				"node-runtime"

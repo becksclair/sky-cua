@@ -24,6 +24,7 @@ LOCKED_NPM_PACKAGES = {
     "sharp_libvips_linux_x64": "@img/sharp-libvips-linux-x64",
     "canvas_linux_x64_gnu": "@napi-rs/canvas-linux-x64-gnu",
     "pixelmatch": "pixelmatch",
+    "fflate": "fflate",
 }
 
 
@@ -36,6 +37,7 @@ TOOLBOX = SOURCE / "references/toolbox.md"
 TOOLBOX_VERSION_PATTERNS = {
     r"Acorn (\S+) and": "acorn",
     r"Acorn Walk (\S+) for": "acorn-walk",
+    r"fflate (\S+) for": "fflate",
     r"Sharp (\S+) with": "sharp",
     r"libvips (\S+) for": "@img/sharp-libvips-linux-x64",
     r"`@napi-rs/canvas` (\S+) for": "@napi-rs/canvas",

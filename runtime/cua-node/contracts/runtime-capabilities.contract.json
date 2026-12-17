@@ -193,6 +193,7 @@
 			"acorn",
 			"acornWalk",
 			"canvas",
+			"office",
 			"pdfjs",
 			"pixelmatch",
 			"playwright",

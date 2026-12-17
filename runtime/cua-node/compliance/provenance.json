@@ -34,6 +34,20 @@
 			]
 		},
 		{
+			"component_id": "fflate",
+			"source_uri": "https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz",
+			"source_kind": "npm",
+			"expected_platform": "linux-x64-glibc",
+			"status": "cleared",
+			"resolved": true,
+			"artifact_sha256": "5c5bc819227ed4321c6d142ea1ef12963889b74d038d3e457dcac515096ce696",
+			"sha256_scope": "prepared-package-tree-manifest",
+			"evidence": [
+				"Exact fflate 0.8.4 prepared package tree and registry integrity are bound by runtime-lock.json.",
+				"MIT license copied byte-for-byte from lib/node_modules/fflate/LICENSE to notices/fflate-0.8.4.LICENSE."
+			]
+		},
+		{
 			"component_id": "node-runtime",
 			"source_uri": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz",
 			"source_kind": "official-release",

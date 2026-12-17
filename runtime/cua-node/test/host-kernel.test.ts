@@ -537,6 +537,7 @@ test("nodeRepl exposes deeply frozen runtime metadata and fixed loaders", async 
         "acorn",
         "acornWalk",
         "canvas",
+        "office",
         "pdfjs",
         "pixelmatch",
         "playwright",

@@ -292,6 +292,20 @@ def refresh_assembled_trees(
             "sha256": generated["sha256"],
             "size_bytes": generated["size_bytes"],
         }
+    for first_party in ("@heliasar/office-tools",):
+        generated_fp = next(
+            (item for item in generated_runtime["packages"] if item["name"] == first_party),
+            None,
+        )
+        template_fp = next(
+            (item for item in runtime_lock["packages"] if item["name"] == first_party),
+            None,
+        )
+        if generated_fp is not None and template_fp is not None:
+            template_fp["version"] = generated_fp["version"]
+            template_fp["sha256"] = generated_fp["sha256"]
+            template_fp["size_bytes"] = generated_fp["size_bytes"]
+            template_fp["integrity"] = generated_fp["integrity"]
 
 
 def refresh(*, assemble: bool) -> list[str]:

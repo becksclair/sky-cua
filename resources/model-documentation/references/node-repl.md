@@ -12,4 +12,4 @@ Use ordinary Node globals including `Buffer`, `URL`, `Blob`, `fetch`, streams, t
 
 `nodeRepl.runtime` is the frozen verified runtime inventory. Its stable v1 keys are `version`, `root`, `node.{version,execPath}`, `modules.root`, `browser.{playwrightRoot,executablePath,executableKind}`, `pdfjs.{root,cMapUrl,standardFontDataUrl,wasmUrl,workerSrc}`, `tesseract.{tessdataRoot,languages}`, `licenses.root`, and `sbomPath`. Check an optional asset such as `browser.executablePath` or `pdfjs.wasmUrl` before use. The PDF and OCR examples use these generation-bound paths instead of checkout or downloaded assets.
 
-See `references/toolbox.md` for files, buffers, images, PDF, OCR, Canvas, pixel comparison, and standalone Playwright.
+See `references/toolbox.md` for files, buffers, Office documents (`.docx`, `.xlsx`, `.pptx`, Markdown to `.pdf` via `nodeRepl.loaders.office()`), images, PDF, OCR, Canvas, pixel comparison, and standalone Playwright.

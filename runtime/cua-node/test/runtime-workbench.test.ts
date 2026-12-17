@@ -47,6 +47,7 @@ test.skipIf(skipRuntime)(
         "acorn",
         "acornWalk",
         "canvas",
+        "office",
         "pdfjs",
         "pixelmatch",
         "playwright",
@@ -83,10 +84,16 @@ test.skipIf(skipRuntime)(
         `const browserUse = await import("@heliasar/browser-use");
          const canvasLoader = await nodeRepl.loaders.canvas();
          const canvasImport = await import("@napi-rs/canvas");
+         const officeLoader = await nodeRepl.loaders.office();
+         const officeImport = await import("@heliasar/office-tools");
+         const docxBuf = await officeLoader.renderOfficeBuffer({ format: "docx", markdown: "# Workbench\\n\\nHello Office." });
+         const docxRead = await officeLoader.readOffice(docxBuf);
          nodeRepl.write(JSON.stringify({
            browser: typeof browserUse.setupBrowserRuntime,
            namespace: canvasLoader === canvasImport,
            constructor: canvasImport.DOMMatrix === DOMMatrix,
+           office_namespace: officeLoader === officeImport,
+           office_roundtrip: docxRead.format === "docx" && docxRead.markdown.includes("Hello Office."),
          }));`,
         {
           requestId: 4,
@@ -98,6 +105,8 @@ test.skipIf(skipRuntime)(
         browser: "function",
         namespace: true,
         constructor: true,
+        office_namespace: true,
+        office_roundtrip: true,
       });
     } finally {
       await manager.close();

@@ -196,6 +196,27 @@ describe("runtime asset discovery", () => {
     );
   });
 
+  test("classifies macOS Brave Origin app bundle paths", () => {
+    const root = tempRoot("configured-macos-brave-origin");
+    const browserPath = join(
+      root,
+      "Applications/Brave Origin Nightly.app/Contents/MacOS/Brave Origin Nightly",
+    );
+    write(browserPath, "#!/bin/sh\nexit 0\n");
+    chmodSync(browserPath, 0o755);
+
+    assert.deepEqual(
+      resolveDefaultBrowserExecutable(
+        { CUA_NODE_CHROMIUM_EXECUTABLE: browserPath, PATH: "" },
+        root,
+      ),
+      {
+        executablePath: browserPath,
+        executableKind: "brave-origin",
+      },
+    );
+  });
+
   for (const [path, asset, kind] of [
     ["bin/node", "Node executable", "file"],
     ["lib/node_modules", "Node module root", "directory"],

@@ -288,6 +288,10 @@ function buildCells(
   const malformedImagePath = path("malformed image.png");
   const malformedPdfPath = path("malformed document.pdf");
   const diffPath = path("pixel diff Δ.png");
+  const officeDocxPath = path("office report α.docx");
+  const officeXlsxPath = path("office sheet β.xlsx");
+  const officePptxPath = path("office deck γ.pptx");
+  const officePdfPath = path("office export δ.pdf");
   const transientPath = path("transient partial output.png");
   return [
     {
@@ -461,6 +465,57 @@ try { pixelmatchMedia(pixelLeft, Buffer.alloc(3), pixelDiff, 4, 4); } catch { si
 nodeRepl.write(JSON.stringify({ identical_pixels: identicalPixels, differing_pixels: differingPixels, size_mismatch_error: sizeMismatch }));`,
     },
     {
+      label: "office",
+      tool: "js",
+      code: String.raw`
+var officeMedia = await nodeRepl.loaders.office();
+var officeIdentity = officeMedia === (await import("@heliasar/office-tools"));
+await officeMedia.writeOffice(${JSON.stringify(officeDocxPath)}, {
+  title: "Acceptance Docx",
+  markdown: "# Office Acceptance\n\n**Bold** and *italic* with [link](https://example.com).\n\n- Alpha\n- Beta\n\n| Item | Qty |\n| --- | --- |\n| Widget | 42 |",
+});
+var docxRead = await officeMedia.readOffice(${JSON.stringify(officeDocxPath)});
+await officeMedia.writeOffice(${JSON.stringify(officeXlsxPath)}, {
+  data: {
+    sheets: [
+      { name: "Summary", rows: [["Metric", "Value"], ["Revenue", 1250], ["Active", true]] },
+      { name: "Notes", rows: [["Topic", "Detail"], ["Status", "Green"]] },
+    ],
+  },
+});
+var xlsxRead = await officeMedia.readOffice(${JSON.stringify(officeXlsxPath)});
+await officeMedia.writeOffice(${JSON.stringify(officePptxPath)}, {
+  markdown: "## Slide One\n\n- Point A\n- Point B\n\n> **Notes:** Presenter cue\n\n---\n\n## Slide Two\n\n| Key | Val |\n| --- | --- |\n| K1 | V1 |",
+});
+var pptxRead = await officeMedia.readOffice(${JSON.stringify(officePptxPath)});
+var legacyRejected = false;
+try { await officeMedia.readOffice(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])); } catch { legacyRejected = true; }
+var officePdfWrite = await officeMedia.writeOffice(${JSON.stringify(officePdfPath)}, {
+  title: "Office PDF Acceptance",
+  markdown: "# OFFICE PDF ACCEPTANCE\n\nGenerated via Playwright Chromium inside node_repl.\n\n| Column | Value |\n| --- | --- |\n| Status | Verified |",
+});
+var officePdfBytes = await fsMedia.readFile(${JSON.stringify(officePdfPath)});
+var officePdfTask = pdfLoader.getDocument({ ...pdfOptions, data: new Uint8Array(officePdfBytes) });
+var officePdfText = "";
+var officePdfPages = 0;
+try {
+  var officePdfDoc = await officePdfTask.promise;
+  officePdfPages = officePdfDoc.numPages;
+  var officePdfPage = await officePdfDoc.getPage(1);
+  officePdfText = (await officePdfPage.getTextContent()).items.map(function (item) { return (item.str || "") + (item.hasEOL ? "\n" : ""); }).join("").replace(/\s+/gu, " ").trim();
+} finally { await officePdfTask.destroy(); }
+nodeRepl.write(JSON.stringify({
+  identity: officeIdentity,
+  docx_ok: docxRead.format === "docx" && docxRead.markdown.includes("Office Acceptance") && docxRead.markdown.includes("Widget") && docxRead.markdown.includes("https://example.com"),
+  xlsx_ok: xlsxRead.format === "xlsx" && xlsxRead.sheets.length === 2 && xlsxRead.markdown.includes("1250") && xlsxRead.markdown.includes("Green"),
+  pptx_ok: pptxRead.format === "pptx" && pptxRead.slides.length === 2 && pptxRead.markdown.includes("Presenter cue") && pptxRead.markdown.includes("V1"),
+  legacy_rejected: legacyRejected,
+  pdf_bytes: officePdfWrite.bytes,
+  pdf_pages: officePdfPages,
+  pdf_text_ok: officePdfText.includes("OFFICE PDF ACCEPTANCE") && officePdfText.includes("Verified"),
+}));`,
+    },
+    {
       label: "malformed-and-abort",
       tool: "js",
       code: String.raw`
@@ -533,6 +588,10 @@ function verifyArtifacts(
   const pdfPngPath = join(root, "pdf text page.png");
   const pdfWebpPath = join(root, "pdf image page.webp");
   const diffPath = join(root, "pixel diff Δ.png");
+  const officeDocxPath = join(root, "office report α.docx");
+  const officeXlsxPath = join(root, "office sheet β.xlsx");
+  const officePptxPath = join(root, "office deck γ.pptx");
+  const officePdfPath = join(root, "office export δ.pdf");
   const png = fileEvidence(pngPath, "89504e470d0a1a0a");
   const canvasWebp = readFileSync(canvasWebpPath);
   if (
@@ -558,6 +617,12 @@ function verifyArtifacts(
     throw new Error("pdf image page.webp has an invalid WebP signature");
   const diff = fileEvidence(diffPath, "89504e470d0a1a0a");
   const sharpPng = fileEvidence(sharpPngPath, "89504e470d0a1a0a");
+  const officeDocx = fileEvidence(officeDocxPath, "504b0304");
+  const officeXlsx = fileEvidence(officeXlsxPath, "504b0304");
+  const officePptx = fileEvidence(officePptxPath, "504b0304");
+  const officePdf = readFileSync(officePdfPath);
+  if (officePdf.length < 512 || officePdf.subarray(0, 5).toString("ascii") !== "%PDF-")
+    throw new Error("office export PDF has an invalid signature or size");
   verifyDecodedImages(runtimeRoot, [
     {
       path: pngPath,
@@ -615,6 +680,7 @@ function verifyArtifacts(
   const pdfjs = cells["pdf-inputs"];
   const tesseract = cells["tesseract-inputs"];
   const pixelmatch = cells.pixelmatch;
+  const office = cells.office;
   const malformed = cells["malformed-and-abort"];
   const persistent = cells["persistent-cells"];
   const loopback = cells["loopback-cleanup"];
@@ -676,6 +742,17 @@ function verifyArtifacts(
   )
     throw new Error("pixelmatch output/error evidence is incomplete");
   if (
+    office?.identity !== true ||
+    office.docx_ok !== true ||
+    office.xlsx_ok !== true ||
+    office.pptx_ok !== true ||
+    office.legacy_rejected !== true ||
+    typeof office.pdf_pages !== "number" ||
+    office.pdf_pages < 1 ||
+    office.pdf_text_ok !== true
+  )
+    throw new Error(`office round-trip/PDF evidence is incomplete: ${JSON.stringify(office)}`);
+  if (
     malformed?.missing_file_error !== true ||
     malformed.malformed_image_error !== true ||
     malformed.malformed_pdf_error !== true ||
@@ -706,6 +783,12 @@ function verifyArtifacts(
     pdf_png_bytes: pdfPng.bytes ?? 0,
     pdf_webp_bytes: pdfWebp.length,
     diff_png_bytes: diff.bytes ?? 0,
+    office_docx_bytes: officeDocx.bytes ?? 0,
+    office_xlsx_bytes: officeXlsx.bytes ?? 0,
+    office_pptx_bytes: officePptx.bytes ?? 0,
+    office_pdf_bytes: officePdf.length,
+    office_pdf_pages: Number(office.pdf_pages ?? 0),
+    office_roundtrip_verified: true,
     canvas_png_sha256: png.sha256 ?? "",
     sharp_png_sha256: sharpPng.sha256 ?? "",
     pdf_png_sha256: pdfPng.sha256 ?? "",
@@ -737,6 +820,9 @@ async function runAcceptance(options: AcceptanceOptions): Promise<AcceptanceRepo
       TMPDIR: tempRoot,
       PATH: "/usr/bin:/bin",
       XDG_CACHE_HOME: join(tempRoot, "cache"),
+      ...(process.env.CUA_NODE_CHROMIUM_EXECUTABLE
+        ? { CUA_NODE_CHROMIUM_EXECUTABLE: process.env.CUA_NODE_CHROMIUM_EXECUTABLE }
+        : {}),
     },
   });
   const child = session.child;

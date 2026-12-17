@@ -56,10 +56,10 @@ updates:
     groups:
       cua-node-pinned-security:
         applies-to: security-updates
-        patterns: ["sharp", "@img/sharp-*", "semver", "acorn", "acorn-walk"]
+        patterns: ["sharp", "@img/sharp-*", "semver", "acorn", "acorn-walk", "fflate"]
       cua-node-pinned:
         applies-to: version-updates
-        patterns: ["sharp", "@img/sharp-*", "semver", "acorn", "acorn-walk"]
+        patterns: ["sharp", "@img/sharp-*", "semver", "acorn", "acorn-walk", "fflate"]
       bun-security:
         applies-to: security-updates
         patterns: ["*"]

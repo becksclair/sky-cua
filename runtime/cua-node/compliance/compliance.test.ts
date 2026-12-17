@@ -22,6 +22,7 @@ const expectedComponents = new Map<
 >([
   ["acorn", { version: pin("acorn"), disposition: "routine-notice-clearance" }],
   ["acorn-walk", { version: pin("acorn-walk"), disposition: "routine-notice-clearance" }],
+  ["fflate", { version: pin("fflate"), disposition: "routine-notice-clearance" }],
   ["ajv", { version: "8.20.0", disposition: "routine-notice-clearance" }],
   ["fast-deep-equal", { version: "3.1.3", disposition: "routine-notice-clearance" }],
   ["fast-uri", { version: "3.1.9", disposition: "routine-notice-clearance" }],
@@ -283,6 +284,13 @@ test("PDF data, Canvas package, and pixelmatch licenses match shipped bytes", as
       },
     ],
     [
+      "fflate",
+      {
+        license: "MIT",
+        sha256: "5c5bc819227ed4321c6d142ea1ef12963889b74d038d3e457dcac515096ce696",
+      },
+    ],
+    [
       "pdfjs-cmaps",
       {
         license: "BSD-3-Clause",
@@ -331,6 +339,10 @@ test("PDF data, Canvas package, and pixelmatch licenses match shipped bytes", as
     [
       "notices/acorn-walk-8.3.5.LICENSE",
       "c2d8184ea9becd063aa40be243e8c6ec2c4f72828fdfe4b0752664ef73e96ed3",
+    ],
+    [
+      "notices/fflate-0.8.4.LICENSE",
+      "0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551",
     ],
     [
       "notices/pdfjs-cmaps.LICENSE",

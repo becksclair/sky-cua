@@ -111,17 +111,40 @@ const BROWSER_KINDS = new Set<BrowserExecutableKind>([
   "chromium",
 ]);
 
-const BROWSER_EXECUTABLE_CANDIDATES: ReadonlyArray<
+const LINUX_BROWSER_EXECUTABLE_CANDIDATES: ReadonlyArray<
   readonly [path: string, kind: BrowserExecutableKind]
 > = [
   ["/opt/brave-origin-bin/brave", "brave-origin"],
   ["/opt/google/chrome/chrome", "chrome"],
 ];
 
+const DARWIN_BROWSER_EXECUTABLE_CANDIDATES: ReadonlyArray<
+  readonly [path: string, kind: BrowserExecutableKind]
+> = [
+  ["/Applications/Brave Origin.app/Contents/MacOS/Brave Origin", "brave-origin"],
+  [
+    "/Applications/Brave Origin Nightly.app/Contents/MacOS/Brave Origin Nightly",
+    "brave-origin",
+  ],
+  ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "brave"],
+  [
+    "/Applications/Brave Browser Beta.app/Contents/MacOS/Brave Browser Beta",
+    "brave",
+  ],
+  [
+    "/Applications/Brave Browser Nightly.app/Contents/MacOS/Brave Browser Nightly",
+    "brave",
+  ],
+  ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "chrome"],
+  ["/Applications/Chromium.app/Contents/MacOS/Chromium", "chromium"],
+];
+
 function executableKind(path: string): BrowserExecutableKind {
   const normalizedPath = path.toLowerCase();
   const name = basename(normalizedPath);
-  if (normalizedPath.includes("brave-origin")) return "brave-origin";
+  if (normalizedPath.includes("brave-origin") || normalizedPath.includes("brave origin")) {
+    return "brave-origin";
+  }
   if (name.includes("brave")) return "brave";
   if (name.includes("chrome")) return "chrome";
   return "chromium";
@@ -151,7 +174,11 @@ export function resolveDefaultBrowserExecutable(
       executableKind: executableKind(configured),
     };
   }
-  for (const [path, kind] of BROWSER_EXECUTABLE_CANDIDATES) {
+  const candidates =
+    process.platform === "darwin"
+      ? DARWIN_BROWSER_EXECUTABLE_CANDIDATES
+      : LINUX_BROWSER_EXECUTABLE_CANDIDATES;
+  for (const [path, kind] of candidates) {
     if (isExecutable(path))
       return { executablePath: path, executableKind: kind };
   }
