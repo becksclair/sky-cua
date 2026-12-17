@@ -151,6 +151,8 @@ describe("cua-js service protocol fixture", () => {
       health: "idempotent_read",
       list_windows: "idempotent_read",
       mac_appshot: "idempotent_read",
+      mac_compact_map: "idempotent_read",
+      mac_operator_session: "non_idempotent_mutation",
       mac_action: "non_idempotent_mutation",
       click: "non_idempotent_mutation",
       drag: "non_idempotent_mutation",

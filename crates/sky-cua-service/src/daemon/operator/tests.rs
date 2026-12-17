@@ -875,6 +875,7 @@ fn a_session_that_is_over_keeps_no_input() {
     let control = super::Control(Arc::new(Shared {
         latest: watch::Sender::new(machine.seq()),
         machine: Mutex::new(machine),
+        local_monitor: Mutex::new(None),
     }));
     let mut intake = Intake::default();
     intake.extend(b"{\"v\":1,");

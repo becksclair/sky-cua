@@ -266,6 +266,14 @@ impl LocalControl for Session {
         let state = self.control.lock();
         state.phase == Phase::Armed && state.revision == mark && !state.expired(Instant::now())
     }
+
+    fn input_idle(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if native::idle_input().is_err() {
+            return false;
+        }
+        self.control.lock().idle()
+    }
 }
 
 impl Drop for Session {

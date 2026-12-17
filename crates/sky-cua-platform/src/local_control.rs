@@ -25,4 +25,9 @@ pub trait LocalControl: Send + Sync {
     /// Returns false if anything interrupted since `mark`, or if input is held
     /// down now.
     fn ready(&self, mark: u64) -> bool;
+
+    /// True when no keys, modifiers, or mouse buttons are currently held down.
+    fn input_idle(&self) -> bool {
+        true
+    }
 }

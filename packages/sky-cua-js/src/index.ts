@@ -2,8 +2,56 @@ import { resolveSkyConfig } from "./config";
 import { createLinuxClient, linuxOwnKeys, type LinuxClient } from "./targets/linux";
 import { createMacClient, type MacClient } from "./targets/mac";
 
-export type { MacClient, MacApp, MacCaptureInput, MacObservation, MacCaptureResult, MacOptions } from "./targets/mac";
-export type { MacAppShot, MacElement, MacWindow, MacWindowTarget } from "./protocol/generated";
+export type {
+  MacApp,
+  MacCaptureInput,
+  MacCaptureResult,
+  MacClient,
+  MacCompactMapInput,
+  MacCompactMapResult,
+  MacObservation,
+  MacOperatorCommandInput,
+  MacOperatorPollInput,
+  MacOperatorPressInput,
+  MacOperatorProposeInput,
+  MacOperatorResumeInput,
+  MacOperatorSequenceInput,
+  MacOperatorSessionHandle,
+  MacOperatorSessionOpenInput,
+  MacOptions
+} from "./targets/mac";
+export type {
+  CompactContextUpdate,
+  CompactPruningMode,
+  ControlLayer,
+  MacAppShot,
+  MacCompactMapOptions,
+  MacElement,
+  MacSequence,
+  MacSequenceEvidence,
+  MacSequenceStep,
+  MacWindow,
+  MacWindowTarget,
+  OperatorBasis,
+  OperatorCancelReason,
+  OperatorCloseReason,
+  OperatorCommand,
+  OperatorControl,
+  OperatorControlMap,
+  OperatorEvent,
+  OperatorEventKind,
+  OperatorPauseReason,
+  OperatorPlan,
+  OperatorPress,
+  OperatorProposeOutcome,
+  OperatorProposeStatus,
+  OperatorRefusal,
+  OperatorRevisionCause,
+  OperatorSessionAction,
+  OperatorSessionMode,
+  OperatorSessionPhase,
+  OperatorSessionResult
+} from "./protocol/generated";
 export type { SkyConfig, SkyTarget } from "./config";
 export type {
   ActivateWindowInput,

@@ -198,3 +198,67 @@ async fn oversized_line_gets_error_response_and_connection_closes() {
         .expect("handle_stream should close cleanly after an oversized frame");
     let _ = writer_task.await;
 }
+
+#[tokio::test]
+async fn mac_operator_session_half_close_still_returns_final_response() {
+    use sky_cua_platform::model::{CuaRequestContext, OperatorSessionAction, OperatorSessionMode};
+
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let daemon = Arc::new(ServiceDaemon::new_for_tests());
+    let handle = tokio::spawn(handle_stream(server, daemon));
+
+    let (mut read_half, mut write_half) = tokio::io::split(client);
+    let request = ServiceRequest::MacOperatorSession {
+        context: CuaRequestContext {
+            session_id: "ipc-half-close".into(),
+            turn_id: "t1".into(),
+            appshot_id: None,
+            deadline_ms: None,
+        },
+        action: Box::new(OperatorSessionAction::Open {
+            target: None,
+            frontmost: true,
+            mode: OperatorSessionMode::Full,
+            ttl_ms: Some(10_000),
+            wait_ms: Some(500),
+            include_controls: false,
+        }),
+    };
+    let line = serde_json::to_string(&request).expect("encode MacOperatorSession");
+    write_half
+        .write_all(line.as_bytes())
+        .await
+        .expect("write request");
+    write_half.write_all(b"\n").await.expect("write newline");
+    // Immediately half-close write side (matching MCP cancellation signal).
+    write_half
+        .shutdown()
+        .await
+        .expect("shut down client write half");
+
+    let mut reader = BufReader::new(&mut read_half);
+    let mut response_line = String::new();
+    let bytes = reader
+        .read_line(&mut response_line)
+        .await
+        .expect("read final response after half-close");
+    assert!(
+        bytes > 0,
+        "server must return a final JSON reply on half-close rather than EOF"
+    );
+    let response: sky_cua_platform::model::ServiceResponse =
+        serde_json::from_str(response_line.trim_end()).expect("parse final response");
+    assert!(
+        matches!(
+            response,
+            sky_cua_platform::model::ServiceResponse::Error { .. }
+                | sky_cua_platform::model::ServiceResponse::MacOperatorSession { .. }
+        ),
+        "unexpected response: {response:?}"
+    );
+
+    handle
+        .await
+        .expect("handle_stream task should not panic")
+        .expect("handle_stream should finish cleanly after half-close");
+}

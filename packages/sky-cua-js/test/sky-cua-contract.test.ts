@@ -62,7 +62,19 @@ async function expectReject(operation: Promise<unknown>, code: string): Promise<
 function actionResponse(
   request: Exclude<
     ServiceRequest,
-    { type: "health" | "get_screenshot" | "activate_window" | "appshot_capture" | "cancel_turn" | "mac_appshot" | "mac_action" | "list_windows" }
+    {
+      type:
+        | "health"
+        | "get_screenshot"
+        | "activate_window"
+        | "appshot_capture"
+        | "cancel_turn"
+        | "mac_appshot"
+        | "mac_compact_map"
+        | "mac_operator_session"
+        | "mac_action"
+        | "list_windows";
+    }
   >
 ): ActionResponse {
   return {
@@ -989,7 +1001,7 @@ describe("Node 24 release surface", () => {
     expect(result.exitCode).toBe(1);
     expect(rerun.exitCode).toBe(0);
     expect(new TextDecoder().decode(rerun.stdout)).toEqual(
-      "[\"activate_window\",\"appshot_capture\",\"click\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"perform_action\",\"perform_secondary_action\",\"press\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
+      "[\"activate_window\",\"appshot_capture\",\"click\",\"compactMap\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"openOperatorSession\",\"perform_action\",\"perform_secondary_action\",\"press\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
     );
   });
 });

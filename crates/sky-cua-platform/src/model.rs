@@ -8,6 +8,7 @@ pub mod compact_context;
 mod content;
 mod guidance;
 mod observation;
+pub mod operator_session;
 mod phone;
 mod phone_capability;
 mod phone_direct;
@@ -75,6 +76,17 @@ pub use observation::{
     ObservationConfidence, ObservationDisplay, ObservationMark, ObservationReuse,
     ObservationStatus, ObservationSurface,
 };
+pub use operator_session::{
+    OPERATOR_SESSION_DEFAULT_OPEN_WAIT_MS, OPERATOR_SESSION_DEFAULT_SETTLE_MS,
+    OPERATOR_SESSION_DEFAULT_TTL_MS, OPERATOR_SESSION_MAX_ID_BYTES,
+    OPERATOR_SESSION_MAX_POLL_WAIT_MS, OPERATOR_SESSION_MAX_SETTLE_MS, OPERATOR_SESSION_MAX_TTL_MS,
+    OPERATOR_SESSION_MIN_TTL_MS, OPERATOR_SESSION_PROTOCOL_VERSION, OperatorBasis,
+    OperatorCancelReason, OperatorCloseReason, OperatorCommand, OperatorControl,
+    OperatorControlMap, OperatorEvent, OperatorEventKind, OperatorPauseReason, OperatorPlan,
+    OperatorPress, OperatorProposeOutcome, OperatorProposeStatus, OperatorRefusal,
+    OperatorRevisionCause, OperatorSessionAction, OperatorSessionMode, OperatorSessionPhase,
+    OperatorSessionResult,
+};
 pub use phone::{
     PHONE_SMS_QUERY_SCHEMA, PhoneAccessibilityNode, PhoneAccessibilitySummary,
     PhoneAccessibilityTreeRequest, PhoneAccessibilityTreeResponse, PhoneActionResponse,
@@ -135,9 +147,9 @@ pub use service::{
     CUA_SERVICE_PROTOCOL_VERSION, CUA_SERVICE_VERSION, CuaActionRequest, CuaBackendRequest,
     CuaBackendResponse, CuaCancelStatus, CuaCancellation, CuaMouseButton, CuaRequestContext,
     CuaScreenshot, CuaScrollDirection, MAC_BACKGROUND_ONLY_V1, MAC_COMPACT_MAP_V1,
-    MAC_CUA_CAPABILITIES, MAC_EFFECT_V1, MacControlAction, MacDragDestination, MacOperation,
-    MacWindowTarget, ServiceRequest, ServiceResponse, SessionPresenceAction,
-    browser_control_mode_capability, browser_control_mode_from_capabilities,
+    MAC_CUA_CAPABILITIES, MAC_EFFECT_V1, MAC_OPERATOR_SESSION_V1, MacControlAction,
+    MacDragDestination, MacOperation, MacWindowTarget, ServiceRequest, ServiceResponse,
+    SessionPresenceAction, browser_control_mode_capability, browser_control_mode_from_capabilities,
     cua_service_capabilities, cua_service_capabilities_for_input_backend,
 };
 

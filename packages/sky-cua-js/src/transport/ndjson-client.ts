@@ -297,11 +297,19 @@ export class SkyCuaTransport {
       state.active = true;
       return this.performAction(request, options, state);
     };
+    const isMacMutation =
+      request.type === "mac_action" ||
+      (request.type === "mac_operator_session" && request.action.op === "propose");
     const timed = (work: typeof run) =>
-      this.withDeadline(work, request.type, options.context, state, options.signal);
+      this.withDeadline(work, request.type, isMacMutation, options.context, state, options.signal);
     // Darwin observations can expire while waiting. Legacy desktop calls
     // retain their negotiated budget starting when they own the connection.
-    const mac = request.type === "mac_action" || request.type === "mac_appshot" || request.type === "list_windows";
+    const mac =
+      request.type === "mac_action" ||
+      request.type === "mac_appshot" ||
+      request.type === "mac_compact_map" ||
+      request.type === "mac_operator_session" ||
+      request.type === "list_windows";
     const queued = mac
       ? timed(() => prior.then(run))
       : prior.then(() => options.context === undefined ? run() : timed(run));
@@ -420,14 +428,21 @@ export class SkyCuaTransport {
         // expired health probe must never resume on a later turn's socket.
         const connection = this.actionConnection!;
         const response = await connection.request(request, () => { state.wrote = true; }).catch((error: unknown) => {
-          if (!state.cancelled && request.type === "mac_action" && state.wrote) {
+          const isMacMutation =
+            request.type === "mac_action" ||
+            (request.type === "mac_operator_session" && request.action.op === "propose");
+          if (!state.cancelled && isMacMutation && state.wrote) {
             this.dropActionConnection();
             throw this.unknownOutcome(request.context, error);
           }
           throw error;
         });
         if (isServiceError(response)) {
-          if (request.type === "mac_action") {
+          if (
+            request.type === "mac_action" ||
+            request.type === "mac_compact_map" ||
+            request.type === "mac_operator_session"
+          ) {
             // Protocol v1 serializes errors as {type, code, message}. There
             // is one outstanding request on this connection. If a peer
             // supplies correlation fields, require both to agree.
@@ -575,6 +590,7 @@ export class SkyCuaTransport {
   private async withDeadline(
     operation: () => Promise<TransportResponse>,
     type: TransportRequest["type"],
+    isMacMutation: boolean,
     context: RequestContext | undefined,
     state: RequestState,
     signal?: AbortSignal
@@ -611,7 +627,12 @@ export class SkyCuaTransport {
           return;
         }
         state.cancelled = true;
-        const draining = state.wrote && (type === "mac_action" || type === "mac_appshot");
+        const draining =
+          state.wrote &&
+          (type === "mac_action" ||
+            type === "mac_appshot" ||
+            type === "mac_compact_map" ||
+            type === "mac_operator_session");
         if (draining) {
           // CancelTurn acknowledges the signal, not release of the turn ID.
           // Let the caller return promptly but keep the queue reserved until
@@ -626,7 +647,7 @@ export class SkyCuaTransport {
         }
         if (draining) {
           const error = cancellationError(reason);
-          const failure = type === "mac_action" ? this.unknownOutcome(context, error) : error;
+          const failure = isMacMutation ? this.unknownOutcome(context, error) : error;
           void this.waitForCancel(context, reason).catch(() => false).then((registered) => {
             // CancelTurn can reach the daemon before dispatch registration.
             // In that case EOF still cancels this specific request.
@@ -705,6 +726,36 @@ export class SkyCuaTransport {
       if (response.type !== "mac_action" || response.session_id !== request.context.session_id ||
           response.turn_id !== request.context.turn_id || response.snapshot_id !== request.snapshot_id) {
         throw this.unknownOutcome(request.context);
+      }
+      return;
+    }
+    if (request.type === "mac_compact_map") {
+      if (
+        response.type !== "mac_compact_map" ||
+        response.session_id !== request.context.session_id ||
+        response.turn_id !== request.context.turn_id
+      ) {
+        throw new SkyCuaError(
+          "SKY_CUA_INVALID_REQUEST",
+          "The sky-cua service returned an invalid or mismatched compact map response."
+        );
+      }
+      return;
+    }
+    if (request.type === "mac_operator_session") {
+      if (
+        response.type !== "mac_operator_session" ||
+        response.session_id !== request.context.session_id ||
+        response.turn_id !== request.context.turn_id ||
+        typeof response.result !== "object" ||
+        response.result === null
+      ) {
+        throw request.action.op === "propose"
+          ? this.unknownOutcome(request.context)
+          : new SkyCuaError(
+              "SKY_CUA_INVALID_REQUEST",
+              "The sky-cua service returned an invalid or mismatched operator session response."
+            );
       }
       return;
     }

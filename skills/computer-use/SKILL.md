@@ -36,6 +36,23 @@ receipt reports `verified`. If using the installed Node REPL, start the service
 through the desktop client first and use
 `const {sky} = await import('@heliasar/sky-cua')` with a fresh
 `sky.get_app_state` observation (JavaScript actions return outcomes only).
+For repeated fast interactions in one macOS window without per-step screenshots,
+open an interruptible operator session (`desktop_operator_session` in MCP, or
+`sky.openOperatorSession({ target })` in JS):
+- **Named multi-step plan without per-step images:** call `open` (default `full`
+  mode grants immediate authority and arms local takeover: Escape stops, user
+  activity pauses), inspect the compact control map and `basis`/`snapshot_id`,
+  and `propose` one checked `press` or a 2–4 step `sequence` at that exact
+  `basis`. Never split or silently replay a failed plan; inspect `propose.verified`
+  and `propose.skipped`, then `poll` for a fresh `basis`.
+- **Read-only inspection:** open with `mode: "read_only"` (or call
+  `sky.compactMap({ target })`) when you only need current controls without
+  mutation authority or reserving the window.
+- **Pause/resume & visual fallback:** after user activity pauses a session, call
+  `resume` (default 300 ms quiet-input settle window) to re-observe before
+  planning again. When controls cannot explain a canvas or unlabeled target,
+  fall back to `observe(surface="desktop")` + `desktop_pointer`. Always `close`
+  the operator session when finished so the window and takeover tap are released.
 Report missing access before continuing.
 
 ## Mandatory plan fields

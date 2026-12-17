@@ -3,7 +3,7 @@
 //! Commands run through [`ServiceDaemon::run_sequence`], so the desktop lane
 //! stays the only writer for MCP, JavaScript and this session. The design is
 //! in `docs/features/operator-session.md`.
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use futures_util::future::BoxFuture;
 use sky_cua_platform::early_read;
@@ -20,13 +20,18 @@ use super::observation::torn;
 use super::sequence::SequenceWatch;
 use super::*;
 use crate::snapshot_manager::{Caller, DRAG_CALLER, caller};
-use contract::{CloseReason, ControlMap, Event, Intake, PauseReason, Plan, Press, Refusal};
+#[cfg(test)]
+use contract::Event;
+use contract::{CloseReason, ControlMap, Intake, PauseReason, Plan, Press, Refusal};
 use machine::{Admitted, Draft, Machine, Observation, Phase, ReadTicket, Scope, Stops};
 
 pub(super) mod contract;
 pub(super) mod machine;
+pub(super) mod public;
 #[cfg(test)]
 pub(super) mod tests;
+
+pub(in crate::daemon) use public::PublicOperatorManager;
 
 /// Within the sequence executor's own limit.
 const PRESS_DEADLINE_MS: u32 = 5_000;
@@ -34,6 +39,9 @@ const PRESS_DEADLINE_MS: u32 = 5_000;
 struct Shared {
     machine: Mutex<Machine>,
     latest: watch::Sender<u64>,
+    /// Weak handle to the active monitor owned by `run_operator`. Never keeps
+    /// the event tap alive past `run_operator`'s exit.
+    local_monitor: Mutex<Option<Weak<dyn LocalControl>>>,
 }
 
 /// Can only reduce authority. Holders never wait for the writer, a model or a
@@ -50,8 +58,10 @@ pub(super) struct Operator(Control);
 
 /// Reads what a planner may see. It holds no authority, and sends nothing
 /// anywhere.
+#[cfg(test)]
 pub(super) struct Planner(Control);
 
+#[cfg(test)]
 pub(super) struct Subscriber {
     control: Control,
     latest: watch::Receiver<u64>,
@@ -67,15 +77,18 @@ impl Control {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let open = !machine.over();
+        let phase = machine.phase();
         let result = act(&mut machine);
         let seq = machine.seq();
         // A close has no event until the drain, and the drain waits for it.
+        // Command admission moves Ready -> Working without emitting an event.
         let closing = open && machine.over();
+        let phase_changed = machine.phase() != phase;
         drop(machine);
         self.0.latest.send_if_modified(|latest| {
             let newer = *latest < seq;
             *latest = seq.max(*latest);
-            newer || closing
+            newer || closing || phase_changed
         });
         result
     }
@@ -97,6 +110,7 @@ impl Control {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn revoke(&self, scope: Scope) {
         self.with(|m| m.revoke(scope));
     }
@@ -130,12 +144,40 @@ impl Control {
         self.with(|m| m.phase() == Phase::Closed)
     }
 
+    #[cfg(test)]
     pub(super) fn subscribe(&self) -> Subscriber {
         Subscriber {
             control: self.clone(),
             latest: self.0.latest.subscribe(),
             seen: 0,
         }
+    }
+
+    pub(super) fn subscribe_latest(&self) -> watch::Receiver<u64> {
+        self.0.latest.subscribe()
+    }
+
+    pub(super) fn seq(&self) -> u64 {
+        self.with(|m| m.seq())
+    }
+
+    pub(super) fn session_id(&self) -> String {
+        self.with(|m| m.session().to_owned())
+    }
+
+    pub(super) fn touch(&self) {
+        self.with(|m| m.touch_now(Instant::now()));
+    }
+
+    pub(super) fn local_mark_and_idle(&self) -> Option<(u64, bool)> {
+        let weak = self
+            .0
+            .local_monitor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let local = weak.upgrade()?;
+        Some((local.mark(), local.input_idle()))
     }
 }
 
@@ -156,11 +198,13 @@ impl Operator {
         self.0.clone()
     }
 
+    #[cfg(test)]
     pub(super) fn planner(&self) -> Planner {
         Planner(self.control())
     }
 }
 
+#[cfg(test)]
 impl Planner {
     /// The controls of the snapshot that the last `planning` or `ready` event
     /// named. `None` once a command, a pause or newer state has replaced it.
@@ -175,6 +219,7 @@ impl Drop for Operator {
     }
 }
 
+#[cfg(test)]
 impl Subscriber {
     /// Waits for events. The count says how many this reader missed. A reader
     /// that falls behind loses the oldest events and delays nobody.
@@ -242,7 +287,7 @@ impl Drop for Job {
 }
 
 /// Armed by the first read, which needs a mutation grant.
-type Local = OnceCell<Box<dyn LocalControl>>;
+type Local = OnceCell<Arc<dyn LocalControl>>;
 
 async fn drive<T>(task: &mut Option<BoxFuture<'_, T>>) -> T {
     match task {
@@ -254,14 +299,23 @@ async fn drive<T>(task: &mut Option<BoxFuture<'_, T>>) -> T {
 impl ServiceDaemon {
     /// Claims the only session slot. It stays claimed through pauses and until
     /// every read and command has drained.
+    #[cfg(test)]
     pub(super) fn begin_operator(
         &self,
         window: MacWindowTarget,
     ) -> Result<(Operator, Consent), Refusal> {
+        let owner = caller().ok_or(Refusal::NotOwner)?;
+        self.begin_operator_with_owner(window, owner)
+    }
+
+    pub(super) fn begin_operator_with_owner(
+        &self,
+        window: MacWindowTarget,
+        owner: Caller,
+    ) -> Result<(Operator, Consent), Refusal> {
         if !self.backend.supports_mac_cua() {
             return Err(Refusal::Unsupported);
         }
-        let owner = caller().ok_or(Refusal::NotOwner)?;
         let mut slot = self.operator.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.as_ref().is_some_and(Control::holds_slot) {
             return Err(Refusal::Busy);
@@ -271,6 +325,7 @@ impl ServiceDaemon {
         let control = Control(Arc::new(Shared {
             latest: watch::Sender::new(machine.seq()),
             machine: Mutex::new(machine),
+            local_monitor: Mutex::new(None),
         }));
         *slot = Some(control.clone());
         Ok((Operator(control.clone()), Consent(control)))
@@ -381,10 +436,18 @@ impl ServiceDaemon {
         ticket: &ReadTicket,
         local: &Local,
     ) -> Result<Observation, PauseReason> {
-        let arm = || {
-            let control = control.clone();
-            let interrupted: OnInterrupt = Arc::new(move |why| control.interrupted(why));
-            self.backend.arm_local_control(interrupted)
+        let arm = || async {
+            let on_interrupt_control = control.clone();
+            let interrupted: OnInterrupt =
+                Arc::new(move |why| on_interrupt_control.interrupted(why));
+            let boxed = self.backend.arm_local_control(interrupted).await?;
+            let arc: Arc<dyn LocalControl> = Arc::from(boxed);
+            *control
+                .0
+                .local_monitor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&arc));
+            Ok::<_, Interruption>(arc)
         };
         let local = local.get_or_try_init(arm).await.map_err(|why| match why {
             Interruption::Activity => PauseReason::Activity,

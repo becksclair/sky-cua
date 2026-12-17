@@ -1,0 +1,193 @@
+{
+  "capability": "mac.operator_session.v1",
+  "open_request": {
+    "type": "mac_operator_session",
+    "context": {
+      "session_id": "s",
+      "turn_id": "t-open"
+    },
+    "action": {
+      "op": "open",
+      "target": {
+        "window_id": "34",
+        "pid": 77
+      },
+      "frontmost": false,
+      "mode": "full",
+      "ttl_ms": 60000,
+      "wait_ms": 2000,
+      "include_controls": true
+    }
+  },
+  "poll_request": {
+    "type": "mac_operator_session",
+    "context": {
+      "session_id": "s",
+      "turn_id": "t-poll"
+    },
+    "action": {
+      "op": "poll",
+      "session_id": "op-1",
+      "caller_token": "tok-1",
+      "after_seq": 3,
+      "wait_ms": 500,
+      "include_controls": true
+    }
+  },
+  "propose_request": {
+    "type": "mac_operator_session",
+    "context": {
+      "session_id": "s",
+      "turn_id": "t-propose"
+    },
+    "action": {
+      "op": "propose",
+      "session_id": "op-1",
+      "caller_token": "tok-1",
+      "command": {
+        "id": 1,
+        "basis": {
+          "observation": 1,
+          "intent": 0,
+          "control": 1
+        },
+        "plan": {
+          "kind": "press",
+          "window": {
+            "window_id": "34",
+            "pid": 77
+          },
+          "snapshot_id": "snap-1",
+          "step": {
+            "id": 1,
+            "element_index": 0,
+            "effect": {
+              "kind": "window_title",
+              "expected": "Next"
+            }
+          }
+        }
+      },
+      "wait_ms": 3000,
+      "include_controls": false
+    }
+  },
+  "resume_request": {
+    "type": "mac_operator_session",
+    "context": {
+      "session_id": "s",
+      "turn_id": "t-resume"
+    },
+    "action": {
+      "op": "resume",
+      "session_id": "op-1",
+      "caller_token": "tok-1",
+      "settle_ms": 300,
+      "wait_ms": 2000,
+      "include_controls": true
+    }
+  },
+  "close_request": {
+    "type": "mac_operator_session",
+    "context": {
+      "session_id": "s",
+      "turn_id": "t-close"
+    },
+    "action": {
+      "op": "close",
+      "session_id": "op-1",
+      "caller_token": "tok-1"
+    }
+  },
+  "open_response": {
+    "type": "mac_operator_session",
+    "session_id": "s",
+    "turn_id": "t-open",
+    "result": {
+      "session_id": "op-1",
+      "caller_token": "tok-1",
+      "mode": "full",
+      "phase": "ready",
+      "basis": {
+        "observation": 1,
+        "intent": 0,
+        "control": 1
+      },
+      "window": {
+        "window_id": "34",
+        "pid": 77
+      },
+      "snapshot_id": "snap-1",
+      "appshot_id": "shot-1",
+      "early_read_holds": true,
+      "controls": {
+        "window_title": "Start",
+        "controls": [
+          {
+            "element_index": 0,
+            "role": "button",
+            "name": "North",
+            "state_flags": ["enabled"],
+            "semantic_actions": ["click"]
+          }
+        ]
+      },
+      "events": [
+        {
+          "v": 1,
+          "session": "op-1",
+          "seq": 1,
+          "event": {
+            "type": "begin",
+            "window": {
+              "window_id": "34",
+              "pid": 77
+            }
+          }
+        }
+      ],
+      "last_seq": 1,
+      "missed_events": 0
+    }
+  },
+  "propose_response": {
+    "type": "mac_operator_session",
+    "session_id": "s",
+    "turn_id": "t-propose",
+    "result": {
+      "session_id": "op-1",
+      "mode": "full",
+      "phase": "observing",
+      "basis": {
+        "observation": 1,
+        "intent": 0,
+        "control": 1
+      },
+      "window": {
+        "window_id": "34",
+        "pid": 77
+      },
+      "events": [],
+      "last_seq": 4,
+      "missed_events": 0,
+      "propose": {
+        "command_id": 1,
+        "status": "verified",
+        "verified": [
+          {
+            "id": 1,
+            "elapsed_us": 4200,
+            "effect": {
+              "outcome": "verified",
+              "possible_write": true,
+              "revision": 1,
+              "reads": 1,
+              "fallback_reads": 0
+            }
+          }
+        ],
+        "skipped": []
+      }
+    }
+  }
+}

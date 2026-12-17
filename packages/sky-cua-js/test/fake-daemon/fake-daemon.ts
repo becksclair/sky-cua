@@ -175,6 +175,32 @@ function defaultResponse(request: TransportRequest): TransportResponse {
           diagnostics: []
         }
       };
+    case "mac_compact_map":
+      return {
+        type: "mac_compact_map",
+        session_id: request.context.session_id,
+        turn_id: request.context.turn_id,
+        window: request.target ?? { window_id: "34", pid: 77 },
+        update: { kind: "reset" },
+        ax_round_trips: 1
+      };
+    case "mac_operator_session":
+      return {
+        type: "mac_operator_session",
+        session_id: request.context.session_id,
+        turn_id: request.context.turn_id,
+        result: {
+          session_id: "op-1",
+          caller_token: "tok-1",
+          mode: "full",
+          phase: "ready",
+          basis: { observation: 1, intent: 0, control: 1 },
+          window: { window_id: "34", pid: 77 },
+          events: [],
+          last_seq: 1,
+          missed_events: 0
+        }
+      };
     default:
       return {
         type: request.type,

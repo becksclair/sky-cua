@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sky_cua_platform::model::{
     CuaCancellation, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStop as Stop,
-    MacWindowTarget, RectF,
+    MacWindowTarget, OperatorSessionPhase, RectF,
 };
 use tokio::time::Instant;
 
@@ -106,6 +106,7 @@ pub struct Machine {
     grants: [Option<Grant>; 3],
     generation: u64,
     observation: Option<Observation>,
+    early_read_holds: Option<bool>,
     reading: Option<(u64, CuaCancellation)>,
     draft: Option<Draft>,
     reads: u64,
@@ -113,6 +114,7 @@ pub struct Machine {
     /// A server may still have a read, a press or the monitor open.
     served: bool,
     last_command: u64,
+    pre_cancelled: VecDeque<u64>,
     idle_at: Instant,
     journal: VecDeque<Event>,
     seq: u64,
@@ -129,12 +131,14 @@ impl Machine {
             grants: [const { None }; 3],
             generation: 0,
             observation: None,
+            early_read_holds: None,
             reading: None,
             draft: None,
             reads: 0,
             running: None,
             served: false,
             last_command: 0,
+            pre_cancelled: VecDeque::new(),
             idle_at: now + IDLE,
             journal: VecDeque::with_capacity(JOURNAL),
             seq: 0,
@@ -147,8 +151,59 @@ impl Machine {
         self.phase
     }
 
+    pub fn phase_wire(&self) -> OperatorSessionPhase {
+        match self.phase {
+            Phase::Stopped => OperatorSessionPhase::Stopped,
+            Phase::Observing => OperatorSessionPhase::Observing,
+            Phase::Ready => OperatorSessionPhase::Ready,
+            Phase::Working => OperatorSessionPhase::Working,
+            Phase::Paused => OperatorSessionPhase::Paused,
+            Phase::Closing(_) => OperatorSessionPhase::Closing,
+            Phase::Closed => OperatorSessionPhase::Closed,
+        }
+    }
+
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub fn basis(&self) -> Basis {
+        self.basis
+    }
+
     pub fn window(&self) -> &MacWindowTarget {
         &self.window
+    }
+
+    pub fn running_command(&self) -> Option<u64> {
+        self.running.as_ref().map(|run| run.command)
+    }
+
+    pub fn current_observation_meta(&self) -> (Option<String>, Option<String>, Option<bool>) {
+        if let Some(observation) = &self.observation {
+            return (
+                Some(observation.snapshot_id.clone()),
+                Some(observation.appshot_id.clone()),
+                self.early_read_holds,
+            );
+        }
+        if let Some(draft) = &self.draft {
+            return (Some(draft.snapshot_id.clone()), None, None);
+        }
+        (None, None, None)
+    }
+
+    pub fn current_controls(&self) -> Option<Arc<ControlMap>> {
+        self.observation
+            .as_ref()
+            .map(|o| o.controls.clone())
+            .or_else(|| self.draft.as_ref().map(|d| d.controls.clone()))
+    }
+
+    pub fn touch_now(&mut self, now: Instant) {
+        if !self.over() {
+            self.touch(now);
+        }
     }
 
     /// Nothing may start any more. Native work may still have to drain.
@@ -202,6 +257,7 @@ impl Machine {
         }
     }
 
+    #[cfg(test)]
     pub fn revoke(&mut self, scope: Scope) {
         self.withdraw(scope, Cause::Revoked);
     }
@@ -296,6 +352,41 @@ impl Machine {
         None
     }
 
+    pub fn revise_intent(&mut self, now: Instant) {
+        if self.over() {
+            return;
+        }
+        self.touch(now);
+        self.revise();
+    }
+
+    pub fn cancel_command(&mut self, command: u64, now: Instant) {
+        if self.over() {
+            return;
+        }
+        self.touch(now);
+        if let Some(run) = self.running.as_ref().filter(|run| run.command == command) {
+            run.stop.between_steps.cancel();
+        }
+    }
+
+    /// Cancels `command` if running, or records it so an unread `Body::Propose`
+    /// already queued in the internal pipe cannot execute when later drained.
+    pub fn cancel_queued_or_running(&mut self, command: u64, now: Instant) {
+        if self.over() {
+            return;
+        }
+        self.touch(now);
+        if let Some(run) = self.running.as_ref().filter(|run| run.command == command) {
+            run.stop.between_steps.cancel();
+        } else if command > self.last_command && !self.pre_cancelled.contains(&command) {
+            if self.pre_cancelled.len() == JOURNAL {
+                self.pre_cancelled.pop_front();
+            }
+            self.pre_cancelled.push_back(command);
+        }
+    }
+
     fn revise(&mut self) {
         if self.over() {
             return;
@@ -311,6 +402,19 @@ impl Machine {
 
     /// The only way to a running command.
     pub fn admit(&mut self, command: Command, now: Instant) -> Result<Admitted, Refusal> {
+        if let Some(pos) = self.pre_cancelled.iter().position(|&id| id == command.id) {
+            self.pre_cancelled.remove(pos);
+            self.last_command = self.last_command.max(command.id);
+            if !self.over() {
+                self.emit(Kind::Cancelled {
+                    command: command.id,
+                    reason: CancelReason::Requested,
+                    verified: vec![],
+                    skipped: command.plan.steps().iter().map(|step| step.id).collect(),
+                });
+            }
+            return Err(Refusal::Stale);
+        }
         let repeated = command.id <= self.last_command;
         self.last_command = self.last_command.max(command.id);
         let checked = if repeated {
@@ -321,7 +425,10 @@ impl Machine {
         // An observation supports one command.
         let observation = checked.and_then(|()| self.observation.take().ok_or(Refusal::NotReady));
         let observation = match observation {
-            Ok(observation) => observation,
+            Ok(observation) => {
+                self.early_read_holds = None;
+                observation
+            }
             Err(reason) => {
                 if !self.over() {
                     self.emit(Kind::Refused {
@@ -370,6 +477,7 @@ impl Machine {
     }
 
     /// What a planner may see of the current observation, finished or not.
+    #[cfg(test)]
     pub fn controls(&self, snapshot_id: &str) -> Option<Arc<ControlMap>> {
         let observation = self.observation.as_ref();
         let observed = observation.map(|o| (&o.snapshot_id, &o.controls));
@@ -438,6 +546,7 @@ impl Machine {
             self.basis.observation += 1;
         }
         self.phase = Phase::Ready;
+        self.early_read_holds = Some(early_read_holds);
         self.emit(Kind::Ready {
             basis: self.basis,
             appshot_id: observation.appshot_id.clone(),
@@ -530,6 +639,7 @@ impl Machine {
     fn invalidate(&mut self) {
         self.basis.control += 1;
         self.observation = None;
+        self.early_read_holds = None;
         self.draft = None;
         if let Some((_, cancel)) = self.reading.take() {
             cancel.cancel();

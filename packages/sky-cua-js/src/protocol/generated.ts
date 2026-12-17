@@ -238,9 +238,284 @@ export type MacAppShotRequest = {
   flags?: AppShotCaptureFlags;
 };
 
+export type ControlLayer = "window" | "dialog" | "popover" | "menu";
+export type CompactPruningMode = "safe" | "preserve_hierarchy";
+
+export type MacCompactMapOptions = {
+  base_revision?: number;
+  max_elements?: number;
+  max_response_bytes?: number;
+  focus_id?: number;
+  target_id?: number;
+  pruning?: CompactPruningMode;
+};
+
+export type MacCompactMapRequest = {
+  type: "mac_compact_map";
+  context: RequestContext;
+  target?: MacWindowTarget;
+  frontmost?: boolean;
+  options?: MacCompactMapOptions;
+};
+
+export type CompactContextUpdate = {
+  kind: "reset" | "delta" | "unchanged";
+  [key: string]: unknown;
+};
+
+export type MacCompactMapResponse = {
+  type: "mac_compact_map";
+  session_id: string;
+  turn_id: string;
+  window: MacWindowTarget;
+  update: CompactContextUpdate;
+  ax_round_trips: number;
+};
+
+export type OperatorBasis = {
+  observation: number;
+  intent: number;
+  control: number;
+};
+
+export type MacSequenceStep = {
+  id: number;
+  element_index: number;
+  effect: MacEffect;
+};
+
+export type MacSequence = {
+  window: MacWindowTarget;
+  snapshot_id: string;
+  deadline_unix_ms: number;
+  background_only: boolean;
+  reversible_presses: string[];
+  steps: MacSequenceStep[];
+};
+
+export type OperatorPress = {
+  window: MacWindowTarget;
+  snapshot_id: string;
+  step: MacSequenceStep;
+};
+
+export type OperatorPlan =
+  | ({ kind: "sequence" } & MacSequence)
+  | ({ kind: "press" } & OperatorPress);
+
+export type OperatorCommand = {
+  id: number;
+  basis: OperatorBasis;
+  plan: OperatorPlan;
+};
+
+export type OperatorSessionMode = "full" | "read_only";
+
+export type OperatorSessionPhase =
+  | "stopped"
+  | "observing"
+  | "ready"
+  | "working"
+  | "paused"
+  | "closing"
+  | "closed";
+
+export type OperatorRefusal =
+  | "unsupported"
+  | "not_owner"
+  | "duplicate"
+  | "busy"
+  | "not_ready"
+  | "stale"
+  | "no_grant"
+  | "out_of_scope"
+  | "invalid";
+
+export type OperatorCancelReason = "requested" | "interrupted" | "refused" | "deadline";
+export type OperatorPauseReason = "requested" | "activity" | "observation_failed" | "unmonitored";
+export type OperatorCloseReason =
+  | "requested"
+  | "escape"
+  | "monitor_lost"
+  | "disconnected"
+  | "idle"
+  | "malformed"
+  | "foreign"
+  | "uncertain_write";
+export type OperatorRevisionCause = "authorized" | "intent" | "resumed" | "revoked" | "expired";
+
+export type OperatorControl = {
+  element_index: number;
+  role: string;
+  name: string | null;
+  state_flags: string[];
+  semantic_actions: string[];
+};
+
+export type OperatorControlMap = {
+  window_title: string | null;
+  controls: OperatorControl[];
+};
+
+export type MacSequenceEvidence = {
+  id: number;
+  elapsed_us: number;
+  effect: MacEffectReceipt;
+};
+
+export type OperatorEventKind =
+  | { type: "begin"; window: MacWindowTarget }
+  | { type: "revision"; basis: OperatorBasis; cause: OperatorRevisionCause }
+  | { type: "planning"; basis: OperatorBasis; snapshot_id: string }
+  | {
+      type: "ready";
+      basis: OperatorBasis;
+      appshot_id: string;
+      snapshot_id: string;
+      early_read_holds: boolean;
+    }
+  | { type: "refused"; command: number; reason: OperatorRefusal }
+  | {
+      type: "verified";
+      command: number;
+      step: MacSequenceEvidence;
+      remaining: number;
+      after_intent: boolean;
+    }
+  | { type: "superseded"; command: number; verified: number[]; skipped: number[] }
+  | {
+      type: "cancelled";
+      command: number;
+      reason: OperatorCancelReason;
+      verified: number[];
+      skipped: number[];
+    }
+  | {
+      type: "unknown";
+      command: number;
+      verified: number[];
+      possible_write: number | null;
+      skipped: number[];
+    }
+  | { type: "paused"; reason: OperatorPauseReason }
+  | { type: "closed"; reason: OperatorCloseReason };
+
+export type OperatorEvent = {
+  v: 1;
+  session: string;
+  seq: number;
+  event: OperatorEventKind;
+};
+
+export type OperatorProposeStatus =
+  | "admitted"
+  | "verified"
+  | "refused"
+  | "superseded"
+  | "cancelled"
+  | "unknown";
+
+export type OperatorProposeOutcome = {
+  command_id: number;
+  status: OperatorProposeStatus;
+  refusal?: OperatorRefusal;
+  cancel_reason?: OperatorCancelReason;
+  verified: MacSequenceEvidence[];
+  skipped: number[];
+  possible_write?: number;
+};
+
+export type OperatorSessionAction =
+  | {
+      op: "open";
+      target?: MacWindowTarget;
+      frontmost?: boolean;
+      mode?: OperatorSessionMode;
+      ttl_ms?: number;
+      wait_ms?: number;
+      include_controls?: boolean;
+    }
+  | {
+      op: "poll";
+      session_id: string;
+      caller_token: string;
+      after_seq?: number;
+      wait_ms?: number;
+      include_controls?: boolean;
+    }
+  | {
+      op: "propose";
+      session_id: string;
+      caller_token: string;
+      command: OperatorCommand;
+      wait_ms?: number;
+      include_controls?: boolean;
+    }
+  | {
+      op: "revise";
+      session_id: string;
+      caller_token: string;
+    }
+  | {
+      op: "cancel";
+      session_id: string;
+      caller_token: string;
+      command_id: number;
+    }
+  | {
+      op: "pause";
+      session_id: string;
+      caller_token: string;
+    }
+  | {
+      op: "resume";
+      session_id: string;
+      caller_token: string;
+      settle_ms?: number;
+      wait_ms?: number;
+      include_controls?: boolean;
+    }
+  | {
+      op: "close";
+      session_id: string;
+      caller_token: string;
+    };
+
+export type MacOperatorSessionRequest = {
+  type: "mac_operator_session";
+  context: RequestContext;
+  action: OperatorSessionAction;
+};
+
+export type OperatorSessionResult = {
+  session_id: string;
+  caller_token?: string;
+  mode: OperatorSessionMode;
+  phase: OperatorSessionPhase;
+  basis: OperatorBasis;
+  window: MacWindowTarget;
+  snapshot_id?: string;
+  appshot_id?: string;
+  early_read_holds?: boolean;
+  controls?: OperatorControlMap;
+  events: OperatorEvent[];
+  last_seq: number;
+  missed_events: number;
+  propose?: OperatorProposeOutcome;
+};
+
+export type MacOperatorSessionResponse = {
+  type: "mac_operator_session";
+  session_id: string;
+  turn_id: string;
+  result: OperatorSessionResult;
+};
+
 export type ServiceRequest =
   | { type: "list_windows" }
   | MacAppShotRequest
+  | MacCompactMapRequest
+  | MacOperatorSessionRequest
   | MacActionRequest
   | HealthRequest
   | ClickRequest
@@ -436,7 +711,13 @@ export type BackendServiceErrorCode =
   | "NotImplemented"
   | "Internal"
   | "DesktopRequestDeadlineExceeded"
-  | "PermissionRequired";
+  | "PermissionRequired"
+  | "WindowInOperatorSession"
+  | "SKY_CUA_OPERATOR_NOT_FOUND"
+  | "SKY_CUA_OPERATOR_FOREIGN"
+  | "SKY_CUA_OPERATOR_BUSY"
+  | "SKY_CUA_OPERATOR_NOT_READY"
+  | "SKY_CUA_OPERATOR_INPUT_BUSY";
 
 export type ServiceErrorCode = CuaJsServiceErrorCode | BackendServiceErrorCode;
 
@@ -459,6 +740,8 @@ export type ServiceError = {
 export type ServiceResponse =
   | { type: "list_windows"; windows: MacWindow[]; diagnostics: WindowActionDiagnostic[] }
   | { type: "mac_action"; session_id: string; turn_id: string; snapshot_id: string; outcome: WindowActionOutcome; effect?: MacEffectReceipt }
+  | MacCompactMapResponse
+  | MacOperatorSessionResponse
   | HealthResponse
   | ActionResponse
   | GetScreenshotResponse
@@ -487,6 +770,8 @@ export const REQUEST_IDEMPOTENCY: Readonly<Record<
   health: "idempotent_read",
   list_windows: "idempotent_read",
   mac_appshot: "idempotent_read",
+  mac_compact_map: "idempotent_read",
+  mac_operator_session: "non_idempotent_mutation",
   mac_action: "non_idempotent_mutation",
   click: "non_idempotent_mutation",
   drag: "non_idempotent_mutation",
@@ -1684,6 +1969,8 @@ export const SERVICE_PROTOCOL = {
       "health": "idempotent_read",
       "list_windows": "idempotent_read",
       "mac_appshot": "idempotent_read",
+      "mac_compact_map": "idempotent_read",
+      "mac_operator_session": "non_idempotent_mutation",
       "mac_action": "non_idempotent_mutation",
       "click": "non_idempotent_mutation",
       "drag": "non_idempotent_mutation",
@@ -1737,11 +2024,13 @@ export const SERVICE_PROTOCOL = {
       "activate_window",
       "appshot_capture",
       "click",
+      "compactMap",
       "drag",
       "drag_between",
       "get_app_state",
       "list_apps",
       "move",
+      "openOperatorSession",
       "perform_action",
       "perform_secondary_action",
       "press",
@@ -1766,6 +2055,7 @@ export const SERVICE_PROTOCOL = {
       "mac.drag_between.v1",
       "mac.effect.v1",
       "mac.move",
+      "mac.operator_session.v1",
       "mac.perform_action",
       "mac.press",
       "mac.press_key",

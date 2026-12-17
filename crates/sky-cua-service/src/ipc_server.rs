@@ -235,6 +235,7 @@ pub async fn run_service() -> Result<()> {
         }
     }
 
+    daemon.shutdown_operator().await;
     daemon.shutdown_phone_direct().await;
 
     // Unload this process's persistent KWin focus watcher so it does not
@@ -373,6 +374,7 @@ pub async fn run_service() -> Result<()> {
         }
     }
 
+    daemon.shutdown_operator().await;
     Ok(())
 }
 
@@ -474,7 +476,7 @@ where
                 // Its socket belongs to exactly one call, so client death and
                 // explicit cancellation cannot reach a later request.
                 let peer = CuaCancellation::new();
-                let work = daemon.handle_with_peer(request, Some(peer.clone()));
+                let work = daemon.handle_arc_with_peer(request, Some(peer.clone()));
                 tokio::pin!(work);
                 let response = tokio::select! {
                     biased;
@@ -489,10 +491,11 @@ where
             Ok(
                 request @ (ServiceRequest::MacAction { .. }
                 | ServiceRequest::MacAppShot { .. }
-                | ServiceRequest::MacCompactMap { .. }),
+                | ServiceRequest::MacCompactMap { .. }
+                | ServiceRequest::MacOperatorSession { .. }),
             ) => {
-                // MCP drag_between and checked presses use a dedicated
-                // socket. A half-close still expects a final outcome there.
+                // MCP drag_between, checked presses, and operator sessions use
+                // a dedicated socket. A half-close still expects a final outcome there.
                 let can_read_outcome = matches!(
                     &request,
                     ServiceRequest::MacAction {
@@ -501,13 +504,13 @@ where
                     } | ServiceRequest::MacAction {
                         operation: sky_cua_platform::model::MacOperation::DragBetween { .. },
                         ..
-                    }
+                    } | ServiceRequest::MacOperatorSession { .. }
                 );
                 // A cancelled REPL cell terminates its kernel. Watch the socket
                 // even while the turn is waiting for the desktop. Scope the
                 // token to this dispatch, never to a possibly reused turn ID.
                 let peer = CuaCancellation::new();
-                let work = daemon.handle_with_peer(request, Some(peer.clone()));
+                let work = daemon.handle_arc_with_peer(request, Some(peer.clone()));
                 tokio::pin!(work);
                 tokio::select! {
                     biased;
@@ -529,7 +532,7 @@ where
                     response = &mut work => response,
                 }
             }
-            Ok(request) => daemon.handle(request).await,
+            Ok(request) => daemon.handle_arc_with_peer(request, None).await,
             Err(error) => malformed_request_response(&error),
         };
         write_response(&mut writer, &response).await?;
