@@ -16,6 +16,7 @@ from .probes import (
     probe,
     probe_digests,
     sample,
+    send_command,
     stable_target,
     wait_for,
 )
@@ -37,7 +38,7 @@ def ledger() -> list[dict[str, Any]]:
 
 def snapshot(name: str, length: int, released: int) -> None:
     path = CONTROL / f"{name}.png"
-    (CONTROL / "Takeover").write_text(name)
+    send_command(CONTROL / "Takeover", name)
     wait_for(path.is_file, f"missing {name} content snapshot")
     path.replace(EVIDENCE / path.name)
     rows = (EVIDENCE / "Takeover.log").read_text().splitlines()

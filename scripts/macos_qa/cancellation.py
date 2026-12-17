@@ -20,7 +20,16 @@ from macos_qa.app_launch import (
 )
 from macos_qa.cua import WIDTH, start_service
 from macos_qa.delivery import Desktop, Payload, control, save
-from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, process, sample, wait_for
+from macos_qa.probes import (
+    CONTROL,
+    EVIDENCE,
+    bring_forward,
+    fixture,
+    process,
+    sample,
+    send_command,
+    wait_for,
+)
 
 
 @contextmanager
@@ -52,7 +61,7 @@ def response(client: McpClient) -> Payload:
 def read_field() -> str:
     result = CONTROL / "readback"
     result.unlink(missing_ok=True)
-    (CONTROL / "Repl").write_text("read")
+    send_command(CONTROL / "Repl", "read")
     wait_for(result.is_file, "independent AppKit field read")
     sibling, target = json.loads(result.read_text())
     assert sibling == ["Sibling", "0", "Sibling original"], sibling

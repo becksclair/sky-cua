@@ -17,7 +17,7 @@ from live_desktop_smoke import appshot_action_fences, grouped_structured_result
 from macos_qa.app_launch import INSTALL, SERVICE, install, restart_service
 from macos_qa.delivery import Payload, control
 from macos_qa.effects import WORDS, Driver, command, driver, ledger
-from macos_qa.probes import EVIDENCE, bring_forward, fixture, sample
+from macos_qa.probes import EVIDENCE, bring_forward, fixture, let_sharing_notice_pass, sample
 from macos_qa.sequence import CASES, check_hits, expected
 
 MS = 1_000_000
@@ -55,14 +55,13 @@ class Client:
 
 
 def settle(client: Client, app: str, role: str, pid: int) -> None:
-    """First use can raise a system reminder that takes focus. Let it, then refocus."""
     shot = client.observe()
     name = WORDS[0] if app == "Effects" else CASES[app][0]
     error, result, _ = client.act(
         shot, "activate", element_index=control(shot, "button", name)["element_index"]
     )
     assert not error, result
-    time.sleep(5)
+    let_sharing_notice_pass()
     bring_forward(role, pid)
     for _ in range(12):
         assert sample()["front"] == pid, "something took focus after the first action"

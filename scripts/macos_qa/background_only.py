@@ -39,6 +39,7 @@ from macos_qa.probes import (
     Results,
     bring_forward,
     fixture,
+    let_sharing_notice_pass,
     process,
     sample,
     wait_for,
@@ -456,6 +457,8 @@ def appkit(desktop: Desktop, cell: Cell) -> None:
             show((await sky.list_apps()).some(a=>a.pid===target.pid && a.windows.some(w=>w.window_id===target.window_id)))
         """,
         )
+        desktop.observe(target)
+        let_sharing_notice_pass()
         scene.covered()
         (CONTROL / "shield-pid").write_text(str(shield))
         assert values() == [10, 10, 10]
