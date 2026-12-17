@@ -20,13 +20,13 @@ from macos_qa.cua import CAPTURE, action, start_service
 from macos_qa.delivery import Desktop, Payload, control, coordinates, save
 from macos_qa.dialogs import DIALOGS, click, dispatch, inspect_ax, pixel, show
 from macos_qa.packaging import Cell, installed_repl
-from macos_qa.probes import CONTROL, Results, process, sample, wait_for
+from macos_qa.probes import CONTROL, Results, process, sample, send_command, wait_for
 
 
 def readback() -> Payload:
     result = CONTROL / "readback"
     result.unlink(missing_ok=True)
-    (CONTROL / "dialog").write_text("read")
+    send_command(CONTROL / "dialog", "read")
     wait_for(result.is_file, "independent AppKit field and input log")
     return json.loads(result.read_text())
 

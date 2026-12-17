@@ -33,7 +33,15 @@ from macos_qa.delivery import (
     window_state,
 )
 from macos_qa.packaging import Cell, cleanup_service, installed_repl, lifecycle, quit_service
-from macos_qa.probes import CONTROL, EVIDENCE, bring_forward, fixture, sample, wait_for
+from macos_qa.probes import (
+    CONTROL,
+    EVIDENCE,
+    bring_forward,
+    fixture,
+    sample,
+    send_command,
+    wait_for,
+)
 
 Payload = dict[str, Any]
 WIDTH = 306
@@ -72,7 +80,7 @@ def start_service(suite: str, target: int | None = None) -> int:
 def fixture_rows() -> list[list[str]]:
     result = CONTROL / "readback"
     result.unlink(missing_ok=True)
-    (CONTROL / "Repl").write_text("read")
+    send_command(CONTROL / "Repl", "read")
     wait_for(result.is_file, "fixture readback")
     return json.loads(result.read_text())
 
@@ -209,7 +217,7 @@ def edit_and_recover(cell: Cell, pid: int, owner: int, peer: int) -> None:
         e.get("value") == "verified" for e in fresh["appshot"]["semantic_projection"]["elements"]
     )
     previous = window_state(sample(), owner)["bounds"]
-    (CONTROL / "Repl").write_text("shift")
+    send_command(CONTROL / "Repl", "shift")
     wait_for(
         lambda: window_state(sample(), owner)["bounds"]["X"] == previous["X"] + 35, "window shift"
     )
@@ -440,7 +448,7 @@ def queued_cancellation(cell: Cell, owner: int) -> None:
             )
             assert probe("holder", "hold-desktop") == "SKY_CUA_DUPLICATE_ACTIVE_TURN", record
             assert len(rows()) == 1, rows()
-            (CONTROL / "Repl").write_text("publish")
+            send_command(CONTROL / "Repl", "publish")
             with blocker.makefile("rb") as stream:
                 record["press"] = result = json.loads(stream.readline())
         assert result["type"] == "mac_action" and result["outcome"]["success"], result
@@ -464,7 +472,7 @@ def redirects() -> list[Payload]:
 def focus_multiline(count: int, value: str) -> list[list[str]]:
     """Use a native text view for an edit that requires a confirmed single selection."""
     command = CONTROL / "Repl"
-    command.write_text("multiline")
+    send_command(command, "multiline")
     wait_for(lambda: not command.exists(), "multiline focus")
     sibling, main = expected_rows(count, value)
     expected = [sibling, [*main, "start end", "{5, 0}"]]
@@ -512,7 +520,7 @@ def settled_typing(
         field = control(shot, "text", replace)
         assert "set_value" in field["semantic_actions"], field
         command = CONTROL / "Repl"
-        command.write_text("withdraw")
+        send_command(command, "withdraw")
         wait_for(lambda: not command.exists(), "setter withdrawal")
         tool, fields = "desktop_set_value", {"element_index": field["element_index"], "value": text}
     error = None
@@ -697,7 +705,7 @@ def desktop_typing(desktop: Desktop, delays: tuple[float, ...] = (0,)) -> None:
         # A sheet opened after the observation would take the keys.
         bring_forward("Repl", pid)
         shot = desktop.observe(owner)
-        (CONTROL / "Repl").write_text("sheet")
+        send_command(CONTROL / "Repl", "sheet")
         wait_for(lambda: len([w for w in sample()["windows"] if w["pid"] == pid]) == 3, "sheet")
         stale = plain_typing(desktop, "typing-plain-stale", shot, cover, "k", None)
         assert stale["error"] == "SnapshotStale", stale

@@ -12,7 +12,16 @@ from pathlib import Path
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.delivery import Desktop, Payload, control, daemon, save
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, Results, process, sample, wait_for
+from macos_qa.probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    Results,
+    process,
+    sample,
+    send_command,
+    wait_for,
+)
 
 DIALOGS = BUILD / "Dialogs"
 
@@ -65,7 +74,7 @@ def inspect(desktop: Desktop, pid: int, owner: int, label: str, expected: set[in
 
 def show(kind: str) -> None:
     command = CONTROL / "dialog"
-    command.write_text(kind)
+    send_command(command, kind)
     wait_for(lambda: not command.exists(), kind)
     time.sleep(0.55)
 
@@ -107,7 +116,7 @@ def recycled_row(pid: int) -> None:
         before = desktop.observe(sibling)
         button = details(before, "Folder A")
         command = CONTROL / "command"
-        command.write_text("recycle-row")
+        send_command(command, "recycle-row")
         wait_for(lambda: not command.exists(), "row model replaced")
         click(desktop, before, "Details", "SnapshotStale")
         after = desktop.observe(sibling)

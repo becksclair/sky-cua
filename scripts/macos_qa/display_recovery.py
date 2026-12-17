@@ -34,7 +34,7 @@ from macos_qa.appshot import rpc
 from macos_qa.cancellation import interrupt, response, submit
 from macos_qa.delivery import Payload, control, coordinates
 from macos_qa.packaging import record_archive, service_pid
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, wait_for
+from macos_qa.probes import BUILD, CONTROL, EVIDENCE, let_sharing_notice_pass, wait_for
 
 
 class Fixture:
@@ -377,9 +377,9 @@ class Run:
         self.decoy.place(500, 440)
         self.target.place(100, 150)
         if phase in ("guest", "manual-lock"):
-            # First capture can disturb focus in a fresh guest. Discard its fences.
+            # Discard the first capture's fences.
             self.observe(primary)
-            time.sleep(2)
+            let_sharing_notice_pass()
             self.counts()
             self.record("first-capture", active=self.target.read()["active"], target=0, decoy=0)
             self.target.place(100, 150)

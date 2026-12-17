@@ -117,7 +117,7 @@ for suite in "${suites[@]}"; do
             need archive Fixture Effects
             ;;
         fast-actions) need archive Fixture Effects Keypad ReadingList ;;
-        display-recovery) need archive DisplayRecovery ;;
+        display-recovery) need archive Fixture DisplayRecovery ;;
         signed-observation) need archive SignedObservation ;;
         exclusion) need archive ExclusionFixture ;;
         *) fail "Unknown macOS QA suite: $suite" 2 ;;

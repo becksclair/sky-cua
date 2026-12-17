@@ -37,6 +37,13 @@ def wait_for(predicate: Callable[[], bool], description: str, seconds: float = 1
         time.sleep(0.05)
 
 
+def send_command(command: Path, text: str) -> None:
+    """Hand a polling fixture a whole command. It would act on a half-written one."""
+    pending = command.with_name(command.name + ".tmp")
+    pending.write_text(text)
+    pending.replace(command)
+
+
 class Sampler:
     """One long-lived `Fixture sample-serve`, so a poll doesn't launch a process."""
 
@@ -148,6 +155,22 @@ def fixture(role: str, *args: str, binary: str | None = None) -> Iterator[int]:
         yield pid
 
 
+def let_sharing_notice_pass() -> None:
+    """Call this after the first capture, then bring the target forward again.
+
+    Within about four seconds the guest announces that its screen is shared. The
+    notice hides, returns and takes the keyboard focus from the front window,
+    which still counts as frontmost.
+    """
+    deadline = time.monotonic() + 40
+    seen = time.monotonic()
+    while time.monotonic() < seen + 6:
+        if any(w["owner"] == "SSMenuAgent" for w in sample()["windows"]):
+            seen = time.monotonic()
+            assert seen < deadline, "the screen sharing notice stayed"
+        time.sleep(0.1)
+
+
 def stable_target(pid: int, x: float, y: float) -> None:
     # A single front sample missed late guest activation after capture.
     # Do not reactivate the target or interact with whatever displaced it.
@@ -163,7 +186,7 @@ def stable_target(pid: int, x: float, y: float) -> None:
 
 def bring_forward(role: str, pid: int, level: str = "normal") -> None:
     command = CONTROL / role
-    command.write_text(level)
+    send_command(command, level)
     wait_for(lambda: not command.exists(), f"{role} did not consume {level}")
     if sample()["front"] != pid:
         subprocess.run([BUILD / "Fixture", "front", str(pid), role], check=True, timeout=5)
@@ -227,6 +250,7 @@ def probe_digests() -> dict[str, str]:
 def front_process(target: int, cover: int, *, accessibility: bool) -> None:
     name = "front_process_tracks_without_run_loop"
     log = EVIDENCE / f"live_{name}.log"
+    let_sharing_notice_pass()
     bring_forward("Cover", cover)
     with ThreadPoolExecutor(max_workers=1) as pool:
         task = pool.submit(probe, name, PROBE_SAMPLES="2")
@@ -369,7 +393,7 @@ def sampler_tracks_changes() -> None:
         point = bounds["X"] + bounds["Width"] / 2, bounds["Y"] + bounds["Height"] / 2
         for role, pid in [("Target", target), ("Cover", cover)] * 10:
             command = CONTROL / role
-            command.write_text("normal")
+            send_command(command, "normal")
             wait_for(lambda command=command: not command.exists(), f"{role} raised")
             subprocess.check_output([BUILD / "Fixture", "front", str(pid), role], timeout=5)
             agree({"front": pid, "hit": pid}, *point)
