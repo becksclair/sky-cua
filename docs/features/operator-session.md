@@ -235,8 +235,17 @@ recorded warm DeepSeek runs, not measurements of this code. The
 | Plan from the end of the Accessibility read | 1,240 ms | 1,359 ms | 1 of 28 |
 | Also start the first step before the whole plan arrives | 1,161 ms | 1,322 ms | 2 of 28 |
 
-Overlap alone does not reach the target. Waiting for AppKit to settle after each
-press takes 549 ms at the median, and this change leaves it alone.
+Overlap alone did not reach the target because each AppKit `NSButton` press
+kept `AXPerformAction(AXPress)` blocked for 115–175 ms on its visual highlight
+delay after the action callback had already updated the window title, and each
+step also repeated full TCC `permissions::status()` queries and redundant
+Accessibility lane round-trips. Unifying each sequence step onto one lane job,
+using `permissions::accessibility()` on Accessibility-only checks, reusing the
+live walk's raw attributes, scoping window enumeration to the target PID, and
+verifying `AXTitle` concurrently while AppKit finishes its post-action
+highlight (draining every press handle before the sequence finishes or any
+subsequent lane job runs) brought all 28 runs under 1,000 ms in the
+[guest trial](#result).
 
 Starting steps from a partial plan is left out. It saves 5.6 to 35.3 ms at the
 median and gives up checking the whole plan before the first press.
@@ -295,17 +304,20 @@ never asks for one. It does not show
 
 ### Result
 
-The trial passed on 17 December 2026 at `a0ec5017`, in a macOS 26.6.2 guest. It
-had also passed at `28bf7ead` and `4975d51e`, and was repeated each time `main`
-changed the suites or moved code that it exercises. Those are its only three
-runs. In each, the window logged 286 presses, each claimed once and proven once.
-None arrived while the monitor could not arm, after Escape or during the pause.
+The trial passed on 17 December 2026 at `5b1ddb4f` in a macOS 26.6.2 guest. It
+had previously passed at `a0ec5017`, `4975d51e` and `28bf7ead` before the
+sequence speedup (and was also measured with temporary profiling on `67762308`
+before the changes). In each run, the window logged 286 presses, each claimed
+once and proven once. None arrived while the monitor could not arm, after
+Escape or during the pause.
 
-**The target of 1,000 ms is missed.** Each row is 28 sequences, from the start
-of a read to the fourth proof, with the recorded planning times:
+**The target of 1,000 ms is met at `5b1ddb4f`.** Each row is 28 sequences, from
+the start of a read to the fourth proof, with the recorded planning times:
 
 | Commit | Planning starts | Median | p95 | Under 1,000 ms |
 | --- | --- | --- | --- | --- |
+| `5b1ddb4f` | At `ready` | 642 ms | 850 ms | 28 of 28 |
+| `5b1ddb4f` | At `planning` | 600 ms | 772 ms | 28 of 28 |
 | `a0ec5017` | At `ready` | 1,202 ms | 1,363 ms | 0 of 28 |
 | `a0ec5017` | At `planning` | 1,158 ms | 1,302 ms | 3 of 28 |
 | `4975d51e` | At `ready` | 1,192 ms | 1,465 ms | 0 of 28 |
@@ -313,16 +325,54 @@ of a read to the fourth proof, with the recorded planning times:
 | `28bf7ead` | At `ready` | 1,247 ms | 1,420 ms | 0 of 28 |
 | `28bf7ead` | At `planning` | 1,174 ms | 1,356 ms | 0 of 28 |
 
-The early start saved 51 ms, 80 ms and 66 ms at the median of the pairs. The
-bounds above gave 1,284 ms and 1,240 ms, for other windows. None of these
-medians is evidence for the 1,161 ms bound, which needs streaming that is not
-built.
+The early start saved 50 ms at `5b1ddb4f` (and 51 ms, 80 ms and 66 ms in the
+earlier runs) at the median of the pairs. The bounds above gave 1,284 ms and
+1,240 ms, for other windows. None of these medians is evidence for the 1,161 ms
+bound, which needs streaming that is not built.
 
-The other times are from `a0ec5017`. With no planning time at all, the last of
-four effects came 605 ms after the read began, and 521 ms lay between the first
-effect and the last. Escape stopped the session after 9.0 ms and the other key
-paused it after 3.7 ms, one sample each. The event tap was gone at most 40 ms
-after `closed`.
+At `5b1ddb4f` with no planning time at all (`runs`, n=10 warm):
+
+| Interval (warm median) | Before (`a0ec5017` / `67762308`) | After (`5b1ddb4f`) |
+| --- | --- | --- |
+| Read to `planning` | 12.4 ms | 13.4 ms |
+| Read to `ready` | 60.6 ms | 60.5 ms |
+| Send to first effect | 32.6 ms | 8.4 ms |
+| First effect to fourth effect | 521 ms | 38.2 ms |
+| Send to fourth effect | 550 ms | 46.3 ms |
+| Read to fourth effect | 606 ms | 105.9 ms |
+| Fourth effect to fourth proof (includes draining all 4 `AXPress` handles) | 130.7 ms | 105.3 ms |
+
+Breakdown of the ~540–558 ms saving across four steps:
+
+- **Eliminating redundant TCC/AX pre- and post-press work (~125–145 ms):**
+  profiling on `67762308` showed 4 `permissions::status()` calls per step
+  (~6 ms each from `CGPreflightScreenCaptureAccess` +
+  `CGPreflightPostEventAccess`, ~105–135 ms across 4 steps), two separate lane
+  jobs (`run_validation` then `run_effect`), duplicate `observed.validate`
+  calls, unscoped `windows::candidates()`, and 16 redundant `read(handle)`
+  calls on buttons already read by `tree::walk`. Removing those alone dropped
+  `send_to_first_effect` from 32.6 ms to 9.3 ms and `delays` early-planning
+  median from 1,140 ms to 1,013 ms.
+- **Overlapping `AXTitle` verification with AppKit's post-action highlight
+  (~410 ms):** in AppKit, `NSButtonCell`'s `AXPress` invokes the action
+  callback and updates `window.title` in ~0.5 ms, then pumps the run loop for
+  100–175 ms to animate the button highlight before returning from
+  `AXUIElementPerformAction`. Dispatching `AXPress` on a bounded helper thread
+  lets the AX lane verify the title transition on `AXTitleChanged` (~2–5 ms per
+  step) and advance after each verified effect, then drain all four in-flight
+  `AXPress` handles together in one ~105 ms wait on the final step (or on any
+  error, refusal, early stop between steps, or subsequent lane job).
+
+At `5b1ddb4f`, Escape stopped the session after 8.7 ms and the other key paused
+it after 6.7 ms, one sample each. The event tap was gone at most 28.6 ms after
+`closed`.
+
+Remaining limits of this measurement: it uses one synthetic AppKit window with
+scripted recorded delays (no live model), and has not yet been re-measured on
+the packaged Darwin archive `sequence` suite (`Keypad` and `Reading List`).
+Apps whose `AXPress` blocks the main run loop without servicing AX messages
+until after returning will still wait per step while keeping the ~125–145 ms
+preflight/validation speedup.
 
 ## Not built yet
 
