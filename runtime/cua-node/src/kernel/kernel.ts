@@ -345,6 +345,7 @@ function createConvenienceLoaders() {
     acorn: 'acorn',
     acornWalk: 'acorn-walk',
     canvas: '@napi-rs/canvas',
+    office: '@heliasar/office-tools',
     pdfjs: 'pdfjs-dist/legacy/build/pdf.mjs',
     pixelmatch: 'pixelmatch',
     playwright: 'playwright',

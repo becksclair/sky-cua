@@ -58,6 +58,7 @@ COPIED = (
 )
 GENERATED = {
     "lib/node_repl/cli.js": "runtime/cua-node/dist/cli.js",
+    "lib/node_modules/@heliasar/office-tools/index.mjs": "runtime/cua-node/dist/office-tools.mjs",
     "lib/node_modules/@heliasar/browser-use/build/": "packages/browser-use/build/",
     "lib/node_modules/@heliasar/sky-cua/dist/": "packages/sky-cua-js/dist/",
 }

@@ -64,6 +64,7 @@ const PACKAGE_NAMES = [
   "acorn-walk",
   "npm",
   "corepack",
+  "fflate",
   "jpeg-js",
   "pngjs",
   "semver",

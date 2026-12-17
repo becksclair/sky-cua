@@ -36,10 +36,11 @@ packages, dependency audit and notices. See the [seed and offline build
 instructions](../../docs/operations/cua-node-dependency-bumps.md).
 
 Pinned lazy loaders are available through `nodeRepl.loaders` for `acorn`,
-`acornWalk`, `canvas`, `pdfjs`, `pixelmatch`, `playwright`, `sharp`, and
+`acornWalk`, `canvas`, `office`, `pdfjs`, `pixelmatch`, `playwright`, `sharp`, and
 `tesseract`. The Acorn pair is intended for structural inspection of generated
 or minified JavaScript; repository source should continue to use LSP or
-ast-grep where possible.
+ast-grep where possible. The `office` loader provides OOXML `.docx`/`.xlsx`/`.pptx`
+read/write and Markdown-to-`.pdf` generation via Playwright and system Chromium.
 
 ## Mac host registration
 
@@ -88,9 +89,10 @@ Register project packages by passing an absolute `node_modules` directory
 as `path` to `js_add_node_module_dir`. The directory survives a kernel reset.
 Register it again after restarting the server.
 
-From this checkout, verify the installed launcher and all eight loaders with
+From this checkout, verify the installed launcher and all nine loaders with
 Bun. The media check uses Playwright to fetch a fixture over loopback and
-requires no browser process or pairing.
+renders Markdown to PDF via the system Chrome-family browser without requiring
+browser pairing.
 
 ```sh
 cd runtime/cua-node

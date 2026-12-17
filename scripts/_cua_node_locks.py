@@ -21,6 +21,7 @@ from _cua_node_inputs import (
     HOST_VERSION,
     INPUTS,
     LIBC,
+    OFFICE_TOOLS_VERSION,
     PLATFORM,
     PREPARED_PACKAGE_IMPORTS,
     TARGET,
@@ -323,6 +324,23 @@ def _portable_package_lock_record(
     return record
 
 
+def _office_tools_lock_record(root: Path) -> dict[str, Any]:
+    record = _portable_package_lock_record(
+        root,
+        name="@heliasar/office-tools",
+        version=OFFICE_TOOLS_VERSION,
+        license_expression="LicenseRef-Heliasar-Proprietary",
+        source={
+            "type": "first-party-build",
+            "uri": "runtime/cua-node/dist/office-tools.mjs",
+            "provenance": "canonical first-party Office tools bytes built by sky-cua",
+            "resolved": True,
+        },
+    )
+    cast(dict[str, object], record["redistribution"])["approval"] = "first-party sky-cua component"
+    return record
+
+
 def _prepared_package_lock_record(root: Path, package: PreparedPackageImport) -> dict[str, Any]:
     tarball_name = package.name.rsplit("/", 1)[-1]
     record = _portable_package_lock_record(
@@ -383,9 +401,14 @@ def _generate_locks(root: Path) -> tuple[bytes, bytes]:
     runtime_lock["node"]["native_dependency_audit"] = node_audit
     runtime_lock["node"]["native_files"] = node_files
     packages = cast(list[dict[str, Any]], runtime_lock["packages"])
-    generated_package_names = {"@heliasar/browser-use", *(p.name for p in PREPARED_PACKAGE_IMPORTS)}
+    generated_package_names = {
+        "@heliasar/browser-use",
+        "@heliasar/office-tools",
+        *(p.name for p in PREPARED_PACKAGE_IMPORTS),
+    }
     packages[:] = [item for item in packages if item.get("name") not in generated_package_names]
     packages.append(_browser_lock_record(root))
+    packages.append(_office_tools_lock_record(root))
     packages.extend(_prepared_runtime_lock_records(root))
     packages.sort(key=lambda item: cast(str, item["name"]))
     for item in packages:
@@ -400,7 +423,11 @@ def _generate_locks(root: Path) -> tuple[bytes, bytes]:
                 else (
                     "packages/browser-use/build"
                     if item["name"] == "@heliasar/browser-use"
-                    else "packages/sky-cua-js/out/sky-cua-0.1.0.tgz"
+                    else (
+                        "runtime/cua-node/dist/office-tools.mjs"
+                        if item["name"] == "@heliasar/office-tools"
+                        else "packages/sky-cua-js/out/sky-cua-0.1.0.tgz"
+                    )
                 ),
                 "verified sky-cua-owned release input",
             )

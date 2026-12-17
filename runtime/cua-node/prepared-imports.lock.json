@@ -32,6 +32,21 @@
       }
     },
     {
+      "name": "fflate",
+      "version": "0.8.4",
+      "license": "MIT",
+      "integrity": "sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==",
+      "native_asset": false,
+      "source_tree": {
+        "sha256": "6274f44611d60a48d166dac50291c5f2b81819d87f3fee2e270c06c3da015003",
+        "size_bytes": 836063
+      },
+      "assembled_tree": {
+        "sha256": "5c5bc819227ed4321c6d142ea1ef12963889b74d038d3e457dcac515096ce696",
+        "size_bytes": 836063
+      }
+    },
+    {
       "name": "sharp",
       "version": "0.35.6",
       "license": "Apache-2.0",

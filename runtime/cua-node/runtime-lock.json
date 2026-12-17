@@ -14,9 +14,9 @@
       "provenance": "host/kernel bundle built from sky-cua source",
       "resolved": true
     },
-    "sha256": "973df9795f6473ec883b98c665d64b5bc2fb744834cf0dc7d0898a6620b1273c",
+    "sha256": "ae227c41a931b8eb0f521eb154e83fe1c2227e9e9fc0888195e0939677690561",
     "sha256_scope": "artifact",
-    "size_bytes": 640343,
+    "size_bytes": 641230,
     "license": {
       "expression": "Apache-2.0",
       "notice_files": [
@@ -25,10 +25,10 @@
       "redistribution_status": "approved"
     },
     "platform": {
-      "os": "linux",
-      "arch": "x64",
-      "libc": "glibc",
-      "glibc_max_required": "2.28"
+      "os": "darwin",
+      "arch": "arm64",
+      "libc": null,
+      "glibc_max_required": null
     },
     "native_dependency_audit": {
       "status": "not-applicable",
@@ -313,6 +313,58 @@
       },
       "destination": "lib/node_modules/@heliasar/browser-use",
       "integrity": "sha512-8VIoTMCghgUu8+3vz8mOZukBi/Y7Ub0rI0e+86+zpXPpJNjdGkMXO5yxAUyHniKkN2Y2d9JDdfeZrzwlwtUc2w=="
+    },
+    {
+      "name": "@heliasar/office-tools",
+      "version": "0.1.0",
+      "source": {
+        "type": "first-party-build",
+        "uri": "runtime/cua-node/dist/office-tools.mjs",
+        "provenance": "verified sky-cua-owned release input",
+        "resolved": true
+      },
+      "sha256": "a7846398d2753428d0866b8e3acac7bcfaccb76fb49e0168882dce42a91fa562",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 105032,
+      "license": {
+        "expression": "LicenseRef-Heliasar-Proprietary",
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "licenses/THIRD_PARTY_NOTICES.md"
+        ],
+        "source_offer_required": false,
+        "approval": "first-party sky-cua component"
+      },
+      "destination": "lib/node_modules/@heliasar/office-tools",
+      "integrity": "sha512-b0HHCg5avGsa3pngLyVUIdVsa6wOi7jSOybtqbl8jv7I4poqU35tySMx2/MC0669cudY2C2XhdBY7OSKb9XX3Q=="
     },
     {
       "name": "@heliasar/sky-cua",
@@ -679,6 +731,58 @@
       },
       "destination": "lib/node_modules/detect-libc",
       "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="
+    },
+    {
+      "name": "fflate",
+      "version": "0.8.4",
+      "source": {
+        "type": "npm",
+        "uri": "https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz",
+        "provenance": "official npm registry package prepared by the frozen runtime/cua-node Bun lockfile and copied from runtime/cua-node/node_modules",
+        "resolved": true
+      },
+      "sha256": "5c5bc819227ed4321c6d142ea1ef12963889b74d038d3e457dcac515096ce696",
+      "sha256_scope": "tree-manifest",
+      "size_bytes": 836063,
+      "license": {
+        "expression": "MIT",
+        "notice_files": [
+          "lib/node_modules/fflate/LICENSE"
+        ],
+        "redistribution_status": "approved"
+      },
+      "platform": {
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
+      },
+      "native_dependency_audit": {
+        "status": "not-applicable",
+        "abi": {
+          "format": "none",
+          "class": null,
+          "machine": null
+        },
+        "files": [],
+        "needed": [],
+        "rpath": [],
+        "runpath": [],
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
+        "notes": []
+      },
+      "redistribution": {
+        "status": "approved",
+        "allowed": true,
+        "notice_files": [
+          "lib/node_modules/fflate/LICENSE"
+        ],
+        "source_offer_required": false,
+        "approval": "license text copied from the exact verified package tree"
+      },
+      "destination": "lib/node_modules/fflate",
+      "integrity": "sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ=="
     },
     {
       "name": "idb-keyval",
@@ -1727,13 +1831,13 @@
       "version": "0.1.0",
       "source": {
         "type": "first-party-build",
-        "uri": "runtime/cua-node/native/node_repl.c",
+        "uri": "runtime/cua-node/native/node_repl_darwin.c",
         "provenance": "reproducible first-party sky-cua output",
         "resolved": true
       },
-      "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
+      "sha256": "ed9bc3f51816a752242596ee02c479b315e8a59770bb2c9e2a0568324ca92291",
       "sha256_scope": "artifact",
-      "size_bytes": 9320,
+      "size_bytes": 34248,
       "license": {
         "expression": "Apache-2.0",
         "notice_files": [
@@ -1742,38 +1846,42 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "linux",
-        "arch": "x64",
-        "libc": "glibc",
-        "glibc_max_required": "2.28"
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
       },
       "native_dependency_audit": {
         "status": "passed",
         "abi": {
-          "format": "elf",
-          "class": "ELF64",
-          "machine": "x86-64"
+          "format": "mach-o",
+          "class": "Mach-O64",
+          "machine": "arm64"
         },
         "files": [
           {
             "path": "bin/node_repl",
-            "format": "elf-executable",
-            "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
-            "size_bytes": 9320,
-            "needed": [],
+            "format": "mach-o-executable",
+            "sha256": "ed9bc3f51816a752242596ee02c479b315e8a59770bb2c9e2a0568324ca92291",
+            "size_bytes": 34248,
+            "needed": [
+              "/usr/lib/libSystem.B.dylib"
+            ],
             "rpath": [],
             "runpath": [],
-            "glibc_max_required": "0.0",
-            "ldd": "passed"
+            "glibc_max_required": null,
+            "ldd": "not-applicable"
           }
         ],
-        "needed": [],
+        "needed": [
+          "/usr/lib/libSystem.B.dylib"
+        ],
         "rpath": [],
         "runpath": [],
-        "glibc_max_required": "0.0",
-        "ldd": "passed",
+        "glibc_max_required": null,
+        "ldd": "not-applicable",
         "notes": [
-          "Generated from readelf and ldd against the exact assembled bytes."
+          "Generated from Mach-O load commands against the exact assembled bytes."
         ]
       },
       "redistribution": {
@@ -1789,14 +1897,16 @@
       "native_files": [
         {
           "path": "bin/node_repl",
-          "format": "elf-executable",
-          "sha256": "009adafe2e151e87eeb699b63ce6f0ac747ab7e17b7482eb71e8086618eabb36",
-          "size_bytes": 9320,
-          "needed": [],
+          "format": "mach-o-executable",
+          "sha256": "ed9bc3f51816a752242596ee02c479b315e8a59770bb2c9e2a0568324ca92291",
+          "size_bytes": 34248,
+          "needed": [
+            "/usr/lib/libSystem.B.dylib"
+          ],
           "rpath": [],
           "runpath": [],
-          "glibc_max_required": "0.0",
-          "ldd": "passed"
+          "glibc_max_required": null,
+          "ldd": "not-applicable"
         }
       ]
     },
@@ -1809,9 +1919,9 @@
         "provenance": "reproducible first-party sky-cua output",
         "resolved": true
       },
-      "sha256": "973df9795f6473ec883b98c665d64b5bc2fb744834cf0dc7d0898a6620b1273c",
+      "sha256": "ae227c41a931b8eb0f521eb154e83fe1c2227e9e9fc0888195e0939677690561",
       "sha256_scope": "artifact",
-      "size_bytes": 640343,
+      "size_bytes": 641230,
       "license": {
         "expression": "Apache-2.0",
         "notice_files": [
@@ -1820,10 +1930,10 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "linux",
-        "arch": "x64",
-        "libc": "glibc",
-        "glibc_max_required": "2.28"
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
       },
       "native_dependency_audit": {
         "status": "not-applicable",
@@ -1871,10 +1981,10 @@
         "redistribution_status": "approved"
       },
       "platform": {
-        "os": "linux",
-        "arch": "x64",
-        "libc": "glibc",
-        "glibc_max_required": "2.28"
+        "os": "darwin",
+        "arch": "arm64",
+        "libc": null,
+        "glibc_max_required": null
       },
       "native_dependency_audit": {
         "status": "not-applicable",

@@ -102,6 +102,29 @@
 			"notes": "The exact Acorn Walk 8.3.5 prepared package tree, registry integrity, and MIT license are pinned by runtime-lock.json."
 		},
 		{
+			"id": "fflate",
+			"name": "fflate",
+			"version": "0.8.4",
+			"kind": "npm-package",
+			"purl": "pkg:npm/fflate@0.8.4",
+			"disposition": "routine-notice-clearance",
+			"release_effect": "notice-clearance-required",
+			"license": {
+				"spdx_expression": "MIT",
+				"designation": "MIT"
+			},
+			"source": {
+				"uri": "https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz",
+				"kind": "npm",
+				"provenance_status": "artifact-provenance-resolved"
+			},
+			"notice_ids": [
+				"fflate-license"
+			],
+			"blocking_gate_ids": [],
+			"notes": "The exact fflate 0.8.4 prepared package tree, registry integrity, and MIT license are pinned by runtime-lock.json."
+		},
+		{
 			"id": "node-runtime",
 			"name": "Node.js",
 			"version": "26.15.0",

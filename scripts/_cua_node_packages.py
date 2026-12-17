@@ -22,6 +22,7 @@ from _cua_node_inputs import (
     INPUTS,
     LIBC,
     NODE_VERSION,
+    OFFICE_TOOLS_VERSION,
     PLATFORM,
     PREPARED_PACKAGE_IMPORTS,
     SHARP_LIBVIPS_RECORDS,
@@ -265,6 +266,27 @@ def _install_first_party_packages(root: Path) -> tuple[str, str]:
         "engines": {"node": NODE_VERSION},
     }
     (browser_root / "package.json").write_bytes(_canonical_json(browser_package))
+
+    office_bundle = REPO_ROOT / "runtime" / "cua-node" / "dist" / "office-tools.mjs"
+    if not office_bundle.is_file() or office_bundle.is_symlink():
+        raise AssemblyError("runtime/cua-node/dist/office-tools.mjs is missing; run bun run build")
+    office_root = modules / "@heliasar" / "office-tools"
+    remove_path(office_root)
+    office_root.mkdir(parents=True)
+    shutil.copy2(office_bundle, office_root / "index.mjs")
+    office_package = {
+        "name": "@heliasar/office-tools",
+        "version": OFFICE_TOOLS_VERSION,
+        "private": True,
+        "type": "module",
+        "exports": {
+            ".": {
+                "import": "./index.mjs",
+            },
+        },
+        "engines": {"node": NODE_VERSION},
+    }
+    (office_root / "package.json").write_bytes(_canonical_json(office_package))
     return sha256_file(sky_tarball), browser_hash
 
 

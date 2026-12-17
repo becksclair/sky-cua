@@ -21,6 +21,10 @@ export interface SourceTruthSnapshot {
   distSizeBytes: number;
   sourceBuildSha256: string;
   sourceBuildSizeBytes: number;
+  officeDistSha256: string;
+  officeDistSizeBytes: number;
+  officeSourceBuildSha256: string;
+  officeSourceBuildSizeBytes: number;
   noticeSha256s: Record<string, string>;
 }
 
@@ -189,6 +193,63 @@ export function validateSourceTruth(snapshot: SourceTruthSnapshot): string[] {
   const hostOutput = byField(outputs, "name", "node_repl-host-kernel");
   expectEqual(errors, "host output SHA-256", hostOutput.sha256, snapshot.distSha256);
   expectEqual(errors, "host output size", hostOutput.size_bytes, snapshot.distSizeBytes);
+  expectEqual(
+    errors,
+    "source-built office-tools SHA-256",
+    snapshot.officeSourceBuildSha256,
+    snapshot.officeDistSha256,
+  );
+  expectEqual(
+    errors,
+    "source-built office-tools size",
+    snapshot.officeSourceBuildSizeBytes,
+    snapshot.officeDistSizeBytes,
+  );
+  const officePackage = byField(runtimePackages, "name", "@heliasar/office-tools");
+  const officeSource = record(officePackage.source, "@heliasar/office-tools source");
+  expectEqual(
+    errors,
+    "office-tools source URI",
+    officeSource.uri,
+    "runtime/cua-node/dist/office-tools.mjs",
+  );
+  const officePackageJsonBytes = Buffer.from(
+    `${JSON.stringify(
+      {
+        engines: { node: record(snapshot.runtimeLock.node, "Node").version },
+        exports: { ".": { import: "./index.mjs" } },
+        name: "@heliasar/office-tools",
+        private: true,
+        type: "module",
+        version: officePackage.version,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+  const officeTreeManifest = [
+    {
+      path: "index.mjs",
+      sha256: snapshot.officeDistSha256,
+      size_bytes: snapshot.officeDistSizeBytes,
+    },
+    {
+      path: "package.json",
+      sha256: sha256(officePackageJsonBytes),
+      size_bytes: officePackageJsonBytes.byteLength,
+    },
+  ];
+  const expectedOfficeTreeSha = sha256(
+    Buffer.from(`${JSON.stringify(officeTreeManifest, null, 2)}\n`, "utf8"),
+  );
+  expectEqual(errors, "office-tools tree SHA-256", officePackage.sha256, expectedOfficeTreeSha);
+  expectEqual(
+    errors,
+    "office-tools tree size",
+    officePackage.size_bytes,
+    snapshot.officeDistSizeBytes + officePackageJsonBytes.byteLength,
+  );
 
   const preparedImports = records(
     snapshot.preparedImportsLock.packages,
@@ -386,8 +447,11 @@ export async function loadSourceTruthSnapshot(
   const inputs = target === "darwin-arm64" ? join(runtimeRoot, target) : runtimeRoot;
   const distPath = join(runtimeRoot, "dist/cli.js");
   const distBytes = await readFile(distPath);
+  const officeDistPath = join(runtimeRoot, "dist/office-tools.mjs");
+  const officeDistBytes = await readFile(officeDistPath);
   const temporaryRoot = await mkdtemp(join(tmpdir(), "cua-node-source-build-"));
   let sourceBuildBytes: Uint8Array;
+  let officeSourceBuildBytes: Uint8Array;
   try {
     const result = await Bun.build({
       entrypoints: [join(runtimeRoot, "src/cli.ts")],
@@ -398,6 +462,18 @@ export async function loadSourceTruthSnapshot(
       throw new Error(`canonical source build failed: ${result.logs.join("\n")}`);
     }
     sourceBuildBytes = await readFile(join(temporaryRoot, "cli.js"));
+
+    const officeResult = await Bun.build({
+      entrypoints: [join(runtimeRoot, "src/office/index.ts")],
+      outdir: temporaryRoot,
+      naming: "office-tools.mjs",
+      target: "node",
+      external: ["fflate", "fflate/browser", "playwright"],
+    });
+    if (!officeResult.success) {
+      throw new Error(`canonical office-tools build failed: ${officeResult.logs.join("\n")}`);
+    }
+    officeSourceBuildBytes = await readFile(join(temporaryRoot, "office-tools.mjs"));
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
   }
@@ -424,6 +500,10 @@ export async function loadSourceTruthSnapshot(
     distSizeBytes: (await stat(distPath)).size,
     sourceBuildSha256: sha256(sourceBuildBytes),
     sourceBuildSizeBytes: sourceBuildBytes.byteLength,
+    officeDistSha256: sha256(officeDistBytes),
+    officeDistSizeBytes: (await stat(officeDistPath)).size,
+    officeSourceBuildSha256: sha256(officeSourceBuildBytes),
+    officeSourceBuildSizeBytes: officeSourceBuildBytes.byteLength,
     noticeSha256s,
   };
 }

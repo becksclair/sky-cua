@@ -260,6 +260,32 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-fflate",
+      "name": "fflate",
+      "versionInfo": "0.8.4",
+      "downloadLocation": "https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "packageComment": "routine-notice-clearance; The exact fflate 0.8.4 prepared package tree, registry integrity, and MIT license are pinned by runtime-lock.json.",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/fflate@0.8.4"
+        }
+      ],
+      "attributionTexts": [
+        "fflate-license"
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "5c5bc819227ed4321c6d142ea1ef12963889b74d038d3e457dcac515096ce696"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-json-schema-traverse",
       "name": "json-schema-traverse",
       "versionInfo": "1.0.0",
@@ -809,6 +835,11 @@
       "spdxElementId": "SPDXRef-cua-node",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-fast-uri"
+    },
+    {
+      "spdxElementId": "SPDXRef-cua-node",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-fflate"
     },
     {
       "spdxElementId": "SPDXRef-cua-node",

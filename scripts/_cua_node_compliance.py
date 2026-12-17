@@ -22,6 +22,7 @@ from _cua_node_inputs import (
     LIBVIPS_PACKAGE,
     MIGRATION_COMMIT,
     NODE_VERSION,
+    OFFICE_TOOLS_VERSION,
     SHARP_LIBVIPS_RECORDS,
     TARGET,
 )
@@ -47,6 +48,10 @@ def _verify_production_inputs(root: Path) -> None:
         if path
     }
     expected["node_modules/@heliasar/browser-use"] = ("@heliasar/browser-use", BROWSER_VERSION)
+    expected["node_modules/@heliasar/office-tools"] = (
+        "@heliasar/office-tools",
+        OFFICE_TOOLS_VERSION,
+    )
     actual = {}
     for package in _package_roots(root / "lib/node_modules"):
         metadata = json.loads((package / "package.json").read_bytes())

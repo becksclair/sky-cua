@@ -158,7 +158,7 @@ def test_installed_example_runner_is_shipped_and_parseable(tmp_path: Path) -> No
     assert "image_count == 0" in runner_text
     assert "copied.read_bytes() != binary.read_bytes()" in runner_text
     assert "Sharp example did not write a WebP output" in runner_text
-    assert sorted(path.suffix for path in (output / "examples").rglob("*.mjs")) == [".mjs"] * 11
+    assert sorted(path.suffix for path in (output / "examples").rglob("*.mjs")) == [".mjs"] * 12
     for relative in (
         "examples/computer/screenshot.mjs",
         "examples/images/canvas-pixelmatch.mjs",

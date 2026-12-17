@@ -197,6 +197,7 @@ test("zero-preamble cells cover the complete WP-05 media matrix", () => {
       "pdf-inputs",
       "tesseract-inputs",
       "pixelmatch",
+      "office",
       "malformed-and-abort",
       "persistent-cells",
       "loopback-cleanup",
@@ -216,6 +217,7 @@ test("zero-preamble cells cover the complete WP-05 media matrix", () => {
     "nodeRepl.loaders.pdfjs()",
     "nodeRepl.loaders.sharp()",
     "nodeRepl.loaders.pixelmatch()",
+    "nodeRepl.loaders.office()",
     "nodeRepl.loaders.tesseract()",
     "nodeRepl.loaders.playwright()",
     "new DOMPoint",
@@ -297,7 +299,8 @@ test.skipIf(skipRuntime)(
     );
     assert.equal(result.status, 0, JSON.stringify(result.report, null, 2));
     assert.equal(result.report.status, "passed", result.report.error);
-    assert.equal(result.report.checks.cell_count, 12);
+    assert.equal(result.report.checks.cell_count, 13);
+    assert.equal(result.report.checks.office_roundtrip_verified, true);
     assert.equal(result.report.checks.recognized, "ZERO PREAMBLE MEDIA");
     assert.equal(result.report.checks.pdf_text, "ZERO PREAMBLE PDF");
     assert.equal(result.report.checks.pdf_url_contract, "pdfjs-node-direct-url");
@@ -314,6 +317,10 @@ test.skipIf(skipRuntime)(
       "pdf_png_bytes",
       "pdf_webp_bytes",
       "diff_png_bytes",
+      "office_docx_bytes",
+      "office_xlsx_bytes",
+      "office_pptx_bytes",
+      "office_pdf_bytes",
     ])
       assert.ok(Number(result.report.checks[key]) > 0, key);
     for (const key of [
