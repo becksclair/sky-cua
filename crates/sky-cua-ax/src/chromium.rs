@@ -251,6 +251,7 @@ mod tests {
             },
             handles: Vec::new(),
             stamps: Vec::new(),
+            attrs: Vec::new(),
             stats: WalkStats {
                 read,
                 web_areas,

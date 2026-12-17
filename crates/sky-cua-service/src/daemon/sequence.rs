@@ -260,6 +260,14 @@ impl ServiceDaemon {
         }
         if receipt.verified.len() == plan.steps.len() {
             receipt.stop = Stop::Complete;
+        } else if receipt.last_possible_write.is_some() {
+            // An early stop skips the final step's drain (including a step-0
+            // exit after dispatch before `verified` is populated). Wait for
+            // every in-flight native press call before releasing the desktop
+            // lane, and fail closed if any drained press returned an error.
+            if self.backend.drain_sequence(plan.window.pid).await.is_err() {
+                receipt.stop = Stop::Unknown;
+            }
         }
         response(receipt)
     }

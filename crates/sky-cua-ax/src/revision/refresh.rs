@@ -388,6 +388,7 @@ impl Baseline {
                 },
                 handles: self.handles.clone(),
                 stamps: self.stamps.clone(),
+                attrs: Vec::new(),
                 stats: *stats,
             },
             refreshed,
