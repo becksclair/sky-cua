@@ -25,7 +25,12 @@ pub struct Scene {
     /// Four separate corners and a diagonal.
     pub sparse: bool,
     pub sheet: bool,
+    /// Newly revealed target button at `(x, y)` in points.
+    pub target: Option<(u32, u32)>,
 }
+
+/// Dimensions of a newly revealed synthetic target in points.
+pub const TARGET_SIZE: (u32, u32) = (56, 28);
 
 impl Scene {
     pub fn new(size: (u32, u32), scale: u32) -> Self {
@@ -40,7 +45,34 @@ impl Scene {
             animation: 0,
             sparse: false,
             sheet: false,
+            target: None,
         }
+    }
+
+    /// Reveal a target at a deterministic pseudo-random position within the
+    /// document body.
+    pub fn with_random_target(self, seed: u32) -> (Self, (u32, u32)) {
+        let min_x = 200.min(self.size.0.saturating_sub(TARGET_SIZE.0 + 16));
+        let min_y = 110.min(self.size.1.saturating_sub(TARGET_SIZE.1 + 16));
+        let span_x = self
+            .size
+            .0
+            .saturating_sub(min_x + TARGET_SIZE.0 + 16)
+            .max(1);
+        let span_y = self
+            .size
+            .1
+            .saturating_sub(min_y + TARGET_SIZE.1 + 16)
+            .max(1);
+        let x = min_x + hash(seed, 0x0182_0001) % span_x;
+        let y = min_y + hash(seed, 0x0182_0002) % span_y;
+        (
+            Self {
+                target: Some((x, y)),
+                ..self
+            },
+            (x, y),
+        )
     }
 
     /// Named changes that each start from `self`. Repeating one keeps changing.
@@ -173,6 +205,19 @@ impl Scene {
             }
             self.fill(&mut frame, (x + 220, 196, 96, 26), [10, 110, 240]);
         }
+        if let Some((tx, ty)) = self.target {
+            self.fill(
+                &mut frame,
+                (tx, ty, TARGET_SIZE.0, TARGET_SIZE.1),
+                [12, 118, 240],
+            );
+            self.fill(
+                &mut frame,
+                (tx + 4, ty + 4, TARGET_SIZE.0 - 8, TARGET_SIZE.1 - 8),
+                [250, 250, 250],
+            );
+            self.text(&mut frame, (tx + 8, ty + 6), 4, (42_000 + tx) ^ ty);
+        }
         let bits = mark_bits(self.tick);
         for index in 0..24 {
             let on = bits >> (23 - index) & 1 == 1;
@@ -256,6 +301,27 @@ pub fn read_mark(image: &image::RgbImage, map: impl Fn(f64, f64) -> (u32, u32)) 
     }
     let tick = (bits >> 8) as u16;
     (mark_bits(tick) == bits).then_some(tick)
+}
+
+/// Confirm the newly revealed target's blue border and bright interior are
+/// present at the expected desktop-point location after decode.
+pub fn target_visible(
+    image: &image::RgbImage,
+    (tx, ty): (u32, u32),
+    map: impl Fn(f64, f64) -> (u32, u32),
+) -> bool {
+    let (bx, by) = map(f64::from(tx + 2), f64::from(ty + 2));
+    let (ix, iy) = map(f64::from(tx + TARGET_SIZE.0 - 7), f64::from(ty + 6));
+    let Some(border) = image.get_pixel_checked(bx, by) else {
+        return false;
+    };
+    let Some(interior) = image.get_pixel_checked(ix, iy) else {
+        return false;
+    };
+    border[2] > border[0].saturating_add(100)
+        && interior[0] >= 200
+        && interior[1] >= 200
+        && interior[2] >= 200
 }
 
 pub struct Frame {
