@@ -1,13 +1,21 @@
 """Challenge the independent guest evaluator without any desktop access."""
 
+import hashlib
+import json
+import random
+
 import pytest
 
 from macos_qa.sequence import (
     CASES,
+    FAULTS,
+    REPETITIONS,
+    ROUTES,
     check_hits,
     check_order,
     check_receipt,
     expected,
+    schedule,
     stopped_gates,
 )
 
@@ -85,3 +93,23 @@ def test_sequence_gates_come_only_from_stops_in_order() -> None:
     styled = 'macOS sequence stopped \x1b[3mgate\x1b[0m\x1b[2m=\x1b[0m"owner"'
     assert stopped_gates(styled) == ['gate="owner"']
     assert stopped_gates("") == []
+
+
+@pytest.mark.parametrize(("kind", "count"), REPETITIONS.items())
+def test_every_schedule_keeps_the_cold_set_and_all_fault_cases(kind: str, count: int) -> None:
+    assert REPETITIONS == {"fast": 5, "benchmark": 100}, kind
+    tasks = schedule(count, random.Random(177))
+    for pair in range(count + 1):
+        assert sorted(route for n, route in tasks if n == pair) == sorted(ROUTES)
+    assert [route for n, route in tasks if n == 0] == ROUTES
+    faults = [route for n, route in tasks if n < 0]
+    assert faults == ["covered", *FAULTS, "sheet"]
+    assert len(set(faults)) == 14
+    assert tasks[-13:] == [(-1, case) for case in [*FAULTS, "sheet"]]
+
+
+def test_benchmark_order_matches_earlier_release_evidence() -> None:
+    rng = random.Random(177)
+    tasks = [schedule(100, rng) for _ in CASES]
+    digest = hashlib.sha256(json.dumps(tasks).encode()).hexdigest()
+    assert digest == "f89d456220b4b1ed5e2597fdcc4cf797c30aa98c17d636cbabead111937f8717"

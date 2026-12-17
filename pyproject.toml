@@ -87,13 +87,3 @@ include = [
 
 [tool.ty.overrides.rules]
 import-not-found = "ignore"
-
-# Temporary while W3-C owns scripts/macos_qa/sequence.py; remove once its
-# untyped `call` and `row` dicts are annotated as `Payload`.
-[[tool.ty.overrides]]
-include = ["scripts/macos_qa/sequence.py"]
-
-[tool.ty.overrides.rules]
-invalid-argument-type = "ignore"
-not-subscriptable = "ignore"
-unsupported-operator = "ignore"
