@@ -206,6 +206,12 @@ def test_the_build_knows_every_suite_the_runner_accepts(stage, tmp_path: Path) -
     # An exported browser path must not travel with a suite that never opens one.
     assert stage("compact-context", **env)[0] == TESTS | {"Fixture", "CompactContext"}
 
+    staged_soak, _ = stage(
+        "operator-soak", MACOS_QA_ARCHIVE=str(archive), MACOS_QA_SOAK_SECONDS="60"
+    )
+    assert staged_soak == {"Fixture", "Operator", "sky-cua-darwin-arm64.tar.gz", "soak-seconds"}
+    assert (tmp_path / "target/macos-qa/soak-seconds").read_text().strip() == "60"
+
 
 def test_the_build_refuses_unknown_and_incompatible_suites(stage) -> None:
     missing = stage("chromium", code=1, MACOS_QA_CHROMIUM_APP="/missing.app")[1]
@@ -413,6 +419,8 @@ def test_two_tests_cannot_answer_to_one_probe(binary: Callable[..., None]) -> No
         (["panel-recovery", "--phase", "primary"], ["panel-recovery"]),
         (["effects", "--block", "1", "--paired", "--trace-stages"], ["effects"]),
         (["sequence", "--repetitions", "5"], ["sequence"]),
+        (["operator-soak"], ["operator-soak"]),
+        (["operator-soak", "--duration-seconds", "60"], ["operator-soak"]),
     ],
 )
 def test_suites_are_selected_in_order(argv: list[str], suites: list[str]) -> None:
@@ -428,6 +436,8 @@ def test_suites_are_selected_in_order(argv: list[str], suites: list[str]) -> Non
         (["dialogs", "--phase", "primary"], "requires panel-recovery"),
         (["sequence", "--repetitions", "0"], "one warm repetition"),
         (["dialogs", "effects", "--block", "-1"], "nonnegative block"),
+        (["dialogs", "--duration-seconds", "60"], "requires operator-soak"),
+        (["operator-soak", "--duration-seconds", "5"], "at least 10"),
     ],
 )
 def test_bad_selections_stop_before_any_suite(

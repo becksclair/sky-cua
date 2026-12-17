@@ -398,18 +398,22 @@ It also leaves out `exclusion`, which only measures captures in the guest. Its
 verdict needs a recording of the guest's display from the host, and Sky Box does
 not serve that display. When the component comparison requires `exclusion`,
 [record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host).
-The plan and `wave.json` list every suite that the wave leaves out as
+It also leaves out `operator-soak`, an opt-in standalone soak harness documented
+below. The plan and `wave.json` list every suite that the wave leaves out as
 `not_in_wave`.
 
-| Mode | Use | `sequence` and `checked-effects` | `native-timing` and `preview-regions` |
+| Invocation | Use | Suites run | `sequence` and `checked-effects` |
 | --- | --- | --- | --- |
-| `--mode fast` | Pull requests and candidates in progress | 5 repetitions | Deferred, or reused |
-| `--mode full` | Release evidence and published timings | 100 repetitions | Run, or reused |
+| Default (`run_wave.py`) | Pull requests, candidates, and release waves | Every suite in `WAVE` (including `native-timing` and `preview-regions`) | 5 warm repetitions + every fault case |
+| `--benchmark` | Published latency tails and statistical benchmarks | Every suite in `WAVE` | 100 warm repetitions + every fault case |
 
-Both modes run every functional suite and every fault case. Fast mode cannot
-support a claim about latency. The total time depends on what can be reused. A
-wave with nothing to reuse takes about an hour of guest time, which
-`estimated_guest_seconds` in the plan shows before you start.
+There is no deferred-suite mode: the default wave runs every functional suite,
+every timed solo suite, and every fault case. Pass `--benchmark` only when you
+need 100-repetition statistical tails for `sequence` and `checked-effects`. A
+passing `--benchmark` (100-rep) result satisfies a default (5-rep) wave on
+reuse, whereas a 5-rep result reruns when `--benchmark` is requested. The total
+time depends on what can be reused, which `estimated_guest_seconds` in the plan
+shows before you start.
 
 **Inputs.** Set these to the same files that earlier runs used. The runner
 passes each suite only the ones it declares.
@@ -434,15 +438,39 @@ its original archive digest, run ID and evidence path. To resume a failed wave,
 pass its own `wave.json` with the same archive.
 
 `wave.json` goes to a new folder under `~/.local/state/sky-cua/waves`, or to
-`--output`. It records each suite as `passed`, `failed`, `reused`, `deferred`,
+`--output`. It records each suite as `passed`, `failed`, `reused`,
 `blocked`, `needs-consent` or `not-selected`, with the reason.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Every suite passed, was reused or was deferred by fast mode |
+| 0 | Every suite passed or was reused |
 | 1 | A suite failed, a guest could not be released or the archive changed |
 | 2 | Refused before any guest started |
 | 3 | Incomplete: an approval is missing, the host was never quiet or `--only` was used |
+
+#### Opt-in standalone operator soak (`operator-soak`)
+
+`operator-soak` is an opt-in standalone stress and leak-detection harness
+against the installed `sky-cua-service`, `sky-cua-client`, and AppKit `Operator`
+fixture (#183). It is listed in `NOT_IN_WAVE` in `run_wave.py` and is **never**
+part of a release or deploy gate.
+
+```bash
+# Default 30-minute (1800s) soak against the staged or built Darwin archive:
+just verify-macos-smokes operator-soak
+
+# Shorter smoke soak (minimum 10s), via CLI flag or env var:
+just verify-macos-smokes operator-soak --duration-seconds 60
+MACOS_QA_SOAK_SECONDS=60 just verify-macos-smokes operator-soak
+```
+
+Each soak cycles continuously through verified 4-press sequences, real HID
+interruption with stale-basis refusal and bounded `settle_ms` resume, `revise`
++ mid-sequence `cancel` + Escape stop, `read_only` + socket `mac.compact_map.v1`
++ foreign `caller_token` refusal (`SKY_CUA_OPERATOR_FOREIGN`), and periodic
+mid-soak `sky-cua-service` restarts, followed by an idle cooldown window. It
+writes per-cycle and idle telemetry to `evidence/soak-samples.jsonl` and the
+aggregate leak/idle verdict to `evidence/soak-summary.json`.
 
 ### Consumer contract and local evidence
 
@@ -536,7 +564,7 @@ uv run ruff check scripts
 uv run ty check scripts
 uv run pytest scripts/test_standalone_release.py scripts/test_standalone_release_command.py \
   scripts/test_verify_darwin_release.py scripts/test_darwin_release_comparison.py \
-  scripts/test_release_pipeline.py scripts/test_macos_wave_runner.py
+  scripts/test_release_pipeline.py scripts/test_macos_wave_runner.py scripts/test_operator_soak.py
 python3 install.py build
 tar tzf dist/sky-cua-linux-x64-glibc.tar.gz
 ```

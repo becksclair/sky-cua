@@ -141,9 +141,9 @@ class FakeBox(SkyBox):
         self.events.append(("sleep", seconds))
 
 
-def _plan(mode: str = "full", guests: int = 2, **changes: Any) -> Plan:
-    rows = run_wave.decide(mode, REPORT, INPUTS, CONDITIONS, **changes)
-    return run_wave.make_plan(mode, rows, INPUTS, guests)
+def _plan(*, benchmark: bool = False, guests: int = 2, **changes: Any) -> Plan:
+    rows = run_wave.decide(REPORT, INPUTS, CONDITIONS, benchmark=benchmark, **changes)
+    return run_wave.make_plan(rows, INPUTS, guests, benchmark=benchmark)
 
 
 def _wave(plan: Plan, box: FakeBox, tmp_path: Path, name: str = "wave") -> tuple[int, Any]:
@@ -182,11 +182,26 @@ def test_every_smoke_suite_has_one_place_in_the_wave() -> None:
     assert set(run_wave.WAVE) <= choices
     assert len(set(run_wave.WAVE)) == len(run_wave.WAVE)
     assert not set(run_wave.WAVE) & set(run_wave.NOT_IN_WAVE)
-    # The guest only measures for exclusion. Exit code 0 is not its verdict.
-    assert verify.SUITES.keys() - set(run_wave.WAVE) == {"exclusion"}
+    # Exclusion needs a host display recording; operator-soak is an opt-in standalone soak.
+    assert verify.SUITES.keys() - set(run_wave.WAVE) == {"exclusion", "operator-soak"}
     assert set(run_wave.WAVE) <= verify.SUITES.keys()
-    assert "exclusion" in run_wave.NOT_IN_WAVE
+    assert {"exclusion", "operator-soak"} <= set(run_wave.NOT_IN_WAVE)
     assert run_wave.SECONDS.keys() <= set(run_wave.WAVE)
+
+
+def test_operator_soak_is_never_scheduled_by_default_or_benchmark_wave() -> None:
+    assert "operator-soak" in run_wave.NOT_IN_WAVE
+    assert "operator-soak" not in run_wave.WAVE
+    for benchmark in (False, True):
+        plan = _plan(benchmark=benchmark)
+        scheduled = {
+            suite for group in (*plan.lanes, plan.timed) for job in group for suite in job.suites
+        }
+        assert "operator-soak" not in scheduled
+        assert "operator-soak" not in plan.suites
+        assert "operator-soak" in plan.summary()["not_in_wave"]
+    with pytest.raises(SystemExit):
+        run_wave.parse(["--dry-run", "--only", "operator-soak"])
 
 
 def _build_needs() -> dict[str, set[str]]:
@@ -302,7 +317,7 @@ def test_full_wave_passes_and_records_every_result(tmp_path: Path) -> None:
     assert summary["schema_version"] == 1 and summary["errors"] == []
     assert summary.keys() == {
         "schema_version",
-        "mode",
+        "benchmark",
         "state",
         "started_at",
         "finished_at",
@@ -337,17 +352,21 @@ def test_suites_after_the_consent_chain_get_a_new_guest(tmp_path: Path) -> None:
     assert box.events[last + 1][0] == "release" and box.events[last + 2][0] == "test"
 
 
-def test_modes_differ_only_in_repetitions_and_benchmarks(tmp_path: Path) -> None:
-    for mode, repetitions in (("fast", "5"), ("full", "100")):
+def test_default_and_benchmark_waves_run_every_suite_and_differ_only_in_repetitions(
+    tmp_path: Path,
+) -> None:
+    for benchmark, repetitions, name in ((False, "5", "default"), (True, "100", "benchmark")):
         box = FakeBox(tmp_path)
-        code, summary = _wave(_plan(mode), box, tmp_path, mode)
-        assert code == 0 and summary["mode"] == mode
+        code, summary = _wave(_plan(benchmark=benchmark), box, tmp_path, name)
+        assert code == 0 and summary["benchmark"] is benchmark
         for suite in ("sequence", "checked-effects"):
             assert box.arguments[suite] == ["--repetitions", repetitions]
+            assert summary["suites"][suite]["repetitions"] == int(repetitions)
         assert box.arguments["effects"] == []
-        deferred = {"native-timing", "preview-regions"} if mode == "fast" else set()
-        assert set(run_wave.WAVE) - set(box.ran()) == deferred
-        assert set(summary["plan"]["deferred"]) == deferred
+        # Both default and benchmark run every suite in WAVE, with zero deferred suites.
+        assert set(box.ran()) == set(run_wave.WAVE)
+        assert {"native-timing", "preview-regions"} <= set(box.ran())
+        assert "deferred" not in summary["plan"]
 
 
 def test_functional_failure_runs_the_rest_and_blocks_every_measurement(tmp_path: Path) -> None:
@@ -581,12 +600,12 @@ def test_record_is_finished_without_a_terminal(
     assert code == 0 and summary["state"] == "passed"
 
 
-def _baseline(tmp_path: Path, **changes: Any) -> dict[str, Any]:
-    """An earlier passing full wave."""
+def _baseline(tmp_path: Path, *, benchmark: bool = True, **changes: Any) -> dict[str, Any]:
+    """An earlier passing wave (default 100-rep benchmark baseline)."""
     evidence = tmp_path / "earlier"
     evidence.mkdir(exist_ok=True)
     (evidence / "results.json").write_text("passed")
-    rows = run_wave.decide("full", REPORT, INPUTS, CONDITIONS)
+    rows = run_wave.decide(REPORT, INPUTS, CONDITIONS, benchmark=benchmark)
     for suite, row in rows.items():
         row.update(
             status="passed",
@@ -606,12 +625,13 @@ def _baseline(tmp_path: Path, **changes: Any) -> dict[str, Any]:
 
 def _fresh(
     baseline: dict[str, Any],
-    mode: str = "full",
+    *,
+    benchmark: bool = True,
     inputs: dict[str, Any] = INPUTS,
     conditions: dict[str, Any] = CONDITIONS,
     **report: Any,
 ) -> set[str]:
-    rows = run_wave.decide(mode, {**REPORT, **report}, inputs, conditions, baseline)
+    rows = run_wave.decide({**REPORT, **report}, inputs, conditions, baseline, benchmark=benchmark)
     fresh = {suite for suite, row in rows.items() if row["status"] == "planned"}
     assert all(row["reasons"] for row in rows.values())
     assert {row["status"] for row in rows.values()} <= {"planned", "reused"}
@@ -619,16 +639,26 @@ def _fresh(
 
 
 def test_unchanged_release_reuses_the_earlier_evidence(tmp_path: Path) -> None:
-    baseline = _baseline(tmp_path)
+    baseline = _baseline(tmp_path, benchmark=True)
     always = set(verify.ALWAYS_FRESH)
-    for mode in run_wave.MODES:  # One hundred repetitions also cover five.
-        assert _fresh(baseline, mode) == always
-    rows = run_wave.decide("full", REPORT, INPUTS, CONDITIONS, baseline)
+    for benchmark in (False, True):  # One hundred repetitions also cover five.
+        assert _fresh(baseline, benchmark=benchmark) == always
+    # Legacy wave.json files carrying "mode": "full"/"fast" still reuse cleanly by repetitions.
+    legacy_full = {**baseline, "schema_version": 1, "mode": "full"}
+    legacy_path = tmp_path / "legacy-full.json"
+    legacy_path.write_text(json.dumps(legacy_full))
+    loaded = run_wave.load_baseline(legacy_path)
+    assert _fresh(loaded, benchmark=False) == always
+    assert _fresh(loaded, benchmark=True) == always
+
+    rows = run_wave.decide(REPORT, INPUTS, CONDITIONS, baseline, benchmark=True)
     row = rows["sequence"]
     assert row["status"] == "reused" and row["run_id"] == "earlier-sequence"
     assert row["archive_sha256"] == "b" * 64 and row["reused_from"] == "/earlier/wave.json"
 
-    code, summary = _wave(run_wave.make_plan("full", rows, INPUTS, 2), FakeBox(tmp_path), tmp_path)
+    code, summary = _wave(
+        run_wave.make_plan(rows, INPUTS, 2, benchmark=True), FakeBox(tmp_path), tmp_path
+    )
     assert code == 0 and summary["state"] == "passed"
     assert summary["suites"]["sequence"]["run_id"] == "earlier-sequence"
 
@@ -667,10 +697,10 @@ def test_reuse_fails_closed(tmp_path: Path) -> None:
         assert _fresh(earlier) == always | {"dialogs"}
     earlier = _baseline(tmp_path)
     earlier["suites"]["sequence"]["repetitions"] = 5
-    assert _fresh(earlier) == always | {"sequence"}
-    assert _fresh(earlier, "fast") == always
+    assert _fresh(earlier, benchmark=True) == always | {"sequence"}
+    assert _fresh(earlier, benchmark=False) == always
     del earlier["suites"]["menu"]
-    assert _fresh(earlier, "fast") == always | {"menu"}
+    assert _fresh(earlier, benchmark=False) == always | {"menu"}
 
     (tmp_path / "earlier/results.json").write_text("edited")
     assert _fresh(baseline) == everything
@@ -684,13 +714,13 @@ def test_failed_wave_resumes_on_the_same_archive(tmp_path: Path) -> None:
     code, _ = _wave(_plan(), box, tmp_path, "first")
     assert code == 1
     baseline = run_wave.load_baseline(tmp_path / "first/wave.json")
-    rows = run_wave.decide("full", baseline["archive"], INPUTS, CONDITIONS, baseline)
+    rows = run_wave.decide(baseline["archive"], INPUTS, CONDITIONS, baseline, benchmark=False)
     fresh = {suite for suite, row in rows.items() if row["status"] == "planned"}
     # An approval needs the app that upgrade-denied installs in the same guest.
     assert fresh == {"presence", "cua", "launch", "upgrade-denied", *run_wave.TIMED_SOLO_SUITES}
     assert "installs the app for cua, launch" in rows["upgrade-denied"]["reasons"]
 
-    plan = run_wave.make_plan("full", rows, INPUTS, 2)
+    plan = run_wave.make_plan(rows, INPUTS, 2, benchmark=False)
     box = FakeBox(tmp_path / "again")
     code, summary = _wave(plan, box, tmp_path, "second")
     assert code == 0 and summary["state"] == "passed"
@@ -762,29 +792,34 @@ def test_dry_run_prints_the_plan_without_a_guest(
 ) -> None:
     box = FakeBox(tmp_path)
     monkeypatch.setattr(run_wave, "gather_inputs", lambda _: {})
-    assert run_wave.main(["--dry-run", "--json", "--mode", "fast"], box) == 0
+    assert run_wave.main(["--dry-run", "--json"], box) == 0
     result = json.loads(capsys.readouterr().out)
     plan = result["plan"]
     assert result["state"] == "planned" and result["archive"] is None
+    assert plan["benchmark"] is False
     assert len(plan["functional_lanes"]) == 2
-    assert plan["timed_solo"] == [
-        "sequence",
-        "checked-effects",
-        "effects",
-        "fast-actions",
-        "operator",
-        "appshot-fence",
-    ]
-    assert plan["deferred"] == ["preview-regions", "native-timing"]
-    assert plan["reused"] == [] and len(plan["fresh"]) == len(run_wave.WAVE) - 2
-    assert plan["estimated_guest_seconds"] > 0
+    assert plan["timed_solo"] == list(run_wave.TIMED_SOLO_SUITES)
+    assert "deferred" not in plan
+    assert plan["reused"] == [] and len(plan["fresh"]) == len(run_wave.WAVE)
+    assert result["suites"]["sequence"]["repetitions"] == 5
+    assert result["suites"]["checked-effects"]["repetitions"] == 5
+    default_seconds = plan["estimated_guest_seconds"]
+    assert default_seconds > 0
     assert plan["not_in_wave"] == list(run_wave.NOT_IN_WAVE)
     # Missing inputs show up here rather than halfway through a wave.
     assert any("MACOS_QA_FENCE_BASE is missing for appshot-fence" in p for p in plan["problems"])
+
+    assert run_wave.main(["--dry-run", "--json", "--benchmark"], box) == 0
+    bench = json.loads(capsys.readouterr().out)
+    assert bench["plan"]["benchmark"] is True
+    assert bench["suites"]["sequence"]["repetitions"] == 100
+    assert bench["suites"]["checked-effects"]["repetitions"] == 100
+    assert bench["plan"]["estimated_guest_seconds"] > default_seconds
+
     assert run_wave.main(["--dry-run"], box) == 0
     text = capsys.readouterr().out
-    assert "then alone: sequence" in text and "problem: " in text
-    assert "not in the wave: all, " in text
+    assert "wave: default," in text and "then alone: sequence" in text and "problem: " in text
+    assert "not in the wave: all, " in text and "operator-soak" in text
     assert box.events == []
 
 
@@ -794,6 +829,8 @@ def test_real_run_refuses_what_it_cannot_trust(
     box = FakeBox(tmp_path)
     with pytest.raises(SystemExit):
         run_wave.main([], box)
+    with pytest.raises(SystemExit):
+        run_wave.main(["--dry-run", "--mode", "fast"], box)
     for count in ("0", "3"):
         with pytest.raises(SystemExit):
             run_wave.main(["--dry-run", "--max-functional-guests", count], box)
