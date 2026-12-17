@@ -155,6 +155,14 @@ export type NormalizedPlan =
       snapshot_id: string;
       reversible_presses: string[];
       steps: Array<{ id: number; element_index: number; effect: MacEffect }>;
+    }
+  | {
+      kind: "scroll";
+      basis: OperatorBasis;
+      snapshot_id: string;
+      direction: "up" | "down" | "left" | "right";
+      x: number;
+      y: number;
     };
 
 export type NormalizationResult =

@@ -404,7 +404,9 @@ export class ScriptedProviderSimulator {
       } else if (cacheHit) {
         cachedTokens = staticTokens;
         uncachedTokens = req.representation_tokens + intentTokens;
-        requestBytes = req.representation_bytes + intentBytes + 128;
+        // Without a live previous_response_id continuation (e.g. full resync or reconnect),
+        // the static tool/instruction prefix is re-transmitted on the fresh request/connection.
+        requestBytes = staticBytes + req.representation_bytes + intentBytes;
         prefillMs = SYNTHETIC_PROVIDER_SCHEDULE.warm_cache_prefill_ms;
       } else {
         cachedTokens = 0;
@@ -449,7 +451,8 @@ export class ScriptedProviderSimulator {
     };
 
     const responseBytes = Buffer.byteLength(JSON.stringify(proposal));
-    const outputTokens = Math.max(24, Math.ceil(responseBytes / 4));
+    const actionBytes = Buffer.byteLength(JSON.stringify(proposal.actions));
+    const outputTokens = Math.max(24, Math.ceil(actionBytes / 4));
     this.accumulatedContextTokens += uncachedTokens + outputTokens;
 
     const simulatedCostUsd =
@@ -534,15 +537,13 @@ export class ScriptedProviderSimulator {
           }
         ];
       case "scroll_tab_doc":
-        if (req.user_intent.toLowerCase().includes("tab")) {
+        if (req.user_intent.toLowerCase().includes("scroll")) {
           return [
             {
-              type: "press",
-              step_id: 1,
-              element_index: 1,
-              label: "Tab 2",
-              expected_title: "Docs — Tab 2",
-              reversible: true
+              type: "scroll",
+              direction: "down",
+              x: 400,
+              y: 300
             }
           ];
         }

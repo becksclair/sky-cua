@@ -40,8 +40,12 @@ export type FakeOperatorDaemonOptions = {
   interruptSequenceAfterSteps?: number;
   /** Cause the sequence/press to end with uncertain_write (unknown outcome). */
   simulateUnknownWrite?: boolean;
-  /** Delay response for propose by real ms (for abort/cancel testing). */
-  proposeDelayMs?: number;
+  /**
+   * Deterministic gate invoked strictly after the daemon receives a `propose`
+   * wire frame. The daemon awaits `release()` before replying (and auto-releases
+   * on `close()` so no timer or promise leaks into torn-down sockets).
+   */
+  onProposeReceived?: (release: () => void) => void;
   /** Return a callback that provides the current synthetic timestamp. */
   nowMs?: () => number;
 };
@@ -288,7 +292,8 @@ export class FakeOperatorDaemon {
   private earlyReadHolds: boolean;
   private interruptSequenceAfterSteps: number | undefined;
   private simulateUnknownWrite: boolean;
-  private proposeDelayMs: number;
+  private onProposeReceived: ((release: () => void) => void) | undefined;
+  private pendingProposeReleases: Array<() => void> = [];
 
   private title: string;
   private controls: OperatorControl[];
@@ -296,11 +301,11 @@ export class FakeOperatorDaemon {
   private compactRevision = 1;
   private changedSubtreeIndices: number[] = [];
 
-  private activeSession:
+  private fullSession:
     | {
         session_id: string;
         caller_token: string;
-        mode: OperatorSessionMode;
+        mode: "full";
         phase: OperatorSessionPhase;
         basis: OperatorBasis;
         snapshot_id: string;
@@ -310,6 +315,21 @@ export class FakeOperatorDaemon {
         events: OperatorEvent[];
       }
     | undefined;
+  private readonly readOnlySessions = new Map<
+    string,
+    {
+      session_id: string;
+      caller_token: string;
+      mode: "read_only";
+      phase: OperatorSessionPhase;
+      basis: OperatorBasis;
+      snapshot_id: string;
+      appshot_id: string;
+      last_seq: number;
+      highest_command_id: number;
+      events: OperatorEvent[];
+    }
+  >();
 
   private sessionCounter = 0;
   private snapshotCounter = 0;
@@ -325,7 +345,7 @@ export class FakeOperatorDaemon {
     this.earlyReadHolds = options.earlyReadHolds ?? true;
     this.interruptSequenceAfterSteps = options.interruptSequenceAfterSteps;
     this.simulateUnknownWrite = options.simulateUnknownWrite ?? false;
-    this.proposeDelayMs = options.proposeDelayMs ?? 0;
+    this.onProposeReceived = options.onProposeReceived;
 
     const initial = defaultControlsFor(options.scenario);
     this.title = initial.title;
@@ -343,7 +363,14 @@ export class FakeOperatorDaemon {
   }
 
   async close(): Promise<void> {
+    this.releasePendingProposes();
     await this.daemon.close();
+  }
+
+  releasePendingProposes(): void {
+    while (this.pendingProposeReleases.length > 0) {
+      this.pendingProposeReleases.pop()?.();
+    }
   }
 
   get lateWritesAfterStop(): number {
@@ -355,7 +382,7 @@ export class FakeOperatorDaemon {
   }
 
   get currentBasis(): OperatorBasis | undefined {
-    return this.activeSession ? { ...this.activeSession.basis } : undefined;
+    return this.fullSession ? { ...this.fullSession.basis } : undefined;
   }
 
   markUserStop(atMs?: number): void {
@@ -385,19 +412,19 @@ export class FakeOperatorDaemon {
         firstElem.bounds = { ...firstElem.bounds, x: firstElem.bounds.x + 120, y: firstElem.bounds.y + 40 };
       }
     }
-    if (this.activeSession && this.activeSession.phase !== "closed") {
+    if (this.fullSession && this.fullSession.phase !== "closed") {
       this.snapshotCounter += 1;
-      this.activeSession.basis = {
-        ...this.activeSession.basis,
-        observation: this.activeSession.basis.observation + 1
+      this.fullSession.basis = {
+        ...this.fullSession.basis,
+        observation: this.fullSession.basis.observation + 1
       };
-      this.activeSession.snapshot_id = `snap-${this.snapshotCounter}`;
-      this.activeSession.appshot_id = `shot-${this.snapshotCounter}`;
-      this.pushEvent({
+      this.fullSession.snapshot_id = `snap-${this.snapshotCounter}`;
+      this.fullSession.appshot_id = `shot-${this.snapshotCounter}`;
+      this.pushEvent(this.fullSession, {
         type: "ready",
-        basis: { ...this.activeSession.basis },
-        appshot_id: this.activeSession.appshot_id,
-        snapshot_id: this.activeSession.snapshot_id,
+        basis: { ...this.fullSession.basis },
+        appshot_id: this.fullSession.appshot_id,
+        snapshot_id: this.fullSession.snapshot_id,
         early_read_holds: false
       });
     }
@@ -407,22 +434,22 @@ export class FakeOperatorDaemon {
    * Simulate a local physical HID pause (e.g., user touched keyboard/mouse).
    */
   triggerLocalTakeoverPause(): void {
-    if (!this.activeSession || this.activeSession.phase === "closed") return;
-    this.activeSession.phase = "paused";
-    this.activeSession.basis = {
-      ...this.activeSession.basis,
-      control: this.activeSession.basis.control + 1
+    if (!this.fullSession || this.fullSession.phase === "closed") return;
+    this.fullSession.phase = "paused";
+    this.fullSession.basis = {
+      ...this.fullSession.basis,
+      control: this.fullSession.basis.control + 1
     };
-    this.pushEvent({ type: "paused", reason: "activity" });
+    this.pushEvent(this.fullSession, { type: "paused", reason: "activity" });
   }
 
   /**
    * Simulate local Escape closing the operator session immediately.
    */
   triggerLocalEscapeClose(): void {
-    if (!this.activeSession || this.activeSession.phase === "closed") return;
-    this.activeSession.phase = "closed";
-    this.pushEvent({ type: "closed", reason: "escape" });
+    if (!this.fullSession || this.fullSession.phase === "closed") return;
+    this.fullSession.phase = "closed";
+    this.pushEvent(this.fullSession, { type: "closed", reason: "escape" });
   }
 
   /**
@@ -451,13 +478,19 @@ export class FakeOperatorDaemon {
     await new Promise(resolve => setTimeout(resolve, 10));
   }
 
-  private pushEvent(event: OperatorEvent["event"]): void {
-    if (!this.activeSession) return;
-    this.activeSession.last_seq += 1;
-    this.activeSession.events.push({
+  private pushEvent(
+    session: {
+      session_id: string;
+      last_seq: number;
+      events: OperatorEvent[];
+    },
+    event: OperatorEvent["event"]
+  ): void {
+    session.last_seq += 1;
+    session.events.push({
       v: 1,
-      session: this.activeSession.session_id,
-      seq: this.activeSession.last_seq,
+      session: session.session_id,
+      seq: session.last_seq,
       event
     });
   }
@@ -485,13 +518,25 @@ export class FakeOperatorDaemon {
     });
   }
 
-  private sessionResult(options: {
-    includeCallerToken?: boolean;
-    includeControls?: boolean;
-    afterSeq?: number;
-    propose?: OperatorProposeOutcome;
-  } = {}): OperatorSessionResult {
-    const s = this.activeSession!;
+  private sessionResult(
+    s: {
+      session_id: string;
+      caller_token: string;
+      mode: OperatorSessionMode;
+      phase: OperatorSessionPhase;
+      basis: OperatorBasis;
+      snapshot_id: string;
+      appshot_id: string;
+      last_seq: number;
+      events: OperatorEvent[];
+    },
+    options: {
+      includeCallerToken?: boolean;
+      includeControls?: boolean;
+      afterSeq?: number;
+      propose?: OperatorProposeOutcome;
+    } = {}
+  ): OperatorSessionResult {
     const afterSeq = options.afterSeq ?? 0;
     const events = s.events.filter(ev => ev.seq > afterSeq);
     return {
@@ -594,8 +639,11 @@ export class FakeOperatorDaemon {
         };
       } else if (baseRev === this.compactRevision) {
         update = {
-          kind: "unchanged",
-          revision: this.compactRevision
+          kind: "delta",
+          base_revision: baseRev,
+          revision: this.compactRevision,
+          window_title: this.title,
+          changes: []
         };
       } else if (baseRev === this.compactRevision - 1 && this.changedSubtreeIndices.length > 0) {
         const changed = this.controls.filter(c => this.changedSubtreeIndices.includes(c.element_index));
@@ -604,7 +652,7 @@ export class FakeOperatorDaemon {
           base_revision: baseRev,
           revision: this.compactRevision,
           window_title: this.title,
-          changed_controls: changed
+          changes: changed.map(control => ({ op: "update", control }))
         };
       } else {
         update = {
@@ -673,51 +721,79 @@ export class FakeOperatorDaemon {
     });
 
     if (action.op === "open") {
+      const mode: OperatorSessionMode = action.mode ?? "full";
+      if (mode === "full" && this.fullSession && this.fullSession.phase !== "closed") {
+        return {
+          type: "error",
+          code: "SKY_CUA_OPERATOR_BUSY",
+          message: "an active full operator session already occupies the mutation slot"
+        };
+      }
       this.operatorOpenCount += 1;
       this.sessionCounter += 1;
       this.snapshotCounter += 1;
-      const mode: OperatorSessionMode = action.mode ?? "full";
-      this.activeSession = {
+      const created = {
         session_id: `op-${this.sessionCounter}`,
         caller_token: `tok-owner-${this.sessionCounter}`,
         mode,
-        phase: "ready",
+        phase: "ready" as OperatorSessionPhase,
         basis: { observation: 1, intent: 0, control: 1 },
         snapshot_id: `snap-${this.snapshotCounter}`,
         appshot_id: `shot-${this.snapshotCounter}`,
         last_seq: 0,
         highest_command_id: 0,
-        events: []
+        events: [] as OperatorEvent[]
       };
-      this.pushEvent({ type: "begin", window: { ...this.window } });
-      this.pushEvent({
+      if (mode === "full") {
+        this.fullSession = created as typeof this.fullSession;
+      } else {
+        this.readOnlySessions.set(created.session_id, created as {
+          session_id: string;
+          caller_token: string;
+          mode: "read_only";
+          phase: OperatorSessionPhase;
+          basis: OperatorBasis;
+          snapshot_id: string;
+          appshot_id: string;
+          last_seq: number;
+          highest_command_id: number;
+          events: OperatorEvent[];
+        });
+      }
+      this.pushEvent(created, { type: "begin", window: { ...this.window } });
+      this.pushEvent(created, {
         type: "planning",
-        basis: { ...this.activeSession.basis },
-        snapshot_id: this.activeSession.snapshot_id
+        basis: { ...created.basis },
+        snapshot_id: created.snapshot_id
       });
-      this.pushEvent({
+      this.pushEvent(created, {
         type: "ready",
-        basis: { ...this.activeSession.basis },
-        appshot_id: this.activeSession.appshot_id,
-        snapshot_id: this.activeSession.snapshot_id,
+        basis: { ...created.basis },
+        appshot_id: created.appshot_id,
+        snapshot_id: created.snapshot_id,
         early_read_holds: this.earlyReadHolds
       });
       return wrap(
-        this.sessionResult({
+        this.sessionResult(created, {
           includeCallerToken: true,
           includeControls: action.include_controls ?? true
         })
       );
     }
 
-    if (!this.activeSession || this.activeSession.session_id !== action.session_id) {
+    const session =
+      this.fullSession?.session_id === action.session_id
+        ? this.fullSession
+        : this.readOnlySessions.get(action.session_id);
+
+    if (!session) {
       return {
         type: "error",
         code: "SKY_CUA_OPERATOR_NOT_FOUND",
         message: "operator session not found"
       };
     }
-    if (this.activeSession.caller_token !== action.caller_token) {
+    if (session.caller_token !== action.caller_token) {
       return {
         type: "error",
         code: "SKY_CUA_OPERATOR_FOREIGN",
@@ -728,84 +804,121 @@ export class FakeOperatorDaemon {
     switch (action.op) {
       case "poll":
         return wrap(
-          this.sessionResult({
+          this.sessionResult(session, {
             afterSeq: action.after_seq ?? 0,
             includeControls: action.include_controls ?? true
           })
         );
 
-      case "revise":
-        this.activeSession.basis = {
-          ...this.activeSession.basis,
-          intent: this.activeSession.basis.intent + 1
+      case "revise": {
+        const startSeq = session.last_seq;
+        if (session.phase !== "closed") {
+          session.basis = {
+            ...session.basis,
+            intent: session.basis.intent + 1
+          };
+          this.pushEvent(session, {
+            type: "revision",
+            basis: { ...session.basis },
+            cause: "intent"
+          });
+        }
+        return wrap(this.sessionResult(session, { afterSeq: startSeq, includeControls: false }));
+      }
+
+      case "cancel": {
+        const startSeq = session.last_seq;
+        if (session.mode === "full") {
+          this.pushEvent(session, {
+            type: "cancelled",
+            command: action.command_id,
+            reason: "requested",
+            verified: [],
+            skipped: []
+          });
+        }
+        return wrap(this.sessionResult(session, { afterSeq: startSeq, includeControls: false }));
+      }
+
+      case "pause": {
+        const startSeq = session.last_seq;
+        session.phase = "paused";
+        session.basis = {
+          ...session.basis,
+          control: session.basis.control + 1
         };
-        this.pushEvent({
-          type: "revision",
-          basis: { ...this.activeSession.basis },
-          cause: "intent"
-        });
-        return wrap(this.sessionResult({ includeControls: true }));
+        this.pushEvent(session, { type: "paused", reason: "requested" });
+        return wrap(this.sessionResult(session, { afterSeq: startSeq, includeControls: false }));
+      }
 
-      case "cancel":
-        this.pushEvent({
-          type: "cancelled",
-          command: action.command_id,
-          reason: "requested",
-          verified: [],
-          skipped: []
-        });
-        return wrap(this.sessionResult({ includeControls: true }));
-
-      case "pause":
-        this.activeSession.phase = "paused";
-        this.activeSession.basis = {
-          ...this.activeSession.basis,
-          control: this.activeSession.basis.control + 1
-        };
-        this.pushEvent({ type: "paused", reason: "requested" });
-        return wrap(this.sessionResult({ includeControls: false }));
-
-      case "resume":
+      case "resume": {
+        const startSeq = session.last_seq;
         this.snapshotCounter += 1;
-        this.activeSession.phase = "ready";
-        this.activeSession.basis = {
-          ...this.activeSession.basis,
-          observation: this.activeSession.basis.observation + 1,
-          control: this.activeSession.basis.control + 1
+        session.phase = "ready";
+        session.basis = {
+          ...session.basis,
+          observation: session.basis.observation + 1,
+          control: session.basis.control + 1
         };
-        this.activeSession.snapshot_id = `snap-${this.snapshotCounter}`;
-        this.activeSession.appshot_id = `shot-${this.snapshotCounter}`;
-        this.pushEvent({
+        session.snapshot_id = `snap-${this.snapshotCounter}`;
+        session.appshot_id = `shot-${this.snapshotCounter}`;
+        this.pushEvent(session, {
           type: "revision",
-          basis: { ...this.activeSession.basis },
+          basis: { ...session.basis },
           cause: "resumed"
         });
-        this.pushEvent({
+        this.pushEvent(session, {
           type: "ready",
-          basis: { ...this.activeSession.basis },
-          appshot_id: this.activeSession.appshot_id,
-          snapshot_id: this.activeSession.snapshot_id,
+          basis: { ...session.basis },
+          appshot_id: session.appshot_id,
+          snapshot_id: session.snapshot_id,
           early_read_holds: this.earlyReadHolds
         });
-        return wrap(this.sessionResult({ includeControls: action.include_controls ?? true }));
+        return wrap(
+          this.sessionResult(session, {
+            afterSeq: startSeq,
+            includeControls: action.include_controls ?? true
+          })
+        );
+      }
 
-      case "close":
-        this.activeSession.phase = "closed";
-        this.pushEvent({ type: "closed", reason: "requested" });
-        return wrap(this.sessionResult({ includeControls: false }));
+      case "close": {
+        const startSeq = session.last_seq;
+        session.phase = "closed";
+        this.pushEvent(session, { type: "closed", reason: "requested" });
+        const result = this.sessionResult(session, { afterSeq: startSeq, includeControls: false });
+        if (session.mode === "full" && this.fullSession?.session_id === session.session_id) {
+          this.fullSession = undefined;
+        } else {
+          this.readOnlySessions.delete(session.session_id);
+        }
+        return wrap(result);
+      }
 
       case "propose": {
-        if (this.proposeDelayMs > 0) {
-          await new Promise(resolve => setTimeout(resolve, this.proposeDelayMs));
+        const startSeq = session.last_seq;
+        if (this.onProposeReceived !== undefined) {
+          const hook = this.onProposeReceived;
+          await new Promise<void>(resolve => {
+            let released = false;
+            const release = () => {
+              if (released) return;
+              released = true;
+              resolve();
+            };
+            this.pendingProposeReleases.push(release);
+            hook(release);
+          });
         }
         const cmd = action.command;
         const steps = cmd.plan.kind === "press" ? [cmd.plan.step] : cmd.plan.steps;
         const stepIds = steps.map(s => s.id);
 
-        if (cmd.id <= this.activeSession.highest_command_id) {
-          this.pushEvent({ type: "refused", command: cmd.id, reason: "duplicate" });
+        if (cmd.id <= session.highest_command_id) {
+          this.pushEvent(session, { type: "refused", command: cmd.id, reason: "duplicate" });
           return wrap(
-            this.sessionResult({
+            this.sessionResult(session, {
+              afterSeq: startSeq,
               includeControls: action.include_controls ?? false,
               propose: {
                 command_id: cmd.id,
@@ -817,12 +930,13 @@ export class FakeOperatorDaemon {
             })
           );
         }
-        this.activeSession.highest_command_id = cmd.id;
+        session.highest_command_id = cmd.id;
 
-        if (this.activeSession.mode === "read_only") {
-          this.pushEvent({ type: "refused", command: cmd.id, reason: "no_grant" });
+        if (session.mode === "read_only") {
+          this.pushEvent(session, { type: "refused", command: cmd.id, reason: "no_grant" });
           return wrap(
-            this.sessionResult({
+            this.sessionResult(session, {
+              afterSeq: startSeq,
               includeControls: action.include_controls ?? false,
               propose: {
                 command_id: cmd.id,
@@ -835,10 +949,11 @@ export class FakeOperatorDaemon {
           );
         }
 
-        if (this.activeSession.phase !== "ready") {
-          this.pushEvent({ type: "refused", command: cmd.id, reason: "not_ready" });
+        if (session.phase !== "ready") {
+          this.pushEvent(session, { type: "refused", command: cmd.id, reason: "not_ready" });
           return wrap(
-            this.sessionResult({
+            this.sessionResult(session, {
+              afterSeq: startSeq,
               includeControls: action.include_controls ?? false,
               propose: {
                 command_id: cmd.id,
@@ -851,19 +966,20 @@ export class FakeOperatorDaemon {
           );
         }
 
-        const b = this.activeSession.basis;
+        const b = session.basis;
         const basisMatches =
           cmd.basis.observation === b.observation &&
           cmd.basis.intent === b.intent &&
           cmd.basis.control === b.control &&
-          cmd.plan.snapshot_id === this.activeSession.snapshot_id &&
+          cmd.plan.snapshot_id === session.snapshot_id &&
           cmd.plan.window.window_id === this.window.window_id &&
           cmd.plan.window.pid === this.window.pid;
 
         if (!basisMatches) {
-          this.pushEvent({ type: "refused", command: cmd.id, reason: "stale" });
+          this.pushEvent(session, { type: "refused", command: cmd.id, reason: "stale" });
           return wrap(
-            this.sessionResult({
+            this.sessionResult(session, {
+              afterSeq: startSeq,
               includeControls: action.include_controls ?? false,
               propose: {
                 command_id: cmd.id,
@@ -878,17 +994,18 @@ export class FakeOperatorDaemon {
 
         if (this.simulateUnknownWrite) {
           const firstStep = steps[0]!;
-          this.activeSession.phase = "closed";
-          this.pushEvent({
+          session.phase = "closed";
+          this.pushEvent(session, {
             type: "unknown",
             command: cmd.id,
             verified: [],
             possible_write: firstStep.id,
             skipped: stepIds.slice(1)
           });
-          this.pushEvent({ type: "closed", reason: "uncertain_write" });
+          this.pushEvent(session, { type: "closed", reason: "uncertain_write" });
           return wrap(
-            this.sessionResult({
+            this.sessionResult(session, {
+              afterSeq: startSeq,
               includeControls: action.include_controls ?? false,
               propose: {
                 command_id: cmd.id,
@@ -934,7 +1051,7 @@ export class FakeOperatorDaemon {
             }
           };
           verified.push(evidence);
-          this.pushEvent({
+          this.pushEvent(session, {
             type: "verified",
             command: cmd.id,
             step: evidence,
@@ -945,29 +1062,30 @@ export class FakeOperatorDaemon {
 
         // Advance observation basis after the command uses up the prior snapshot.
         this.snapshotCounter += 1;
-        this.activeSession.basis = {
-          ...this.activeSession.basis,
-          observation: this.activeSession.basis.observation + 1
+        session.basis = {
+          ...session.basis,
+          observation: session.basis.observation + 1
         };
-        this.activeSession.snapshot_id = `snap-${this.snapshotCounter}`;
-        this.activeSession.appshot_id = `shot-${this.snapshotCounter}`;
+        session.snapshot_id = `snap-${this.snapshotCounter}`;
+        session.appshot_id = `shot-${this.snapshotCounter}`;
 
         if (skipped.length > 0) {
-          this.pushEvent({
+          this.pushEvent(session, {
             type: "superseded",
             command: cmd.id,
             verified: verified.map(v => v.id),
             skipped
           });
-          this.pushEvent({
+          this.pushEvent(session, {
             type: "ready",
-            basis: { ...this.activeSession.basis },
-            appshot_id: this.activeSession.appshot_id,
-            snapshot_id: this.activeSession.snapshot_id,
+            basis: { ...session.basis },
+            appshot_id: session.appshot_id,
+            snapshot_id: session.snapshot_id,
             early_read_holds: this.earlyReadHolds
           });
           return wrap(
-            this.sessionResult({
+            this.sessionResult(session, {
+              afterSeq: startSeq,
               includeControls: action.include_controls ?? true,
               propose: {
                 command_id: cmd.id,
@@ -979,15 +1097,16 @@ export class FakeOperatorDaemon {
           );
         }
 
-        this.pushEvent({
+        this.pushEvent(session, {
           type: "ready",
-          basis: { ...this.activeSession.basis },
-          appshot_id: this.activeSession.appshot_id,
-          snapshot_id: this.activeSession.snapshot_id,
+          basis: { ...session.basis },
+          appshot_id: session.appshot_id,
+          snapshot_id: session.snapshot_id,
           early_read_holds: this.earlyReadHolds
         });
         return wrap(
-          this.sessionResult({
+          this.sessionResult(session, {
+            afterSeq: startSeq,
             includeControls: action.include_controls ?? true,
             propose: {
               command_id: cmd.id,

@@ -47,7 +47,7 @@ async function createHarness(
     earlyReadHolds?: boolean;
     interruptSequenceAfterSteps?: number;
     simulateUnknownWrite?: boolean;
-    proposeDelayMs?: number;
+    onProposeReceived?: (release: () => void) => void;
   } = {}
 ) {
   const socketPath = nextSocket();
@@ -521,6 +521,28 @@ test("no-model-call local fast path executes scroll and next_tab directly with 0
   expect(fastTab.terminal_outcome).toBe("verified");
   expect(fast.daemon.mutations.map(m => m.action_label)).toEqual(["scroll:down", "press_key:cmd+shift+]"]);
 
+  const plannerScroll = await createHarness("scroll_tab_doc");
+  const plannerScrollRow = await plannerScroll.consumer.runVoiceTimeline({
+    id: "planner-scroll",
+    label: "planner scroll",
+    strategy: "incremental_ws_context",
+    scenario: "scroll_tab_doc",
+    consent: makeConsent({ channel: "voice", capture_scope: "continuous_session" }),
+    timeline: [
+      { at_ms: 0, kind: "speech_onset" },
+      { at_ms: 520, kind: "final_transcript", text: "scroll down" },
+      { at_ms: 900, kind: "speech_output" }
+    ]
+  });
+  expect(plannerScrollRow.model_calls).toBe(1);
+  expect(plannerScrollRow.terminal_outcome).toBe("verified");
+  expect(plannerScroll.daemon.mutations.map(m => m.action_label)).toEqual(["scroll:down"]);
+  const scrollWireFrames = plannerScroll.daemon.wireRequests.filter(
+    r => r.type === "mac_action" && r.operation.kind === "scroll"
+  );
+  expect(scrollWireFrames.length).toBe(1);
+  expect(fastScroll.clocks.verified_effect_ms! < plannerScrollRow.clocks.verified_effect_ms!).toBe(true);
+
   const planner = await createHarness("scroll_tab_doc");
   const plannerTab = await planner.consumer.runVoiceTimeline({
     id: "planner-tab",
@@ -623,7 +645,8 @@ test("voice interruption: partial_transcript never mutates, old reply beating st
   expect(partialOnly.daemon.mutations.length).toBe(0);
   expect(partialRow.terminal_outcome).toBe("no_effect");
 
-  // 3. Queued steering state machine: accepted -> pending (waiting on tool) -> applied.
+  // 3. Queued steering state machine: accepted -> pending (waiting on tool) -> applied
+  // with speech_onset and correction arriving strictly inside Turn 1's in-flight execution window.
   const steering = await createHarness("stable_keypad");
   const steerRow = await steering.consumer.runVoiceTimeline({
     id: "steer-queued",
@@ -635,8 +658,9 @@ test("voice interruption: partial_transcript never mutates, old reply beating st
     timeline: [
       { at_ms: 0, kind: "speech_onset" },
       { at_ms: 500, kind: "final_transcript", text: "press North South East West" },
-      { at_ms: 600, kind: "speech_onset" },
-      { at_ms: 760, kind: "correction", text: "actually press South only" },
+      // Turn 1 dispatches at 765ms and finishes at 877ms (765 + 112); onset (795ms) and correction (830ms) fall strictly in flight!
+      { at_ms: 795, kind: "speech_onset" },
+      { at_ms: 830, kind: "correction", text: "actually press South only" },
       { at_ms: 1_200, kind: "speech_output" }
     ]
   });
@@ -648,8 +672,37 @@ test("voice interruption: partial_transcript never mutates, old reply beating st
     "pending",
     "applied"
   ]);
+  const holdEv = steerRow.transcript.find(e => e.event === "local_hold_engaged");
+  const pendingEv = steerRow.transcript.find(e => e.event === "steering_pending");
+  const turn1DoneEv = steerRow.transcript.find(e => e.event === "propose_verified");
+  const appliedEv = steerRow.transcript.find(e => e.event === "steering_applied");
+  expect(steerRow.clocks.first_input_ms! < holdEv!.at_ms).toBe(true);
+  expect(holdEv!.at_ms < pendingEv!.at_ms).toBe(true);
+  expect(pendingEv!.at_ms < turn1DoneEv!.at_ms).toBe(true);
+  expect(appliedEv!.at_ms).toBe(turn1DoneEv!.at_ms);
 
-  // 4. Failed steering state handled independently without replay.
+  // 4. False interruption arriving AFTER reply arrives still preserves causality (first_input_ms >= complete_command_ms).
+  const lateFalseInt = await createHarness("stable_keypad");
+  const lateFalseRow = await lateFalseInt.consumer.runVoiceTimeline({
+    id: "false-int-after-reply",
+    label: "false interruption after reply",
+    strategy: "incremental_ws_context",
+    scenario: "stable_keypad",
+    consent: makeConsent({ channel: "voice", capture_scope: "continuous_session" }),
+    timeline: [
+      { at_ms: 0, kind: "speech_onset" },
+      { at_ms: 500, kind: "final_transcript", text: "press North South East West" },
+      { at_ms: 560, kind: "speech_onset" },
+      // Reply arrives at 765ms while held; false_interruption clears at 810ms -> dispatches at 810ms >= 765ms.
+      { at_ms: 810, kind: "false_interruption" },
+      { at_ms: 1_100, kind: "speech_output" }
+    ]
+  });
+  expect(lateFalseRow.terminal_outcome).toBe("verified");
+  expect(lateFalseRow.clocks.first_input_ms! >= lateFalseRow.complete_command_ms!).toBe(true);
+  expect(lateFalseRow.clocks.first_input_ms).toBe(810);
+
+  // 5. Failed steering state handled independently without replay.
   const steerFail = await createHarness("stable_keypad");
   steerFail.provider.injectSteeringFailureNext();
   const failRow = await steerFail.consumer.runVoiceTimeline({
@@ -690,8 +743,15 @@ test("outcome receipts distinguish partial_completion (verified prefix), unknown
   expect(partial.consumer.receipts[0]!.verified_step_ids).toEqual([1, 2]);
   expect(partial.consumer.receipts[0]!.skipped_step_ids).toEqual([3, 4]);
 
-  // 2. Post-write AbortController abort -> SKY_CUA_ACTION_OUTCOME_UNKNOWN -> unknown_effect receipt.
-  const abortHarness = await createHarness("stable_keypad", { proposeDelayMs: 120 });
+  // 2. Deterministic post-write AbortController abort -> SKY_CUA_ACTION_OUTCOME_UNKNOWN -> unknown_effect receipt.
+  const ac = new AbortController();
+  let releasePropose: (() => void) | undefined;
+  const abortHarness = await createHarness("stable_keypad", {
+    onProposeReceived: release => {
+      releasePropose = release;
+      ac.abort();
+    }
+  });
   const abortRow = await abortHarness.consumer.runStandardTurn({
     id: "post-write-abort",
     category: "fault_control",
@@ -700,12 +760,13 @@ test("outcome receipts distinguish partial_completion (verified prefix), unknown
     scenario: "stable_keypad",
     userIntent: "Press North South East West",
     consent: makeConsent(),
-    abortProposeAfterMs: 25
+    proposeSignal: ac.signal
   });
+  releasePropose?.();
   expect(abortRow.terminal_outcome).toBe("unknown_effect");
   expect(abortRow.cancellations).toBe(1);
 
-  // 3. Foreign caller_token isolation on fake operator daemon (exact SKY_CUA_OPERATOR_FOREIGN without disturbing owner).
+  // 3. Foreign caller_token isolation, single-slot SKY_CUA_OPERATOR_BUSY, read_only coexistence, and Rust wire alignment.
   const { client, daemon, socketPath } = await createHarness("stable_keypad");
   const session = await client.openOperatorSession({ target: daemon.window, mode: "full" });
   const foreignConn = await NdjsonConnection.connect(socketPath);
@@ -727,9 +788,38 @@ test("outcome receipts distinguish partial_completion (verified prefix), unknown
   } finally {
     foreignConn.close();
   }
-  // Owner session remains healthy and unaffected after foreign probe.
+
+  // Second full session while full slot is occupied fails with SKY_CUA_OPERATOR_BUSY.
+  const busyErr = await client.openOperatorSession({ target: daemon.window, mode: "full" }).catch((e: unknown) => e);
+  expect(busyErr instanceof SkyCuaError).toBe(true);
+  expect(busyErr instanceof SkyCuaError ? busyErr.code : "").toBe("SKY_CUA_OPERATOR_BUSY");
+
+  // Concurrent read_only session coexists without clobbering the active full session.
+  const roSession = await client.openOperatorSession({ target: daemon.window, mode: "read_only" });
+  expect(roSession.mode).toBe("read_only");
   const ownerPoll = await session.poll();
   expect(ownerPoll.phase).toBe("ready");
+
+  // revise and cancel return only post-start_seq events with controls omitted (matching Rust public.rs).
+  const revised = await session.revise();
+  expect(revised.controls).toBe(undefined);
+  expect(revised.events.length).toBe(1);
+  expect(revised.events[0]!.event.type).toBe("revision");
+
+  const cancelled = await session.cancel(1);
+  expect(cancelled.controls).toBe(undefined);
+  expect(cancelled.events.length).toBe(1);
+  expect(cancelled.events[0]!.event.type).toBe("cancelled");
+
+  // mac_compact_map returns reset / delta with Rust `changes` field.
+  const mapReset = await client.compactMap({ target: daemon.window });
+  expect(mapReset.update.kind).toBe("reset");
+  const mapUnchangedDelta = await client.compactMap({
+    target: daemon.window,
+    options: { base_revision: Number(mapReset.update.revision) }
+  });
+  expect(mapUnchangedDelta.update.kind).toBe("delta");
+  expect(Array.isArray(mapUnchangedDelta.update.changes)).toBe(true);
 
   // Local pause -> resume bumps basis and rejects stale pre-pause proposals.
   await session.pause();
@@ -751,14 +841,90 @@ test("outcome receipts distinguish partial_completion (verified prefix), unknown
   });
   expect(staleRes.propose?.status).toBe("refused");
   expect(staleRes.propose?.refusal).toBe("stale");
+  await roSession.close();
   await session.close();
   expect(session.phase).toBe("closed");
 
-  // Also ensure SkyCuaError type is exercised on closed/missing session.
-  const missingErr = await client
-    .openOperatorSession({ target: daemon.window, mode: "read_only" })
-    .then(async () => await session.poll().catch((e: unknown) => e));
-  expect(missingErr instanceof SkyCuaError).toBe(true);
+  // Polling a closed session fails with SKY_CUA_OPERATOR_NOT_FOUND.
+  const closedErr = await session.poll().catch((e: unknown) => e);
+  expect(closedErr instanceof SkyCuaError).toBe(true);
+  expect(closedErr instanceof SkyCuaError ? closedErr.code : "").toBe("SKY_CUA_OPERATOR_NOT_FOUND");
+});
+
+test("provider simulator discards bound context when caller_token or consent_generation changes", () => {
+  const provider = new ScriptedProviderSimulator();
+  const baseBinding = {
+    session_id: "op-1",
+    caller_token: "tok-a",
+    consent_generation: 1,
+    channel: "typing" as const
+  };
+  provider.prepareStaticContext(baseBinding, 0);
+  expect(provider.hasLiveContext).toBe(true);
+
+  const controls = {
+    window_title: "Keypad",
+    controls: [
+      { element_index: 0, role: "button", name: "North", state_flags: ["enabled"], semantic_actions: ["press"] }
+    ]
+  };
+  const basis = { observation: 1, intent: 0, control: 1 };
+
+  // Same binding -> cache hit and previous_response_id continuation.
+  const r1 = provider.plan({
+    binding: baseBinding,
+    strategy: "incremental_ws_context",
+    scenario: "stable_keypad",
+    representation: "compact_map",
+    representation_bytes: 420,
+    representation_tokens: 105,
+    image_count: 0,
+    controls,
+    basis,
+    snapshot_id: "snap-1",
+    user_intent: "Press North",
+    requested_at_ms: 10
+  });
+  expect(r1.cache_hit).toBe(true);
+  expect(r1.proposal.previous_response_id !== undefined).toBe(true);
+
+  // Changed caller_token -> discards context, cache_hit=false, no previous_response_id.
+  const r2 = provider.plan({
+    binding: { ...baseBinding, caller_token: "tok-b" },
+    strategy: "incremental_ws_context",
+    scenario: "stable_keypad",
+    representation: "compact_map",
+    representation_bytes: 420,
+    representation_tokens: 105,
+    image_count: 0,
+    controls,
+    basis,
+    snapshot_id: "snap-1",
+    user_intent: "Press North",
+    requested_at_ms: 100
+  });
+  expect(r2.cache_hit).toBe(false);
+  expect(r2.proposal.previous_response_id).toBe(undefined);
+  expect(provider.discardedContextReasons.filter(r => r === "binding_changed").length).toBe(1);
+
+  // Changed consent_generation -> discards context again.
+  const r3 = provider.plan({
+    binding: { ...baseBinding, caller_token: "tok-b", consent_generation: 2 },
+    strategy: "incremental_ws_context",
+    scenario: "stable_keypad",
+    representation: "compact_map",
+    representation_bytes: 420,
+    representation_tokens: 105,
+    image_count: 0,
+    controls,
+    basis,
+    snapshot_id: "snap-1",
+    user_intent: "Press North",
+    requested_at_ms: 200
+  });
+  expect(r3.cache_hit).toBe(false);
+  expect(r3.proposal.previous_response_id).toBe(undefined);
+  expect(provider.discardedContextReasons.filter(r => r === "binding_changed").length).toBe(2);
 });
 
 test("full offline comparison suite is deterministic and emits sanitized transcripts with zero safety violations", async () => {
@@ -781,6 +947,25 @@ test("full offline comparison suite is deterministic and emits sanitized transcr
     rows: report.rows.map(({ ipc_real_ms: _ignored, ...rest }) => rest)
   });
   expect(stripRealIpc(runA)).toEqual(stripRealIpc(runB));
+
+  // Verify monotonic transcript timestamps and causality invariants across all scenarios.
+  for (const row of runA.rows) {
+    for (let i = 1; i < row.transcript.length; i += 1) {
+      expect(row.transcript[i]!.at_ms >= row.transcript[i - 1]!.at_ms).toBe(true);
+    }
+    // Whenever a single-turn planner reply drives input, input must never precede reply completion.
+    if (row.model_calls === 1 && row.clocks.first_input_ms !== null && row.complete_command_ms !== null) {
+      expect(row.clocks.first_input_ms >= row.complete_command_ms).toBe(true);
+    }
+    if (row.clocks.spoken_result_ms !== null) {
+      expect(row.wall_ms >= row.clocks.spoken_result_ms).toBe(true);
+    }
+  }
+
+  // Specifically verify voice_single_still_guard wall_ms matches spoken_result_ms.
+  const singleStillRow = runA.rows.find(r => r.id === "voice_single_still_guard");
+  expect(singleStillRow?.wall_ms).toBe(50);
+  expect(singleStillRow?.clocks.spoken_result_ms).toBe(50);
 
   // Verify no raw caller tokens leak into any sanitized transcript.
   const serializedTranscripts = JSON.stringify(runA.rows.map(r => r.transcript));

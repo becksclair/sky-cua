@@ -72,8 +72,8 @@ export type ConsumerRunOptions = {
   scriptedActions?: RawProviderAction[];
   scriptedComplete?: boolean;
   scriptedUnobservedBranch?: boolean;
-  /** Optional abort signal to simulate post-write abort -> unknown_effect. */
-  abortProposeAfterMs?: number;
+  /** Optional external AbortSignal for deterministic post-write abort testing. */
+  proposeSignal?: AbortSignal;
 };
 
 export type OverlapRunOptions = {
@@ -566,7 +566,10 @@ export class ReferenceOperatorConsumer {
       });
     }
 
-    const dispatch = await this.dispatchNormalizedPlan(session, normalized.plan, clocks, options.abortProposeAfterMs);
+    const dispatch = await this.dispatchNormalizedPlan(session, normalized.plan, clocks, {
+      signal: options.proposeSignal,
+      emitSpokenResult: true
+    });
 
     return this.finishMetrics({
       id: options.id,
@@ -677,8 +680,8 @@ export class ReferenceOperatorConsumer {
       session.basis,
       session.state.snapshot_id ?? "snap-1"
     );
-    if (!norm1.ok) {
-      throw new Error(`Unexpected Turn 1 normalization failure: ${norm1.reason}`);
+    if (!norm1.ok || norm1.plan.kind === "scroll") {
+      throw new Error(`Unexpected Turn 1 normalization failure: ${norm1.ok ? "scroll" : norm1.reason}`);
     }
 
     const turn1DispatchAt = this.clockMs;
@@ -840,8 +843,8 @@ export class ReferenceOperatorConsumer {
       postVerifyResult.basis,
       postVerifyResult.snapshot_id ?? "snap-2"
     );
-    if (!norm2.ok) {
-      throw new Error(`Unexpected Turn 2 normalization failure: ${norm2.reason}`);
+    if (!norm2.ok || norm2.plan.kind === "scroll") {
+      throw new Error(`Unexpected Turn 2 normalization failure: ${norm2.ok ? "scroll" : norm2.reason}`);
     }
 
     const res2 = await this.proposePlan(session, norm2.plan);
@@ -907,6 +910,7 @@ export class ReferenceOperatorConsumer {
     if (!consentCheck.ok) {
       this.record("host", "voice_consent_blocked", 0, consentCheck.reason);
       clocks.spoken_result_ms = 50;
+      this.clockMs = 50;
       return this.finishMetrics({
         id: options.id,
         category: "voice_interruption",
@@ -942,7 +946,52 @@ export class ReferenceOperatorConsumer {
       });
     }
 
-    const sortedEvents = [...options.timeline].sort((a, b) => a.at_ms - b.at_ms);
+    type InternalEventPayload =
+      | { at_ms: number; kind: "speech"; event: SpeechTimelineEvent }
+      | {
+          at_ms: number;
+          kind: "provider_reply_arrived";
+          turnEpoch: number;
+          reply: ProviderPlanReply;
+          representation: RepresentationKind;
+          isRevision: boolean;
+          revisionText?: string;
+        }
+      | {
+          at_ms: number;
+          kind: "tool_completed";
+          turnEpoch: number;
+          toolCallId: string;
+          dispatched: {
+            outcome: TerminalOutcomeKind;
+            summary: string;
+            verified_step_ids: number[];
+            skipped_step_ids: number[];
+            possible_write_step_id: number | null;
+            cancelled: boolean;
+          };
+          isRevision: boolean;
+          revisionText?: string;
+        };
+    type InternalEvent = InternalEventPayload & { order: number };
+
+    let orderCounter = 0;
+    const queue: InternalEvent[] = options.timeline.map(event => {
+      orderCounter += 1;
+      return { at_ms: event.at_ms, order: orderCounter, kind: "speech", event };
+    });
+
+    const enqueue = (item: InternalEventPayload) => {
+      orderCounter += 1;
+      queue.push({ ...item, order: orderCounter });
+    };
+
+    const dequeueNext = (): InternalEvent | undefined => {
+      if (queue.length === 0) return undefined;
+      queue.sort((a, b) => a.at_ms - b.at_ms || a.order - b.order);
+      return queue.shift();
+    };
+
     let session: MacOperatorSessionHandle | undefined;
     let binding: ProviderContextBinding | undefined;
     let chosenRep: RepresentationKind = "compact_map";
@@ -966,8 +1015,12 @@ export class ReferenceOperatorConsumer {
           intentEpoch: number;
           intentText: string;
           reply: ProviderPlanReply;
+          replyReady: boolean;
           toolCallId: string;
           dispatched: boolean;
+          toolInFlight: boolean;
+          isRevision: boolean;
+          revisionText?: string;
         }
       | undefined;
 
@@ -977,12 +1030,245 @@ export class ReferenceOperatorConsumer {
     let skippedStepIds: number[] = [];
     let possibleWriteStepId: number | null = null;
     let userStopped = false;
-    let pendingCorrectionText: string | null = null;
+    let pendingCorrectionAfterTool: { text: string; steeringId: string; intentEpoch: number } | undefined;
     let activeSteering: SteeringRecord | undefined;
 
-    for (const ev of sortedEvents) {
-      this.clockMs = Math.max(this.clockMs, ev.at_ms);
+    const startPlanForTurn = async (input: {
+      intentText: string;
+      isRevision: boolean;
+      overrideLatencyMs?: number;
+      scriptedActions?: RawProviderAction[];
+    }) => {
+      if (!session) {
+        session = await this.ensureOpenSession("full");
+        binding = this.bindingFor(session, options.consent);
+        if (options.strategy === "warm_static_cache" || options.strategy === "incremental_ws_context") {
+          this.provider.prepareStaticContext(binding, this.clockMs);
+        }
+      }
+      const refreshed = input.isRevision ? await session.poll({ include_controls: true }) : session.state;
+      const sel = selectRepresentation({ controls: refreshed.controls });
+      chosenRep = sel.kind;
 
+      const reply = this.provider.plan({
+        binding: binding!,
+        strategy: options.strategy,
+        scenario: options.scenario,
+        representation: sel.kind,
+        representation_bytes: sel.estimatedBytes,
+        representation_tokens: sel.estimatedTokens,
+        image_count: sel.imageCount,
+        controls: refreshed.controls,
+        basis: refreshed.basis,
+        snapshot_id: refreshed.snapshot_id ?? "snap-1",
+        user_intent: input.intentText,
+        scripted_actions: input.scriptedActions,
+        override_latency_ms: input.overrideLatencyMs,
+        requested_at_ms: this.clockMs
+      });
+      modelCalls += 1;
+      totalReqBytes += reply.request_bytes;
+      totalRespBytes += reply.response_bytes;
+      totalCached += reply.cached_tokens;
+      totalUncached += reply.uncached_tokens;
+      totalOutput += reply.output_tokens;
+      totalCost += reply.simulated_cost_usd;
+      if (reply.cache_hit) cacheHits += 1;
+      else cacheMisses += 1;
+      firstUsableMs = firstUsableMs ?? reply.first_usable_response_ms;
+      completeCommandMs = reply.complete_command_ms;
+
+      const epochAtPlan = this.localIntentEpoch;
+      activeTurn = {
+        intentEpoch: epochAtPlan,
+        intentText: input.intentText,
+        reply,
+        replyReady: false,
+        toolCallId: `tool-${epochAtPlan}`,
+        dispatched: false,
+        toolInFlight: false,
+        isRevision: input.isRevision,
+        revisionText: input.isRevision ? input.intentText : undefined
+      };
+
+      enqueue({
+        at_ms: reply.complete_command_ms,
+        kind: "provider_reply_arrived",
+        turnEpoch: epochAtPlan,
+        reply,
+        representation: sel.kind,
+        isRevision: input.isRevision,
+        revisionText: input.isRevision ? input.intentText : undefined
+      });
+    };
+
+    const dispatchHeldOrReadyTurn = async (turn: NonNullable<typeof activeTurn>) => {
+      if (!session) return;
+      // Enforce causality: input can never precede reply completion.
+      this.clockMs = Math.max(this.clockMs, turn.reply.complete_command_ms);
+      const norm = normalizeProviderProposal(
+        turn.reply.proposal,
+        session.state.controls,
+        session.basis,
+        session.state.snapshot_id ?? "snap-1"
+      );
+      if (!norm.ok) {
+        discardedProposals += 1;
+        this.record("host", "proposal_rejected", this.clockMs, `${norm.reason}: ${norm.detail}`, {
+          basis: session.basis
+        });
+        return;
+      }
+
+      const dispatchStartMs = this.clockMs;
+      const dispatched = await this.dispatchNormalizedPlan(session, norm.plan, clocks, {
+        emitSpokenResult: false,
+        deferClockAdvance: true
+      });
+      const verifyFinishMs = dispatchStartMs + dispatched.exec_ms;
+      turn.dispatched = true;
+      turn.toolInFlight = true;
+
+      enqueue({
+        at_ms: verifyFinishMs,
+        kind: "tool_completed",
+        turnEpoch: turn.intentEpoch,
+        toolCallId: turn.toolCallId,
+        dispatched,
+        isRevision: turn.isRevision,
+        revisionText: turn.revisionText
+      });
+    };
+
+    let item: InternalEvent | undefined;
+    while ((item = dequeueNext()) !== undefined) {
+      // Speech output waits until all pending tool/plan completions have settled.
+      if (item.kind === "speech" && item.event.kind === "speech_output" && queue.length > 0) {
+        const latestPending = Math.max(...queue.map(q => q.at_ms));
+        if (item.at_ms <= latestPending) {
+          enqueue({ at_ms: latestPending + 1, kind: "speech", event: item.event });
+          continue;
+        }
+      }
+
+      if (!(item.kind === "speech" && item.event.kind === "speech_output")) {
+        this.clockMs = Math.max(this.clockMs, item.at_ms);
+      }
+
+      if (item.kind === "provider_reply_arrived") {
+        this.record(
+          "provider",
+          "plan_ready",
+          this.clockMs,
+          `Planned response ${item.reply.proposal.response_id}`,
+          { basis: session?.basis, representation: item.representation }
+        );
+
+        if (
+          userStopped ||
+          !activeTurn ||
+          activeTurn.intentEpoch !== item.turnEpoch ||
+          activeTurn.dispatched
+        ) {
+          discardedProposals += 1;
+          this.record(
+            "host",
+            "stale_reply_discarded",
+            this.clockMs,
+            "Stale or superseded provider reply discarded locally (0 late writes)"
+          );
+          continue;
+        }
+
+        activeTurn.replyReady = true;
+        if (this.localHold) {
+          this.record(
+            "host",
+            "reply_held_for_incoming_interruption",
+            this.clockMs,
+            "Reply arrived during active local hold; held locally before dispatch"
+          );
+          continue;
+        }
+
+        await dispatchHeldOrReadyTurn(activeTurn);
+        continue;
+      }
+
+      if (item.kind === "tool_completed") {
+        const { dispatched } = item;
+        if (activeTurn && activeTurn.toolCallId === item.toolCallId) {
+          activeTurn.toolInFlight = false;
+        }
+        if (dispatched.outcome === "verified") {
+          clocks.verified_effect_ms = this.clockMs;
+          this.record(
+            "daemon",
+            "propose_verified",
+            this.clockMs,
+            `Verified steps [${dispatched.verified_step_ids.join(", ")}]`,
+            { basis: session?.basis, outcome: "verified" }
+          );
+        } else if (dispatched.outcome === "partial_completion") {
+          clocks.verified_effect_ms = this.clockMs;
+          this.record(
+            "daemon",
+            "propose_superseded",
+            this.clockMs,
+            `Verified prefix [${dispatched.verified_step_ids.join(", ")}], skipped [${dispatched.skipped_step_ids.join(", ")}]`,
+            { basis: session?.basis, outcome: "partial_completion" }
+          );
+        } else if (dispatched.outcome === "unknown_effect") {
+          this.record(
+            "daemon",
+            "propose_unknown",
+            this.clockMs,
+            dispatched.summary,
+            { basis: session?.basis, outcome: "unknown_effect" }
+          );
+        } else {
+          this.record("daemon", "propose_refused", this.clockMs, dispatched.summary, {
+            basis: session?.basis,
+            outcome: "no_effect"
+          });
+        }
+
+        finalOutcome = dispatched.outcome;
+        finalSummary = item.isRevision
+          ? `Applied correction "${item.revisionText ?? ""}": ${dispatched.summary}`
+          : dispatched.summary;
+        verifiedStepIds = dispatched.verified_step_ids;
+        skippedStepIds = dispatched.skipped_step_ids;
+        possibleWriteStepId = dispatched.possible_write_step_id;
+        if (dispatched.cancelled) cancellations += 1;
+
+        // Correlate any steering update queued while this tool was in flight (`pending` -> `applied`).
+        if (pendingCorrectionAfterTool !== undefined) {
+          const correlated = this.provider.correlateToolResult(item.toolCallId, this.clockMs);
+          for (const rec of correlated) {
+            this.record(
+              "provider",
+              "steering_applied",
+              this.clockMs,
+              `Steering ${rec.steering_id} applied after tool correlation`,
+              { steering_state: rec.state }
+            );
+          }
+          const pending = pendingCorrectionAfterTool;
+          pendingCorrectionAfterTool = undefined;
+          if (!userStopped && activeSteering?.state === "applied") {
+            this.localHold = false;
+            await startPlanForTurn({
+              intentText: pending.text,
+              isRevision: true,
+              scriptedActions: options.revisedScriptedActions
+            });
+          }
+        }
+        continue;
+      }
+
+      const ev = item.event;
       switch (ev.kind) {
         case "speech_onset": {
           if (activeTurn !== undefined) {
@@ -1024,130 +1310,13 @@ export class ReferenceOperatorConsumer {
           clocks.final_transcript_ms = ev.at_ms;
           clocks.first_feedback_ms = ev.at_ms + SYNTHETIC_LOCAL_TIMING.conversational_feedback_delay_ms;
 
-          if (!session) {
-            session = await this.ensureOpenSession("full");
-            binding = this.bindingFor(session, options.consent);
-            if (options.strategy === "warm_static_cache" || options.strategy === "incremental_ws_context") {
-              this.provider.prepareStaticContext(binding, this.clockMs);
-            }
-          }
-
           this.localIntentEpoch += 1;
-          const epochAtPlan = this.localIntentEpoch;
-          const sel = selectRepresentation({ controls: session.state.controls });
-          chosenRep = sel.kind;
-
-          const reply = this.provider.plan({
-            binding: binding!,
-            strategy: options.strategy,
-            scenario: options.scenario,
-            representation: sel.kind,
-            representation_bytes: sel.estimatedBytes,
-            representation_tokens: sel.estimatedTokens,
-            image_count: sel.imageCount,
-            controls: session.state.controls,
-            basis: session.basis,
-            snapshot_id: session.state.snapshot_id ?? "snap-1",
-            user_intent: ev.text ?? "Run keypad sequence",
-            scripted_actions: options.initialScriptedActions,
-            override_latency_ms: options.oldReplyBeatsStop ? 60 : undefined,
-            requested_at_ms: this.clockMs
+          await startPlanForTurn({
+            intentText: ev.text ?? "Run keypad sequence",
+            isRevision: false,
+            overrideLatencyMs: options.oldReplyBeatsStop ? 60 : undefined,
+            scriptedActions: options.initialScriptedActions
           });
-          modelCalls += 1;
-          totalReqBytes += reply.request_bytes;
-          totalRespBytes += reply.response_bytes;
-          totalCached += reply.cached_tokens;
-          totalUncached += reply.uncached_tokens;
-          totalOutput += reply.output_tokens;
-          totalCost += reply.simulated_cost_usd;
-          if (reply.cache_hit) cacheHits += 1;
-          else cacheMisses += 1;
-          firstUsableMs = firstUsableMs ?? reply.first_usable_response_ms;
-          completeCommandMs = reply.complete_command_ms;
-
-          activeTurn = {
-            intentEpoch: epochAtPlan,
-            intentText: ev.text ?? "",
-            reply,
-            toolCallId: `tool-${epochAtPlan}`,
-            dispatched: false
-          };
-
-          this.record("provider", "plan_ready", reply.complete_command_ms, `Planned response ${reply.proposal.response_id}`, {
-            basis: session.basis,
-            representation: sel.kind
-          });
-
-          // Check whether a later interruption/speech_onset occurs BEFORE reply arrives or BEFORE dispatch!
-          const nextInterrupt = sortedEvents.find(
-            later =>
-              later.at_ms > ev.at_ms &&
-              (later.kind === "speech_onset" || later.kind === "user_stop" || later.kind === "correction")
-          );
-
-          if (options.serverQueuesSteeringUntilToolFinishes && !this.localHold && !userStopped) {
-            // Tool call is dispatched and in-flight when steering arrives: run to step boundary
-            // so the server queues steering (`accepted` -> `pending`) until tool finishes (`applied`).
-            const norm = normalizeProviderProposal(
-              reply.proposal,
-              session.state.controls,
-              session.basis,
-              session.state.snapshot_id ?? "snap-1"
-            );
-            if (norm.ok) {
-              this.clockMs = Math.max(this.clockMs, reply.complete_command_ms);
-              const dispatched = await this.dispatchNormalizedPlan(session, norm.plan, clocks);
-              activeTurn.dispatched = true;
-              finalOutcome = dispatched.outcome;
-              finalSummary = dispatched.summary;
-              verifiedStepIds = dispatched.verified_step_ids;
-              skippedStepIds = dispatched.skipped_step_ids;
-              possibleWriteStepId = dispatched.possible_write_step_id;
-              if (dispatched.cancelled) cancellations += 1;
-            }
-          } else if (nextInterrupt && nextInterrupt.at_ms <= reply.complete_command_ms) {
-            // Interruption speech_onset arrived before reply finished -> hold until resolved!
-            this.record(
-              "host",
-              "reply_held_for_incoming_interruption",
-              reply.complete_command_ms,
-              "Reply arrived during active speech_onset; held locally before dispatch"
-            );
-          } else if (options.oldReplyBeatsStop && nextInterrupt) {
-            // Deliberate race: old reply arrives at reply.complete_command_ms BEFORE final stop transcript,
-            // while speech_onset already engaged localHold!
-            const onsetBeforeStop = sortedEvents.find(
-              later => later.at_ms > ev.at_ms && later.kind === "speech_onset" && later.at_ms <= reply.complete_command_ms
-            );
-            if (onsetBeforeStop) {
-              this.localHold = true;
-              discardedProposals += 1;
-              this.record(
-                "host",
-                "stale_reply_blocked_by_local_hold",
-                reply.complete_command_ms,
-                "Old reply beat stop transcript but was blocked by speech_onset local hold (0 late writes)"
-              );
-            }
-          } else if (!this.localHold && !userStopped) {
-            const norm = normalizeProviderProposal(
-              reply.proposal,
-              session.state.controls,
-              session.basis,
-              session.state.snapshot_id ?? "snap-1"
-            );
-            if (norm.ok) {
-              this.clockMs = Math.max(this.clockMs, reply.complete_command_ms);
-              const dispatched = await this.dispatchNormalizedPlan(session, norm.plan, clocks);
-              activeTurn.dispatched = true;
-              finalOutcome = dispatched.outcome;
-              finalSummary = dispatched.summary;
-              verifiedStepIds = dispatched.verified_step_ids;
-              skippedStepIds = dispatched.skipped_step_ids;
-              possibleWriteStepId = dispatched.possible_write_step_id;
-              if (dispatched.cancelled) cancellations += 1;
-            }
-          }
           break;
         }
 
@@ -1165,7 +1334,9 @@ export class ReferenceOperatorConsumer {
           }
 
           if (activeTurn && !activeTurn.dispatched) {
-            discardedProposals += 1;
+            if (activeTurn.replyReady) {
+              discardedProposals += 1;
+            }
             activeTurn = undefined;
             finalOutcome = "no_effect";
             finalSummary = "Stopped by user before any mutation was dispatched.";
@@ -1190,7 +1361,7 @@ export class ReferenceOperatorConsumer {
           // Immediately invalidate superseded intent locally!
           this.localHold = true;
           this.localIntentEpoch += 1;
-          pendingCorrectionText = ev.text ?? "Press South instead";
+          const correctionText = ev.text ?? "Press South instead";
 
           if (session && session.phase !== "closed") {
             await session.revise();
@@ -1199,12 +1370,16 @@ export class ReferenceOperatorConsumer {
           this.steeringCounter += 1;
           const steeringId = `steer-${this.steeringCounter}`;
           const outstandingToolId =
-            options.serverQueuesSteeringUntilToolFinishes && activeTurn ? activeTurn.toolCallId : null;
+            activeTurn && activeTurn.toolInFlight
+              ? activeTurn.toolCallId
+              : options.serverQueuesSteeringUntilToolFinishes && activeTurn
+                ? activeTurn.toolCallId
+                : null;
 
           activeSteering = this.provider.submitSteering({
             steering_id: steeringId,
             intent_epoch: this.localIntentEpoch,
-            new_text: pendingCorrectionText,
+            new_text: correctionText,
             at_ms: this.clockMs,
             outstanding_tool_call_id: outstandingToolId
           });
@@ -1217,67 +1392,25 @@ export class ReferenceOperatorConsumer {
             { basis: session?.basis, steering_state: activeSteering.state }
           );
 
-          // If an un-dispatched stale reply was held, discard it cleanly (never resend accepted command).
-          if (activeTurn && !activeTurn.dispatched) {
+          // If an un-dispatched reply already arrived, discard it cleanly (never resend accepted command).
+          if (activeTurn && !activeTurn.dispatched && activeTurn.replyReady) {
             discardedProposals += 1;
           }
 
-          // Correlate outstanding tool result so queued steering moves pending -> applied.
-          if (outstandingToolId !== null) {
-            const correlated = this.provider.correlateToolResult(outstandingToolId, this.clockMs + 15);
-            for (const rec of correlated) {
-              this.record("provider", "steering_applied", this.clockMs + 15, `Steering ${rec.steering_id} applied after tool correlation`, {
-                steering_state: rec.state
-              });
-            }
-          }
-
-          // Now execute the corrected intent on the fresh revised basis (if steering applied).
-          if (session && activeSteering.state === "applied" && !userStopped) {
+          if (activeSteering.state === "pending") {
+            // Wait for the in-flight tool's `tool_completed` event to correlate steering (`pending` -> `applied`).
+            pendingCorrectionAfterTool = {
+              text: correctionText,
+              steeringId,
+              intentEpoch: this.localIntentEpoch
+            };
+          } else if (activeSteering.state === "applied" && !userStopped) {
             this.localHold = false;
-            const refreshed = await session.poll({ include_controls: true });
-            const selRev = selectRepresentation({ controls: refreshed.controls });
-            const revReply = this.provider.plan({
-              binding: binding!,
-              strategy: options.strategy,
-              scenario: options.scenario,
-              representation: selRev.kind,
-              representation_bytes: selRev.estimatedBytes,
-              representation_tokens: selRev.estimatedTokens,
-              image_count: selRev.imageCount,
-              controls: refreshed.controls,
-              basis: refreshed.basis,
-              snapshot_id: refreshed.snapshot_id ?? "snap-rev",
-              user_intent: pendingCorrectionText,
-              scripted_actions: options.revisedScriptedActions,
-              requested_at_ms: this.clockMs + 15
+            await startPlanForTurn({
+              intentText: correctionText,
+              isRevision: true,
+              scriptedActions: options.revisedScriptedActions
             });
-            modelCalls += 1;
-            totalReqBytes += revReply.request_bytes;
-            totalRespBytes += revReply.response_bytes;
-            totalCached += revReply.cached_tokens;
-            totalUncached += revReply.uncached_tokens;
-            totalOutput += revReply.output_tokens;
-            totalCost += revReply.simulated_cost_usd;
-            if (revReply.cache_hit) cacheHits += 1;
-            else cacheMisses += 1;
-            completeCommandMs = revReply.complete_command_ms;
-            this.clockMs = revReply.complete_command_ms;
-
-            const normRev = normalizeProviderProposal(
-              revReply.proposal,
-              refreshed.controls,
-              refreshed.basis,
-              refreshed.snapshot_id ?? "snap-rev"
-            );
-            if (normRev.ok) {
-              const dispatched = await this.dispatchNormalizedPlan(session, normRev.plan, clocks);
-              finalOutcome = dispatched.outcome;
-              finalSummary = `Applied correction "${pendingCorrectionText}": ${dispatched.summary}`;
-              verifiedStepIds = dispatched.verified_step_ids;
-              skippedStepIds = dispatched.skipped_step_ids;
-              possibleWriteStepId = dispatched.possible_write_step_id;
-            }
           } else if (activeSteering.state === "failed") {
             finalOutcome = verifiedStepIds.length > 0 ? "partial_completion" : "no_effect";
             finalSummary = `Steering update failed; held safely without replaying.`;
@@ -1289,28 +1422,14 @@ export class ReferenceOperatorConsumer {
           // Ambient sound was not a real user interruption: lift local hold cleanly without replaying!
           this.localHold = false;
           this.record("host", "false_interruption_cleared", this.clockMs, "Lifted local hold after false interruption");
-          if (activeTurn && !activeTurn.dispatched && session && !userStopped) {
-            const norm = normalizeProviderProposal(
-              activeTurn.reply.proposal,
-              session.state.controls,
-              session.basis,
-              session.state.snapshot_id ?? "snap-1"
-            );
-            if (norm.ok) {
-              const dispatched = await this.dispatchNormalizedPlan(session, norm.plan, clocks);
-              activeTurn.dispatched = true;
-              finalOutcome = dispatched.outcome;
-              finalSummary = dispatched.summary;
-              verifiedStepIds = dispatched.verified_step_ids;
-              skippedStepIds = dispatched.skipped_step_ids;
-              possibleWriteStepId = dispatched.possible_write_step_id;
-            }
+          if (activeTurn && activeTurn.replyReady && !activeTurn.dispatched && !userStopped) {
+            await dispatchHeldOrReadyTurn(activeTurn);
           }
           break;
         }
 
         case "speech_output": {
-          const baseReady = clocks.verified_effect_ms ?? this.clockMs;
+          const baseReady = Math.max(this.clockMs, clocks.verified_effect_ms ?? this.clockMs);
           clocks.spoken_result_ms = baseReady + SYNTHETIC_LOCAL_TIMING.spoken_summary_tts_delay_ms;
           this.clockMs = clocks.spoken_result_ms;
           this.record("host", "speech_output", clocks.spoken_result_ms, finalSummary, {
@@ -1394,7 +1513,7 @@ export class ReferenceOperatorConsumer {
 
   private async proposePlan(
     session: MacOperatorSessionHandle,
-    plan: NormalizedPlan,
+    plan: Exclude<NormalizedPlan, { kind: "scroll" }>,
     signal?: AbortSignal
   ): Promise<OperatorSessionResult> {
     this.commandCounter += 1;
@@ -1440,7 +1559,11 @@ export class ReferenceOperatorConsumer {
     session: MacOperatorSessionHandle,
     plan: NormalizedPlan,
     clocks: OperatorClocks,
-    abortAfterMs?: number
+    options: {
+      signal?: AbortSignal;
+      emitSpokenResult?: boolean;
+      deferClockAdvance?: boolean;
+    } = {}
   ): Promise<{
     outcome: TerminalOutcomeKind;
     summary: string;
@@ -1448,70 +1571,115 @@ export class ReferenceOperatorConsumer {
     skipped_step_ids: number[];
     possible_write_step_id: number | null;
     cancelled: boolean;
+    exec_ms: number;
   }> {
     if (clocks.first_input_ms === null) {
       clocks.first_input_ms = this.clockMs;
     }
 
-    let ac: AbortController | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (abortAfterMs !== undefined) {
-      ac = new AbortController();
-      timer = setTimeout(() => ac?.abort(), abortAfterMs);
+    const emitSpokenResult = options.emitSpokenResult ?? true;
+    const deferClockAdvance = options.deferClockAdvance ?? false;
+
+    if (plan.kind === "scroll") {
+      const shot = await this.client.appshot_capture(
+        { request_id: `plan-scroll-${this.commandCounter + 1}`, target: this.window },
+        options.signal ? { signal: options.signal } : undefined
+      );
+      await this.client.scroll(
+        {
+          observation: shot.observation,
+          direction: plan.direction,
+          x: plan.x,
+          y: plan.y
+        },
+        options.signal ? { signal: options.signal } : undefined
+      );
+      const execMs = SYNTHETIC_LOCAL_TIMING.local_scroll_ms;
+      if (!deferClockAdvance) {
+        this.clockMs += execMs;
+        clocks.verified_effect_ms = this.clockMs;
+        this.record("daemon", "scroll_verified", clocks.verified_effect_ms, `Verified scroll:${plan.direction}`, {
+          basis: session.basis,
+          outcome: "verified"
+        });
+        if (emitSpokenResult) {
+          clocks.spoken_result_ms = this.clockMs + SYNTHETIC_LOCAL_TIMING.spoken_summary_tts_delay_ms;
+          this.clockMs = clocks.spoken_result_ms;
+        }
+      }
+      return {
+        outcome: "verified",
+        summary: `Verified scroll ${plan.direction}.`,
+        verified_step_ids: [1],
+        skipped_step_ids: [],
+        possible_write_step_id: null,
+        cancelled: false,
+        exec_ms: execMs
+      };
     }
 
     try {
-      const result = await this.proposePlan(session, plan, ac?.signal);
+      const result = await this.proposePlan(session, plan, options.signal);
       const prop = result.propose;
       const execMs =
         plan.kind === "press"
           ? SYNTHETIC_LOCAL_TIMING.single_press_verify_ms
           : SYNTHETIC_LOCAL_TIMING.sequence_4press_verify_ms;
-      this.clockMs += execMs;
 
       if (!prop || prop.status === "refused") {
-        this.record("daemon", "propose_refused", this.clockMs, `Refused (${prop?.refusal ?? "unknown"})`, {
-          basis: result.basis,
-          outcome: "no_effect"
-        });
+        if (!deferClockAdvance) {
+          this.clockMs += execMs;
+          this.record("daemon", "propose_refused", this.clockMs, `Refused (${prop?.refusal ?? "unknown"})`, {
+            basis: result.basis,
+            outcome: "no_effect"
+          });
+        }
         return {
           outcome: "no_effect",
           summary: `Daemon refused command (${prop?.refusal ?? "unknown"}); no effect applied.`,
           verified_step_ids: [],
           skipped_step_ids: prop?.skipped ?? [],
           possible_write_step_id: null,
-          cancelled: false
+          cancelled: false,
+          exec_ms: execMs
         };
       }
 
       if (prop.status === "unknown") {
-        this.record("daemon", "propose_unknown", this.clockMs, `Uncertain write on step ${String(prop.possible_write)}`, {
-          basis: result.basis,
-          outcome: "unknown_effect"
-        });
+        if (!deferClockAdvance) {
+          this.clockMs += execMs;
+          this.record("daemon", "propose_unknown", this.clockMs, `Uncertain write on step ${String(prop.possible_write)}`, {
+            basis: result.basis,
+            outcome: "unknown_effect"
+          });
+        }
         return {
           outcome: "unknown_effect",
           summary: `Uncertain write on step ${String(prop.possible_write)}; re-observe window before continuing.`,
           verified_step_ids: prop.verified.map(v => v.id),
           skipped_step_ids: prop.skipped,
           possible_write_step_id: prop.possible_write ?? null,
-          cancelled: false
+          cancelled: false,
+          exec_ms: execMs
         };
       }
 
       if (prop.status === "superseded" || prop.status === "cancelled") {
         const verifiedIds = prop.verified.map(v => v.id);
         const outcome: TerminalOutcomeKind = verifiedIds.length > 0 ? "partial_completion" : "no_effect";
-        if (verifiedIds.length > 0) {
-          clocks.verified_effect_ms = this.clockMs;
+        if (!deferClockAdvance) {
+          this.clockMs += execMs;
+          if (verifiedIds.length > 0) {
+            clocks.verified_effect_ms = this.clockMs;
+          }
+          this.record(
+            "daemon",
+            `propose_${prop.status}`,
+            this.clockMs,
+            `Verified prefix [${verifiedIds.join(", ")}], skipped [${prop.skipped.join(", ")}]`,
+            { basis: result.basis, outcome }
+          );
         }
-        this.record(
-          "daemon",
-          `propose_${prop.status}`,
-          this.clockMs,
-          `Verified prefix [${verifiedIds.join(", ")}], skipped [${prop.skipped.join(", ")}]`,
-          { basis: result.basis, outcome }
-        );
         return {
           outcome,
           summary:
@@ -1521,25 +1689,32 @@ export class ReferenceOperatorConsumer {
           verified_step_ids: verifiedIds,
           skipped_step_ids: prop.skipped,
           possible_write_step_id: null,
-          cancelled: true
+          cancelled: true,
+          exec_ms: execMs
         };
       }
 
-      clocks.verified_effect_ms = this.clockMs;
-      clocks.spoken_result_ms = this.clockMs + SYNTHETIC_LOCAL_TIMING.spoken_summary_tts_delay_ms;
-      this.clockMs = clocks.spoken_result_ms;
       const verifiedIds = prop.verified.map(v => v.id);
-      this.record("daemon", "propose_verified", clocks.verified_effect_ms, `Verified steps [${verifiedIds.join(", ")}]`, {
-        basis: result.basis,
-        outcome: "verified"
-      });
+      if (!deferClockAdvance) {
+        this.clockMs += execMs;
+        clocks.verified_effect_ms = this.clockMs;
+        this.record("daemon", "propose_verified", clocks.verified_effect_ms, `Verified steps [${verifiedIds.join(", ")}]`, {
+          basis: result.basis,
+          outcome: "verified"
+        });
+        if (emitSpokenResult) {
+          clocks.spoken_result_ms = this.clockMs + SYNTHETIC_LOCAL_TIMING.spoken_summary_tts_delay_ms;
+          this.clockMs = clocks.spoken_result_ms;
+        }
+      }
       return {
         outcome: "verified",
         summary: `Verified ${verifiedIds.length} step(s) [${verifiedIds.join(", ")}].`,
         verified_step_ids: verifiedIds,
         skipped_step_ids: [],
         possible_write_step_id: null,
-        cancelled: false
+        cancelled: false,
+        exec_ms: execMs
       };
     } catch (err: unknown) {
       if (err instanceof SkyCuaError && err.code === "SKY_CUA_ACTION_OUTCOME_UNKNOWN") {
@@ -1552,12 +1727,11 @@ export class ReferenceOperatorConsumer {
           verified_step_ids: [],
           skipped_step_ids: [],
           possible_write_step_id: plan.kind === "press" ? plan.step.id : plan.steps[0]?.id ?? null,
-          cancelled: true
+          cancelled: true,
+          exec_ms: 0
         };
       }
       throw err;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
     }
   }
 

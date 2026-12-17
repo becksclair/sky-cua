@@ -36,7 +36,8 @@ export type RepresentationSelection = {
   unlabeledCount: number;
 };
 
-const ACTIONABLE_SEMANTIC_ACTIONS = new Set(["press", "click", "pick", "increment", "decrement"]);
+const ACTIONABLE_SEMANTIC_ACTIONS = new Set(["press", "click", "pick", "increment", "decrement", "scroll"]);
+const VALID_SCROLL_DIRECTIONS = new Set(["up", "down", "left", "right"]);
 
 function isActionableControl(control: OperatorControl): boolean {
   return (
@@ -313,6 +314,57 @@ export function normalizeProviderProposal(
 
   const controls = controlMap?.controls ?? [];
   const byIndex = new Map<number, OperatorControl>(controls.map(c => [c.element_index, c]));
+
+  // Bounded single-step scroll scoped to an observed scroll-capable control.
+  if (proposal.actions.length === 1 && proposal.actions[0]!.type === "scroll") {
+    const rawScroll = proposal.actions[0]!;
+    const hasScrollArea = controls.some(
+      c => c.state_flags.includes("enabled") && c.semantic_actions.includes("scroll")
+    );
+    if (!hasScrollArea) {
+      return {
+        ok: false,
+        reason: "unactionable_control",
+        detail: "No enabled scroll-capable control observed in current window."
+      };
+    }
+    const dir = rawScroll.direction;
+    if (typeof dir !== "string" || !VALID_SCROLL_DIRECTIONS.has(dir)) {
+      return {
+        ok: false,
+        reason: "disallowed_action",
+        detail: `Invalid scroll direction '${String(dir)}'.`
+      };
+    }
+    const x = rawScroll.x;
+    const y = rawScroll.y;
+    if (
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      x < 0 ||
+      y < 0
+    ) {
+      return {
+        ok: false,
+        reason: "disallowed_action",
+        detail: "Scroll coordinates must be non-negative finite pixels inside the observed window."
+      };
+    }
+    return {
+      ok: true,
+      plan: {
+        kind: "scroll",
+        basis: { ...proposal.basis },
+        snapshot_id: proposal.snapshot_id,
+        direction: dir as "up" | "down" | "left" | "right",
+        x,
+        y
+      }
+    };
+  }
+
   const seenStepIds = new Set<number>();
 
   const normalizedSteps: Array<{

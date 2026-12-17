@@ -50,7 +50,6 @@ async function withHarness<T>(
     earlyReadHolds?: boolean;
     interruptSequenceAfterSteps?: number;
     simulateUnknownWrite?: boolean;
-    proposeDelayMs?: number;
   },
   fn: (ctx: {
     daemon: FakeOperatorDaemon;
@@ -70,7 +69,6 @@ async function withHarness<T>(
     earlyReadHolds: options.earlyReadHolds,
     interruptSequenceAfterSteps: options.interruptSequenceAfterSteps,
     simulateUnknownWrite: options.simulateUnknownWrite,
-    proposeDelayMs: options.proposeDelayMs,
     nowMs: () => clockRef()
   });
 
@@ -273,14 +271,14 @@ export async function runOperatorPlanningBenchmarkSuite(): Promise<BenchmarkSuit
     await withHarness("scroll_tab_doc", {}, async ({ consumer }) =>
       consumer.runVoiceTimeline({
         id: "planner_scroll",
-        label: "Planner routed: scroll / doc action (incremental WS)",
+        label: "Planner routed: scroll down (incremental WS)",
         strategy: "incremental_ws_context",
         scenario: "scroll_tab_doc",
         consent: makeConsent({ channel: "voice", capture_scope: "continuous_session" }),
         timeline: [
           { at_ms: 0, kind: "speech_onset" },
           { at_ms: 280, kind: "partial_transcript", text: "scroll..." },
-          { at_ms: 540, kind: "final_transcript", text: "scroll down and open next tab" },
+          { at_ms: 540, kind: "final_transcript", text: "scroll down" },
           { at_ms: 980, kind: "speech_output" }
         ]
       })
@@ -406,8 +404,10 @@ export async function runOperatorPlanningBenchmarkSuite(): Promise<BenchmarkSuit
           { at_ms: 0, kind: "speech_onset" },
           { at_ms: 280, kind: "partial_transcript", text: "press north..." },
           { at_ms: 560, kind: "final_transcript", text: "press North South East West" },
-          { at_ms: 620, kind: "speech_onset" },
-          { at_ms: 780, kind: "correction", text: "actually press South only" },
+          // Turn 1 dispatches at 825ms and verifies at 937ms; onset (855ms) and correction (900ms)
+          // arrive strictly inside Turn 1's in-flight execution window.
+          { at_ms: 855, kind: "speech_onset" },
+          { at_ms: 900, kind: "correction", text: "actually press South only" },
           { at_ms: 1_250, kind: "speech_output" }
         ]
       })
