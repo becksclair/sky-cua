@@ -295,7 +295,7 @@ impl ServiceDaemon {
                 }
             }
             ServiceRequest::ActivateWindow {
-                target,
+                mut target,
                 context,
                 background_only,
             } => {
@@ -322,6 +322,25 @@ impl ServiceDaemon {
                     deadline_ms = context.as_ref().map(CuaRequestContext::deadline_ms),
                     "handling activate_window request"
                 );
+                // A title or application can name the shared window. Check the
+                // window it resolves to, then activate exactly that one.
+                if self.reserved_window().is_some() {
+                    let resolved = self.backend.resolve_window_target(&target).await;
+                    let checked = resolved.and_then(|window| {
+                        self.check_reserved(Some(&window.window_id))?;
+                        Ok(window)
+                    });
+                    match checked {
+                        Ok(window) => {
+                            target = WindowTarget {
+                                window_id: Some(window.window_id),
+                                pid: window.pid,
+                                ..Default::default()
+                            };
+                        }
+                        Err(error) => return error_response(error.code, error.message),
+                    }
+                }
                 match self.backend.activate_window(target.clone()).await {
                     Ok(mut outcome) => {
                         let destination_appshot = if outcome.success {
@@ -535,6 +554,17 @@ impl ServiceDaemon {
                     Ok(request) => request,
                     Err((code, message)) => return error_response(code, message),
                 };
+                // A drag can drop into any window on the screen.
+                let leaves = request.action == ActionName::Drag
+                    && !self.backend.drag_stays_in_window(&request);
+                let window = request
+                    .resolved_focused_app
+                    .as_ref()
+                    .and_then(|app| app.window_handle.as_deref())
+                    .filter(|_| !leaves);
+                if let Err(error) = self.check_reserved(window) {
+                    return error_response(error.code, error.message);
+                }
                 record(0, Mark::Validation);
                 if background_only {
                     if !self.backend.supports_mac_cua() || !request.arguments.is_object() {

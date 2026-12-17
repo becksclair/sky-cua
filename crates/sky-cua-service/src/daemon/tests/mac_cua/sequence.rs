@@ -1,4 +1,5 @@
 use super::*;
+use crate::daemon::sequence::SequenceWatch;
 use sky_cua_platform::model::{
     MacEffectOutcome, MacEffectReceipt, MacSequenceDispatch, MacSequenceReceipt,
     MacSequenceStop as Stop, ObservationAuthority, ObservationDisplay, ObservationMark,
@@ -317,7 +318,11 @@ async fn sequence_queued_deadline_and_cancel_after_two_leave_exact_prefix() {
             })
             .await
     };
-    let work = daemon.run_sequence(context, &plan, CuaCancellation::new(), Some(&tx));
+    let watch = SequenceWatch {
+        progress: &tx,
+        superseded: &CuaCancellation::new(),
+    };
+    let work = daemon.run_sequence(context, &plan, CuaCancellation::new(), Some(watch));
     let (response, _) =
         tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(work, cancel) })
             .await
@@ -376,7 +381,11 @@ async fn sequence_dropped_progress_reader_stops_a_waiting_dispatch() {
         unreachable!()
     };
     let (tx, rx) = tokio::sync::mpsc::channel(4);
-    let work = daemon.run_sequence(context, &plan, CuaCancellation::new(), Some(&tx));
+    let watch = SequenceWatch {
+        progress: &tx,
+        superseded: &CuaCancellation::new(),
+    };
+    let work = daemon.run_sequence(context, &plan, CuaCancellation::new(), Some(watch));
     let lost = async {
         backend.down.notified().await;
         drop(rx);

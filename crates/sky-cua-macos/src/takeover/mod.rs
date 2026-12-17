@@ -2,9 +2,10 @@
 //! One-shot and background actions never construct this controller.
 //! Capture an Epoch *before* queuing work or asking a planner. Reuse that
 //! exact handle at each commit, including after any wait or target check.
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
 use sky_cua_platform::model::CuaCancellation;
 
 #[cfg(all(test, target_os = "macos"))]
@@ -16,6 +17,7 @@ mod tests;
 
 const MAX_HELD: usize = 8;
 const MONITOR_TIMEOUT: Duration = Duration::from_millis(100);
+const MONITOR_START: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reason {
@@ -27,6 +29,20 @@ pub enum Reason {
     MonitorLost,
     SessionInactive,
     CleanupFailed,
+}
+
+impl Reason {
+    /// What the owner has to hear. It already knows what it did itself.
+    fn interruption(self) -> Option<Interruption> {
+        match self {
+            Self::Activity => Some(Interruption::Activity),
+            Self::Escape => Some(Interruption::Escape),
+            Self::MonitorLost | Self::SessionInactive | Self::CleanupFailed => {
+                Some(Interruption::Lost)
+            }
+            Self::HostPause | Self::HostStop | Self::Disconnected => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +59,16 @@ pub enum Refusal {
     Interrupted,
     ObservationRequired,
     InvalidEvent,
+}
+
+impl Refusal {
+    /// What an owner hears when arming fails.
+    fn interruption(self) -> Interruption {
+        match self {
+            Self::InputBusy => Interruption::Activity,
+            _ => Interruption::Lost,
+        }
+    }
 }
 
 /// The transport owns this object. Dropping it revokes even outstanding
@@ -78,6 +104,7 @@ pub struct Epoch {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    interrupted: OnceLock<OnInterrupt>,
     #[cfg(target_os = "macos")]
     echoes: Mutex<native::Echoes>,
 }
@@ -129,6 +156,7 @@ impl Session {
                 timing: None,
             }),
             changed: Condvar::new(),
+            interrupted: OnceLock::new(),
             #[cfg(target_os = "macos")]
             echoes: Mutex::default(),
         }));
@@ -138,6 +166,40 @@ impl Session {
             .spawn(move || worker.cleanup())
             .map_err(|_| Refusal::MonitoringUnavailable)?;
         Ok(Self { control })
+    }
+
+    /// Runs `watch` on its own thread and waits until it reports ready.
+    fn watched_by(
+        interrupted: OnInterrupt,
+        watch: impl FnOnce(&Control, mpsc::SyncSender<()>) -> Reason + Send + 'static,
+    ) -> Result<Self, Interruption> {
+        let session = Self::start().map_err(Refusal::interruption)?;
+        let control = session.control();
+        let (ready, result) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("sky-local-stop".into())
+            .spawn(move || {
+                let reason = watch(&control, ready);
+                control.interrupt(reason);
+            })
+            .map_err(|_| Interruption::Lost)?;
+        let ready = result.recv_timeout(MONITOR_START).is_ok();
+        // One lock decides who reports an interruption: an earlier one is the
+        // error here, and the owner hears a later one. Never both.
+        let armed = {
+            let state = session.control.lock();
+            match state.phase {
+                Phase::Armed if ready && !state.expired(Instant::now()) => {
+                    let _ = session.control.0.interrupted.set(interrupted);
+                    Ok(())
+                }
+                Phase::Armed => Err(Interruption::Lost),
+                Phase::Paused(reason) | Phase::Stopped(reason) => {
+                    Err(reason.interruption().unwrap_or(Interruption::Lost))
+                }
+            }
+        };
+        armed.map(|()| session)
     }
 
     pub fn control(&self) -> Control {
@@ -171,10 +233,15 @@ impl Session {
             state.revision
         };
         let observation = observe().ok_or(Refusal::ObservationRequired)?;
+        Ok((self.finish_resume(revision)?, observation))
+    }
+
+    /// `revision` comes from before the observation began.
+    fn finish_resume(&self, revision: u64) -> Result<Epoch, Refusal> {
         #[cfg(target_os = "macos")]
         native::check_resume(&self.control)?;
         let mut state = self.control.lock();
-        if state.revision != revision || !matches!(state.phase, Phase::Paused(_)) {
+        if state.revision != revision || !matches!(state.phase, Phase::Paused(_)) || !state.idle() {
             return Err(Refusal::Interrupted);
         }
         state.epoch += 1;
@@ -182,7 +249,22 @@ impl Session {
         state.phase = Phase::Armed;
         state.signal = CuaCancellation::new();
         drop(state);
-        Ok((self.epoch()?, observation))
+        self.epoch()
+    }
+}
+
+/// For an owner whose observations are asynchronous.
+impl LocalControl for Session {
+    fn mark(&self) -> u64 {
+        self.control.lock().revision
+    }
+
+    fn ready(&self, mark: u64) -> bool {
+        if matches!(self.control.phase(), Phase::Paused(_)) {
+            return self.finish_resume(mark).is_ok();
+        }
+        let state = self.control.lock();
+        state.phase == Phase::Armed && state.revision == mark && !state.expired(Instant::now())
     }
 }
 
@@ -236,10 +318,13 @@ impl Control {
         #[cfg(test)]
         state.timing.get_or_insert((detected, Instant::now()));
         drop(state);
-        // No writer, overlay, callback or transport lock on this path. Wake
-        // cleanup before waking admission and any host waiter.
+        // No writer, overlay or transport lock on this path. Wake cleanup
+        // before waking admission, the owner and any host waiter.
         self.0.changed.notify_all();
         signal.cancel();
+        if let (Some(tell), Some(why)) = (self.0.interrupted.get(), reason.interruption()) {
+            tell(why);
+        }
     }
 
     fn cleanup(&self) {

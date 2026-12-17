@@ -183,6 +183,7 @@ impl ServiceDaemon {
         action: &PendingAction,
         cancellation: CuaCancellation,
         deadline: std::time::Instant,
+        superseded: Option<&CuaCancellation>,
     ) -> Result<CuaBackendResponse, BackendError> {
         record(0, Mark::Writer);
         let request = match action {
@@ -195,6 +196,12 @@ impl ServiceDaemon {
                 effect,
                 ..
             } => {
+                if superseded.is_none() {
+                    self.check_reserved(Some(&window.window_id))?;
+                    if let MacOperation::DragBetween { destination, .. } = operation {
+                        self.check_reserved(Some(&destination.window_id))?;
+                    }
+                }
                 let request = window_request(
                     &mut *self.snapshots.lock().await,
                     context,
@@ -207,6 +214,12 @@ impl ServiceDaemon {
                 self.check_observation(snapshot_id).await?;
                 if let MacOperation::DragBetween { destination, .. } = operation {
                     self.check_observation(&destination.snapshot_id).await?;
+                }
+                if superseded.is_some_and(CuaCancellation::is_cancelled) {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidRequest,
+                        "newer intent replaced this press before it was sent",
+                    ));
                 }
                 request
             }

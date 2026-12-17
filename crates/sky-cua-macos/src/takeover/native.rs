@@ -21,7 +21,6 @@ use objc2_foundation::NSNotification;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::mpsc;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -97,24 +96,17 @@ impl Session {
     /// The daemon must admit a single interactive session and serialize
     /// writes through cleanup. Keep that slot until stopped and idle.
     /// No permission prompts, automatic fallback, foreground or overlay work.
-    pub fn arm_interactive() -> Result<Self, Refusal> {
-        available()?;
-        idle_input()?;
-        let session = Self::start()?;
-        let control = session.control();
-        let (ready, result) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("sky-local-stop".into())
-            .spawn(move || {
-                let reason = autoreleasepool(|_| monitor(&control, ready));
-                control.interrupt(reason);
-            })
-            .map_err(|_| Refusal::MonitoringUnavailable)?;
-        result
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| Refusal::MonitoringUnavailable)?;
-        session.epoch()?;
-        Ok(session)
+    /// `interrupted` runs on the monitor's threads and must return at once. It
+    /// hears nothing until the monitor is ready. The error is `Activity` while
+    /// input is held down, and `Escape` if that was pressed before this
+    /// returned. Anything else is `Lost`.
+    pub fn arm_interactive(interrupted: OnInterrupt) -> Result<Self, Interruption> {
+        available()
+            .and_then(|()| idle_input())
+            .map_err(Refusal::interruption)?;
+        Self::watched_by(interrupted, |control, ready| {
+            autoreleasepool(|_| monitor(control, ready))
+        })
     }
 }
 

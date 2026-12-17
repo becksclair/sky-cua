@@ -2,19 +2,27 @@
 //! independently. This records what each AppShot claimed. `fence.py` compares
 //! the claims with the states that the fixture says existed.
 use std::io::Write;
+use std::sync::Mutex;
 use std::time::Instant;
 
+use super::operator::Gate;
 use super::*;
 use sky_cua_macos::{
     MacosDesktopBackend,
     preview::{Preview, Scope},
 };
 use sky_cua_platform::backend::ActionTargeting;
-use sky_cua_platform::model::{ObservationClose, ObservationMark};
+use sky_cua_platform::local_control::{Interruption, LocalControl, OnInterrupt};
+use sky_cua_platform::model::{
+    MacEffectReceipt, MacSequenceDispatch, ObservationClose, ObservationMark,
+};
 use sky_cua_platform::process::darwin::process_generation;
 
-/// Lets the test open a preview on the backend that the daemon uses.
-struct Shared(Arc<MacosDesktopBackend>);
+/// Holds the next read after its tree and pixels, before its last check.
+pub(super) type Hold = Arc<Mutex<Option<Gate>>>;
+
+/// Lets a test keep the backend that the daemon uses, or hold its next read.
+pub(super) struct Shared(pub(super) Arc<MacosDesktopBackend>, pub(super) Hold);
 
 #[async_trait::async_trait]
 impl DesktopBackend for Shared {
@@ -68,6 +76,10 @@ impl DesktopBackend for Shared {
         snapshot: &AppStateSnapshot,
         opened: &ObservationMark,
     ) -> ObservationClose {
+        let hold = self.1.lock().unwrap().take();
+        if let Some(gate) = hold {
+            gate.pass().await;
+        }
         self.0.close_observation(snapshot, opened).await
     }
     async fn sample_observation(&self, mark: &ObservationMark) -> Option<ObservationMark> {
@@ -78,6 +90,19 @@ impl DesktopBackend for Shared {
     }
     async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
         self.0.execute_action(request).await
+    }
+    async fn execute_sequence_step(
+        &self,
+        dispatch: MacSequenceDispatch<'_>,
+        cancel: CuaCancellation,
+    ) -> Result<MacEffectReceipt, BackendError> {
+        self.0.execute_sequence_step(dispatch, cancel).await
+    }
+    async fn arm_local_control(
+        &self,
+        interrupted: OnInterrupt,
+    ) -> Result<Box<dyn LocalControl>, Interruption> {
+        self.0.arm_local_control(interrupted).await
     }
     async fn execute_cua_action(
         &self,
@@ -318,7 +343,7 @@ async fn observe_changes(guest: Option<Guest>) {
     let captures_before = captures();
     let backend = Arc::new(MacosDesktopBackend::new());
     let mut scene = Scene {
-        daemon: daemon_with_backend(Box::new(Shared(backend.clone()))),
+        daemon: daemon_with_backend(Box::new(Shared(backend.clone(), Hold::default()))),
         backend,
         pid: guest.pid,
         window_id: guest.window_id,

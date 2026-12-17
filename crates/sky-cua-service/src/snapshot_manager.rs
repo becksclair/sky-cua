@@ -10,12 +10,12 @@ const APPSHOTS_PER_SNAPSHOT: usize = 8;
 
 // A JS kernel or MCP process can use multiple sockets. The daemon obtains
 // pid and process start time from each connection, never from a wire field.
-type Caller = (u32, u64);
+pub(crate) type Caller = (u32, u64);
 tokio::task_local! {
     pub(crate) static DRAG_CALLER: Option<Caller>;
 }
 
-fn drag_caller() -> Option<Caller> {
+pub(crate) fn caller() -> Option<Caller> {
     DRAG_CALLER.try_with(|p| *p).ok().flatten()
 }
 
@@ -62,7 +62,7 @@ impl SnapshotManager {
         self.snapshots.insert(snapshot_id.clone(), snapshot);
         self.order.retain(|id| id != &snapshot_id);
         self.order.push_back(snapshot_id);
-        self.drag_callers = [self.drag_callers[1], drag_caller()];
+        self.drag_callers = [self.drag_callers[1], caller()];
 
         while self.order.len() > self.max_snapshots {
             if let Some(oldest) = self.order.pop_front() {
@@ -127,7 +127,7 @@ impl SnapshotManager {
 
     /// Only drag_between can use this pair. Ordinary actions still use get_if_latest.
     pub(crate) fn owns_drag_pair(&self, source: &str, destination: &str) -> bool {
-        let Some(caller) = drag_caller() else {
+        let Some(caller) = caller() else {
             return false;
         };
         self.drag_callers == [Some(caller); 2]

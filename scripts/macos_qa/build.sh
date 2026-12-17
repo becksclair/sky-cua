@@ -77,6 +77,11 @@ for suite in "${suites[@]}"; do
             need tests "${daemon[@]}" Fixture Shortcuts Timing engines
             ;;
         preview) need tests service-tests sky-cua-overlay-host ExclusionFixture OverlayFixture ;;
+        operator)
+            # Reading and encoding time is part of the measurement.
+            ((${#suites[@]} == 1)) || fail "operator measures a release build. Run it alone." 2
+            need tests service-tests Fixture Operator
+            ;;
         preview-regions)
             # Encoding time is part of the measurement.
             ((${#suites[@]} == 1)) || fail "preview-regions measures a release build. Run it alone." 2
@@ -215,7 +220,7 @@ if needed tests; then
     packages=(--lib)
     for name in "${macos[@]}"; do packages+=(-p "$name"); done
     ! needed service-tests || packages+=(-p sky-cua-service --bin sky-cua-service)
-    ! selected preview-regions || packages+=(--release)
+    ! selected operator preview-regions || packages+=(--release)
     cargo nextest list --locked --list-type binaries-only --message-format json "${packages[@]}" |
         "$python" -c '
 import json, sys

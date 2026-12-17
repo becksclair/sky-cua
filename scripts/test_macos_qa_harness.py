@@ -186,7 +186,7 @@ def test_the_build_knows_every_suite_the_runner_accepts(stage, tmp_path: Path) -
     }
     # These need a host executable or build tools of their own.
     external = {"browse", "upgrade", "upgrade-denied", "panel-recovery"}
-    suites = set(smoke.SUITES) - external - {"preview-regions"}
+    suites = set(smoke.SUITES) - external - {"operator", "preview-regions"}
     staged, _ = stage(" ".join(sorted(suites)), **env)
     assert {"Chromium.tar", "Electron.zip", "sky-cua-darwin-arm64.tar.gz"} <= staged
     script = (SOURCES / "build.sh").read_text()
@@ -201,9 +201,14 @@ def test_the_build_refuses_unknown_and_incompatible_suites(stage) -> None:
     assert "MACOS_QA_CHROMIUM_APP is not an application: /missing.app" in missing
     assert "Unknown macOS QA suite: compact" in stage("ax-revisions compact", code=2)[1]
     assert any("Run it alone" in line for line in stage("preview-regions probes", code=2)[1])
-    staged, calls = stage("preview-regions")
-    assert staged == TESTS | {"RegionStage", "RegionTransfer"}
-    assert any(line.startswith("cargo nextest") and "--release" in line for line in calls)
+    assert any("Run it alone" in line for line in stage("operator probes", code=2)[1])
+    for suite, fixtures in {
+        "operator": {"tests/sky-cua-service", "Fixture", "Operator"},
+        "preview-regions": {"RegionStage", "RegionTransfer"},
+    }.items():
+        staged, calls = stage(suite)
+        assert staged == TESTS | fixtures
+        assert any(line.startswith("cargo nextest") and "--release" in line for line in calls)
 
 
 def test_a_batch_never_tests_another_suites_archive(stage, tmp_path: Path) -> None:

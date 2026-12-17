@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 
 use crate::diagnostics::{BackendError, BackendErrorCode};
+use crate::local_control::{Interruption, LocalControl, OnInterrupt};
 use crate::model::{
     AccessibilitySetupReport, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
     CaptureBackendKind, CaptureScreenMode, CuaBackendRequest, CuaBackendResponse, CuaCancellation,
@@ -35,6 +36,13 @@ pub trait DesktopBackend: Send + Sync {
     /// How this backend targets actions; see [`ActionTargeting`].
     fn action_targeting(&self) -> ActionTargeting {
         ActionTargeting::FocusedWindow
+    }
+
+    /// Whether a drag would end inside the window it starts in, at the point
+    /// that this backend would use. Any doubt is `false`. Another window can
+    /// still come to the front during the drag.
+    fn drag_stays_in_window(&self, _request: &ActionRequest) -> bool {
+        false
     }
 
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError>;
@@ -280,6 +288,16 @@ pub trait DesktopBackend: Send + Sync {
             BackendErrorCode::ActionUnsupportedForEnvironment,
             "the CUA action surface is not available for this backend",
         ))
+    }
+    /// Starts to watch for the person at the Mac. Call only after that person
+    /// has shared a window for control. `interrupted` hears nothing until the
+    /// monitor works. An error says what ended the attempt: after `Activity`
+    /// or `Lost` a later request can succeed, and `Escape` is still a stop.
+    async fn arm_local_control(
+        &self,
+        _interrupted: OnInterrupt,
+    ) -> Result<Box<dyn LocalControl>, Interruption> {
+        Err(Interruption::Lost)
     }
     async fn reset_portal_tokens(&self) -> Result<PortalTokenResetOutcome, BackendError> {
         Err(BackendError::new(

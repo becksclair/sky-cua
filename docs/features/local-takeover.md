@@ -14,10 +14,17 @@ for `Control::wait_idle` to succeed before admitting another writer or
 session. A timeout keeps admission closed. Stop and cleanup must never need
 the writer lock.
 
+- The daemon reaches the guard through `DesktopBackend::arm_local_control`.
+  The [operator session](operator-session.md) arms it before its first read.
+  The guard calls the session directly on activity, Escape and loss, so no
+  queue or task can delay a stop. That call must return at once.
+- The owner hears nothing until the monitor is ready. A failure before that is
+  the error of `arm_interactive`, so the owner can try again. Escape in that
+  time is an error too, and the owner must treat it as a stop. Every
+  interruption is either that error or a call to the owner, never both.
 - Call `Session::arm_interactive` only for an explicitly shared foreground
-  control session. Refuse takeover-dependent work on `MonitoringUnavailable`
-  or `InputBusy`. No grant is requested. Offer a separate one-shot action only
-  on a new request.
+  control session. Refuse takeover-dependent work if it fails. No grant is
+  requested. Offer a separate one-shot action only on a new request.
 - **Escape stops** on the first press. A second press would delay local stop.
   Other key transitions, modifier changes, nonzero pointer movement, buttons,
   drags, tablet input and scrolling pause. The passive tap consumes nothing.
@@ -38,7 +45,9 @@ the writer lock.
   release posts. It cannot certify delivery to an app.
 - A pause stays in force. Once idle, call `resume_after_user_request` only on
   explicit user intent, obtaining a fresh validated observation inside its
-  closure. Intervening input invalidates it. A terminal stop requires a new
+  closure. Intervening input invalidates it. An asynchronous observation uses
+  `LocalControl` instead: read `mark` first, and pass it to `ready` with the
+  finished observation. The same checks apply. A terminal stop requires a new
   opt-in session.
 
 The listener examines event metadata and the Escape predicate. It stores

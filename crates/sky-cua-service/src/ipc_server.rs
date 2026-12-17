@@ -20,7 +20,7 @@ use crate::browser::codex_browser_compat::{
 };
 use crate::daemon::ServiceDaemon;
 
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Pause after a failed accept. Errors like EMFILE leave the connection queued,
 /// so retrying immediately spins the loop and floods the log.
@@ -47,7 +47,7 @@ fn maintenance_interval_every(period: Duration) -> tokio::time::Interval {
 const MAX_IPC_LINE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default)]
-struct ConnectionTracker {
+pub(crate) struct ConnectionTracker {
     active_connections: tokio::sync::Mutex<usize>,
 }
 
@@ -377,14 +377,24 @@ pub async fn run_service() -> Result<()> {
 }
 
 async fn service_idle_timed_out(daemon: &ServiceDaemon, connections: &ConnectionTracker) -> bool {
-    connections.is_idle().await
-        && daemon.idle_for().await >= IDLE_TIMEOUT
+    daemon_idle_timed_out(daemon, connections).await
         // Keep recent Browse leases alive between requests.
         && !crate::browser::browser_session_lingering()
+}
+
+/// Leaves out Browse leases, which the whole process shares.
+pub(crate) async fn daemon_idle_timed_out(
+    daemon: &ServiceDaemon,
+    connections: &ConnectionTracker,
+) -> bool {
+    connections.is_idle().await
+        && daemon.idle_for().await >= IDLE_TIMEOUT
         // Companion Direct is a persistent inbound listener. Once explicitly
         // enabled it must remain available for a phone to reconnect even when
         // no MCP client is currently connected.
         && !daemon.phone_direct_listener_active().await
+        // An operator session can outlive its connection while it drains.
+        && !daemon.has_operator()
 }
 
 #[cfg(test)]
