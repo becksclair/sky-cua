@@ -71,7 +71,13 @@ def show(kind: str) -> None:
 
 
 def click(
-    desktop: Desktop, shot: Payload, name: str, error: str | None = None, *, physical: bool = False
+    desktop: Desktop,
+    shot: Payload,
+    name: str,
+    error: str | None = None,
+    *,
+    physical: bool = False,
+    observe: bool = True,
 ) -> Payload:
     button = control(shot, "button", name)
     args = (
@@ -81,6 +87,7 @@ def click(
         "desktop_pointer",
         operation="click",
         expected_error=error,
+        include_observation=observe,
         **appshot_action_fences(shot),
         **args,
     )
@@ -206,7 +213,8 @@ def panels() -> None:
                 show(kind)
                 click(desktop, pending, kind, "SnapshotStale")
                 pending = desktop.observe(target)
-            click(desktop, pending, kind, physical=kind == "popover")
+            # A newer observation would refuse the replay before its identity is checked.
+            click(desktop, pending, kind, physical=kind == "popover", observe=False)
             wait_for(lambda expected=[*previous, kind]: pressed() == expected, kind)
             time.sleep(0.55)
             click(
@@ -318,7 +326,7 @@ def edge_case(kind: str) -> None:
             (x, y), _ = desktop.point(shot, button)
             red, green, blue = pixel(desktop, shot, x, y - 45)
             assert red > 180 and blue > 180 and green < 80
-            click(desktop, shot, "sheet", physical=True)
+            click(desktop, shot, "sheet", physical=True, observe=False)
             wait_for(lambda: events.read_text().splitlines() == ["sheet"], "clipped capture click")
             click(desktop, shot, "sheet", "SnapshotStale", physical=True)
             return

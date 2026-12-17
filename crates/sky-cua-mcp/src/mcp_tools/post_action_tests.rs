@@ -26,6 +26,10 @@ struct FakeMacService {
     observations: DesktopObservationCache,
     requests: RefCell<Vec<ServiceRequest>>,
     responses: RefCell<VecDeque<anyhow::Result<ServiceResponse>>>,
+    clock_ms: Cell<u64>,
+    sleeps_ms: RefCell<Vec<u64>>,
+    call_durations_ms: RefCell<VecDeque<u64>>,
+    cancel_on_sleep: Cell<Option<usize>>,
 }
 
 impl FakeMacService {
@@ -36,6 +40,10 @@ impl FakeMacService {
             observations: DesktopObservationCache::default(),
             requests: RefCell::new(Vec::new()),
             responses: RefCell::new(responses.into_iter().collect()),
+            clock_ms: Cell::new(0),
+            sleeps_ms: RefCell::new(Vec::new()),
+            call_durations_ms: RefCell::new(VecDeque::new()),
+            cancel_on_sleep: Cell::new(None),
         }
     }
 
@@ -46,17 +54,37 @@ impl FakeMacService {
             observations: DesktopObservationCache::default(),
             requests: RefCell::new(Vec::new()),
             responses: RefCell::new(responses.into_iter().collect()),
+            clock_ms: Cell::new(0),
+            sleeps_ms: RefCell::new(Vec::new()),
+            call_durations_ms: RefCell::new(VecDeque::new()),
+            cancel_on_sleep: Cell::new(None),
         }
+    }
+
+    fn with_call_durations(self, durations: impl IntoIterator<Item = u64>) -> Self {
+        *self.call_durations_ms.borrow_mut() = durations.into_iter().collect();
+        self
+    }
+
+    fn cancel_during_sleep(self, sleep_index: usize) -> Self {
+        self.cancel_on_sleep.set(Some(sleep_index));
+        self
     }
 
     fn take_requests(&self) -> Vec<ServiceRequest> {
         self.requests.take()
+    }
+
+    fn take_sleeps(&self) -> Vec<u64> {
+        self.sleeps_ms.take()
     }
 }
 
 impl McpService for FakeMacService {
     fn call(&self, request: &ServiceRequest) -> anyhow::Result<ServiceResponse> {
         self.requests.borrow_mut().push(request.clone());
+        let cost = self.call_durations_ms.borrow_mut().pop_front().unwrap_or(0);
+        self.clock_ms.set(self.clock_ms.get().saturating_add(cost));
         let mut response = self
             .responses
             .borrow_mut()
@@ -99,6 +127,25 @@ impl McpService for FakeMacService {
 
     fn desktop_observations(&self) -> Option<&DesktopObservationCache> {
         self.mac_session.as_ref().map(|_| &self.observations)
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock_ms.get()
+    }
+
+    fn sleep_cancellable_ms(&self, duration_ms: u64) -> bool {
+        let sleep_index = self.sleeps_ms.borrow().len();
+        self.sleeps_ms.borrow_mut().push(duration_ms);
+        if self.is_cancelled() {
+            return false;
+        }
+        if self.cancel_on_sleep.get() == Some(sleep_index) {
+            self.cancelled.set(true);
+            return false;
+        }
+        self.clock_ms
+            .set(self.clock_ms.get().saturating_add(duration_ms));
+        true
     }
 }
 
@@ -278,6 +325,20 @@ fn make_appshot(spec: ShotSpec<'_>, image_path: &Path, elements: Value) -> Servi
             })),
         }),
     }
+}
+
+/// The look that receives the service's one-time raise notice.
+fn with_raise(mut look: ServiceResponse) -> ServiceResponse {
+    let ServiceResponse::AppShotCapture { result } = &mut look else {
+        unreachable!()
+    };
+    let appshot = result.appshot.as_mut().unwrap();
+    appshot.diagnostics.push(DiagnosticEntry {
+        code: "WindowOrderChanged".into(),
+        message: "macOS window 100 was above a previously higher window".into(),
+        details: None,
+    });
+    look
 }
 
 fn completed_outcome(message: &str) -> ActionOutcome {
@@ -467,11 +528,11 @@ fn macos_action_reports_nothing_visible_changed_without_image() {
     let elements = json!([
         {"element_index": 0, "role": "button", "name": "Apply", "state_flags": ["enabled"]}
     ]);
-    let service = FakeMacService::macos([
-        Ok(make_appshot(
+    let same_shot = |appshot_id, snapshot_id| {
+        make_appshot(
             ShotSpec {
-                appshot_id: "shot-1",
-                snapshot_id: "snap-1",
+                appshot_id,
+                snapshot_id,
                 pid: 42,
                 window_id: "100",
                 title: "Prefs",
@@ -479,22 +540,17 @@ fn macos_action_reports_nothing_visible_changed_without_image() {
             },
             img.path(),
             elements.clone(),
-        )),
+        )
+    };
+    let service = FakeMacService::macos([
+        Ok(same_shot("shot-1", "snap-1")),
         Ok(ServiceResponse::ExecuteAction {
             outcome: completed_outcome("Clicked"),
         }),
-        Ok(make_appshot(
-            ShotSpec {
-                appshot_id: "shot-2",
-                snapshot_id: "snap-2",
-                pid: 42,
-                window_id: "100",
-                title: "Prefs",
-                sha256: "same-digest",
-            },
-            img.path(),
-            elements,
-        )),
+        Ok(same_shot("shot-2", "snap-2")),
+        Ok(same_shot("shot-3", "snap-3")),
+        Ok(same_shot("shot-4", "snap-4")),
+        Ok(same_shot("shot-5", "snap-5")),
     ]);
     let (registry, model, heuristics) = mac_registry(true);
 
@@ -519,11 +575,17 @@ fn macos_action_reports_nothing_visible_changed_without_image() {
     assert_eq!(result["content"].as_array().unwrap().len(), 1);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("Nothing visible changed"));
+    assert!(text.contains("700 ms"));
     let update = &result["structuredContent"]["result"]["observation_update"];
     assert_eq!(update["status"], "unchanged");
+    assert_eq!(update["appshot_id"], "shot-5");
+    assert_eq!(update["snapshot_id"], "snap-5");
     assert_eq!(update["pixels_changed"], false);
     assert_eq!(update["controls_changed"], false);
     assert_eq!(update["image_attached"], false);
+    assert_eq!(update["waited_ms"], 700);
+    assert_eq!(update["captures"], 4);
+    assert_eq!(service.take_sleeps(), [100, 200, 400]);
 }
 
 #[test]
@@ -552,6 +614,18 @@ fn macos_action_attaches_image_when_pixels_change_without_control_changes() {
             ShotSpec {
                 appshot_id: "shot-2",
                 snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "Draw",
+                sha256: "digest-after",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
                 pid: 42,
                 window_id: "100",
                 title: "Draw",
@@ -588,9 +662,13 @@ fn macos_action_attaches_image_when_pixels_change_without_control_changes() {
     assert!(text.contains("pixels changed"));
     let update = &result["structuredContent"]["result"]["observation_update"];
     assert_eq!(update["status"], "changed");
+    assert_eq!(update["appshot_id"], "shot-3");
     assert_eq!(update["pixels_changed"], true);
     assert_eq!(update["controls_changed"], false);
     assert_eq!(update["image_attached"], true);
+    assert_eq!(update["captures"], 2);
+    assert_eq!(update["waited_ms"], 100);
+    assert_eq!(service.take_sleeps(), [100]);
 }
 
 #[test]
@@ -973,7 +1051,7 @@ fn uncertain_action_stays_error_even_when_post_action_update_succeeds() {
                 agent_cursor: None,
             },
         }),
-        Ok(make_appshot(
+        Ok(with_raise(make_appshot(
             ShotSpec {
                 appshot_id: "shot-2",
                 snapshot_id: "snap-2",
@@ -984,7 +1062,7 @@ fn uncertain_action_stays_error_even_when_post_action_update_succeeds() {
             },
             img.path(),
             json!([{"element_index": 0, "role": "button", "name": "Submit", "value": "sent"}]),
-        )),
+        ))),
     ]);
     let (registry, model, heuristics) = mac_registry(true);
 
@@ -1013,6 +1091,10 @@ fn uncertain_action_stays_error_even_when_post_action_update_succeeds() {
     assert_eq!(update["available"], true);
     assert_eq!(update["appshot_id"], "shot-2");
     assert_eq!(update["status"], "changed");
+    assert_eq!(
+        result["structuredContent"]["result"]["diagnostics"][0]["code"],
+        "WindowOrderChanged"
+    );
     assert_eq!(service.take_requests().len(), 3);
 }
 
@@ -1436,6 +1518,18 @@ fn model_without_image_support_never_receives_post_action_image() {
                 sha256: "after",
             },
             img.path(),
+            elements.clone(),
+        )),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "Canvas",
+                sha256: "after",
+            },
+            img.path(),
             elements,
         )),
     ]);
@@ -1563,7 +1657,7 @@ fn checked_press_keeps_verified_receipt_and_attaches_fresh_observation() {
                 fallback_reads: 0,
             }),
         }),
-        Ok(after),
+        Ok(with_raise(after)),
     ]);
     let (registry, model, heuristics) = mac_registry(true);
 
@@ -1591,7 +1685,14 @@ fn checked_press_keeps_verified_receipt_and_attaches_fresh_observation() {
         result["structuredContent"]["result"]["effect"]["outcome"],
         "verified"
     );
-    let update = &result["structuredContent"]["result"]["observation_update"];
+    // A checked press keeps the action's own diagnostics inside its outcome.
+    let reply = &result["structuredContent"]["result"];
+    assert_eq!(
+        reply["outcome"]["diagnostics"][0]["code"],
+        "WindowOrderChanged"
+    );
+    assert!(reply.get("diagnostics").is_none());
+    let update = &reply["observation_update"];
     assert_eq!(update["available"], true);
     assert_eq!(update["status"], "changed");
     assert_eq!(update["appshot_id"], "shot-2");
@@ -1822,6 +1923,9 @@ fn a_moved_sky_cursor_is_not_a_window_change() {
             outcome: completed_outcome("Clicked"),
         }),
         Ok(shot("shot-2", "snap-2", "cursor-right")),
+        Ok(shot("shot-3", "snap-3", "cursor-right")),
+        Ok(shot("shot-4", "snap-4", "cursor-right")),
+        Ok(shot("shot-5", "snap-5", "cursor-right")),
     ]);
     let (registry, model, heuristics) = mac_registry(true);
     observe_window(&service, &registry, &model, &heuristics, 42, "100");
@@ -1843,6 +1947,10 @@ fn a_moved_sky_cursor_is_not_a_window_change() {
 
     let update = &result["structuredContent"]["result"]["observation_update"];
     assert_eq!(update["status"], "unchanged", "{update}");
+    assert_eq!(
+        update["captures"], 4,
+        "a moved cursor must not cut the wait short"
+    );
     assert_eq!(update["pixels_changed"], false);
     assert_eq!(update["image_attached"], false);
 }
@@ -1978,4 +2086,665 @@ fn an_edit_past_the_shown_text_still_counts_as_a_change() {
     assert_eq!(update["controls_changed"], true);
     assert_eq!(update["changed"][0]["element_index"], 0);
     assert_eq!(update["image_attached"], false);
+}
+
+#[test]
+fn late_control_change_found_on_second_capture_stops_waiting_immediately() {
+    let img = TempImage::new(b"png");
+    let before_elements = json!([
+        {"element_index": 0, "role": "button", "name": "Load", "state_flags": ["enabled"]},
+        {"element_index": 1, "role": "static_text", "name": "Status", "value": "Idle", "state_flags": ["enabled"]}
+    ]);
+    let after_elements = json!([
+        {"element_index": 0, "role": "button", "name": "Load", "state_flags": ["enabled"]},
+        {"element_index": 1, "role": "static_text", "name": "Status", "value": "Ready", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "aaa",
+            },
+            img.path(),
+            before_elements.clone(),
+        )),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "aaa",
+            },
+            img.path(),
+            before_elements,
+        )),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "bbb",
+            },
+            img.path(),
+            after_elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("activate");
+
+    assert_eq!(result["isError"], false);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(!text.to_ascii_lowercase().contains("verified"));
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["status"], "changed");
+    assert_eq!(update["appshot_id"], "shot-3");
+    assert_eq!(update["snapshot_id"], "snap-3");
+    assert_eq!(update["captures"], 2);
+    assert_eq!(update["waited_ms"], 100);
+    assert_eq!(update["changed"][0]["value"], "Ready");
+    assert_eq!(service.take_sleeps(), [100]);
+    assert_eq!(service.take_requests().len(), 4);
+}
+
+#[test]
+fn unchanged_wait_stops_when_one_second_limit_passes() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "role": "button", "name": "Apply", "state_flags": ["enabled"]}
+    ]);
+    let shot = |appshot_id, snapshot_id| {
+        make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )
+    };
+    // Calls: observe(0ms), action(0ms), capture1(600ms), capture2(450ms) -> elapsed 1150ms >= 1000ms.
+    let service = FakeMacService::macos([
+        Ok(shot("shot-1", "snap-1")),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(shot("shot-2", "snap-2")),
+        Ok(shot("shot-3", "snap-3")),
+    ])
+    .with_call_durations([0, 0, 600, 450]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("activate");
+
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Nothing visible changed after 1150 ms (2 captures"));
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["status"], "unchanged");
+    assert_eq!(update["appshot_id"], "shot-3");
+    assert_eq!(update["captures"], 2);
+    assert_eq!(update["waited_ms"], 1150);
+    assert_eq!(service.take_sleeps(), [100]);
+    assert_eq!(service.take_requests().len(), 4);
+}
+
+#[test]
+fn pixel_only_change_blinking_back_takes_one_more_look_and_compares_against_original_baseline() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "role": "text_field", "name": "Note", "value": "hi", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Notes",
+                sha256: "caret-off",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Clicked"),
+        }),
+        // Intermediate capture: caret blinked on (pixels changed only).
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "Notes",
+                sha256: "caret-on",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        // One more look: caret blinked back off (matches original baseline).
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-3",
+                snapshot_id: "snap-3",
+                pid: 42,
+                window_id: "100",
+                title: "Notes",
+                sha256: "caret-off",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_pointer",
+        json!({
+            "operation": "click",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "x": 5,
+            "y": 5
+        }),
+    )
+    .expect("click");
+
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["status"], "unchanged");
+    assert_eq!(update["pixels_changed"], false);
+    assert_eq!(update["appshot_id"], "shot-3");
+    assert_eq!(update["snapshot_id"], "snap-3");
+    assert_eq!(update["captures"], 2);
+    assert_eq!(update["waited_ms"], 100);
+    assert_eq!(update["image_attached"], false);
+    assert_eq!(service.take_sleeps(), [100]);
+    assert_eq!(service.take_requests().len(), 4);
+}
+
+#[test]
+fn verified_checked_press_and_uncertain_outcome_never_wait_for_extra_captures() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "role": "button", "name": "Next", "state_flags": ["enabled"]}
+    ]);
+
+    // 1) Verified checked press with unchanged capture still captures once.
+    let verified_service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "Step 1",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::MacAction {
+            session_id: String::new(),
+            turn_id: String::new(),
+            snapshot_id: String::new(),
+            outcome: Box::new(completed_outcome("Pressed")),
+            effect: Some(MacEffectReceipt {
+                outcome: MacEffectOutcome::Verified,
+                possible_write: true,
+                revision: 2,
+                reads: 1,
+                fallback_reads: 0,
+            }),
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "Step 1",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+    observe_window(&verified_service, &registry, &model, &heuristics, 42, "100");
+    let verified = handle_session_tool_call(
+        &verified_service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "press",
+            "pid": 42,
+            "window_id": "100",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0,
+            "effect": {"kind": "window_title", "expected": "Step 1"}
+        }),
+    )
+    .expect("verified press");
+    let update = &verified["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["captures"], 1);
+    assert_eq!(update["waited_ms"], 0);
+    assert!(verified_service.take_sleeps().is_empty());
+    assert_eq!(verified_service.take_requests().len(), 3);
+
+    // 2) Uncertain action outcome with unchanged capture also captures once.
+    let uncertain_service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: ActionOutcome {
+                success: false,
+                message: "Outcome unknown".into(),
+                code: "CuaActionOutcomeUnknown".into(),
+                diagnostics: Vec::new(),
+                agent_cursor: None,
+            },
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements,
+        )),
+    ]);
+    observe_window(
+        &uncertain_service,
+        &registry,
+        &model,
+        &heuristics,
+        42,
+        "100",
+    );
+    let uncertain = handle_session_tool_call(
+        &uncertain_service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("uncertain action");
+    assert_eq!(uncertain["isError"], true);
+    let update = &uncertain["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["captures"], 1);
+    assert_eq!(update["waited_ms"], 0);
+    assert!(uncertain_service.take_sleeps().is_empty());
+    assert_eq!(uncertain_service.take_requests().len(), 3);
+}
+
+#[test]
+fn cancellation_during_wait_pause_stops_before_second_capture() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "role": "button", "name": "Apply", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements,
+        )),
+    ])
+    .cancel_during_sleep(0);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("cancelled during pause");
+
+    assert_eq!(result["isError"], false);
+    assert!(
+        result["structuredContent"]["result"]
+            .get("observation_update")
+            .is_none()
+    );
+    assert_eq!(service.take_sleeps(), [100]);
+    assert_eq!(
+        service.take_requests().len(),
+        3,
+        "second post-action capture must not start after cancellation"
+    );
+}
+
+#[test]
+fn later_capture_failure_reports_unavailable_rather_than_earlier_capture_ids() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "role": "button", "name": "Apply", "state_flags": ["enabled"]}
+    ]);
+    let service = FakeMacService::macos([
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-1",
+                snapshot_id: "snap-1",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(make_appshot(
+            ShotSpec {
+                appshot_id: "shot-2",
+                snapshot_id: "snap-2",
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements,
+        )),
+        Ok(ServiceResponse::Error {
+            ok: false,
+            code: "SKY_CUA_DEADLINE_EXCEEDED".into(),
+            message: "capture deadline expired".into(),
+            session_id: Some("mcp-conn-1".into()),
+            turn_id: None,
+            retry: Some("never".into()),
+        }),
+    ]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("later capture failed");
+
+    assert_eq!(result["isError"], false);
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["available"], false);
+    assert_eq!(update["reason"], "timed_out");
+    assert_eq!(update["captures"], 2);
+    assert_eq!(update["waited_ms"], 100);
+    assert!(update.get("appshot_id").is_none());
+    assert!(update.get("snapshot_id").is_none());
+    assert!(!result.to_string().contains("shot-2"));
+}
+
+#[test]
+fn follow_up_phase_shrinks_capture_deadlines_and_enforces_five_second_limit() {
+    let img = TempImage::new(b"png");
+    let elements = json!([
+        {"element_index": 0, "role": "button", "name": "Apply", "state_flags": ["enabled"]}
+    ]);
+    let shot = |appshot_id, snapshot_id| {
+        make_appshot(
+            ShotSpec {
+                appshot_id,
+                snapshot_id,
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            elements.clone(),
+        )
+    };
+    // Calls: observe(0), action(0), capture1(300ms), pause(100ms -> 400ms),
+    // capture2(4600ms -> 5000ms total budget exhausted).
+    let service = FakeMacService::macos([
+        Ok(shot("shot-1", "snap-1")),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+        Ok(shot("shot-2", "snap-2")),
+        Ok(shot("shot-3", "snap-3")),
+    ])
+    .with_call_durations([0, 0, 300, 4_600]);
+    let (registry, model, heuristics) = mac_registry(true);
+
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    let result = handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-1",
+            "snapshot_id": "snap-1",
+            "element_index": 0
+        }),
+    )
+    .expect("total time limit");
+
+    let update = &result["structuredContent"]["result"]["observation_update"];
+    assert_eq!(update["available"], true);
+    assert_eq!(update["status"], "unchanged");
+    assert_eq!(update["captures"], 2);
+    assert_eq!(update["waited_ms"], 5_000);
+
+    let requests = service.take_requests();
+    assert_eq!(requests.len(), 4);
+    assert!(matches!(
+        &requests[2],
+        ServiceRequest::MacAppShot { context, .. } if context.deadline_ms == Some(5_000)
+    ));
+    assert!(matches!(
+        &requests[3],
+        ServiceRequest::MacAppShot { context, .. } if context.deadline_ms == Some(4_600)
+    ));
+}
+
+/// Presses the only control and returns the reply, given the looks that follow.
+/// A `true` look is the one that received the service's raise notice.
+fn press_with_looks(raises: &[bool], last: Option<ServiceResponse>) -> Value {
+    let img = TempImage::new(b"png");
+    let look = |index: usize, raised: bool| {
+        let response = make_appshot(
+            ShotSpec {
+                appshot_id: &format!("shot-{index}"),
+                snapshot_id: &format!("snap-{index}"),
+                pid: 42,
+                window_id: "100",
+                title: "App",
+                sha256: "same",
+            },
+            img.path(),
+            json!([{"element_index": 0, "role": "button", "name": "Show menu", "state_flags": ["enabled"]}]),
+        );
+        Ok(if raised {
+            with_raise(response)
+        } else {
+            response
+        })
+    };
+    let mut responses = vec![
+        look(0, false),
+        Ok(ServiceResponse::ExecuteAction {
+            outcome: completed_outcome("Activated"),
+        }),
+    ];
+    responses.extend(raises.iter().zip(1..).map(|(&raised, i)| look(i, raised)));
+    responses.extend(last.map(Ok));
+    let service = FakeMacService::macos(responses);
+    let (registry, model, heuristics) = mac_registry(true);
+    observe_window(&service, &registry, &model, &heuristics, 42, "100");
+    handle_session_tool_call(
+        &service,
+        &heuristics,
+        &model,
+        &registry,
+        "desktop_action",
+        json!({
+            "operation": "activate",
+            "appshot_id": "shot-0",
+            "snapshot_id": "snap-0",
+            "element_index": 0
+        }),
+    )
+    .expect("press")
+}
+
+#[test]
+fn a_raise_reported_to_any_follow_up_look_reaches_the_caller_once() {
+    let failed = || ServiceResponse::Error {
+        ok: false,
+        code: "SKY_CUA_DEADLINE_EXCEEDED".into(),
+        message: "capture deadline expired".into(),
+        session_id: Some("mcp-conn-1".into()),
+        turn_id: None,
+        retry: Some("never".into()),
+    };
+    // The service reports a raise to one look only, so a later look cannot repeat it.
+    for (raises, last) in [
+        (&[false, false, false, true][..], None),
+        (&[true, false, false, false], None),
+        (&[true], Some(failed())),
+    ] {
+        let result = press_with_looks(raises, last);
+
+        assert_eq!(result["isError"], false);
+        let reply = &result["structuredContent"]["result"];
+        let diagnostics = reply["diagnostics"].as_array().unwrap();
+        let raised: Vec<_> = diagnostics
+            .iter()
+            .filter(|entry| entry["code"] == "WindowOrderChanged")
+            .collect();
+        assert_eq!(raised.len(), 1, "{raises:?}: {reply}");
+        assert_eq!(
+            raised[0]["message"],
+            "macOS window 100 was above a previously higher window"
+        );
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "other capture notes stay out: {reply}"
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("WindowOrderChanged").count(), 1, "{text}");
+    }
+
+    let quiet = press_with_looks(&[false; 4], None);
+    assert!(!quiet.to_string().contains("WindowOrderChanged"), "{quiet}");
 }

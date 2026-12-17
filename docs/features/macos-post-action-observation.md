@@ -78,8 +78,24 @@ The update runs in the MCP client over the existing service wire contract:
   never repeated, and carries a short note asking the caller to call
   `observe(surface="desktop")`. An uncertain action remains `isError: true`
   even when the post-action observation succeeds.
-- **Bounded wait.** An exact-window capture has a five-second deadline, so a
-  stuck app cannot hold back the result of a finished action for longer.
+- **Bounded wait for delayed updates.** After a completed action without a
+  verified effect, if the first capture matches the original baseline, the
+  client pauses briefly with growing delays (100, 200, and 400 ms; up to three
+  extra captures within ~1 second) and compares each capture against the
+  original baseline until the title or controls change. A pixel-only change
+  gets one extra look and then returns what is known rather than waiting out
+  the full limit. Checked presses (verified), uncertain outcomes, missing
+  baselines, closed windows, and replaced windows capture at most once. The
+  entire follow-up phase (all captures and pauses) stays within the five-second
+  budget, giving each capture only the time that remains. If a later capture
+  fails after an earlier one succeeded, the client reports the failure rather
+  than returning earlier IDs that may no longer be valid. `observation_update`
+  reports `waited_ms` and `captures`.
+- **Window raises keep their name.** The service reports each
+  `WindowOrderChanged` once, to the next action or capture, which is now often
+  this update. A raise received by any of its captures is added to the action's
+  `diagnostics` (inside `outcome` for a checked press) and to the text, even if
+  a later capture replaces the one that received it, or fails.
 - **No false verification.** Post-action updates report `changed` or
   `unchanged` (or `observed` when no baseline was cached). Only a checked
   `press` receipt (`effect.outcome`) reports `verified`.
@@ -99,7 +115,8 @@ The update runs in the MCP client over the existing service wire contract:
 - **Cancellation and disconnect.** Cancelled or disconnected calls do not start
   a post-action capture and shut down in-flight post-action reads without
   delaying cleanup.
-- **Late asynchronous updates.** No fixed settling delay is added before the
-  post-action capture. If an application updates asynchronously after the
-  action returns, the immediate capture may show no change; call
-  `observe(surface="desktop")` if a delayed UI update is expected.
+- **Late asynchronous updates.** Delayed UI changes that land within roughly a
+  second of an unchecked action are picked up automatically by the bounded wait
+  above. If an application updates even later, `observation_update` reports
+  that nothing visible changed along with how long it waited; call
+  `observe(surface="desktop")` when a slower update is expected.

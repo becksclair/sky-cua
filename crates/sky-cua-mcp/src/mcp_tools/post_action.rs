@@ -24,8 +24,8 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
     AppShotAccessibilityStatus, AppShotCapture, AppShotCaptureFlags, AppShotCaptureResult,
-    AppShotConsistency, AppShotEnvelope, CuaRequestContext, MacWindowTarget, ObservationCause,
-    ServiceRequest, ServiceResponse, WindowTarget,
+    AppShotConsistency, AppShotEnvelope, CuaRequestContext, DiagnosticEntry, MacWindowTarget,
+    ObservationCause, ServiceRequest, ServiceResponse, WindowTarget,
 };
 
 use super::McpService;
@@ -41,7 +41,17 @@ const MAX_STATE_FLAGS: usize = 8;
 const MAX_OBSERVATION_TEXT_BYTES: usize = 12 * 1024;
 /// The action is already done. A stuck app must not hold its reply long enough
 /// for a host to give up on the call and lose the outcome.
-const CAPTURE_DEADLINE_MS: u32 = 5_000;
+const FOLLOW_UP_BUDGET_MS: u64 = 5_000;
+/// Maximum elapsed wait before giving up on a delayed UI change after an
+/// unchecked action.
+const CHANGE_WAIT_LIMIT_MS: u64 = 1_000;
+/// Growing pauses before each extra capture when waiting for a delayed change
+/// (at most three extra captures).
+const CHANGE_WAIT_PAUSES_MS: [u64; 3] = [100, 200, 400];
+
+/// The service reports each raise once, to the next action or capture. A look
+/// that receives one must pass it on, because no later request will repeat it.
+const WINDOW_RAISED: &str = "WindowOrderChanged";
 
 #[derive(Debug, Default)]
 pub struct DesktopObservationCache {
@@ -292,6 +302,52 @@ pub(crate) fn take_window_check(
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PostActionWaitPolicy {
+    /// Completed action without a verified effect: poll briefly if unchanged.
+    WaitForChange,
+    /// Effect already verified or outcome uncertain: capture at most once.
+    SingleCapture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaitStats {
+    waited_ms: u64,
+    captures: usize,
+}
+
+struct CaptureWindowSpec<'a> {
+    session_id: &'a str,
+    expected_pid: Option<u32>,
+    window_id: &'a str,
+    require_session_scoped: bool,
+    background_only: bool,
+}
+
+struct CapturedWindow {
+    after: RecordedDesktopObservation,
+    capture_result: Box<AppShotCaptureResult>,
+}
+
+enum SingleCaptureOutcome {
+    Captured(Box<CapturedWindow>),
+    Cancelled,
+    Unavailable {
+        reason: &'static str,
+        code: Option<String>,
+        message: String,
+        attempted: bool,
+    },
+}
+
+struct UpdateContext<'a> {
+    model: &'a ModelSessionInfo,
+    before: Option<&'a RecordedDesktopObservation>,
+    wait_stats: WaitStats,
+    cross_window_note: Option<&'a str>,
+    raised: bool,
+}
+
 /// Captures a fresh exact-window AppShot on macOS after an action returns,
 /// compares it against the cached baseline observation, and enriches `result`
 /// in place without ever turning a completed action into an error or clearing
@@ -300,6 +356,7 @@ pub(crate) fn attach_post_action_observation(
     service: &impl McpService,
     model: &ModelSessionInfo,
     include_observation: bool,
+    wait_policy: PostActionWaitPolicy,
     target: PostActionTarget,
     mut result: Value,
 ) -> Value {
@@ -310,6 +367,31 @@ pub(crate) fn attach_post_action_observation(
         return result;
     }
 
+    let mut raises = Vec::new();
+    observe_after_action(
+        service,
+        model,
+        &session_id,
+        wait_policy,
+        &target,
+        &mut result,
+        &mut raises,
+    );
+    report_raises(&mut result, &raises);
+    result
+}
+
+/// Adds the observation update to `result`, and to `raises` every window raise
+/// that the service reported to one of its looks.
+fn observe_after_action(
+    service: &impl McpService,
+    model: &ModelSessionInfo,
+    session_id: &str,
+    wait_policy: PostActionWaitPolicy,
+    target: &PostActionTarget,
+    result: &mut Value,
+    raises: &mut Vec<DiagnosticEntry>,
+) {
     let before = service
         .desktop_observations()
         .and_then(|cache| cache.lookup(&target.appshot_id, target.snapshot_id.as_deref()));
@@ -326,48 +408,145 @@ pub(crate) fn attach_post_action_observation(
 
     let Some(window_id) = expected_window_id else {
         apply_unavailable_note(
-            &mut result,
+            result,
             "no_target_window",
             None,
             "Post-action observation unavailable: the target window was not recorded in this session; call observe(surface=\"desktop\") before the next action.",
+            None,
         );
-        return result;
+        return;
     };
 
-    let request = match build_capture_request(
-        &session_id,
+    let phase_start_ms = service.now_ms();
+    let should_wait = wait_policy == PostActionWaitPolicy::WaitForChange && before.is_some();
+    let spec = CaptureWindowSpec {
+        session_id,
         expected_pid,
-        &window_id,
+        window_id: &window_id,
         require_session_scoped,
-        target.background_only,
+        background_only: target.background_only,
+    };
+
+    let mut captures: usize = 0;
+    let mut seen_pixel_only = false;
+
+    let (latest_captured, latest_comparison) = loop {
+        let elapsed_ms = service.now_ms().saturating_sub(phase_start_ms);
+        let remaining_total_ms = FOLLOW_UP_BUDGET_MS.saturating_sub(elapsed_ms);
+        let deadline_ms = u32::try_from(remaining_total_ms).unwrap_or(u32::MAX);
+
+        let captured = match capture_exact_window(service, &spec, deadline_ms, raises) {
+            SingleCaptureOutcome::Captured(captured) => {
+                captures += 1;
+                captured
+            }
+            SingleCaptureOutcome::Cancelled => return,
+            SingleCaptureOutcome::Unavailable {
+                reason,
+                code,
+                message,
+                attempted,
+            } => {
+                let stats = attempted.then(|| WaitStats {
+                    waited_ms: service.now_ms().saturating_sub(phase_start_ms),
+                    captures: captures + 1,
+                });
+                apply_unavailable_note(result, reason, code.as_deref(), &message, stats);
+                return;
+            }
+        };
+
+        let comparison = compare_observations(before.as_ref(), &captured.after);
+        if !should_wait || comparison.title_changed || comparison.controls_changed {
+            break (captured, comparison);
+        }
+        if seen_pixel_only {
+            break (captured, comparison);
+        }
+        if comparison.pixels_changed == Some(true) {
+            seen_pixel_only = true;
+        }
+
+        let extra_index = captures - 1;
+        let Some(&pause_ms) = CHANGE_WAIT_PAUSES_MS.get(extra_index) else {
+            break (captured, comparison);
+        };
+        let elapsed_ms = service.now_ms().saturating_sub(phase_start_ms);
+        let remaining_wait_ms = CHANGE_WAIT_LIMIT_MS.saturating_sub(elapsed_ms);
+        let remaining_total_ms = FOLLOW_UP_BUDGET_MS.saturating_sub(elapsed_ms);
+        if remaining_wait_ms == 0 || remaining_total_ms == 0 {
+            break (captured, comparison);
+        }
+        let sleep_ms = pause_ms.min(remaining_wait_ms).min(remaining_total_ms);
+        if !service.sleep_cancellable_ms(sleep_ms) {
+            return;
+        }
+        let after_pause_elapsed = service.now_ms().saturating_sub(phase_start_ms);
+        if FOLLOW_UP_BUDGET_MS.saturating_sub(after_pause_elapsed) == 0 {
+            break (captured, comparison);
+        }
+    };
+
+    let wait_stats = WaitStats {
+        waited_ms: service.now_ms().saturating_sub(phase_start_ms),
+        captures,
+    };
+    let ctx = UpdateContext {
+        model,
+        before: before.as_ref(),
+        wait_stats,
+        cross_window_note: target.cross_window_note.as_deref(),
+        raised: !raises.is_empty(),
+    };
+    apply_successful_update(result, &ctx, &latest_captured, &latest_comparison);
+}
+
+fn capture_exact_window(
+    service: &impl McpService,
+    spec: &CaptureWindowSpec<'_>,
+    deadline_ms: u32,
+    raises: &mut Vec<DiagnosticEntry>,
+) -> SingleCaptureOutcome {
+    let request = match build_capture_request(
+        spec.session_id,
+        spec.expected_pid,
+        spec.window_id,
+        spec.require_session_scoped,
+        spec.background_only,
+        deadline_ms,
     ) {
         Ok(request) => request,
         Err(message) => {
-            apply_unavailable_note(&mut result, "target_incomplete", None, &message);
-            return result;
+            return SingleCaptureOutcome::Unavailable {
+                reason: "target_incomplete",
+                code: None,
+                message,
+                attempted: false,
+            };
         }
     };
 
     if service.is_cancelled() {
-        return result;
+        return SingleCaptureOutcome::Cancelled;
     }
 
     let response = match service.call_cancellable_read(&request) {
         Ok(response) => response,
         Err(error) => {
             if service.is_cancelled() {
-                return result;
+                return SingleCaptureOutcome::Cancelled;
             }
             // The transport's text describes this read, not the finished action.
-            let reason = classify_failure_reason(None, &error.to_string());
-            let reason = if reason == "window_closed" {
-                "capture_failed"
-            } else {
-                reason
+            let reason = match classify_failure_reason(None, &error.to_string()) {
+                "window_closed" => "capture_failed",
+                reason => reason,
             };
-            let note = unavailable_text(reason, None, "the service did not answer the look");
-            apply_unavailable_note(&mut result, reason, None, &note);
-            return result;
+            return SingleCaptureOutcome::Unavailable {
+                reason,
+                code: None,
+                message: unavailable_text(reason, None, "the service did not answer the look"),
+                attempted: true,
+            };
         }
     };
 
@@ -376,69 +555,76 @@ pub(crate) fn attach_post_action_observation(
             result: capture_result,
         } => {
             let Some(appshot) = capture_result.appshot.as_deref() else {
-                apply_unavailable_note(
-                    &mut result,
-                    "capture_failed",
-                    None,
-                    "Post-action observation response omitted its AppShot envelope; call observe(surface=\"desktop\") before the next action.",
-                );
-                return result;
+                return SingleCaptureOutcome::Unavailable {
+                    reason: "capture_failed",
+                    code: None,
+                    message: "Post-action observation response omitted its AppShot envelope; call observe(surface=\"desktop\") before the next action.".to_string(),
+                    attempted: true,
+                };
             };
+            raises.extend(
+                appshot
+                    .diagnostics
+                    .iter()
+                    .filter(|entry| entry.code == WINDOW_RAISED)
+                    .cloned(),
+            );
             let Some(after) =
                 RecordedDesktopObservation::from_appshot(appshot, capture_result.application.pid)
             else {
-                apply_unavailable_note(
-                    &mut result,
-                    "capture_failed",
-                    None,
-                    "Post-action observation returned a non-desktop capture; call observe(surface=\"desktop\") before the next action.",
-                );
-                return result;
+                return SingleCaptureOutcome::Unavailable {
+                    reason: "capture_failed",
+                    code: None,
+                    message: "Post-action observation returned a non-desktop capture; call observe(surface=\"desktop\") before the next action.".to_string(),
+                    attempted: true,
+                };
             };
 
             if let Some(cache) = service.desktop_observations() {
                 cache.record_capture_result(&capture_result);
             }
 
-            let window_mismatch = after.window_id != window_id
-                || (expected_pid.is_some() && after.pid.is_some() && expected_pid != after.pid);
+            let window_mismatch = after.window_id != spec.window_id
+                || (spec.expected_pid.is_some()
+                    && after.pid.is_some()
+                    && spec.expected_pid != after.pid);
             if window_mismatch {
                 let message = format!(
-                    "Post-action observation returned a different window (window_id={}) than the targeted window (window_id={window_id}); another window may have opened or replaced it. Call observe(surface=\"desktop\") to choose the target before continuing.",
-                    after.window_id
+                    "Post-action observation returned a different window (window_id={}) than the targeted window (window_id={}); another window may have opened or replaced it. Call observe(surface=\"desktop\") to choose the target before continuing.",
+                    after.window_id, spec.window_id
                 );
-                apply_unavailable_note(&mut result, "different_window", None, &message);
-                return result;
+                return SingleCaptureOutcome::Unavailable {
+                    reason: "different_window",
+                    code: None,
+                    message,
+                    attempted: true,
+                };
             }
 
-            apply_successful_update(
-                &mut result,
-                model,
-                before.as_ref(),
-                &after,
-                &capture_result,
-                target.cross_window_note.as_deref(),
-            );
-            result
+            SingleCaptureOutcome::Captured(Box::new(CapturedWindow {
+                after,
+                capture_result,
+            }))
         }
         ServiceResponse::Error { code, message, .. } => {
             if code == "Cancelled" || code == "SKY_CUA_TURN_CANCELLED" || service.is_cancelled() {
-                return result;
+                return SingleCaptureOutcome::Cancelled;
             }
             let reason = classify_failure_reason(Some(&code), &message);
             let note = unavailable_text(reason, Some(&code), &message);
-            apply_unavailable_note(&mut result, reason, Some(&code), &note);
-            result
+            SingleCaptureOutcome::Unavailable {
+                reason,
+                code: Some(code),
+                message: note,
+                attempted: true,
+            }
         }
-        _ => {
-            apply_unavailable_note(
-                &mut result,
-                "capture_failed",
-                None,
-                "Post-action observation returned an unexpected response; call observe(surface=\"desktop\") before the next action.",
-            );
-            result
-        }
+        _ => SingleCaptureOutcome::Unavailable {
+            reason: "capture_failed",
+            code: None,
+            message: "Post-action observation returned an unexpected response; call observe(surface=\"desktop\") before the next action.".to_string(),
+            attempted: true,
+        },
     }
 }
 
@@ -448,6 +634,7 @@ fn build_capture_request(
     window_id: &str,
     require_session_scoped: bool,
     background_only: bool,
+    deadline_ms: u32,
 ) -> Result<ServiceRequest, String> {
     let request_id = format!("post-action-{}", uuid::Uuid::new_v4());
     let flags = AppShotCaptureFlags {
@@ -466,7 +653,7 @@ fn build_capture_request(
                 session_id: session_id.to_string(),
                 turn_id: request_id.clone(),
                 appshot_id: None,
-                deadline_ms: Some(CAPTURE_DEADLINE_MS),
+                deadline_ms: Some(deadline_ms),
             },
             request_id,
             target: Some(MacWindowTarget {
@@ -544,13 +731,23 @@ fn unavailable_text(reason: &str, code: Option<&str>, message: &str) -> String {
     }
 }
 
-fn apply_unavailable_note(result: &mut Value, reason: &str, code: Option<&str>, note: &str) {
+fn apply_unavailable_note(
+    result: &mut Value,
+    reason: &str,
+    code: Option<&str>,
+    note: &str,
+    stats: Option<WaitStats>,
+) {
     append_result_text(result, note);
     let mut update = serde_json::Map::new();
     update.insert("available".into(), json!(false));
     update.insert("reason".into(), json!(reason));
     if let Some(code) = code {
         update.insert("code".into(), json!(code));
+    }
+    if let Some(stats) = stats {
+        update.insert("waited_ms".into(), json!(stats.waited_ms));
+        update.insert("captures".into(), json!(stats.captures));
     }
     update.insert("message".into(), json!(note));
     insert_observation_update(result, Value::Object(update));
@@ -862,10 +1059,7 @@ fn collect_image_fallback_reasons(
         push_unique("pixels_accessibility_may_disagree");
     }
 
-    let mut focus_or_order_changed = appshot
-        .diagnostics
-        .iter()
-        .any(|entry| entry.code == "WindowOrderChanged");
+    let mut focus_changed = false;
 
     if let Some(observation) = &appshot.observation {
         for cause in &observation.causes {
@@ -886,7 +1080,7 @@ fn collect_image_fallback_reasons(
                     push_unique("attachments_changed");
                 }
                 ObservationCause::FocusChanged => {
-                    focus_or_order_changed = true;
+                    focus_changed = true;
                     push_unique("window_state_changed");
                 }
                 ObservationCause::WindowChanged
@@ -910,23 +1104,26 @@ fn collect_image_fallback_reasons(
         push_unique("no_controls_available");
     }
 
-    (reasons, focus_or_order_changed)
+    (reasons, focus_changed)
 }
 
 fn apply_successful_update(
     result: &mut Value,
-    model: &ModelSessionInfo,
-    before: Option<&RecordedDesktopObservation>,
-    after: &RecordedDesktopObservation,
-    capture_result: &AppShotCaptureResult,
-    cross_window_note: Option<&str>,
+    ctx: &UpdateContext<'_>,
+    captured: &CapturedWindow,
+    comparison: &Comparison,
 ) {
+    let model = ctx.model;
+    let before = ctx.before;
+    let after = &captured.after;
+    let capture_result = captured.capture_result.as_ref();
+    let cross_window_note = ctx.cross_window_note;
+    let wait_stats = ctx.wait_stats;
     let Some(appshot) = capture_result.appshot.as_deref() else {
         return;
     };
-    let comparison = compare_observations(before, after);
-    let (image_reasons, focus_or_order_changed) = collect_image_fallback_reasons(
-        &comparison,
+    let (image_reasons, focus_changed) = collect_image_fallback_reasons(
+        comparison,
         before.is_some(),
         capture_result,
         appshot,
@@ -988,9 +1185,9 @@ fn apply_successful_update(
     if let Some(note) = cross_window_note {
         let _ = write!(text, "\n{note}");
     }
-    if focus_or_order_changed {
+    if focus_changed {
         text.push_str(
-            "\nWindow note: focus or window order changed; another window may have opened or come forward. Call observe(surface=\"desktop\") if you need to target it.",
+            "\nWindow note: focus changed; another window may have opened or come forward. Call observe(surface=\"desktop\") if you need to target it.",
         );
     }
 
@@ -1108,8 +1305,32 @@ fn apply_successful_update(
                     text.push_str("\nNo control changes detected, but pixels changed.");
                 }
             } else if comparison.pixels_changed == Some(false) && !image_needed {
-                text.push_str(
-                    "\nNothing visible changed (controls and image digest unchanged; no image attached).",
+                if wait_stats.waited_ms > 0 || wait_stats.captures > 1 {
+                    let noun = if wait_stats.captures == 1 {
+                        "capture"
+                    } else {
+                        "captures"
+                    };
+                    let _ = write!(
+                        text,
+                        "\nNothing visible changed after {} ms ({} {noun}; controls and image digest unchanged; no image attached).",
+                        wait_stats.waited_ms, wait_stats.captures
+                    );
+                } else {
+                    text.push_str(
+                        "\nNothing visible changed (controls and image digest unchanged; no image attached).",
+                    );
+                }
+            } else if wait_stats.waited_ms > 0 || wait_stats.captures > 1 {
+                let noun = if wait_stats.captures == 1 {
+                    "capture"
+                } else {
+                    "captures"
+                };
+                let _ = write!(
+                    text,
+                    "\nNo control changes detected after {} ms ({} {noun}).",
+                    wait_stats.waited_ms, wait_stats.captures
                 );
             } else {
                 text.push_str("\nNo control changes detected.");
@@ -1213,7 +1434,9 @@ fn apply_successful_update(
     }
     update.insert("omitted_controls".into(), json!(omitted_controls));
     update.insert("truncated".into(), json!(any_truncated));
-    if focus_or_order_changed {
+    update.insert("waited_ms".into(), json!(wait_stats.waited_ms));
+    update.insert("captures".into(), json!(wait_stats.captures));
+    if focus_changed || ctx.raised {
         update.insert("window_order_or_focus_changed".into(), json!(true));
     }
 
@@ -1300,6 +1523,35 @@ fn append_result_text(result: &mut Value, addition: &str) {
             return;
         }
         content.insert(0, json!({"type": "text", "text": addition}));
+    }
+}
+
+/// Adds raises to the diagnostics of the action, which a checked press nests in
+/// its `outcome`.
+fn report_raises(result: &mut Value, raises: &[DiagnosticEntry]) {
+    if raises.is_empty() {
+        return;
+    }
+    let lines: Vec<String> = raises
+        .iter()
+        .map(|entry| format!("{}: {}", entry.code, entry.message))
+        .collect();
+    append_result_text(result, &lines.join("\n"));
+    let Some(structured) = result.get_mut("structuredContent") else {
+        return;
+    };
+    let outcome = if structured.get("outcome").is_some() {
+        &mut structured["outcome"]
+    } else {
+        structured
+    };
+    if let Some(outcome) = outcome.as_object_mut()
+        && let Some(diagnostics) = outcome
+            .entry("diagnostics")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+    {
+        diagnostics.extend(raises.iter().map(|entry| json!(entry)));
     }
 }
 

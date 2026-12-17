@@ -13,7 +13,7 @@ from pathlib import Path
 
 from live_desktop_smoke import appshot_action_fences
 from macos_qa.appshot import rpc
-from macos_qa.delivery import Desktop, Payload, control, daemon, save
+from macos_qa.delivery import Desktop, Payload, ToolFailure, control, daemon, save
 from macos_qa.overlay import command, labelled, lines
 from macos_qa.probes import BUILD, CONTROL, EVIDENCE, process, sample, wait_for
 
@@ -80,11 +80,12 @@ def follow_up(desktop: Desktop, shot: Payload, then: str) -> list[str]:
             result = desktop.call(
                 "desktop_pointer", operation="click", **fences, element_index=count
             )
-        except RuntimeError as error:
+        except ToolFailure as error:
             # An opening menu can hold up the app's answer to this press.
-            if UNKNOWN not in str(error):
+            if error.result.get("code") != UNKNOWN:
                 raise
-            return [UNKNOWN]
+            result = error.result
+            return [UNKNOWN, *(d["code"] for d in result.get("diagnostics", []))]
     else:
         refusal = "ActionRequiresPhysicalInput"
         result = desktop.call(
@@ -166,12 +167,18 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             where: Payload = (
                 pixels if route == "click" else {"element_index": element["element_index"]}
             )
+            # An observation in the reply would receive the raise and outwait these timings.
             result = desktop.call(
-                "desktop_pointer", operation="click", **appshot_action_fences(shot), **where
+                "desktop_pointer",
+                operation="click",
+                include_observation=then == "look",
+                **appshot_action_fences(shot),
+                **where,
             )
             codes = [d["code"] for d in result["diagnostics"]]
         returned_ms = round((time.time() - started) * 1000)
-        second = follow_up(desktop, shot, then) if then and then not in ("edge", "overlap") else []
+        one_call = then in ("", "edge", "overlap", "look")
+        second = [] if one_call else follow_up(desktop, shot, then)
         second_ms = round((time.time() - started) * 1000)
         time.sleep(1.4)
         during = sample(*point)
@@ -237,6 +244,10 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             # The caller asked for this raise.
             assert raised and raised < second_ms and RAISED not in codes + second + later, report
             return
+        if then == "look":
+            # The reply's own observation received the notice, so the reply must carry it.
+            assert raised and codes.count(RAISED) == 1 and RAISED not in later, report
+            return
         if then and then != "edge":
             # The raise can land during the second call, which then reports it.
             assert raised and raised > returned_ms, (raised, returned_ms)
@@ -266,6 +277,7 @@ def run_menu() -> None:
         # Here the click that makes the window key lies off the display.
         case(desktop, "click", "Target", "count", "edge")
         case(desktop, "click", "Target", "popup", "overlap")
+        case(desktop, "press", "Target", "menu", "look")
         case(desktop, "press", "Target", "menu", "cua-activate")
         for then in ("refused", "press", "activate", "late-activate"):
             case(desktop, "press", "Target", "menu", then)
