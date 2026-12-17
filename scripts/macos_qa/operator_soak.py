@@ -734,6 +734,8 @@ class OperatorHarness:
         self.person = person
         self.turn_counter = 0
         self.expected_presses: list[str] = []
+        self._press_log_offset = 0
+        self._observed_presses: list[Payload] = []
         self.active_session: tuple[str, str] | None = None
 
     def _turn(self, label: str) -> str:
@@ -871,7 +873,7 @@ class OperatorHarness:
             return
         sid, token = self.active_session
         self.active_session = None
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             self.socket_op(
                 "cleanup-close", {"op": "close", "session_id": sid, "caller_token": token}
             )
@@ -947,7 +949,28 @@ class OperatorHarness:
         }
 
     def observed_presses(self) -> list[Payload]:
-        return [row for row in lines(self.log_path) if row.get("event") == "press"]
+        if not self.log_path.exists():
+            return list(self._observed_presses)
+        size = self.log_path.stat().st_size
+        if size < self._press_log_offset:
+            self._press_log_offset = 0
+            self._observed_presses.clear()
+        with self.log_path.open("rb") as fh:
+            fh.seek(self._press_log_offset)
+            while True:
+                raw = fh.readline()
+                if not raw:
+                    break
+                if not raw.endswith(b"\n"):
+                    break
+                self._press_log_offset = fh.tell()
+                text = raw.decode("utf-8").strip()
+                if not text:
+                    continue
+                row = json.loads(text)
+                if isinstance(row, dict) and row.get("event") == "press":
+                    self._observed_presses.append(row)
+        return list(self._observed_presses)
 
     def verify_press_ledger(self) -> int:
         presses = self.observed_presses()
@@ -1342,11 +1365,11 @@ def _record_sample(
     daemon: ManagedDaemon,
     person: Person,
 ) -> Payload:
-    svc_pid = daemon.pid
-    svc_metrics = sample_process_metrics(svc_pid)
+    svc_pid = daemon.proc.pid if daemon.proc is not None else None
+    svc_metrics = sample_process_metrics(svc_pid) if svc_pid is not None else None
     overlay_pid = daemon.overlay_host_pid()
     overlay_metrics = sample_process_metrics(overlay_pid) if overlay_pid else None
-    taps = person.taps(svc_pid)
+    taps = person.taps(svc_pid) if svc_pid is not None else 0
     held = person.held()
     row: Payload = {
         "kind": kind,
