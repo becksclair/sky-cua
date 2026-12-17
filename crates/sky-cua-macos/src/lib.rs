@@ -19,7 +19,9 @@ mod console;
 
 #[cfg(target_os = "macos")]
 use sky_cua_ax as ax;
-pub use sky_cua_macos_core::{compact_context, coords, keymap, types, window_match};
+pub use sky_cua_macos_core::{
+    compact_context, coords, display_topology, keymap, types, window_match,
+};
 #[cfg(target_os = "macos")]
 use sky_cua_macos_core::{displays, input, permissions, windows};
 

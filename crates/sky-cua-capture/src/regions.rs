@@ -198,6 +198,28 @@ impl Limits {
             max_bytes: MAX_ENCODED_BYTES,
         }
     }
+
+    /// Tightens dimensions and encoded byte ceiling for a bounded scope while
+    /// preserving the configured model format and quality.
+    #[must_use]
+    pub fn bounded(mut self, bounds: (u32, u32), max_bytes: usize) -> Self {
+        self.bounds = (
+            self.bounds.0.min(bounds.0).max(1),
+            self.bounds.1.min(bounds.1).max(1),
+        );
+        self.max_bytes = self.max_bytes.min(max_bytes).max(1);
+        self
+    }
+
+    #[must_use]
+    pub fn bounds(&self) -> (u32, u32) {
+        self.bounds
+    }
+
+    #[must_use]
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
 }
 
 /// What the consumer has of a revision, from least to most.
