@@ -494,7 +494,7 @@ where
                 | ServiceRequest::MacCompactMap { .. }
                 | ServiceRequest::MacOperatorSession { .. }),
             ) => {
-                // MCP drag_between, checked presses, and operator sessions use
+                // MCP drag_between, presses, and operator sessions use
                 // a dedicated socket. A half-close still expects a final outcome there.
                 let can_read_outcome = matches!(
                     &request,

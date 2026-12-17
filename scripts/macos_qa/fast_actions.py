@@ -129,7 +129,7 @@ def control_only_steps(client: Client, app: str, pid: int) -> None:
     assert sample()["pointer"] == pointer
 
     faults = (
-        [("removed", 2, "control_not_found")]
+        [("removed", 3, "control_not_found")]
         if app == "Keypad"
         else [("duplicate", 3, "control_ambiguous")]
     )
