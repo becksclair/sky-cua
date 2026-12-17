@@ -641,5 +641,5 @@ verify-cosmic-smokes:
 # Runs live probes and desktop MCP checks only in the worktree's Sky Box guest.
 # See docs/research/2026-12-macos-desktop-probes.md for the two engine runtimes.
 [macos]
-verify-macos-smokes suite="all":
-    MACOS_QA_SUITE={{quote(suite)}} ~/.agents/skills/sky-box/scripts/sky-box test -- {{quote(suite)}}
+verify-macos-smokes suite="all" *args:
+    MACOS_QA_SUITE={{quote(suite)}} ~/.agents/skills/sky-box/scripts/sky-box test -- {{quote(suite)}} {{args}}

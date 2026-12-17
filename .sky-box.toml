@@ -34,6 +34,7 @@ stage = [
     "scripts/macos_qa/cancellation.py",
     "scripts/macos_qa/takeover.py",
     "scripts/macos_qa/operator_session.py",
+    "scripts/macos_qa/operator_soak.py",
     "scripts/macos_qa/observation.py",
     "scripts/macos_qa/signed_observation.py",
     "scripts/effect_trace.py",

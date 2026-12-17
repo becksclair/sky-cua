@@ -102,6 +102,8 @@ WAVE = (*FUNCTIONAL_SUITES, *TIMED_SOLO_SUITES)
 # clicks, slow reads and the engine checks. Run them with `just verify-macos-smokes`.
 # Exclusion only measures captures. Its verdict also needs a recording of the guest's
 # display, which Sky Box does not serve. See scanout.py.
+# operator-soak is an opt-in standalone stress/soak suite (`just verify-macos-smokes
+# operator-soak`), never part of a release or deploy wave.
 NOT_IN_WAVE = (
     "all",
     "chromium",
@@ -109,14 +111,12 @@ NOT_IN_WAVE = (
     "engines",
     "exclusion",
     "native",
+    "operator-soak",
     "preflight",
     "probes",
     "sampler",
 )
 
-# Fast mode checks every effect and fault, and leaves the benchmarks to a full wave.
-FAST_DEFERRED = ("native-timing", "preview-regions")
-MODES = {"fast": REPETITIONS["fast"], "full": REPETITIONS["benchmark"]}
 REPEATED = ("sequence", "checked-effects")
 
 ENGINES = ("MACOS_QA_CHROMIUM_APP", "MACOS_QA_ELECTRON_ZIP")
@@ -174,7 +174,7 @@ SECONDS = {
 }
 FAST_SECONDS = {"sequence": 130, "checked-effects": 70}
 
-DONE = ("passed", "reused", "deferred")
+DONE = ("passed", "reused")
 QUIET_LOAD = 0.75  # of the host's cores
 QUIET_READINGS = 3
 # Sky Box refuses commands for a moment while it parks a guest or ends a stopped run.
@@ -204,7 +204,7 @@ class Job:
 
 @dataclass
 class Plan:
-    mode: str
+    benchmark: bool
     lanes: list[list[Job]]
     timed: list[Job]
     suites: dict[str, dict[str, Any]]
@@ -216,12 +216,11 @@ class Plan:
 
         lanes = [sum(job.seconds for job in lane) for lane in self.lanes]
         return {
-            "mode": self.mode,
+            "benchmark": self.benchmark,
             "functional_lanes": [[asdict(job) for job in lane] for lane in self.lanes],
             "timed_solo": [job.suites[0] for job in self.timed],
             "fresh": names("planned"),
             "reused": names("reused"),
-            "deferred": names("deferred"),
             "not_in_wave": list(NOT_IN_WAVE),
             "estimated_guest_seconds": max(lanes, default=0)
             + sum(job.seconds for job in self.timed),
@@ -478,24 +477,26 @@ def reuse_blockers(
 
 
 def decide(
-    mode: str,
     archive: dict[str, Any] | None,
     inputs: dict[str, dict[str, str]],
     conditions: dict[str, Any],
     baseline: dict[str, Any] | None = None,
     only: tuple[str, ...] = (),
+    *,
+    benchmark: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Choose for each suite whether it runs, and say why."""
     comparison = None
     if archive and baseline:
         comparison = verify.compare_components(baseline["archive"], archive)
+    repetitions = REPETITIONS["benchmark" if benchmark else "fast"]
 
     def planned(suite: str, *reasons: str) -> dict[str, Any]:
         return {
             "status": "planned",
             "phase": "timed" if suite in TIMED_SOLO_SUITES else "functional",
             "reasons": [*reasons],
-            "repetitions": MODES[mode] if suite in REPEATED else None,
+            "repetitions": repetitions if suite in REPEATED else None,
             "inputs": {k: inputs[k]["sha256"] for k in declared_inputs(suite) if k in inputs},
         }
 
@@ -517,10 +518,7 @@ def decide(
                 continue
         else:
             reasons = ["no earlier wave and archive to compare"]
-        if mode == "fast" and suite in FAST_DEFERRED:
-            row.update(status="deferred", reasons=["benchmark for a full wave", *reasons])
-        else:
-            row["reasons"] = reasons
+        row["reasons"] = reasons
 
     # An approval needs the app that upgrade-denied installs in the same guest.
     needed = [suite for suite in GRANTS if rows[suite]["status"] == "planned"]
@@ -562,12 +560,16 @@ def arrange(fresh: list[str], guests: int) -> list[list[Job]]:
 
 
 def make_plan(
-    mode: str, rows: dict[str, dict[str, Any]], inputs: dict[str, Any], guests: int
+    rows: dict[str, dict[str, Any]],
+    inputs: dict[str, Any],
+    guests: int,
+    *,
+    benchmark: bool = False,
 ) -> Plan:
     fresh = [suite for suite in WAVE if rows[suite]["status"] == "planned"]
-    estimates = SECONDS | (FAST_SECONDS if mode == "fast" else {})
+    estimates = SECONDS if benchmark else SECONDS | FAST_SECONDS
     plan = Plan(
-        mode,
+        benchmark,
         arrange(fresh, guests),
         [Job((suite,), estimates[suite]) for suite in TIMED_SOLO_SUITES if suite in fresh],
         rows,
@@ -621,7 +623,7 @@ class Wave:
         self.logs = 0
         self.summary: dict[str, Any] = {
             "schema_version": SCHEMA,
-            "mode": plan.mode,
+            "benchmark": plan.benchmark,
             "state": "running",
             "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "revision": revision,
@@ -896,11 +898,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         "--expected", default="HEAD", help="release tag or commit of the archive (default: HEAD)"
     )
     parser.add_argument(
-        "--mode",
-        choices=MODES,
-        default="full",
-        help=f"fast runs {MODES['fast']} timed repetitions and defers the benchmarks. "
-        f"full runs {MODES['full']} (default)",
+        "--benchmark",
+        action="store_true",
+        help=f"run {REPETITIONS['benchmark']} repetitions on {', '.join(REPEATED)} for statistical tails "
+        f"(default: {REPETITIONS['fast']})",
     )
     parser.add_argument(
         "--reuse-from",
@@ -948,7 +949,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 
 
 def describe(plan: dict[str, Any], suites: dict[str, dict[str, Any]]) -> str:
-    lines = [f"mode: {plan['mode']}, about {plan['estimated_guest_seconds'] // 60} guest minutes"]
+    kind = "benchmark" if plan["benchmark"] else "default"
+    lines = [f"wave: {kind}, about {plan['estimated_guest_seconds'] // 60} guest minutes"]
     for number, lane in enumerate(plan["functional_lanes"], 1):
         lines.append(f"guest {number}: " + " | ".join(" ".join(job["suites"]) for job in lane))
     lines.append("then alone: " + (" | ".join(plan["timed_solo"]) or "nothing"))
@@ -971,8 +973,15 @@ def main(argv: list[str] | None = None, box: SkyBox | None = None) -> int:
         baseline = load_baseline(args.reuse_from) if args.reuse_from else None
         inputs = gather_inputs(dict(os.environ))
         conditions = host_conditions()
-        rows = decide(args.mode, report, inputs, conditions, baseline, tuple(args.only))
-        plan = make_plan(args.mode, rows, inputs, args.max_functional_guests)
+        rows = decide(
+            report,
+            inputs,
+            conditions,
+            baseline,
+            tuple(args.only),
+            benchmark=args.benchmark,
+        )
+        plan = make_plan(rows, inputs, args.max_functional_guests, benchmark=args.benchmark)
         lanes = [ROOT, *([args.lane.resolve()] if args.lane else [])]
         if len(set(lanes)) < len(lanes):
             plan.problems.append("--lane must name another worktree")

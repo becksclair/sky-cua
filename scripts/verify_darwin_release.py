@@ -149,7 +149,14 @@ SUITES = {
     ),
     # The installed client and service.
     **dict.fromkeys(
-        ("cua-cancellation", "display-recovery", "exclusion", "launch", "signed-observation"),
+        (
+            "cua-cancellation",
+            "display-recovery",
+            "exclusion",
+            "launch",
+            "operator-soak",
+            "signed-observation",
+        ),
         Suite(INSTALLED),
     ),
     "shortcuts": Suite(INSTALLED, source=True),
@@ -205,7 +212,9 @@ HARNESS_OWNERS = {
         (("Gestures.swift", "installed_gestures.py"), ("gestures",)),
         (("Indexed.swift", "indexed.py"), ("indexed",)),
         (("LaunchFixture.swift",), ("launch",)),
-        (("Operator.swift", "operator_session.py"), ("operator",)),
+        (("Operator.swift",), ("operator", "operator-soak")),
+        (("operator_session.py",), ("operator",)),
+        (("operator_soak.py",), ("operator-soak",)),
         (("PanelRecovery.swift", "panel_guest.py"), ("panel-recovery",)),
         (("RegionStage.swift", "RegionTransfer.swift", "preview_regions.py"), ("preview-regions",)),
         (("ScrollFixture.swift",), ("scroll",)),

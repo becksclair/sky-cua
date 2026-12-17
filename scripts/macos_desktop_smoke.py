@@ -80,6 +80,7 @@ SUITES = (
     "cua-cancellation",
     "takeover",
     "operator",
+    "operator-soak",
     "cua-denied",
     "cua-screen-only",
     "exclusion",
@@ -122,6 +123,12 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--paired", action="store_true")
     parser.add_argument("--trace-stages", action="store_true")
     parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument(
+        "--duration-seconds",
+        type=int,
+        default=None,
+        help="Soak duration in seconds for operator-soak (default: 1800, min: 10)",
+    )
     args = parser.parse_args(argv)
 
     # build.sh splits MACOS_QA_SUITE the same way, so one quoted list works for both.
@@ -140,6 +147,11 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("fast-actions needs at least one timed repetition")
     if (args.repetitions < 1 or args.block < 0) and "effects" in args.suites:
         parser.error("effects needs a nonnegative block and at least one warm repetition")
+    if args.duration_seconds is not None:
+        if "operator-soak" not in args.suites:
+            parser.error("--duration-seconds requires operator-soak")
+        if args.duration_seconds < 10:
+            parser.error("--duration-seconds must be at least 10")
     if args.phase:
         from macos_qa.panel_guest import select
 
@@ -212,6 +224,18 @@ def file_evidence(suite: str, earlier: list[str]) -> None:
 
 
 def run_suite(suite: str, args: argparse.Namespace) -> None:
+    if suite == "operator-soak":
+        from macos_qa.operator_soak import resolve_duration_seconds, run_operator_soak
+        from macos_qa.packaging import record_archive
+
+        record_archive()
+        duration = resolve_duration_seconds(args.duration_seconds)
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_operator_soak(duration_seconds=duration)
+        finally:
+            shutil.rmtree(CONTROL)
+        return
     if suite == "native-timing":
         from macos_qa.timing import run_timing
 

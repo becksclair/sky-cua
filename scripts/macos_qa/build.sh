@@ -82,6 +82,7 @@ for suite in "${suites[@]}"; do
             ((${#suites[@]} == 1)) || fail "operator measures a release build. Run it alone." 2
             need tests service-tests Fixture Operator
             ;;
+        operator-soak) need archive Fixture Operator ;;
         preview-regions)
             # Encoding time is part of the measurement.
             ((${#suites[@]} == 1)) || fail "preview-regions measures a release build. Run it alone." 2
@@ -263,6 +264,9 @@ done
 [[ -z $failed ]] || fail "Could not compile$failed"
 
 # Only the requested, self-contained application runtimes travel to the VM.
+if selected operator-soak && [[ -n ${MACOS_QA_SOAK_SECONDS:-} ]]; then
+    printf '%s\n' "$MACOS_QA_SOAK_SECONDS" >"$stage/soak-seconds"
+fi
 if selected appshot-fence; then
     put "$MACOS_QA_FENCE_BASE" fence-base.tar.gz
 fi
