@@ -25,6 +25,37 @@ SUCCESS = {
     "unrelated",
 }
 REFUSE = {"getter-move", "before", "menu", "getter-before"}
+ROUTES = ["js", "mcp", "poll"]
+CASES = (
+    "duplicate",
+    "reordered",
+    "navigate",
+    "unrelated",
+    "ambiguous",
+    "getter-move",
+    "value",
+    "value-delayed",
+    "value-absent",
+    "protected",
+    "before",
+    "menu",
+    "getter-before",
+    "getter-after",
+    "redirect",
+    "absent",
+)
+
+
+def schedule(repetitions: int) -> list[tuple[str, str, int]]:
+    """Every trial in order. Block -1 is a case that always runs once."""
+    trials = [
+        (via, mode, n)
+        for n in range(repetitions + 1)
+        for mode in ("fast", "immediate", "delayed")
+        for via in (ROUTES if n % 2 == 0 else ROUTES[::-1])
+    ]
+    trials.extend(("js", mode, -1) for mode in CASES)
+    return [*trials, ("mcp", "navigate", -1), ("mcp", "late", -1), ("js", "cancel", -1)]
 
 
 def correct(row: Row) -> bool:
@@ -145,6 +176,7 @@ def attempt(live: Driver, pid: int, row: Row) -> None:
     row["recognition_ns"] = now() if row["verified"] else 0
     if mode in {"late", "cancel"}:
         wait_for(lambda: bool(ledger()["hits"]), "late publication", 4)
+    # The only wait after the reply. A second or late press shows up here.
     time.sleep(0.06)
     state = ledger()
     hits = state["hits"]
@@ -188,38 +220,7 @@ def run_checked(repetitions: int) -> None:
                 wait_for(lambda: len(ledger()["hits"]) == 1, "cursor setup")
                 sock = live.endpoint.with_name("agent-cursor.sock")
                 host = service_pid(sock)
-                routes = ["js", "mcp", "poll"]
-                trials = [
-                    (via, mode, n)
-                    for n in range(repetitions + 1)
-                    for mode in ("fast", "immediate", "delayed")
-                    for via in (routes if n % 2 == 0 else routes[::-1])
-                ]
-                trials.extend(
-                    [
-                        ("js", mode, -1)
-                        for mode in (
-                            "duplicate",
-                            "reordered",
-                            "navigate",
-                            "unrelated",
-                            "ambiguous",
-                            "getter-move",
-                            "value",
-                            "value-delayed",
-                            "value-absent",
-                            "protected",
-                            "before",
-                            "menu",
-                            "getter-before",
-                            "getter-after",
-                            "redirect",
-                            "absent",
-                        )
-                    ]
-                )
-                trials.extend([("mcp", "navigate", -1), ("mcp", "late", -1), ("js", "cancel", -1)])
-                for via, mode, n in trials:
+                for via, mode, n in schedule(repetitions):
                     show(sock, live.owner)
                     before = sample()
                     row: Row = {"via": via, "mode": mode, "block": n, "ok": False}
