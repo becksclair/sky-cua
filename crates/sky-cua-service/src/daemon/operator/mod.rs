@@ -77,15 +77,18 @@ impl Control {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let open = !machine.over();
+        let phase = machine.phase();
         let result = act(&mut machine);
         let seq = machine.seq();
         // A close has no event until the drain, and the drain waits for it.
+        // Command admission moves Ready -> Working without emitting an event.
         let closing = open && machine.over();
+        let phase_changed = machine.phase() != phase;
         drop(machine);
         self.0.latest.send_if_modified(|latest| {
             let newer = *latest < seq;
             *latest = seq.max(*latest);
-            newer || closing
+            newer || closing || phase_changed
         });
         result
     }

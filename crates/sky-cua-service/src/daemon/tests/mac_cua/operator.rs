@@ -3158,8 +3158,9 @@ async fn public_operator_session_read_only_resume_cancel_and_concurrent_close() 
         ),
         "expected SKY_CUA_TURN_CANCELLED, got {cancelled_resume:?}"
     );
-    // Release the abandoned read task's gate so subsequent reads can enter cleanly.
-    gate.release.notify_one();
+    // The cancelled select! already dropped the in-flight capture future, so
+    // do not call gate.release.notify_one() here (that would store a stray permit
+    // that lets the next read pass the gate before concurrent close runs).
 
     // Session must be restored to Paused (not wedged in Observing).
     let ServiceResponse::MacOperatorSession {
@@ -3265,6 +3266,147 @@ async fn public_operator_session_read_only_resume_cancel_and_concurrent_close() 
         ),
         "expected SKY_CUA_OPERATOR_NOT_FOUND, got {gone:?}"
     );
+}
+
+#[tokio::test]
+async fn public_operator_session_propose_wait_zero_returns_admitted_immediately_while_press_is_gated()
+ {
+    use sky_cua_platform::model::{
+        CuaRequestContext, OperatorCommand, OperatorPlan, OperatorProposeStatus,
+        OperatorSessionAction, OperatorSessionMode, OperatorSessionPhase,
+    };
+
+    let mut desktop = Desktop::new();
+    let gate = Gate::default();
+    desktop.settle = Some((0, gate.clone()));
+    let daemon = Arc::new(daemon_with_backend(Box::new(desktop.clone())));
+    let ctx = |turn: &str, deadline_ms: Option<u32>| CuaRequestContext {
+        session_id: "admit-wake".into(),
+        turn_id: turn.into(),
+        appshot_id: None,
+        deadline_ms,
+    };
+
+    let ServiceResponse::MacOperatorSession { result: opened, .. } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("open", None),
+                action: Box::new(OperatorSessionAction::Open {
+                    target: Some(window()),
+                    frontmost: false,
+                    mode: OperatorSessionMode::Full,
+                    ttl_ms: Some(30_000),
+                    wait_ms: Some(1_000),
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected full open");
+    };
+    let token = opened.caller_token.clone().unwrap();
+    assert_eq!(opened.phase, OperatorSessionPhase::Ready);
+
+    // Step 0 is gated before verification. With wait_ms = 0 and a tight
+    // context deadline (300 ms), propose must wake immediately on admission
+    // (`Ready -> Working`) and return `Admitted` without stalling or cancelling.
+    let started = std::time::Instant::now();
+    let ServiceResponse::MacOperatorSession {
+        result: proposed, ..
+    } = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("propose-wait-zero", Some(300)),
+                action: Box::new(OperatorSessionAction::Propose {
+                    session_id: opened.session_id.clone(),
+                    caller_token: token.clone(),
+                    command: Box::new(OperatorCommand {
+                        id: 1,
+                        basis: opened.basis,
+                        plan: OperatorPlan::Sequence(sequence_plan(
+                            1,
+                            opened.snapshot_id.as_deref().unwrap(),
+                        )),
+                    }),
+                    wait_ms: 0,
+                    include_controls: false,
+                }),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("expected immediate admitted propose response");
+    };
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "wait_ms=0 propose stalled for {:?}",
+        started.elapsed()
+    );
+    let outcome = proposed.propose.expect("propose outcome");
+    assert_eq!(outcome.command_id, 1);
+    assert_eq!(outcome.status, OperatorProposeStatus::Admitted);
+
+    // Release step 0's gate; the admitted command must finish normally (not cancelled).
+    gate.reached.notified().await;
+    gate.release.notify_one();
+
+    let mut after_seq = opened.last_seq;
+    let mut saw_done = false;
+    let poll_deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !saw_done && std::time::Instant::now() < poll_deadline {
+        let ServiceResponse::MacOperatorSession { result: polled, .. } = daemon
+            .handle_arc_with_peer(
+                ServiceRequest::MacOperatorSession {
+                    context: ctx(&format!("poll-{after_seq}"), None),
+                    action: Box::new(OperatorSessionAction::Poll {
+                        session_id: opened.session_id.clone(),
+                        caller_token: token.clone(),
+                        after_seq,
+                        wait_ms: 500,
+                        include_controls: false,
+                    }),
+                },
+                None,
+            )
+            .await
+        else {
+            panic!("expected poll response");
+        };
+        if polled.events.iter().any(|ev| {
+            matches!(
+                ev.event,
+                sky_cua_platform::model::OperatorEventKind::Verified {
+                    command: 1,
+                    remaining: 0,
+                    ..
+                }
+            )
+        }) {
+            saw_done = true;
+        }
+        after_seq = polled.last_seq;
+    }
+    assert!(
+        saw_done,
+        "expected final Verified(remaining=0) event for command 1"
+    );
+    assert_eq!(desktop.presses(), all(1));
+
+    let _ = daemon
+        .handle_arc_with_peer(
+            ServiceRequest::MacOperatorSession {
+                context: ctx("close", None),
+                action: Box::new(OperatorSessionAction::Close {
+                    session_id: opened.session_id,
+                    caller_token: token,
+                }),
+            },
+            None,
+        )
+        .await;
 }
 
 fn sequence_plan(command_id: u64, snapshot_id: &str) -> sky_cua_platform::model::MacSequence {

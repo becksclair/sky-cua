@@ -312,7 +312,7 @@ the guest image already gives `tart-guest-agent`. It reads their status and
 never asks for one. It does not show
 
 - the installed service's permissions or public IPC startup path (covered
-  separately in the installed-client proof under [Public API](#public-api-macoperator_sessionv1)
+  separately in the installed-client proof under [Public API](#public-socket-cli-mcp-and-javascript-api-macoperator_sessionv1)
   below)
 - input from a physical keyboard. The keys are posted at the HID level by
   another process, as in the [local takeover](local-takeover.md) trial
