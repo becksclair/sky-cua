@@ -347,13 +347,13 @@ impl Control {
                 let age_ms = state
                     .heartbeat
                     .map(|last| now.duration_since(last).as_millis() as u64);
+                drop(state);
+                self.interrupt(Reason::MonitorLost);
                 tracing::warn!(
                     heartbeat_age_ms = ?age_ms,
                     timeout_ms = MONITOR_TIMEOUT.as_millis() as u64,
                     "takeover cleanup watchdog detected expired monitor heartbeat"
                 );
-                drop(state);
-                self.interrupt(Reason::MonitorLost);
                 state = self.lock();
                 continue;
             }
