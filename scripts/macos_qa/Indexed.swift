@@ -134,6 +134,7 @@ final class Editor: NSTextView {
     var identifierNumber = 0
     var drift = false
     var deferred = false
+    var overrideRange: NSRange?
     weak var redirect: NSTextView?
     var protectOnRead = false
     var switchOnRead = false
@@ -207,15 +208,16 @@ final class Editor: NSTextView {
     }
     override func setAccessibilitySelectedTextRange(_ range: NSRange) {
         emit("range", window!, identifierNumber)
+        let applied = overrideRange ?? range
         if deferred {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
-                self.setSelectedRange(range)
+                self.setSelectedRange(applied)
                 if self.switchOnPublish { app.changedWindow = peer }
                 if let redirect = self.redirect { self.window?.makeFirstResponder(redirect) }
             }
             return
         }
-        super.setAccessibilitySelectedTextRange(range)
+        super.setAccessibilitySelectedTextRange(applied)
         rangeWritten = true
         if drift { setSelectedRange(NSRange(location: 0, length: 0)) }
     }
@@ -390,7 +392,11 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     case "drift": editors[2].setSelectedRange(NSRange(location: 1, length: 2))
     case "replace": editors[2].string = "b😀e\u{301}\nz"
     case "normalize": editors[2].drift = true
+    case "wrong-range": editors[2].overrideRange = NSRange(location: 3, length: 2)
     case "deferred": editors[2].deferred = true
+    case "deferred-wrong":
+        editors[2].deferred = true
+        editors[2].overrideRange = NSRange(location: 3, length: 4)
     case "deferred-redirect":
         editors[2].deferred = true
         editors[2].redirect = editors[3]
@@ -438,6 +444,7 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         keys[3].delay = false
         editors[2].drift = false
         editors[2].deferred = false
+        editors[2].overrideRange = nil
         editors[2].redirect = nil
         editors[2].setAccessibilityLabel(nil)
         editors[2].protectOnRead = false
