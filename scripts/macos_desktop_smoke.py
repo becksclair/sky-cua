@@ -70,6 +70,7 @@ SUITES = (
     "fast-actions",
     "sequence",
     "overlay",
+    "guidance",
     "menu",
     "cold",
     "scroll",
@@ -485,6 +486,10 @@ def run_suite(suite: str, args: argparse.Namespace) -> None:
             run_cold(report, missing)
         elif suite == "overlay":
             report.check("overlay_stacking", stacking)
+        elif suite == "guidance":
+            from macos_qa.guidance import run_guidance
+
+            report.check("guidance", run_guidance, ", ".join(sorted(missing)))
         elif suite not in ("observation", "ax-revisions", "compact-context"):
             with fixture("Target") as target:
                 bring_forward("Target", target)

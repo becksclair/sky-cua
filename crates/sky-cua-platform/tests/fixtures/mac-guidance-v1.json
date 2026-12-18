@@ -1,0 +1,132 @@
+{
+  "capability": "mac.guidance.v1",
+  "open_request": {
+    "type": "mac_guidance",
+    "context": { "session_id": "mcp-1", "turn_id": "t1" },
+    "action": { "op": "open", "idle_ttl_ms": 300000 }
+  },
+  "upsert_request": {
+    "type": "mac_guidance",
+    "context": { "session_id": "mcp-1", "turn_id": "t2" },
+    "action": {
+      "op": "upsert",
+      "session_id": "0123456789abcdef0123456789abcdef",
+      "caller_token": "tok-1",
+      "mark": {
+        "id": "save-button",
+        "target": { "window_id": "42", "owner_pid": 1234 },
+        "anchor": { "mode": "target_relative", "normalized": true },
+        "geometry": {
+          "kind": "rectangle",
+          "bounds": { "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }
+        },
+        "ttl_ms": 10000
+      },
+      "wait_ms": 500
+    }
+  },
+  "pending_decision_request": {
+    "type": "mac_guidance",
+    "context": { "session_id": "mcp-1", "turn_id": "t3" },
+    "action": {
+      "op": "pending_decision",
+      "session_id": "0123456789abcdef0123456789abcdef",
+      "caller_token": "tok-1",
+      "mark_id": "approve-send",
+      "decision_id": "dec-9",
+      "bounds": { "x": 320.0, "y": 220.0, "width": 140.0, "height": 44.0 },
+      "anchor": { "mode": "desktop_logical" },
+      "action_hint": "Approve Send"
+    }
+  },
+  "resolve_decision_request": {
+    "type": "mac_guidance",
+    "context": { "session_id": "mcp-1", "turn_id": "t4" },
+    "action": {
+      "op": "resolve_decision",
+      "session_id": "0123456789abcdef0123456789abcdef",
+      "caller_token": "tok-1",
+      "decision_id": "dec-9",
+      "outcome": "approved"
+    }
+  },
+  "status_request": {
+    "type": "mac_guidance",
+    "context": { "session_id": "mcp-1", "turn_id": "t5" },
+    "action": { "op": "status" }
+  },
+  "close_request": {
+    "type": "mac_guidance",
+    "context": { "session_id": "mcp-1", "turn_id": "t6" },
+    "action": {
+      "op": "close",
+      "session_id": "0123456789abcdef0123456789abcdef",
+      "caller_token": "tok-1",
+      "wait_ms": 500
+    }
+  },
+  "upsert_response": {
+    "type": "mac_guidance",
+    "session_id": "mcp-1",
+    "turn_id": "t2",
+    "result": {
+      "op": "upsert",
+      "accepted": true,
+      "session_id": "0123456789abcdef0123456789abcdef",
+      "generation": 1,
+      "capabilities": {
+        "supported": true,
+        "guide_only_no_input": true,
+        "capture_exclusion_proven": false,
+        "safe_capture_barrier": true,
+        "reduced_motion": false,
+        "max_marks": 32,
+        "max_text_bytes": 160,
+        "max_stroke_points": 32,
+        "max_memory_bytes": 65536,
+        "max_ttl_ms": 60000,
+        "max_updates_per_sec": 30,
+        "max_paint_cost_units": 256,
+        "supported_mark_kinds": [
+          "point",
+          "halo",
+          "rectangle",
+          "arrow",
+          "label",
+          "ink_stroke",
+          "pending_decision"
+        ]
+      },
+      "capture_protection": "service_capture_barrier",
+      "host": {
+        "available": true,
+        "visible_overlay": true,
+        "click_through": true,
+        "capture_hidden": false,
+        "screen_locked": false,
+        "permission_lost": false,
+        "reduced_motion": false,
+        "active_mark_count": 1
+      },
+      "marks": [
+        {
+          "id": "save-button",
+          "generation": 1,
+          "kind": "rectangle",
+          "authority": "guide_only",
+          "visible": true,
+          "first_paint_us": 16400,
+          "expires_at_ms": 1797552000000
+        }
+      ],
+      "timing": {
+        "service_us": 21000,
+        "host_round_trip_us": 180,
+        "presented": true,
+        "present_us": 17100,
+        "first_paint_us": 16400
+      },
+      "diagnostics": []
+    }
+  }
+}

@@ -3,11 +3,12 @@ use std::process::ExitCode;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use sky_cua_platform::model::{
-    AppSelector, CaptureScreenMode, CuaRequestContext, MacCompactMapOptions, MacWindowTarget,
+    AppSelector, CaptureScreenMode, CuaRequestContext, GuidanceAnchor, GuidanceMarkInput,
+    GuidanceRect, GuidanceTargetRef, MacCompactMapOptions, MacGuidanceAction, MacWindowTarget,
     OperatorCommand as OperatorSessionCommand, OperatorSessionAction, OperatorSessionMode,
-    PHONE_SMS_QUERY_SCHEMA, PhoneRequest, PhoneResponse, PhoneSmsQueryRequest,
-    PhoneSmsQueryResponse, ServiceRequest, ServiceResponse, SessionPresenceAction,
-    SessionPresenceIntent, compact_context::PruningMode,
+    PHONE_SMS_QUERY_SCHEMA, PendingDecisionOutcome, PhoneRequest, PhoneResponse,
+    PhoneSmsQueryRequest, PhoneSmsQueryResponse, ServiceRequest, ServiceResponse,
+    SessionPresenceAction, SessionPresenceIntent, compact_context::PruningMode,
 };
 
 use crate::service_launcher::ServiceClient;
@@ -38,6 +39,7 @@ pub(crate) enum OperatorCommand {
     GetAppState(GetAppStateArgs),
     MacCompactMap(Box<MacCompactMapArgs>),
     MacOperatorSession(Box<MacOperatorSessionArgs>),
+    MacGuidance(Box<MacGuidanceArgs>),
     SessionPresence(SessionPresenceAction),
     CuaRequest(Box<ServiceRequest>),
     SmsQuery(PhoneSmsQueryArgs),
@@ -62,6 +64,12 @@ pub(crate) struct MacCompactMapArgs {
 pub(crate) struct MacOperatorSessionArgs {
     context: CuaRequestContext,
     action: OperatorSessionAction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MacGuidanceArgs {
+    context: CuaRequestContext,
+    action: MacGuidanceAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +108,10 @@ impl OperatorCommand {
                 options: args.options.clone(),
             },
             Self::MacOperatorSession(args) => ServiceRequest::MacOperatorSession {
+                context: args.context.clone(),
+                action: Box::new(args.action.clone()),
+            },
+            Self::MacGuidance(args) => ServiceRequest::MacGuidance {
                 context: args.context.clone(),
                 action: Box::new(args.action.clone()),
             },
@@ -155,6 +167,9 @@ where
         "mac-operator-session" => Ok(CliMode::Operator(OperatorCommand::MacOperatorSession(
             Box::new(parse_mac_operator_session_args(&rest)?),
         ))),
+        "mac-guidance" => Ok(CliMode::Operator(OperatorCommand::MacGuidance(Box::new(
+            parse_mac_guidance_args(&rest)?,
+        )))),
         "session-presence" => Ok(CliMode::Operator(OperatorCommand::SessionPresence(
             parse_session_presence_action(&rest)?,
         ))),
@@ -195,6 +210,9 @@ pub(crate) fn run_operator_command(command: OperatorCommand) -> Result<ExitCode>
         )?,
         OperatorCommand::MacOperatorSession(args) => {
             service.mac_operator_session(args.context.clone(), args.action.clone())?
+        }
+        OperatorCommand::MacGuidance(args) => {
+            service.mac_guidance(args.context.clone(), args.action.clone())?
         }
         _ => service.call(&command.service_request())?,
     };
@@ -244,6 +262,7 @@ fn command_name(command: &OperatorCommand) -> &'static str {
         OperatorCommand::GetAppState(_) => "get-app-state",
         OperatorCommand::MacCompactMap(_) => "mac-compact-map",
         OperatorCommand::MacOperatorSession(_) => "mac-operator-session",
+        OperatorCommand::MacGuidance(_) => "mac-guidance",
         OperatorCommand::SessionPresence(_) => "session-presence",
         OperatorCommand::CuaRequest(_) => "cua-request",
         OperatorCommand::SmsQuery(_) => "phone sms query",
@@ -772,6 +791,249 @@ fn parse_mac_operator_session_args(args: &[String]) -> Result<MacOperatorSession
     Ok(MacOperatorSessionArgs { context, action })
 }
 
+const MAC_GUIDANCE_USAGE: &str = "mac-guidance requires one of open, status, upsert, remove, \
+     pending-decision, resolve-decision, clear-session, clear-all, or close";
+
+/// Flags every `mac-guidance` operation accepts (request context only).
+const MAC_GUIDANCE_CONTEXT_FLAGS: [&str; 3] =
+    ["--context-session-id", "--turn-id", "--deadline-ms"];
+
+const MAC_GUIDANCE_FLAGS: [&str; 13] = [
+    "--idle-ttl-ms",
+    "--session-id",
+    "--caller-token",
+    "--mark-json",
+    "--generation",
+    "--wait-ms",
+    "--mark-id",
+    "--decision-id",
+    "--bounds",
+    "--action-hint",
+    "--ttl-ms",
+    "--outcome",
+    "--require-capture-exclusion",
+];
+
+/// Guide-only overlay marks. Every flag takes a value; a flag that does not
+/// apply to the chosen operation is rejected rather than ignored.
+fn parse_mac_guidance_args(args: &[String]) -> Result<MacGuidanceArgs> {
+    let Some(raw_op) = args.first().map(String::as_str) else {
+        bail!("{MAC_GUIDANCE_USAGE}");
+    };
+    let op = raw_op.replace('_', "-");
+    let allowed: &[&str] = match op.as_str() {
+        "open" => &["--idle-ttl-ms"],
+        "status" => &["--session-id", "--caller-token"],
+        "upsert" => &[
+            "--session-id",
+            "--caller-token",
+            "--mark-json",
+            "--generation",
+            "--wait-ms",
+        ],
+        "remove" => &["--session-id", "--caller-token", "--mark-id", "--wait-ms"],
+        "pending-decision" => &[
+            "--session-id",
+            "--caller-token",
+            "--mark-id",
+            "--decision-id",
+            "--bounds",
+            "--action-hint",
+            "--ttl-ms",
+            "--require-capture-exclusion",
+            "--wait-ms",
+        ],
+        "resolve-decision" => &[
+            "--session-id",
+            "--caller-token",
+            "--decision-id",
+            "--outcome",
+            "--wait-ms",
+        ],
+        "clear-session" => &[
+            "--session-id",
+            "--caller-token",
+            "--generation",
+            "--wait-ms",
+        ],
+        "clear-all" | "close" => &["--session-id", "--caller-token", "--wait-ms"],
+        other => bail!("unsupported mac-guidance action: {other}; {MAC_GUIDANCE_USAGE}"),
+    };
+
+    let rest = &args[1..];
+    let mut flags: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    let mut index = 0;
+    while index < rest.len() {
+        let flag = rest[index].as_str();
+        if !MAC_GUIDANCE_FLAGS.contains(&flag) && !MAC_GUIDANCE_CONTEXT_FLAGS.contains(&flag) {
+            bail!("unsupported mac-guidance flag: {flag}");
+        }
+        if !allowed.contains(&flag) && !MAC_GUIDANCE_CONTEXT_FLAGS.contains(&flag) {
+            bail!("mac-guidance {op} does not accept {flag}");
+        }
+        let value = next_arg_value(rest, index, flag)?;
+        if flags.insert(flag, value).is_some() {
+            bail!("mac-guidance flag given more than once: {flag}");
+        }
+        index += 2;
+    }
+
+    let text = |flag: &str| flags.get(flag).map(|value| (*value).to_string());
+    let required = |flag: &str| -> Result<String> {
+        text(flag).ok_or_else(|| anyhow!("mac-guidance {op} requires {flag}"))
+    };
+    let owner = || -> Result<(String, String)> {
+        Ok((required("--session-id")?, required("--caller-token")?))
+    };
+    let wait_ms = parse_guidance_number::<u32>(&flags, "--wait-ms")?;
+
+    let action = match op.as_str() {
+        "open" => MacGuidanceAction::Open {
+            idle_ttl_ms: parse_guidance_number(&flags, "--idle-ttl-ms")?,
+        },
+        "status" => MacGuidanceAction::Status {
+            session_id: text("--session-id"),
+            caller_token: text("--caller-token"),
+        },
+        "upsert" => {
+            let (session_id, caller_token) = owner()?;
+            let raw = required("--mark-json")?;
+            let mark: GuidanceMarkInput = serde_json::from_str(&raw)
+                .map_err(|error| anyhow!("invalid --mark-json: {error}"))?;
+            MacGuidanceAction::Upsert {
+                session_id,
+                caller_token,
+                mark: Box::new(mark),
+                generation: parse_guidance_number(&flags, "--generation")?,
+                wait_ms,
+            }
+        }
+        "remove" => {
+            let (session_id, caller_token) = owner()?;
+            MacGuidanceAction::Remove {
+                session_id,
+                caller_token,
+                mark_id: required("--mark-id")?,
+                wait_ms,
+            }
+        }
+        "pending-decision" => {
+            let (session_id, caller_token) = owner()?;
+            let require_capture_exclusion = match flags.get("--require-capture-exclusion") {
+                None => None,
+                Some(&"true") => Some(true),
+                Some(&"false") => Some(false),
+                Some(other) => bail!("invalid value for --require-capture-exclusion: {other}"),
+            };
+            MacGuidanceAction::PendingDecision {
+                session_id,
+                caller_token,
+                mark_id: required("--mark-id")?,
+                decision_id: required("--decision-id")?,
+                bounds: parse_guidance_bounds(&required("--bounds")?)?,
+                target: GuidanceTargetRef::default(),
+                screen_id: None,
+                anchor: GuidanceAnchor::DesktopLogical,
+                action_hint: text("--action-hint"),
+                ttl_ms: parse_guidance_number(&flags, "--ttl-ms")?,
+                require_capture_exclusion,
+                wait_ms,
+            }
+        }
+        "resolve-decision" => {
+            let (session_id, caller_token) = owner()?;
+            let raw = required("--outcome")?;
+            let outcome = match raw.as_str() {
+                "approved" => PendingDecisionOutcome::Approved,
+                "refused" => PendingDecisionOutcome::Refused,
+                "stopped" => PendingDecisionOutcome::Stopped,
+                "superseded" => PendingDecisionOutcome::Superseded,
+                "target_stale" | "target-stale" => PendingDecisionOutcome::TargetStale,
+                other => bail!("unsupported --outcome value: {other}"),
+            };
+            MacGuidanceAction::ResolveDecision {
+                session_id,
+                caller_token,
+                decision_id: required("--decision-id")?,
+                outcome,
+                wait_ms,
+            }
+        }
+        "clear-session" => {
+            let (session_id, caller_token) = owner()?;
+            MacGuidanceAction::ClearSession {
+                session_id,
+                caller_token,
+                generation: parse_guidance_number(&flags, "--generation")?,
+                wait_ms,
+            }
+        }
+        "clear-all" => {
+            let (session_id, caller_token) = owner()?;
+            MacGuidanceAction::ClearAll {
+                session_id,
+                caller_token,
+                wait_ms,
+            }
+        }
+        "close" => {
+            let (session_id, caller_token) = owner()?;
+            MacGuidanceAction::Close {
+                session_id,
+                caller_token,
+                wait_ms,
+            }
+        }
+        _ => unreachable!("op was matched against the allowed-flag table"),
+    };
+
+    let context = CuaRequestContext {
+        session_id: text("--context-session-id").unwrap_or_else(|| "cli-guidance".to_string()),
+        turn_id: text("--turn-id").unwrap_or_else(|| format!("guidance-{op}")),
+        appshot_id: None,
+        deadline_ms: parse_guidance_number(&flags, "--deadline-ms")?,
+    };
+    context
+        .validate()
+        .map_err(|message| anyhow!("invalid mac-guidance context: {message}"))?;
+    action
+        .validate()
+        .map_err(|message| anyhow!("invalid mac-guidance arguments: {message}"))?;
+
+    Ok(MacGuidanceArgs { context, action })
+}
+
+fn parse_guidance_number<T: std::str::FromStr>(
+    flags: &std::collections::BTreeMap<&str, &str>,
+    flag: &str,
+) -> Result<Option<T>> {
+    flags
+        .get(flag)
+        .map(|value| {
+            value
+                .parse::<T>()
+                .map_err(|_| anyhow!("invalid value for {flag}: {value}"))
+        })
+        .transpose()
+}
+
+fn parse_guidance_bounds(value: &str) -> Result<GuidanceRect> {
+    let parts: Vec<f64> = value
+        .split(',')
+        .map(|part| part.trim().parse::<f64>())
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| anyhow!("invalid value for --bounds (expected x,y,w,h): {value}"))?;
+    let [x, y, width, height] = parts[..] else {
+        bail!("invalid value for --bounds (expected x,y,w,h): {value}");
+    };
+    Ok(GuidanceRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 fn next_arg_value<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a str> {
     args.get(index + 1)
         .map(String::as_str)
@@ -961,6 +1223,12 @@ fn render_operator_response(
             payload: serde_json::to_value(response)?,
             exit_code: ExitCode::SUCCESS,
         }),
+        (OperatorCommand::MacGuidance(_), response @ ServiceResponse::MacGuidance { .. }) => {
+            Ok(RenderedResponse {
+                payload: serde_json::to_value(response)?,
+                exit_code: ExitCode::SUCCESS,
+            })
+        }
         (OperatorCommand::SessionPresence(_), ServiceResponse::SessionPresence { status }) => {
             Ok(RenderedResponse {
                 payload: serde_json::to_value(status)?,
@@ -1945,6 +2213,278 @@ mod tests {
             assert!(
                 parse_cli_mode(invalid.iter().map(|s| (*s).to_string())).is_err(),
                 "expected invalid mac-operator-session args to fail: {invalid:?}"
+            );
+        }
+    }
+
+    fn parse_guidance(args: &[&str]) -> Result<MacGuidanceArgs> {
+        match parse_cli_mode(
+            std::iter::once("mac-guidance")
+                .chain(args.iter().copied())
+                .map(str::to_string),
+        )? {
+            CliMode::Operator(OperatorCommand::MacGuidance(args)) => Ok(*args),
+            other => panic!("expected MacGuidance, got {other:?}"),
+        }
+    }
+
+    const OWNER: [&str; 4] = ["--session-id", "s-1", "--caller-token", "tok-1"];
+
+    fn owned<'a>(op: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+        let mut args = vec![op];
+        args.extend(OWNER);
+        args.extend(extra);
+        args
+    }
+
+    #[test]
+    fn mac_guidance_cli_parses_every_operation() {
+        let open = parse_guidance(&["open", "--idle-ttl-ms", "60000"]).unwrap();
+        assert_eq!(
+            open.action,
+            MacGuidanceAction::Open {
+                idle_ttl_ms: Some(60_000)
+            }
+        );
+        assert_eq!(open.context.session_id, "cli-guidance");
+        assert_eq!(open.context.turn_id, "guidance-open");
+        assert_eq!(
+            OperatorCommand::MacGuidance(Box::new(open.clone())).service_request(),
+            ServiceRequest::MacGuidance {
+                context: open.context.clone(),
+                action: Box::new(open.action.clone()),
+            }
+        );
+
+        assert_eq!(
+            parse_guidance(&["status"]).unwrap().action,
+            MacGuidanceAction::Status {
+                session_id: None,
+                caller_token: None,
+            }
+        );
+        assert_eq!(
+            parse_guidance(&owned("status", &[])).unwrap().action,
+            MacGuidanceAction::Status {
+                session_id: Some("s-1".into()),
+                caller_token: Some("tok-1".into()),
+            }
+        );
+
+        let upsert = parse_guidance(&owned(
+            "upsert",
+            &[
+                "--mark-json",
+                r#"{"id":"step-1","geometry":{"kind":"point","position":{"x":10.0,"y":20.0}}}"#,
+                "--generation",
+                "2",
+                "--wait-ms",
+                "500",
+            ],
+        ))
+        .unwrap();
+        let MacGuidanceAction::Upsert {
+            mark,
+            generation,
+            wait_ms,
+            ..
+        } = &upsert.action
+        else {
+            panic!("expected upsert, got {:?}", upsert.action);
+        };
+        assert_eq!(mark.id, "step-1");
+        assert_eq!(mark.anchor, GuidanceAnchor::DesktopLogical);
+        assert_eq!((*generation, *wait_ms), (Some(2), Some(500)));
+
+        assert_eq!(
+            parse_guidance(&owned("remove", &["--mark-id", "step-1"]))
+                .unwrap()
+                .action,
+            MacGuidanceAction::Remove {
+                session_id: "s-1".into(),
+                caller_token: "tok-1".into(),
+                mark_id: "step-1".into(),
+                wait_ms: None,
+            }
+        );
+
+        let pending = parse_guidance(&owned(
+            "pending-decision",
+            &[
+                "--mark-id",
+                "p-1",
+                "--decision-id",
+                "d-1",
+                "--bounds",
+                "10,20,100,40",
+                "--action-hint",
+                "Approve Send",
+                "--ttl-ms",
+                "5000",
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            pending.action,
+            MacGuidanceAction::PendingDecision {
+                session_id: "s-1".into(),
+                caller_token: "tok-1".into(),
+                mark_id: "p-1".into(),
+                decision_id: "d-1".into(),
+                bounds: GuidanceRect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 100.0,
+                    height: 40.0,
+                },
+                target: GuidanceTargetRef::default(),
+                screen_id: None,
+                anchor: GuidanceAnchor::DesktopLogical,
+                action_hint: Some("Approve Send".into()),
+                ttl_ms: Some(5_000),
+                require_capture_exclusion: None,
+                wait_ms: None,
+            }
+        );
+
+        assert_eq!(
+            parse_guidance(&owned(
+                "resolve-decision",
+                &["--decision-id", "d-1", "--outcome", "target_stale"],
+            ))
+            .unwrap()
+            .action,
+            MacGuidanceAction::ResolveDecision {
+                session_id: "s-1".into(),
+                caller_token: "tok-1".into(),
+                decision_id: "d-1".into(),
+                outcome: PendingDecisionOutcome::TargetStale,
+                wait_ms: None,
+            }
+        );
+        assert_eq!(
+            parse_guidance(&owned("clear-session", &["--generation", "3"]))
+                .unwrap()
+                .action,
+            MacGuidanceAction::ClearSession {
+                session_id: "s-1".into(),
+                caller_token: "tok-1".into(),
+                generation: Some(3),
+                wait_ms: None,
+            }
+        );
+        assert_eq!(
+            parse_guidance(&owned("clear-all", &["--wait-ms", "2000"]))
+                .unwrap()
+                .action,
+            MacGuidanceAction::ClearAll {
+                session_id: "s-1".into(),
+                caller_token: "tok-1".into(),
+                wait_ms: Some(2_000),
+            }
+        );
+        let close = parse_guidance(&owned("close", &["--turn-id", "t-9"])).unwrap();
+        assert_eq!(close.context.turn_id, "t-9");
+        assert_eq!(
+            close.action,
+            MacGuidanceAction::Close {
+                session_id: "s-1".into(),
+                caller_token: "tok-1".into(),
+                wait_ms: None,
+            }
+        );
+    }
+
+    #[test]
+    fn mac_guidance_cli_rejects_inapplicable_flags_and_invalid_values() {
+        let point = r#"{"id":"m","geometry":{"kind":"point","position":{"x":1.0,"y":1.0}}}"#;
+        for invalid in [
+            vec![],
+            vec!["click"],
+            // Flags that do not apply to the operation.
+            vec!["open", "--session-id", "s-1"],
+            vec!["open", "--wait-ms", "100"],
+            owned("close", &["--mark-id", "m"]),
+            owned("clear-all", &["--generation", "2"]),
+            owned("remove", &["--mark-id", "m", "--generation", "2"]),
+            vec!["status", "--wait-ms", "100"],
+            owned(
+                "resolve-decision",
+                &[
+                    "--decision-id",
+                    "d",
+                    "--outcome",
+                    "approved",
+                    "--mark-id",
+                    "m",
+                ],
+            ),
+            // Unknown or duplicated flags.
+            vec!["open", "--pid", "77"],
+            vec!["open", "--idle-ttl-ms", "5000", "--idle-ttl-ms", "6000"],
+            // Missing ownership or required values.
+            vec!["close", "--session-id", "s-1"],
+            vec!["status", "--session-id", "s-1"],
+            owned("upsert", &[]),
+            owned("remove", &[]),
+            owned(
+                "pending-decision",
+                &["--mark-id", "p", "--decision-id", "d"],
+            ),
+            owned("resolve-decision", &["--decision-id", "d"]),
+            // Client-side validation before anything is sent.
+            vec!["open", "--idle-ttl-ms", "10"],
+            owned("upsert", &["--mark-json", point, "--wait-ms", "2001"]),
+            owned("upsert", &["--mark-json", point, "--generation", "0"]),
+            owned(
+                "upsert",
+                &[
+                    "--mark-json",
+                    r#"{"id":"m","authority":"guide_only","geometry":{"kind":"point","position":{"x":1.0,"y":1.0}}}"#,
+                ],
+            ),
+            owned("upsert", &["--mark-json", "not json"]),
+            owned(
+                "pending-decision",
+                &[
+                    "--mark-id",
+                    "p",
+                    "--decision-id",
+                    "d",
+                    "--bounds",
+                    "0,0,0,10",
+                ],
+            ),
+            owned(
+                "pending-decision",
+                &["--mark-id", "p", "--decision-id", "d", "--bounds", "0,0,10"],
+            ),
+            owned(
+                "pending-decision",
+                &[
+                    "--mark-id",
+                    "p",
+                    "--decision-id",
+                    "d",
+                    "--bounds",
+                    "1,2,3,4",
+                    "--ttl-ms",
+                    "30001",
+                ],
+            ),
+            owned(
+                "resolve-decision",
+                &["--decision-id", "d", "--outcome", "maybe"],
+            ),
+            owned("clear-session", &["--wait-ms", "nope"]),
+        ] {
+            let args: Vec<String> = std::iter::once("mac-guidance")
+                .chain(invalid.iter().copied())
+                .map(str::to_string)
+                .collect();
+            assert!(
+                parse_cli_mode(args).is_err(),
+                "expected invalid mac-guidance args to fail: {invalid:?}"
             );
         }
     }

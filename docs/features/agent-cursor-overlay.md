@@ -104,6 +104,33 @@ Shared visual constants and deterministic fixtures:
 - `resources/overlay/wgsl_animation_fixtures.json` — WGPU shader conformance
   samples for deterministic desktop frames.
 
+### Guided pointing and persistent annotations (guide-only)
+
+For teaching, pointing, and pending-decision feedback without blocking input or
+authorizing any action, macOS daemons advertise the independent optional
+capability `mac.guidance.v1` (strictly separate from every mutation grant):
+
+- **Public surfaces:** negotiated `mac_guidance` socket RPC, `sky-cua-client
+  mac-guidance`, macOS-only MCP tool `desktop_guidance`, and
+  `@heliasar/sky-cua` `sky.openGuidance()`.
+- **Guide-only recipe (no execution grant):** call `open` to obtain a scoped
+  `session_id` and `caller_token`, then `upsert` typed marks (`point`, `halo`,
+  `rectangle`, `arrow`, `label`, `ink_stroke`), inspect `status`, and `clear_all`
+  or `close`. Guidance requests bypass the desktop input lane, never inject
+  input, never steal focus or activation, never hold session presence, and
+  enforce cross-session isolation (`caller_token` ownership + service-owned
+  mark namespaces).
+- **Pending-decision marks:** use `pending_decision` with a `decision_id` and
+  optional inert `action_hint` to highlight a target while approval or policy
+  is pending (amber/gold dashed frame, `PendingDecisionFeedbackOnly`). Always
+  clear with `resolve_decision` (`approved`, `refused`, `stopped`, `superseded`,
+  or `target_stale`). Pending-decision marks are visual feedback only — never
+  input and never evidence that an action ran.
+- **Capture exclusion (#132):** marks stay out of model-visible captures via
+  `NSWindowSharingType::None` on verified macOS 27+ or the service's sequenced
+  capture barrier on earlier systems; see
+  [`docs/features/guided-annotations.md`](guided-annotations.md).
+
 ## Behavior
 
 ### Idle cleanup policy
@@ -1218,5 +1245,6 @@ computer-use pointer can be eyeballed over live content or a controlled backdrop
 - Research: [`docs/research/2026-05-x11-shaped-window-vs-layer-shell.md`](../research/2026-05-x11-shaped-window-vs-layer-shell.md)
 - Companion feature: [`docs/features/compositor-cursor-hiding.md`](compositor-cursor-hiding.md)
 - macOS desktop backend: [`docs/features/macos-desktop-backend.md`](macos-desktop-backend.md)
+- Guided pointing and persistent annotations: [`docs/features/guided-annotations.md`](guided-annotations.md)
 - ROADMAP entries: [`ROADMAP.md`](../../ROADMAP.md) under "Linux desktop
   parity" and "Phase: macOS parity"

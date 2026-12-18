@@ -109,6 +109,7 @@ pub struct ServiceDaemon {
     cua_cancellations: std::sync::Mutex<HashMap<(String, String), CuaCancellation>>,
     operator: std::sync::Mutex<Option<operator::Control>>,
     public_operator: operator::PublicOperatorManager,
+    guidance_sessions: guidance::GuidanceSessions,
     cua_screenshot_planes: std::sync::Mutex<HashMap<String, CuaScreenshotCoordinatePlane>>,
     browser_health_paths: BTreeMap<String, String>,
     browser_control_mode: Result<crate::browser::BrowserControlMode, DiagnosticEntry>,
@@ -176,6 +177,7 @@ mod desktop;
 mod mac_cua;
 mod sequence;
 use mac_cua::PendingAction;
+mod guidance;
 mod observation;
 mod operator;
 mod phone;
@@ -233,6 +235,7 @@ impl ServiceDaemon {
             cua_cancellations: std::sync::Mutex::new(HashMap::new()),
             operator: Default::default(),
             public_operator: Default::default(),
+            guidance_sessions: Default::default(),
             cua_screenshot_planes: std::sync::Mutex::new(HashMap::new()),
             browser_health_paths: sky_cua_platform::config::browser_health_paths(None)
                 .unwrap_or_default(),
@@ -523,6 +526,11 @@ impl ServiceDaemon {
                         &self.health_input_backend(),
                     )
                 };
+                // Independent of every input grant: a guide-only caller
+                // needs nothing but this capability.
+                if self.backend.supports_mac_cua() && self.overlay.guidance_enabled() {
+                    capabilities.push(sky_cua_platform::model::MAC_GUIDANCE_V1.to_owned());
+                }
                 if let Ok(mode) = self.browser_control_mode.as_ref().copied() {
                     capabilities.push(BROWSER_CONTROL_CAPABILITY_V1.to_owned());
                     capabilities.push(browser_control_mode_capability(mode));
@@ -583,6 +591,9 @@ impl ServiceDaemon {
                     peer.unwrap_or_default(),
                 )
                 .await
+            }
+            ServiceRequest::MacGuidance { context, action } => {
+                self.handle_mac_guidance(context, *action, peer).await
             }
             ServiceRequest::MacOperatorSession { context, .. } => {
                 if !self.backend.supports_mac_cua() {

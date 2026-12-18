@@ -31,6 +31,14 @@ pub(super) enum OverlayHostConnection {
     Failing {
         diagnostic: DiagnosticEntry,
     },
+    /// The real message handler and guidance store, without a process.
+    #[cfg(test)]
+    InProcess(Box<sky_cua_overlay_host::NoopOverlayBackend>),
+    /// Answers nothing until `delay` passes, like a wedged host.
+    #[cfg(test)]
+    Stalled {
+        delay: std::time::Duration,
+    },
     Transport(ManagedOverlayHost<DefaultEndpoint>),
 }
 
@@ -82,6 +90,18 @@ impl OverlayHostConnection {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn in_process_for_tests() -> Self {
+        Self::InProcess(Box::new(
+            sky_cua_overlay_host::NoopOverlayBackend::with_reason("in-process test host"),
+        ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn stalled_for_tests(delay: std::time::Duration) -> Self {
+        Self::Stalled { delay }
+    }
+
     #[cfg(all(test, unix))]
     pub(super) fn unix_socket_transport_for_tests(
         host_path: PathBuf,
@@ -125,6 +145,17 @@ impl OverlayHostConnection {
             }
             #[cfg(test)]
             Self::Failing { diagnostic } => Err(diagnostic.clone()),
+            #[cfg(test)]
+            Self::InProcess(backend) => Ok(backend.handle_message(message)),
+            #[cfg(test)]
+            Self::Stalled { delay } => {
+                std::thread::sleep(*delay);
+                Err(diagnostic(
+                    "AgentCursorHostRequestFailed",
+                    "test overlay host stalled",
+                    None,
+                ))
+            }
             Self::Transport(transport) => transport.send(message),
         }
     }
@@ -161,8 +192,20 @@ impl OverlayHostConnection {
             }
             #[cfg(test)]
             Self::Failing { diagnostic } => Err(diagnostic.clone()),
+            #[cfg(test)]
+            Self::InProcess(backend) => Ok(backend.handle_message(message)),
+            #[cfg(test)]
+            Self::Stalled { .. } => Err(diagnostic(
+                "AgentCursorHostRequestFailed",
+                "test overlay host stalled",
+                None,
+            )),
             Self::Transport(transport) => transport.send_arrival_wait(message).await,
         }
+    }
+
+    pub(super) fn is_disabled(&self) -> bool {
+        matches!(self, Self::Disabled { .. })
     }
 
     pub(super) fn default_reason(&self) -> String {
@@ -170,6 +213,10 @@ impl OverlayHostConnection {
             Self::Disabled { reason, .. } => reason.clone(),
             #[cfg(test)]
             Self::Failing { diagnostic } => diagnostic.message.clone(),
+            #[cfg(test)]
+            Self::InProcess(_) => "in-process test host".to_string(),
+            #[cfg(test)]
+            Self::Stalled { .. } => "stalled test host".to_string(),
             Self::Transport(transport) => transport.default_reason(),
         }
     }

@@ -1998,3 +1998,67 @@ fn macos_desktop_operator_session_advertises_only_on_macos_desktop_and_validates
         );
     }
 }
+
+#[test]
+fn macos_desktop_guidance_advertises_only_on_macos_desktop_and_validates_branches() {
+    let ordinary = build_tool_registry(&process_config(false), &ModelSessionInfo::default());
+    assert!(!ordinary.contains("desktop_guidance"));
+
+    let mut mac_desktop_off = process_config_with_surfaces(false, true, true, false);
+    mac_desktop_off.desktop_launch = super::DesktopLaunchSurface::MacosBundle { enabled: false };
+    let off_reg = build_tool_registry(&mac_desktop_off, &ModelSessionInfo::default());
+    assert!(!off_reg.contains("desktop_guidance"));
+
+    let mut mac_config = process_config(false);
+    mac_config.desktop_launch = super::DesktopLaunchSurface::MacosBundle { enabled: false };
+    let mac = build_tool_registry(&mac_config, &ModelSessionInfo::default());
+    assert!(mac.contains("desktop_guidance"));
+
+    let tool = mac
+        .tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "desktop_guidance")
+        .expect("desktop_guidance");
+    assert_eq!(tool["annotations"]["destructiveHint"], false);
+    assert!(
+        serde_json::to_string(&tool["inputSchema"]).unwrap().len() <= 8192,
+        "desktop_guidance schema must stay compact"
+    );
+
+    for valid in [
+        json!({"operation": "open"}),
+        json!({"operation": "open", "idle_ttl_ms": 60000}),
+        json!({"operation": "upsert", "session_id": "s1", "caller_token": "t1", "mark": {"id": "step-1", "geometry": {"kind": "point", "position": {"x": 100.0, "y": 200.0}}}, "wait_ms": 500}),
+        json!({"operation": "remove", "session_id": "s1", "caller_token": "t1", "mark_id": "step-1"}),
+        json!({"operation": "pending_decision", "session_id": "s1", "caller_token": "t1", "mark_id": "p1", "decision_id": "d1", "bounds": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}, "action_hint": "Approve Send", "ttl_ms": 10000}),
+        json!({"operation": "resolve_decision", "session_id": "s1", "caller_token": "t1", "decision_id": "d1", "outcome": "approved"}),
+        json!({"operation": "clear_session", "session_id": "s1", "caller_token": "t1", "generation": 1}),
+        json!({"operation": "clear_all", "session_id": "s1", "caller_token": "t1"}),
+        json!({"operation": "status"}),
+        json!({"operation": "status", "session_id": "s1", "caller_token": "t1"}),
+        json!({"operation": "close", "session_id": "s1", "caller_token": "t1", "wait_ms": 500}),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_guidance", &valid).is_ok(),
+            "expected valid guidance branch: {valid}"
+        );
+    }
+
+    for invalid in [
+        json!({"operation": "open", "click": true}),
+        json!({"operation": "status", "session_id": "s1"}),
+        json!({"operation": "upsert", "session_id": "s1", "caller_token": "t1"}),
+        json!({"operation": "upsert", "session_id": "s1", "caller_token": "t1", "mark": {"id": "m1"}, "wait_ms": 2001}),
+        json!({"operation": "pending_decision", "session_id": "s1", "caller_token": "t1", "mark_id": "p1", "decision_id": "d1", "bounds": {"x": 0.0, "y": 0.0, "width": 0.0, "height": 10.0}}),
+        json!({"operation": "resolve_decision", "session_id": "s1", "caller_token": "t1", "decision_id": "d1", "outcome": "bogus"}),
+        json!({"operation": "close", "session_id": "s1", "caller_token": "t1", "mark_id": "m1"}),
+    ] {
+        assert!(
+            mac.validate_arguments("desktop_guidance", &invalid)
+                .is_err(),
+            "expected invalid guidance branch to fail: {invalid}"
+        );
+    }
+}

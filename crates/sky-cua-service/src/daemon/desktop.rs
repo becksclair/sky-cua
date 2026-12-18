@@ -91,6 +91,7 @@ impl ServiceDaemon {
             ServiceRequest::MacAppShot { .. }
             | ServiceRequest::MacCompactMap { .. }
             | ServiceRequest::MacOperatorSession { .. }
+            | ServiceRequest::MacGuidance { .. }
             | ServiceRequest::MacSequence { .. }
             | ServiceRequest::MacAction { .. }
             | ServiceRequest::Click { .. }

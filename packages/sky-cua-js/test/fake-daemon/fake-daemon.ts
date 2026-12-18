@@ -201,6 +201,32 @@ function defaultResponse(request: TransportRequest): TransportResponse {
           missed_events: 0
         }
       };
+    case "mac_guidance":
+      return {
+        type: "mac_guidance",
+        session_id: request.context.session_id,
+        turn_id: request.context.turn_id,
+        result: {
+          op: request.action.op,
+          accepted: true,
+          session_id: "gd-1",
+          ...(request.action.op === "open" ? { caller_token: "gd-tok-1" } : {}),
+          capture_protection: "window_server_exclusion",
+          host: {
+            available: true,
+            visible_overlay: false,
+            click_through: true,
+            capture_hidden: false,
+            screen_locked: false,
+            permission_lost: false,
+            reduced_motion: false,
+            active_mark_count: 0
+          },
+          marks: [],
+          timing: { service_us: 100 },
+          diagnostics: []
+        }
+      };
     default:
       return {
         type: request.type,

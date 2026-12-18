@@ -553,6 +553,13 @@ pub struct GuidanceStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<GuidanceMarkSummary>,
     pub counters: GuidanceCounters,
+    /// Store revision after this reply's command. Bumps on every visual change.
+    #[serde(default)]
+    pub revision: u64,
+    /// Latest store revision a frame was presented for. A change is on screen
+    /// (or cleared from it) once `presented_revision >= revision`.
+    #[serde(default)]
+    pub presented_revision: u64,
 }
 
 /// Sanitizes label or hint text so it is strictly inert single-line plain text.

@@ -106,6 +106,25 @@ When an action waits on approval or policy:
    (or target/session invalidation) to remove it immediately with zero residual
    pixels.
 
+## Public surfaces (`mac.guidance.v1`)
+
+macOS services with an enabled overlay host advertise `mac.guidance.v1`
+independently of every input/mutation grant in `health.capabilities`:
+
+- **Service IPC (`mac_guidance`):** `open` mints an isolated `(session_id,
+  caller_token)` pair; `upsert`, `remove`, `pending_decision`,
+  `resolve_decision`, `clear_session`, `clear_all`, `status`, and `close`
+  enforce token ownership, namespace mark IDs per session, bypass the desktop
+  lane, never hold session presence, bound overlay-host round trips, and return
+  presentation/clear timing (`first_paint_us`, `clear_us`, `presented`).
+- **CLI:** `sky-cua-client mac-guidance <open|status|upsert|remove|pending-decision|resolve-decision|clear-session|clear-all|close>`
+- **MCP (macOS-only):** `desktop_guidance` (non-destructive, negotiates only
+  `mac.guidance.v1`; Linux and Windows MCP surfaces are unchanged)
+- **JS (`@heliasar/sky-cua`):** `const guide = await sky.openGuidance()`,
+  exposing `upsert`, `remove`, `pendingDecision`, `resolveDecision`,
+  `clearSession`, `clearAll`, `status`, and `close` (fails with an explicit
+  unsupported-capability error on older daemons without `mac.guidance.v1`).
+
 ## Guide-only example (no execution grant)
 
 `crates/sky-cua-overlay-host/examples/guide_only.rs` demonstrates a complete
@@ -121,8 +140,17 @@ cargo run -p sky-cua-overlay-host --example guide_only -- --socket /path/to/agen
 
 ## Source paths
 
-- `crates/sky-cua-platform/src/model/guidance.rs` — additive guidance model,
-  bounds, capabilities, status, and inert text sanitizer
+- `crates/sky-cua-platform/src/model/guidance.rs` and `guidance_service.rs` —
+  additive guidance model, bounds, capabilities, status, inert text sanitizer,
+  and public `mac_guidance` RPC contract
+- `crates/sky-cua-service/src/daemon/guidance.rs` and `overlay/guidance.rs` —
+  token-owned guidance sessions, non-blocking overlay-host dispatch, and
+  presentation/clear timing
+- `crates/sky-cua-client/src/operator_cli.rs` and `service_launcher.rs` —
+  `sky-cua-client mac-guidance` CLI and capability-negotiated client call
+- `crates/sky-cua-mcp/src/mcp_tools/guidance.rs` — macOS-only
+  `desktop_guidance` MCP tool
+- `packages/sky-cua-js/src/targets/mac.ts` — `sky.openGuidance()` JS facade
 - `crates/sky-cua-overlay-host/src/guidance/store.rs` — scoped store, rate
   limiter, presentation validator, and latency tracking
 - `crates/sky-cua-overlay-host/src/guidance/primitives.rs` — output-local GPU

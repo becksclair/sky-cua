@@ -28,6 +28,7 @@ mod browser_ranking;
 mod checked_press;
 mod definitions;
 mod drag_between;
+mod guidance;
 mod operator_session;
 mod phone;
 mod post_action;
@@ -343,6 +344,22 @@ fn grouped_handler_call(tool_name: &str, arguments: Value) -> Result<GroupedHand
             operation => return Err(anyhow!("unsupported desktop_action operation: {operation}")),
         },
         "desktop_launch_app" => ("desktop_launch_app", "default".to_string()),
+        "desktop_guidance" => {
+            let op = arguments
+                .get("operation")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("missing required `operation` field"))?
+                .to_string();
+            match op.as_str() {
+                "open" | "upsert" | "remove" | "pending_decision" | "resolve_decision"
+                | "clear_session" | "clear_all" | "status" | "close" => ("desktop_guidance", op),
+                operation => {
+                    return Err(anyhow!(
+                        "unsupported desktop_guidance operation: {operation}"
+                    ));
+                }
+            }
+        }
         "desktop_operator_session" => {
             let op = arguments
                 .get("operation")
@@ -963,6 +980,7 @@ fn handle_tool_call_with_browser_eval_policy(
         "scroll" => handle_action_call(service, model, ActionName::Scroll, arguments),
         "checked_press" => checked_press::handle(service, model, arguments),
         "drag_between" => drag_between::handle(service, model, arguments),
+        "desktop_guidance" => guidance::handle(service, arguments),
         "desktop_operator_session" => operator_session::handle(service, arguments),
         "drag" => handle_action_call(service, model, ActionName::Drag, arguments),
         "type_text" => handle_action_call(service, model, ActionName::TypeText, arguments),

@@ -970,3 +970,214 @@ pub(super) fn macos_operator_session_tool() -> (Value, Value) {
     }
     (advertised, validation)
 }
+
+pub(super) fn macos_guidance_tool() -> (Value, Value) {
+    let properties = json!({
+        "operation": {
+            "type": "string",
+            "enum": [
+                "open",
+                "upsert",
+                "remove",
+                "pending_decision",
+                "resolve_decision",
+                "clear_session",
+                "clear_all",
+                "status",
+                "close"
+            ],
+            "description": "Guide-only overlay annotation operation."
+        },
+        "idle_ttl_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 3600000,
+            "description": "open only. Session idle lifetime in ms (default 300000)."
+        },
+        "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Guidance session ID returned by open. Optional on status."
+        },
+        "caller_token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Owner token returned by open. Required with session_id on all mutations."
+        },
+        "mark": {
+            "type": "object",
+            "description": "upsert only. Mark input: {id, geometry: {kind: \"point\"|\"halo\"|\"rectangle\"|\"arrow\"|\"label\"|\"ink_stroke\"|\"pending_decision\", ...}, anchor?, target?, screen_id?, tone?, ttl_ms?, reduced_motion?, require_capture_exclusion?}."
+        },
+        "generation": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "upsert or clear_session. Advances session generation on upsert (superseding older marks), or bounds clear_session."
+        },
+        "mark_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63,
+            "description": "remove or pending_decision. Caller-chosen mark ID."
+        },
+        "decision_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63,
+            "description": "pending_decision or resolve_decision. Decision identifier."
+        },
+        "bounds": {
+            "type": "object",
+            "properties": {
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "width": { "type": "number", "exclusiveMinimum": 0 },
+                "height": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "required": ["x", "y", "width", "height"],
+            "additionalProperties": false,
+            "description": "pending_decision only. Target rectangle in anchor coordinate units."
+        },
+        "target": {
+            "type": "object",
+            "description": "pending_decision only. Optional target reference {window_id?, control_id?, target_revision?, owner_pid?}."
+        },
+        "screen_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "pending_decision only. Optional target display ID."
+        },
+        "anchor": {
+            "type": "object",
+            "description": "pending_decision only. Coordinate anchor (default {mode: \"desktop_logical\"})."
+        },
+        "action_hint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "pending_decision only. Short inert plain-text hint."
+        },
+        "ttl_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 30000,
+            "description": "pending_decision only. Mark lifetime in ms (<= 30000)."
+        },
+        "require_capture_exclusion": {
+            "type": "boolean",
+            "description": "pending_decision only. Override fail-closed capture exclusion check."
+        },
+        "outcome": {
+            "type": "string",
+            "enum": ["approved", "refused", "stopped", "superseded", "target_stale"],
+            "description": "resolve_decision only. Decision outcome that clears the pending mark."
+        },
+        "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000,
+            "description": "Bounded wait in ms (<= 2000) for the overlay host to present the change."
+        }
+    });
+
+    let constraints = json!({
+        "oneOf": [
+            exact_branch_schema(
+                &properties,
+                &[("operation", "open")],
+                &["operation"],
+                &["operation", "idle_ttl_ms"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "upsert")],
+                &["operation", "session_id", "caller_token", "mark"],
+                &["operation", "session_id", "caller_token", "mark", "generation", "wait_ms"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "remove")],
+                &["operation", "session_id", "caller_token", "mark_id"],
+                &["operation", "session_id", "caller_token", "mark_id", "wait_ms"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "pending_decision")],
+                &["operation", "session_id", "caller_token", "mark_id", "decision_id", "bounds"],
+                &[
+                    "operation",
+                    "session_id",
+                    "caller_token",
+                    "mark_id",
+                    "decision_id",
+                    "bounds",
+                    "target",
+                    "screen_id",
+                    "anchor",
+                    "action_hint",
+                    "ttl_ms",
+                    "require_capture_exclusion",
+                    "wait_ms"
+                ]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "resolve_decision")],
+                &["operation", "session_id", "caller_token", "decision_id", "outcome"],
+                &["operation", "session_id", "caller_token", "decision_id", "outcome", "wait_ms"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "clear_session")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token", "generation", "wait_ms"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "clear_all")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token", "wait_ms"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "status")],
+                &["operation"],
+                &["operation"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "status")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token"]
+            ),
+            exact_branch_schema(
+                &properties,
+                &[("operation", "close")],
+                &["operation", "session_id", "caller_token"],
+                &["operation", "session_id", "caller_token", "wait_ms"]
+            )
+        ]
+    });
+
+    let rich = super::grouped_tool_with_constraints(
+        "desktop_guidance",
+        "macOS guide-only visual pointing and persistent overlay annotations without blocking input. Never clicks, types, focuses, steals activation, prevents sleep, or authorizes any action. Open a session to obtain session_id and caller_token, then upsert typed marks (point, halo, rectangle, arrow, label, ink_stroke), show or resolve pending_decision target marks (feedback only; never evidence that an action ran), clear, inspect status, or close.",
+        super::super::annotations::LOCAL_STATEFUL_ACTION,
+        properties,
+        json!(["operation"]),
+        constraints,
+    );
+    let validation = rich["inputSchema"].clone();
+    let mut advertised = rich;
+    if let Some(schema) = advertised
+        .get_mut("inputSchema")
+        .and_then(Value::as_object_mut)
+    {
+        for key in ["allOf", "oneOf", "anyOf", "not"] {
+            schema.remove(key);
+        }
+    }
+    (advertised, validation)
+}

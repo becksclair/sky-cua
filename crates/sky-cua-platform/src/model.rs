@@ -7,6 +7,7 @@ mod browser_control;
 pub mod compact_context;
 mod content;
 mod guidance;
+mod guidance_service;
 mod observation;
 pub mod operator_session;
 mod phone;
@@ -70,6 +71,13 @@ pub use guidance::{
     GuidanceMarkSummary, GuidancePixelTransform, GuidanceRect, GuidanceScope, GuidanceStatus,
     GuidanceTargetObservation, GuidanceTargetRef, GuidanceTone, MAC_GUIDANCE_V1,
     PendingDecisionOutcome, sanitize_inert_label_text,
+};
+pub use guidance_service::{
+    GuidanceMarkInput, MAC_GUIDANCE_DEFAULT_IDLE_TTL_MS, MAC_GUIDANCE_MAX_IDLE_TTL_MS,
+    MAC_GUIDANCE_MAX_MARK_ID_BYTES, MAC_GUIDANCE_MAX_PRESENT_WAIT_MS, MAC_GUIDANCE_MAX_SESSIONS,
+    MAC_GUIDANCE_MAX_TOKEN_BYTES, MAC_GUIDANCE_MIN_IDLE_TTL_MS, MacGuidanceAction,
+    MacGuidanceCaptureProtection, MacGuidanceHostState, MacGuidanceMark, MacGuidanceOp,
+    MacGuidanceResult, MacGuidanceTiming,
 };
 pub use observation::{
     Evidence as ObservationEvidence, ObservationAuthority, ObservationCause, ObservationClose,

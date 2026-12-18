@@ -581,6 +581,20 @@ impl ServiceClient {
         )
     }
 
+    /// Guide-only overlay marks. Negotiates `mac.guidance.v1` alone: the
+    /// capability is independent of every input or mutation grant.
+    pub fn mac_guidance(
+        &self,
+        context: sky_cua_platform::model::CuaRequestContext,
+        action: sky_cua_platform::model::MacGuidanceAction,
+    ) -> Result<ServiceResponse> {
+        let request = ServiceRequest::MacGuidance {
+            context,
+            action: Box::new(action),
+        };
+        self.call_negotiated(&request, &[sky_cua_platform::model::MAC_GUIDANCE_V1])
+    }
+
     pub fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
         let read_timeout = read_timeout_for(request);
         match self.call_with_timeouts(request, read_timeout, SERVICE_WRITE_TIMEOUT) {
@@ -2555,6 +2569,122 @@ mod tests {
                 ServiceResponse::Error { ref code, .. } if code == "SKY_CUA_CAPABILITY_MISSING"
             ),
             "expected SKY_CUA_CAPABILITY_MISSING on older daemon, got {older_reply:?}"
+        );
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_guidance_negotiates_only_guidance_capability_and_refuses_older_daemons() {
+        use sky_cua_platform::model::{
+            CuaRequestContext, MAC_GUIDANCE_V1, MacGuidanceAction, MacGuidanceCaptureProtection,
+            MacGuidanceHostState, MacGuidanceOp, MacGuidanceResult, MacGuidanceTiming,
+        };
+
+        let dir = test_temp_dir("guidance-negotiation");
+        let socket = dir.join("service.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let ctx = CuaRequestContext {
+            session_id: "s".to_string(),
+            turn_id: "t-open".to_string(),
+            appshot_id: None,
+            deadline_ms: None,
+        };
+        let open_action = MacGuidanceAction::Open {
+            idle_ttl_ms: Some(60_000),
+        };
+        let expected_response = serde_json::to_value(ServiceResponse::MacGuidance {
+            session_id: ctx.session_id.clone(),
+            turn_id: ctx.turn_id.clone(),
+            result: Box::new(MacGuidanceResult {
+                op: MacGuidanceOp::Open,
+                accepted: true,
+                session_id: Some("0123456789abcdef0123456789abcdef".to_string()),
+                caller_token: Some("tok".to_string()),
+                generation: Some(1),
+                capabilities: None,
+                capture_protection: MacGuidanceCaptureProtection::WindowServerExclusion,
+                host: MacGuidanceHostState::default(),
+                marks: Vec::new(),
+                timing: MacGuidanceTiming::default(),
+                diagnostics: Vec::new(),
+            }),
+        })
+        .unwrap();
+        let expected_action = open_action.clone();
+
+        let server = thread::spawn(move || {
+            for supported in [true, false] {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<ServiceRequest>(&line).unwrap(),
+                    ServiceRequest::Health
+                );
+                // A guide-only daemon advertises nothing but guidance; an
+                // older daemon advertises every input grant except guidance.
+                let capabilities = if supported {
+                    vec![MAC_GUIDANCE_V1]
+                } else {
+                    vec![
+                        "mac.appshot",
+                        "mac.press",
+                        "turn.cancel",
+                        "mac.effect.v1",
+                        "mac.operator_session.v1",
+                    ]
+                };
+                writeln!(
+                    stream.get_mut(),
+                    "{}",
+                    serde_json::json!({
+                        "type": "health",
+                        "ok": true,
+                        "service_socket": "test",
+                        "capabilities": capabilities,
+                        "protocol_version": 1,
+                        "service_version": "0.1.0"
+                    })
+                )
+                .unwrap();
+                line.clear();
+                stream.read_line(&mut line).unwrap();
+                if supported {
+                    let req: ServiceRequest = serde_json::from_str(&line).unwrap();
+                    let ServiceRequest::MacGuidance { action, .. } = req else {
+                        panic!("expected MacGuidance request, got {req:?}");
+                    };
+                    assert_eq!(*action, expected_action);
+                    writeln!(stream.get_mut(), "{expected_response}").unwrap();
+                } else {
+                    assert!(
+                        line.is_empty(),
+                        "older daemon without mac.guidance.v1 must never receive the request"
+                    );
+                }
+            }
+        });
+
+        let client = test_client(socket);
+        let supported_reply = client
+            .mac_guidance(ctx.clone(), open_action.clone())
+            .unwrap();
+        let ServiceResponse::MacGuidance { result, .. } = &supported_reply else {
+            panic!("unexpected reply from capable daemon: {supported_reply:?}");
+        };
+        assert_eq!(result.caller_token.as_deref(), Some("tok"));
+
+        let older_reply = client.mac_guidance(ctx, open_action).unwrap();
+        assert!(
+            matches!(
+                older_reply,
+                ServiceResponse::Error { ref code, ref message, .. }
+                    if code == "SKY_CUA_CAPABILITY_MISSING" && message.contains(MAC_GUIDANCE_V1)
+            ),
+            "expected SKY_CUA_CAPABILITY_MISSING naming mac.guidance.v1, got {older_reply:?}"
         );
 
         server.join().unwrap();
