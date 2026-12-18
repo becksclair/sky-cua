@@ -1,14 +1,16 @@
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use sky_cua_platform::model::{CoordinateSpace, RectF};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
 };
@@ -17,6 +19,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -26,6 +29,8 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::{IInspectable, Interface, factory};
+
+use crate::capture_ladder::CapturedFrame;
 
 const WGC_FRAME_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -42,7 +47,7 @@ pub(crate) fn is_supported() -> bool {
     GraphicsCaptureSession::IsSupported().unwrap_or(false)
 }
 
-pub(crate) fn capture_target(target: WgcTarget) -> Result<image::RgbImage, String> {
+pub(crate) fn capture_target(target: WgcTarget) -> Result<CapturedFrame, String> {
     ensure_mta()?;
     let supported = GraphicsCaptureSession::IsSupported()
         .map_err(|error| format!("GraphicsCaptureSession::IsSupported failed: {error}"))?;
@@ -136,7 +141,44 @@ pub(crate) fn capture_target(target: WgcTarget) -> Result<image::RgbImage, Strin
         .map_err(|error| format!("GraphicsCaptureSession::StartCapture failed: {error}"))?;
 
     let frame = wait_for_frame(&frame_pool.pool, &wait_state, WGC_FRAME_TIMEOUT)?;
-    read_frame_to_rgb(&d3d_device, &context, &frame.0)
+    let image = read_frame_to_rgb(&d3d_device, &context, &frame.0)?;
+    let logical_rect = match target {
+        WgcTarget::Window(hwnd) => dwm_extended_frame_bounds(hwnd),
+        WgcTarget::Monitor(_) => None,
+    };
+    Ok(CapturedFrame {
+        image,
+        logical_rect,
+    })
+}
+
+/// WGC window capture covers DWM's visible extended frame bounds rather than `GetWindowRect`
+/// (which includes invisible Win32 resize borders on Windows 10/11).
+fn dwm_extended_frame_bounds(hwnd: usize) -> Option<RectF> {
+    let mut rect = RECT::default();
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            HWND(hwnd as *mut c_void),
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rect).cast::<c_void>(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(RectF {
+        x: f64::from(rect.left),
+        y: f64::from(rect.top),
+        width: f64::from(width),
+        height: f64::from(height),
+        space: CoordinateSpace::DesktopLogical,
+    })
 }
 
 fn create_capture_item(target: WgcTarget) -> Result<GraphicsCaptureItem, String> {

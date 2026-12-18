@@ -99,8 +99,24 @@ pub(crate) struct CaptureAttemptRecord {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct CapturedFrame {
+    pub image: image::RgbImage,
+    pub logical_rect: Option<RectF>,
+}
+
+impl CapturedFrame {
+    pub(crate) fn from_image(image: image::RgbImage) -> Self {
+        Self {
+            image,
+            logical_rect: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct LadderCaptureOutput {
     pub image: image::RgbImage,
+    pub logical_rect: Option<RectF>,
     pub primary_backend: CaptureBackendKind,
     pub image_backend: CaptureBackendKind,
     pub blank_frame: Option<CaptureBlankFrame>,
@@ -205,21 +221,22 @@ pub(crate) fn run_capture_ladder<Primary, Fallback>(
     fallback: Fallback,
 ) -> Result<LadderCaptureOutput, CaptureLadderFailure>
 where
-    Primary: FnOnce(&CaptureTargetIdentity) -> Result<image::RgbImage, String>,
-    Fallback: FnOnce(&CaptureTargetIdentity) -> Result<image::RgbImage, String>,
+    Primary: FnOnce(&CaptureTargetIdentity) -> Result<CapturedFrame, String>,
+    Fallback: FnOnce(&CaptureTargetIdentity) -> Result<CapturedFrame, String>,
 {
     let mut attempts = Vec::with_capacity(2);
-    let mut primary_blank_frame: Option<(image::RgbImage, CaptureBlankFrame)> = None;
+    let mut primary_blank_frame: Option<(CapturedFrame, CaptureBlankFrame)> = None;
 
     match primary(target) {
-        Ok(image) => match detect_blank_rgb_frame(image.as_raw()) {
+        Ok(frame) => match detect_blank_rgb_frame(frame.image.as_raw()) {
             None => {
                 attempts.push(CaptureAttemptRecord {
                     backend: CaptureBackendKind::WindowsWgc,
                     outcome: CaptureAttemptOutcome::Usable,
                 });
                 return Ok(LadderCaptureOutput {
-                    image,
+                    image: frame.image,
+                    logical_rect: frame.logical_rect,
                     primary_backend: CaptureBackendKind::WindowsWgc,
                     image_backend: CaptureBackendKind::WindowsWgc,
                     blank_frame: None,
@@ -231,7 +248,7 @@ where
                     backend: CaptureBackendKind::WindowsWgc,
                     outcome: CaptureAttemptOutcome::Blank(blank),
                 });
-                primary_blank_frame = Some((image, blank));
+                primary_blank_frame = Some((frame, blank));
             }
         },
         Err(error) => {
@@ -243,8 +260,8 @@ where
     }
 
     match fallback(target) {
-        Ok(image) => {
-            let blank_frame = detect_blank_rgb_frame(image.as_raw());
+        Ok(frame) => {
+            let blank_frame = detect_blank_rgb_frame(frame.image.as_raw());
             let outcome = match blank_frame {
                 None => CaptureAttemptOutcome::Usable,
                 Some(blank) => CaptureAttemptOutcome::Blank(blank),
@@ -254,7 +271,8 @@ where
                 outcome,
             });
             Ok(LadderCaptureOutput {
-                image,
+                image: frame.image,
+                logical_rect: frame.logical_rect,
                 primary_backend: CaptureBackendKind::WindowsWgc,
                 image_backend: CaptureBackendKind::WindowsGdi,
                 blank_frame,
@@ -266,9 +284,10 @@ where
                 backend: CaptureBackendKind::WindowsGdi,
                 outcome: CaptureAttemptOutcome::Failed(error),
             });
-            if let Some((image, blank)) = primary_blank_frame {
+            if let Some((frame, blank)) = primary_blank_frame {
                 Ok(LadderCaptureOutput {
-                    image,
+                    image: frame.image,
+                    logical_rect: frame.logical_rect,
                     primary_backend: CaptureBackendKind::WindowsWgc,
                     image_backend: CaptureBackendKind::WindowsWgc,
                     blank_frame: Some(blank),
@@ -380,11 +399,13 @@ pub(crate) fn persist_ladder_capture(
 ) -> Result<PersistedCaptureOutput, BackendError> {
     let LadderCaptureOutput {
         image,
+        logical_rect: captured_logical_rect,
         primary_backend,
         image_backend,
         blank_frame,
         attempts,
     } = output;
+    let effective_logical_rect = captured_logical_rect.or(logical_rect);
 
     // Persist the raw full-resolution capture as PNG, then derive the bounded,
     // re-encoded model image from it. Coordinate remapping relies on the raw
@@ -413,8 +434,8 @@ pub(crate) fn persist_ladder_capture(
         image_backend: Some(image_backend.clone()),
         capture_scope: target.scope.clone(),
         display,
-        source_logical_rect: logical_rect.clone(),
-        logical_rect,
+        source_logical_rect: effective_logical_rect.clone(),
+        logical_rect: effective_logical_rect,
         ..empty_capture_for_backend(primary_backend.clone())
     };
     model.apply_to(&mut capture);
@@ -481,8 +502,9 @@ mod tests {
     use sky_cua_platform::model::{CaptureBackendKind, CaptureScope, CoordinateSpace, RectF};
 
     use super::{
-        CaptureAttemptOutcome, CaptureBlankFrame, CaptureTargetIdentity, build_ladder_diagnostics,
-        detect_blank_rgb_frame, persist_ladder_capture, run_capture_ladder,
+        CaptureAttemptOutcome, CaptureBlankFrame, CaptureTargetIdentity, CapturedFrame,
+        build_ladder_diagnostics, detect_blank_rgb_frame, persist_ladder_capture,
+        run_capture_ladder,
     };
 
     fn edge_window_target() -> CaptureTargetIdentity {
@@ -568,7 +590,7 @@ mod tests {
             &target,
             |seen| {
                 assert_eq!(seen, &target);
-                Ok(expected_pixels.clone())
+                Ok(CapturedFrame::from_image(expected_pixels.clone()))
             },
             |_| {
                 *fallback_called.borrow_mut() = true;
@@ -602,7 +624,7 @@ mod tests {
             },
             |seen| {
                 seen_targets.borrow_mut().push(seen.clone());
-                Ok(expected_gdi.clone())
+                Ok(CapturedFrame::from_image(expected_gdi.clone()))
             },
         )
         .expect("GDI fallback should supply usable pixels");
@@ -642,11 +664,11 @@ mod tests {
             &target,
             |seen| {
                 seen_targets.borrow_mut().push(seen.clone());
-                Ok(blank_wgc.clone())
+                Ok(CapturedFrame::from_image(blank_wgc.clone()))
             },
             |seen| {
                 seen_targets.borrow_mut().push(seen.clone());
-                Ok(usable_gdi.clone())
+                Ok(CapturedFrame::from_image(usable_gdi.clone()))
             },
         )
         .expect("GDI fallback should recover from a blank WGC frame");
@@ -677,8 +699,12 @@ mod tests {
         let blank_wgc = solid_frame(target.width, target.height, [2, 2, 2]);
         let blank_gdi = solid_frame(target.width, target.height, [252, 252, 252]);
 
-        let output = run_capture_ladder(&target, |_| Ok(blank_wgc), |_| Ok(blank_gdi))
-            .expect("blank frames still return an inspectable image");
+        let output = run_capture_ladder(
+            &target,
+            |_| Ok(CapturedFrame::from_image(blank_wgc)),
+            |_| Ok(CapturedFrame::from_image(blank_gdi)),
+        )
+        .expect("blank frames still return an inspectable image");
 
         assert_eq!(output.image_backend, CaptureBackendKind::WindowsGdi);
         assert_eq!(output.blank_frame, Some(CaptureBlankFrame::White));
@@ -707,7 +733,7 @@ mod tests {
 
         let output = run_capture_ladder(
             &target,
-            |_| Ok(blank_wgc),
+            |_| Ok(CapturedFrame::from_image(blank_wgc)),
             |_| Err("PrintWindow returned 0".to_string()),
         )
         .expect("should preserve blank WGC frame when GDI errors");
@@ -769,7 +795,13 @@ mod tests {
         let fallback_output = run_capture_ladder(
             &target,
             |_| Err("WGC unavailable in session".to_string()),
-            |_| Ok(usable_frame(target.width, target.height, 9)),
+            |_| {
+                Ok(CapturedFrame::from_image(usable_frame(
+                    target.width,
+                    target.height,
+                    9,
+                )))
+            },
         )
         .unwrap();
         let persisted = persist_ladder_capture(
@@ -787,6 +819,7 @@ mod tests {
             persisted.capture.image_backend,
             Some(CaptureBackendKind::WindowsGdi)
         );
+        assert_eq!(persisted.capture.logical_rect, logical_rect);
         assert!(persisted.capture.screenshot_path.is_some());
         assert_eq!(persisted.diagnostics.len(), 1);
         assert_eq!(
@@ -794,11 +827,55 @@ mod tests {
             BackendErrorCode::CaptureBackendDowngraded.as_str()
         );
 
+        let wgc_raw_path = dir.join("snap-wgc-dwm.png");
+        let dwm_rect = RectF {
+            x: 107.0,
+            y: 50.0,
+            width: 18.0,
+            height: 17.0,
+            space: CoordinateSpace::DesktopLogical,
+        };
+        let wgc_output = run_capture_ladder(
+            &target,
+            |_| {
+                Ok(CapturedFrame {
+                    image: usable_frame(18, 17, 21),
+                    logical_rect: Some(dwm_rect.clone()),
+                })
+            },
+            |_| panic!("GDI fallback must not run when WGC succeeds"),
+        )
+        .unwrap();
+        let persisted_wgc = persist_ladder_capture(
+            "snap-wgc-dwm",
+            &dir,
+            &wgc_raw_path,
+            &target,
+            logical_rect.clone(),
+            None,
+            wgc_output,
+        )
+        .unwrap();
+        assert_eq!(
+            persisted_wgc.capture.image_backend,
+            Some(CaptureBackendKind::WindowsWgc)
+        );
+        assert_eq!(persisted_wgc.capture.logical_rect, Some(dwm_rect.clone()));
+        assert_eq!(persisted_wgc.capture.source_logical_rect, Some(dwm_rect));
+        assert_eq!(persisted_wgc.capture.logical_to_pixel_scale, Some(1.0));
+        assert!(persisted_wgc.diagnostics.is_empty());
+
         let blank_raw_path = dir.join("snap-blank.png");
         let blank_output = run_capture_ladder(
             &target,
             |_| Err("WGC unavailable in session".to_string()),
-            |_| Ok(solid_frame(target.width, target.height, [0, 0, 0])),
+            |_| {
+                Ok(CapturedFrame::from_image(solid_frame(
+                    target.width,
+                    target.height,
+                    [0, 0, 0],
+                )))
+            },
         )
         .unwrap();
         let persisted_blank = persist_ladder_capture(

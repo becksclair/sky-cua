@@ -47,8 +47,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::capture_ladder::{
-    CaptureLadderFailure, CaptureTargetIdentity, PersistedCaptureOutput, empty_capture_for_backend,
-    persist_ladder_capture, run_capture_ladder,
+    CaptureLadderFailure, CaptureTargetIdentity, CapturedFrame, PersistedCaptureOutput,
+    empty_capture_for_backend, persist_ladder_capture, run_capture_ladder,
 };
 use crate::wgc::{self, WgcTarget};
 use crate::{session_presence::SessionPresenceManager, uia};
@@ -1215,7 +1215,7 @@ fn capture_desktop_blocking(
                 "Windows.Graphics.Capture requires a window or single-monitor target".to_string(),
             ),
         },
-        |_| capture_gdi_rgb(&source),
+        |_| capture_gdi_rgb(&source).map(CapturedFrame::from_image),
     )
     .map_err(CaptureRunError::from_ladder_failure)?;
 
