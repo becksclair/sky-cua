@@ -36,6 +36,29 @@ struct Session {
     generation: u64,
     idle_ttl: Duration,
     last_used: Instant,
+    reaping: bool,
+}
+
+impl Session {
+    fn is_expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_used) >= self.idle_ttl
+    }
+}
+
+/// Releases a session's `reaping` claim unless teardown was confirmed and the
+/// session was removed, so cancellation or host failure retries cleanly later.
+struct ReapClaimGuard<'a> {
+    sessions: &'a GuidanceSessions,
+    session_id: String,
+    completed: bool,
+}
+
+impl Drop for ReapClaimGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.sessions.release_reaping(&self.session_id);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -69,39 +92,34 @@ impl Drop for GuidanceTurnGuard<'_> {
 }
 
 impl GuidanceSessions {
-    fn has_expired(&self, now: Instant) -> bool {
-        let sessions = self.sessions.lock().unwrap();
-        sessions
-            .values()
-            .any(|session| now.duration_since(session.last_used) >= session.idle_ttl)
-    }
-
-    /// Returns IDs of idle sessions without removing them yet; callers remove
-    /// each session only once the overlay host confirms teardown.
-    fn expired_ids(&self, now: Instant) -> Vec<String> {
-        let sessions = self.sessions.lock().unwrap();
-        sessions
-            .iter()
-            .filter(|(_, session)| now.duration_since(session.last_used) >= session.idle_ttl)
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    fn close_if_expired(&self, session_id: &str, now: Instant) {
+    /// Claims one idle expired session for host teardown so concurrent reapers
+    /// do not send duplicate `SessionDisconnected` round trips and `authorize`
+    /// cannot resurrect it while teardown is in flight.
+    fn claim_next_expired(&self) -> Option<String> {
         let mut sessions = self.sessions.lock().unwrap();
-        if sessions
-            .get(session_id)
-            .is_some_and(|session| now.duration_since(session.last_used) >= session.idle_ttl)
-        {
-            sessions.remove(session_id);
+        let now = Instant::now();
+        let session_id = sessions
+            .iter()
+            .find(|(_, session)| !session.reaping && session.is_expired(now))
+            .map(|(id, _)| id.clone())?;
+        if let Some(session) = sessions.get_mut(&session_id) {
+            session.reaping = true;
+        }
+        Some(session_id)
+    }
+
+    fn release_reaping(&self, session_id: &str) {
+        if let Some(session) = self.sessions.lock().unwrap().get_mut(session_id) {
+            session.reaping = false;
         }
     }
 
-    fn open(&self, idle_ttl: Duration, now: Instant) -> Option<(String, String)> {
+    fn open(&self, idle_ttl: Duration) -> Option<(String, String)> {
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.len() >= MAC_GUIDANCE_MAX_SESSIONS {
             return None;
         }
+        let now = Instant::now();
         let session_id = uuid::Uuid::new_v4().simple().to_string();
         let caller_token = format!(
             "{}{}",
@@ -115,16 +133,21 @@ impl GuidanceSessions {
                 generation: 1,
                 idle_ttl,
                 last_used: now,
+                reaping: false,
             },
         );
         Some((session_id, caller_token))
     }
 
-    fn authorize(&self, session_id: &str, caller_token: &str, now: Instant) -> Auth {
+    fn authorize(&self, session_id: &str, caller_token: &str) -> Auth {
         let mut sessions = self.sessions.lock().unwrap();
+        let now = Instant::now();
         let Some(session) = sessions.get_mut(session_id) else {
             return Auth::Unknown;
         };
+        if session.reaping || session.is_expired(now) {
+            return Auth::Unknown;
+        }
         if !token_matches(&session.caller_token, caller_token) {
             return Auth::NotOwner;
         }
@@ -157,6 +180,15 @@ impl GuidanceSessions {
         if let Some(session) = self.sessions.lock().unwrap().get_mut(session_id) {
             session.last_used = Instant::now() - session.idle_ttl - Duration::from_secs(1);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_expired_for_tests(&self) -> (String, String) {
+        let (session_id, token) = self
+            .open(Duration::from_millis(1))
+            .expect("test session opens");
+        self.expire_for_tests(&session_id);
+        (session_id, token)
     }
 }
 
@@ -405,11 +437,12 @@ impl ServiceDaemon {
         request_deadline: Option<Instant>,
         cancel: Option<&CuaCancellation>,
     ) -> Result<(), GuidanceHostWaitError> {
-        let now = Instant::now();
-        if !self.guidance_sessions.has_expired(now) {
-            return Ok(());
-        }
-        for session_id in self.guidance_sessions.expired_ids(now) {
+        while let Some(session_id) = self.guidance_sessions.claim_next_expired() {
+            let mut claim = ReapClaimGuard {
+                sessions: &self.guidance_sessions,
+                session_id: session_id.clone(),
+                completed: false,
+            };
             let budget = remaining_budget(request_deadline, HOST_ROUND_TRIP_TIMEOUT);
             match self
                 .guidance_host(
@@ -424,18 +457,11 @@ impl ServiceDaemon {
                 .await
             {
                 Ok(reply) if reply.delivered => {
-                    self.guidance_sessions
-                        .close_if_expired(&session_id, Instant::now());
+                    self.guidance_sessions.close(&session_id);
+                    claim.completed = true;
                 }
                 Ok(_) => break,
-                Err(error) => {
-                    if matches!(error, GuidanceHostWaitError::Cancelled)
-                        || request_deadline.is_some_and(|d| Instant::now() >= d)
-                    {
-                        return Err(error);
-                    }
-                    break;
-                }
+                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -490,7 +516,6 @@ impl ServiceDaemon {
         }
 
         let op = action.op();
-        let now = Instant::now();
 
         // Authenticate before any host command: a refused caller never
         // reaches the overlay host.
@@ -541,10 +566,7 @@ impl ServiceDaemon {
         };
         let mut owner = None;
         if let Some((session_id, caller_token)) = owned {
-            match self
-                .guidance_sessions
-                .authorize(&session_id, caller_token, now)
-            {
+            match self.guidance_sessions.authorize(&session_id, caller_token) {
                 Auth::Ok { generation } => owner = Some((session_id, generation)),
                 Auth::Unknown => {
                     return cua_error_response(
@@ -574,7 +596,7 @@ impl ServiceDaemon {
                 let idle_ttl = Duration::from_millis(u64::from(
                     idle_ttl_ms.unwrap_or(MAC_GUIDANCE_DEFAULT_IDLE_TTL_MS),
                 ));
-                let Some((session_id, token)) = self.guidance_sessions.open(idle_ttl, now) else {
+                let Some((session_id, token)) = self.guidance_sessions.open(idle_ttl) else {
                     return cua_error_response(
                         "SKY_CUA_GUIDANCE_SESSION_LIMIT",
                         "too many open guidance sessions; close one first",

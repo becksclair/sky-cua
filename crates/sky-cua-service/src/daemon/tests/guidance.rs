@@ -777,3 +777,75 @@ async fn cancel_turn_and_deadline_bound_stalled_guidance_requests() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn expired_session_cannot_be_resurrected_after_transient_reap_failure() {
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let daemon = guidance_daemon(
+        mac_backend(),
+        OverlayController::new_for_tests_in_process_with_fail_flag(fail_next.clone()),
+    );
+    let session = open(&daemon).await;
+    assert!(ok(&daemon, upsert(&session, "stale")).await.accepted);
+    daemon.guidance_sessions.expire_for_tests(&session.0);
+
+    // Inject a transient host failure during reaping so the session remains
+    // tracked for retry; authorize must still reject it as expired.
+    fail_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        error_code(&daemon, upsert(&session, "resurrect")).await,
+        "SKY_CUA_GUIDANCE_UNKNOWN_SESSION"
+    );
+
+    // The next watchdog reap clears the session's host marks cleanly.
+    daemon
+        .reap_guidance_sessions(None, None)
+        .await
+        .expect("subsequent reap succeeds");
+    let anonymous = ok(
+        &daemon,
+        MacGuidanceAction::Status {
+            session_id: None,
+            caller_token: None,
+        },
+    )
+    .await;
+    assert_eq!(anonymous.host.active_mark_count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_host_reap_does_not_stack_double_timeout_without_deadline() {
+    let daemon = Arc::new(guidance_daemon(
+        mac_backend(),
+        OverlayController::new_for_tests_stalled(Duration::from_secs(2)),
+    ));
+    let _expired = daemon.guidance_sessions.open_expired_for_tests();
+
+    let started = std::time::Instant::now();
+    let resp = daemon
+        .handle(ServiceRequest::MacGuidance {
+            context: CuaRequestContext {
+                session_id: "guide-stalled-reap".into(),
+                turn_id: "turn-stalled-reap-1".into(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            action: Box::new(MacGuidanceAction::Status {
+                session_id: None,
+                caller_token: None,
+            }),
+        })
+        .await;
+    let elapsed = started.elapsed();
+
+    match resp {
+        ServiceResponse::Error { code, .. } => {
+            assert_eq!(code, "SKY_CUA_GUIDANCE_HOST_UNAVAILABLE");
+        }
+        other => panic!("expected SKY_CUA_GUIDANCE_HOST_UNAVAILABLE, got {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_millis(550),
+        "reap + action must not stack two HOST_ROUND_TRIP_TIMEOUT waits: {elapsed:?}"
+    );
+}
