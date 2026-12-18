@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         other => {
             eprintln!("unknown command: {other}");
-            eprintln!("usage: session_presence_probe [status|hold [seconds]]");
+            eprintln!("usage: windows_session_presence_probe [status|hold [seconds]]");
             std::process::exit(2);
         }
     }
@@ -54,6 +54,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(target_os = "windows"))]
 fn main() {
-    eprintln!("session_presence_probe is only available on Windows");
+    eprintln!("windows_session_presence_probe is only available on Windows");
     std::process::exit(2);
 }
