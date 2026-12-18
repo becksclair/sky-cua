@@ -23,6 +23,12 @@ use crate::target::stale;
 use crate::{ACTION_WAIT, AxRuntime, tree, vocab};
 use crate::{coords, permissions};
 
+/// Budget for an editor to publish a requested selection after acknowledging
+/// `AXSelectedTextRange`. Synchronous editors return on the first read and
+/// mismatched ranges fail immediately; only the unchanged pre-write range polls.
+const SELECTION_SETTLE: Duration = Duration::from_millis(500);
+const SELECTION_POLL: Duration = Duration::from_millis(10);
+
 #[derive(Clone, Copy, Debug)]
 pub enum IndexedAction {
     Press,
@@ -102,14 +108,78 @@ fn range(text: &str, offset: u32, length: u32) -> Result<CFRange, BackendError> 
 }
 
 fn read(element: &AxElement, deadline: Instant) -> Result<vocab::RawAttrs, BackendError> {
-    tree::read_element(
-        &tree::Names::new(),
-        element,
-        deadline,
-        &mut tree::WalkStats::default(),
-    )
-    .map(|(attrs, _, _)| attrs)
-    .map_err(|error| tree::ax_error(error, "indexed control"))
+    read_with_names(&tree::Names::new(), element, deadline)
+}
+
+fn read_with_names(
+    names: &tree::Names,
+    element: &AxElement,
+    deadline: Instant,
+) -> Result<vocab::RawAttrs, BackendError> {
+    tree::read_element(names, element, deadline, &mut tree::WalkStats::default())
+        .map(|(attrs, _, _)| attrs)
+        .map_err(|error| tree::ax_error(error, "indexed control"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SelectionPoll {
+    Matched,
+    Unchanged,
+    Unknown,
+}
+
+fn verify_selection_attrs(
+    before: &vocab::RawAttrs,
+    after: &vocab::RawAttrs,
+    expected: (isize, isize),
+) -> SelectionPoll {
+    if !after.selection_settable
+        || after.number_of_characters != before.number_of_characters
+        || after.value != before.value
+        || after.protected
+        || after.subrole != before.subrole
+        || after.role != before.role
+    {
+        return SelectionPoll::Unknown;
+    }
+    if after.selected_text_range == Some(expected) {
+        return SelectionPoll::Matched;
+    }
+    if after.selected_text_range == before.selected_text_range {
+        return SelectionPoll::Unchanged;
+    }
+    SelectionPoll::Unknown
+}
+
+fn settle_selection(
+    before: &vocab::RawAttrs,
+    expected: (isize, isize),
+    settle: Instant,
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+    mut read_once: impl FnMut() -> Result<vocab::RawAttrs, BackendError>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), BackendError> {
+    let limit = settle.min(deadline);
+    loop {
+        if now() >= deadline {
+            return Err(unknown());
+        }
+        let after = read_once()?;
+        if now() >= deadline {
+            return Err(unknown());
+        }
+        match verify_selection_attrs(before, &after, expected) {
+            SelectionPoll::Matched => return Ok(()),
+            SelectionPoll::Unknown => return Err(unknown()),
+            SelectionPoll::Unchanged => {}
+        }
+        let remaining = limit.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return Err(unknown());
+        }
+        sleep(SELECTION_POLL.min(remaining));
+    }
 }
 
 fn validate_control(
@@ -300,7 +370,8 @@ impl AxRuntime {
                 }
                 Ok(())
             };
-            let attrs = read(&element, deadline)?;
+            let names = tree::Names::new();
+            let attrs = read_with_names(&names, &element, deadline)?;
             if matches!(action, IndexedAction::Select { .. })
                 && node
                     .semantic_actions
@@ -344,7 +415,12 @@ impl AxRuntime {
                 watch.baseline(guard)?;
                 // A separate evidence getter can move the same retained
                 // control or withdraw its action without changing its stamp.
-                validate_control(&node, &read(&element, deadline)?, &capture, action)?;
+                validate_control(
+                    &node,
+                    &read_with_names(&names, &element, deadline)?,
+                    &capture,
+                    action,
+                )?;
                 watch.before_press(context, guard, &observed, &element, &stamp)?;
             }
             begin_write(&writing, guard)?;
@@ -354,38 +430,24 @@ impl AxRuntime {
                     .map_err(|_| unknown())?;
                 // Some editors acknowledge the write before publishing
                 // the range. Only the unchanged old range warrants a reread.
-                let settle = deadline.min(Instant::now() + crate::scroll::SETTLE);
-                loop {
-                    guard.ensure_wanted()?;
-                    if Instant::now() >= settle {
-                        return Err(unknown());
-                    }
-                    check_editor()?;
-                    let after = read(&element, settle)?;
-                    // A readback getter can switch windows while publishing the range.
-                    check_editor()?;
-                    guard.ensure_wanted()?;
-                    if Instant::now() >= settle
-                        || !after.selection_settable
-                        || after.number_of_characters != attrs.number_of_characters
-                        || after.value != attrs.value
-                        || after.protected
-                        || after.subrole != attrs.subrole
-                        || after.role != attrs.role
-                    {
-                        return Err(unknown());
-                    }
-                    if after.selected_text_range == Some((span.location, span.length)) {
-                        break;
-                    }
-                    if after.selected_text_range != attrs.selected_text_range {
-                        return Err(unknown());
-                    }
-                    std::thread::sleep(
-                        Duration::from_millis(10)
-                            .min(settle.saturating_duration_since(Instant::now())),
-                    );
-                }
+                let settle = deadline.min(Instant::now() + SELECTION_SETTLE);
+                settle_selection(
+                    &attrs,
+                    (span.location, span.length),
+                    settle,
+                    deadline,
+                    Instant::now,
+                    || {
+                        guard.ensure_wanted()?;
+                        check_editor()?;
+                        let after = read_with_names(&names, &element, deadline)?;
+                        // A readback getter can switch windows while publishing the range.
+                        check_editor()?;
+                        guard.ensure_wanted()?;
+                        Ok(after)
+                    },
+                    std::thread::sleep,
+                )?;
                 guard.confirm_effect();
                 return Ok(ResultKind::Acknowledged(format!(
                     "Verified UTF-16 selection at offset {} with length {}.",
@@ -575,6 +637,225 @@ mod tests {
             },
         ] {
             assert!(validate(&unavailable, &unavailable, select).is_err());
+        }
+    }
+
+    fn editor_attrs(selected_text_range: Option<(isize, isize)>) -> RawAttrs {
+        RawAttrs {
+            role: Some("AXTextArea".into()),
+            value: Some(RawValue::Text("a😀e\u{301}\nz".into())),
+            number_of_characters: Some(7),
+            selected_text_range,
+            value_settable: Some(true),
+            selection_settable: true,
+            focused: Some(true),
+            ..attrs()
+        }
+    }
+
+    #[test]
+    fn selection_settle_accepts_late_match_including_final_read_after_oversleep() {
+        let before = editor_attrs(Some((0, 0)));
+        let matched = editor_attrs(Some((1, 2)));
+        let start = Instant::now();
+        let settle = start + SELECTION_SETTLE;
+        let deadline = start + ACTION_WAIT;
+
+        let mut sleeps = 0;
+        settle_selection(
+            &before,
+            (1, 2),
+            settle,
+            deadline,
+            || start,
+            || Ok(matched.clone()),
+            |_| sleeps += 1,
+        )
+        .unwrap();
+        assert_eq!(sleeps, 0);
+
+        settle_selection(
+            &before,
+            (0, 0),
+            settle,
+            deadline,
+            || start,
+            || Ok(before.clone()),
+            |_| panic!("same-range selection should not sleep"),
+        )
+        .unwrap();
+
+        // Simulate macOS timer coalescing oversleeping each 10 ms poll to 40 ms
+        // so the final sleep wakes past `settle` (before `deadline`) after the
+        // editor publishes the requested range.
+        let clock = std::cell::Cell::new(start);
+        let mut reads = 0usize;
+        let mut sleep_calls = 0usize;
+        settle_selection(
+            &before,
+            (1, 2),
+            settle,
+            deadline,
+            || clock.get(),
+            || {
+                reads += 1;
+                if clock.get() >= settle {
+                    Ok(matched.clone())
+                } else {
+                    Ok(before.clone())
+                }
+            },
+            |delay| {
+                assert!(delay <= SELECTION_POLL);
+                sleep_calls += 1;
+                clock.set(clock.get() + Duration::from_millis(40));
+            },
+        )
+        .unwrap();
+        assert!(clock.get() >= settle && clock.get() < deadline);
+        assert_eq!(reads, sleep_calls + 1);
+    }
+
+    #[test]
+    fn selection_settle_rejects_wrong_range_immediately_without_retrying() {
+        let before = editor_attrs(Some((0, 0)));
+        let start = Instant::now();
+        let settle = start + SELECTION_SETTLE;
+        let deadline = start + ACTION_WAIT;
+
+        for wrong in [Some((3, 2)), Some((1, 4)), Some((3, 4)), None] {
+            let err = settle_selection(
+                &before,
+                (1, 2),
+                settle,
+                deadline,
+                || start,
+                || Ok(editor_attrs(wrong)),
+                |_| panic!("wrong range must not retry"),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+        }
+
+        let clock = std::cell::Cell::new(start);
+        let mut reads = 0usize;
+        let err = settle_selection(
+            &before,
+            (1, 2),
+            settle,
+            deadline,
+            || clock.get(),
+            || {
+                reads += 1;
+                if reads < 3 {
+                    Ok(before.clone())
+                } else {
+                    Ok(editor_attrs(Some((3, 4))))
+                }
+            },
+            |delay| clock.set(clock.get() + delay),
+        )
+        .unwrap_err();
+        assert_eq!(reads, 3);
+        assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+    }
+
+    #[test]
+    fn selection_settle_fails_closed_on_timeout_deadline_or_editor_change() {
+        let before = editor_attrs(Some((0, 0)));
+        let matched = editor_attrs(Some((1, 2)));
+        let start = Instant::now();
+        let settle = start + SELECTION_SETTLE;
+        let deadline = start + ACTION_WAIT;
+
+        let clock = std::cell::Cell::new(start);
+        let mut reads = 0usize;
+        let mut sleeps = 0usize;
+        let err = settle_selection(
+            &before,
+            (1, 2),
+            settle,
+            deadline,
+            || clock.get(),
+            || {
+                reads += 1;
+                Ok(before.clone())
+            },
+            |_| {
+                sleeps += 1;
+                clock.set(clock.get() + Duration::from_millis(120));
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+        assert!(clock.get() >= settle);
+        assert_eq!(reads, sleeps + 1);
+
+        let err = settle_selection(
+            &before,
+            (1, 2),
+            settle,
+            start,
+            || start,
+            || panic!("expired deadline must not read"),
+            |_| panic!("expired deadline must not sleep"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+
+        let clock = std::cell::Cell::new(start);
+        let err = settle_selection(
+            &before,
+            (1, 2),
+            settle,
+            deadline,
+            || clock.get(),
+            || {
+                clock.set(deadline);
+                Ok(matched.clone())
+            },
+            |_| panic!("expired deadline must not sleep"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+
+        for bad in [
+            RawAttrs {
+                selection_settable: false,
+                ..matched.clone()
+            },
+            RawAttrs {
+                number_of_characters: Some(6),
+                ..matched.clone()
+            },
+            RawAttrs {
+                value: Some(RawValue::Text("other".into())),
+                ..matched.clone()
+            },
+            RawAttrs {
+                protected: true,
+                ..matched.clone()
+            },
+            RawAttrs {
+                subrole: Some("AXSecureTextField".into()),
+                ..matched.clone()
+            },
+            RawAttrs {
+                role: Some("AXTextField".into()),
+                ..matched.clone()
+            },
+        ] {
+            let err = settle_selection(
+                &before,
+                (1, 2),
+                settle,
+                deadline,
+                || start,
+                || Ok(bad.clone()),
+                |_| panic!("invalid post-write state must not retry"),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
         }
     }
 }

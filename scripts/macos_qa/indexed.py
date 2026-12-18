@@ -416,7 +416,7 @@ class Scene:
         if case == "sheet":
             command("sheet")
             time.sleep(0.5)
-        if case in {"identified", "sensitive", "deferred", "deferred-redirect"}:
+        if case in {"identified", "sensitive", "deferred", "deferred-wrong", "deferred-redirect"}:
             command(case)
         shot = self.observe(case)
         selected = target(shot["projection"]["elements"], kind)
@@ -439,7 +439,16 @@ class Scene:
             else:
                 assert parent["name"] == "Record B"
             assert state()["record"] == 11
-        elif case in {"disable", "reuse", "redirect", "replace", "drift", "normalize", "delay"}:
+        elif case in {
+            "disable",
+            "reuse",
+            "redirect",
+            "replace",
+            "drift",
+            "normalize",
+            "wrong-range",
+            "delay",
+        }:
             command(case)
         elif case == "superseded":
             self.desktop.observe(self.sibling)
@@ -494,7 +503,13 @@ class Scene:
         assert -1 not in before["texts"]
         if case == "deferred-redirect":
             assert not before["redirected"] and after["redirected"]
-        if expected == "range" and (not error or case in {"deferred-redirect", "deferred-window"}):
+        if case == "wrong-range":
+            ranges[2] = [3, 2]
+        elif case == "deferred-wrong":
+            ranges[2] = [3, 4]
+        elif expected == "range" and (
+            not error or case in {"deferred-redirect", "deferred-window"}
+        ):
             ranges[2] = [fields["offset"], fields["length"]]
         if range_fault:
             assert "select_text" in selected["semantic_actions"] and not before["rangeReads"]
@@ -580,7 +595,9 @@ def run_indexed() -> None:
             for case in ("drift", "replace", "redirect"):
                 run(case, "editor", None, "SnapshotStale", offset=1, length=2)
             run("normalize", "editor", "range", UNKNOWN, offset=1, length=2)
+            run("wrong-range", "editor", "range", UNKNOWN, offset=1, length=2)
             run("deferred", "editor", "range", offset=1, length=2)
+            run("deferred-wrong", "editor", "range", UNKNOWN, offset=1, length=2)
             run("deferred-redirect", "editor", "range", UNKNOWN, offset=1, length=2)
             run("deferred-window", "editor", "range", UNKNOWN, offset=1, length=2)
             run("window-during", "editor", None, "SnapshotStale", offset=1, length=2)
