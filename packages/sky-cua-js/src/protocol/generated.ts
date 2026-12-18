@@ -511,11 +511,239 @@ export type MacOperatorSessionResponse = {
   result: OperatorSessionResult;
 };
 
+/** Negotiated independently of every input capability (`mac.guidance.v1`). */
+export const MAC_GUIDANCE_V1 = "mac.guidance.v1" as const;
+export const MAC_GUIDANCE_MAX_MARK_ID_BYTES = 63 as const;
+export const MAC_GUIDANCE_MAX_PRESENT_WAIT_MS = 2_000 as const;
+export const MAC_GUIDANCE_MIN_IDLE_TTL_MS = 1_000 as const;
+export const MAC_GUIDANCE_MAX_IDLE_TTL_MS = 3_600_000 as const;
+export const GUIDANCE_MIN_TTL_MS = 100 as const;
+export const GUIDANCE_MAX_TTL_MS = 60_000 as const;
+export const GUIDANCE_MAX_PENDING_DECISION_TTL_MS = 30_000 as const;
+
+export type GuidancePoint = { x: number; y: number };
+
+export type GuidanceRect = { x: number; y: number; width: number; height: number };
+
+export type GuidanceTone = "guide" | "emphasis" | "pending_decision";
+
+export type GuidanceAuthority = "guide_only" | "pending_decision_feedback_only";
+
+export type GuidanceMarkKindTag =
+  | "point"
+  | "halo"
+  | "rectangle"
+  | "arrow"
+  | "label"
+  | "ink_stroke"
+  | "pending_decision";
+
+export type GuidanceCoordinateUnit =
+  | "desktop_logical_points"
+  | "output_local_points"
+  | "target_relative_normalized"
+  | "target_relative_logical_points"
+  | "pixel_region";
+
+export type GuidancePixelTransform = {
+  origin_x: number;
+  origin_y: number;
+  scale_x: number;
+  scale_y: number;
+  mapping_id?: string;
+};
+
+export type GuidanceAnchor =
+  | { mode: "target_relative"; normalized?: boolean }
+  | { mode: "pixel_region"; unit: GuidanceCoordinateUnit; transform: GuidancePixelTransform }
+  | { mode: "desktop_logical" }
+  | { mode: "output_local" };
+
+export type GuidanceTargetRef = {
+  window_id?: string;
+  control_id?: string;
+  target_revision?: number;
+  owner_pid?: number;
+};
+
+export type GuidanceMarkGeometry =
+  | { kind: "point"; position: GuidancePoint; radius_px?: number }
+  | { kind: "halo"; center: GuidancePoint; radius_px: number }
+  | { kind: "rectangle"; bounds: GuidanceRect; corner_radius_px?: number }
+  | { kind: "arrow"; from: GuidancePoint; to: GuidancePoint }
+  | { kind: "label"; position: GuidancePoint; text: string }
+  | { kind: "ink_stroke"; points: GuidancePoint[]; width_px?: number }
+  | { kind: "pending_decision"; bounds: GuidanceRect; decision_id: string; action_hint?: string };
+
+/** Caller-supplied mark. Scope and authority are service-owned. */
+export type GuidanceMarkInput = {
+  id: string;
+  target?: GuidanceTargetRef;
+  screen_id?: string;
+  anchor?: GuidanceAnchor;
+  geometry: GuidanceMarkGeometry;
+  tone?: GuidanceTone;
+  ttl_ms?: number;
+  reduced_motion?: boolean;
+  require_capture_exclusion?: boolean;
+};
+
+export type PendingDecisionOutcome = "approved" | "refused" | "stopped" | "superseded" | "target_stale";
+
+export type GuidanceClearReason =
+  | "explicit_clear"
+  | "expired"
+  | "refused"
+  | "stopped"
+  | "superseded"
+  | "target_stale"
+  | "target_disappeared"
+  | "target_moved_without_transform"
+  | "target_ambiguous"
+  | "owner_changed"
+  | "inactive_space"
+  | "screen_locked"
+  | "permission_lost"
+  | "disconnected"
+  | "capture_exclusion_unsupported"
+  | "capture_barrier_hidden"
+  | "session_mismatch";
+
+export type MacGuidanceOp =
+  | "open"
+  | "upsert"
+  | "remove"
+  | "pending_decision"
+  | "resolve_decision"
+  | "clear_session"
+  | "clear_all"
+  | "status"
+  | "close";
+
+export type MacGuidanceAction =
+  | { op: "open"; idle_ttl_ms?: number }
+  | {
+      op: "upsert";
+      session_id: string;
+      caller_token: string;
+      mark: GuidanceMarkInput;
+      generation?: number;
+      wait_ms?: number;
+    }
+  | { op: "remove"; session_id: string; caller_token: string; mark_id: string; wait_ms?: number }
+  | {
+      op: "pending_decision";
+      session_id: string;
+      caller_token: string;
+      mark_id: string;
+      decision_id: string;
+      bounds: GuidanceRect;
+      target?: GuidanceTargetRef;
+      screen_id?: string;
+      anchor?: GuidanceAnchor;
+      action_hint?: string;
+      ttl_ms?: number;
+      require_capture_exclusion?: boolean;
+      wait_ms?: number;
+    }
+  | {
+      op: "resolve_decision";
+      session_id: string;
+      caller_token: string;
+      decision_id: string;
+      outcome: PendingDecisionOutcome;
+      wait_ms?: number;
+    }
+  | { op: "clear_session"; session_id: string; caller_token: string; generation?: number; wait_ms?: number }
+  | { op: "clear_all"; session_id: string; caller_token: string; wait_ms?: number }
+  | { op: "status"; session_id?: string; caller_token?: string }
+  | { op: "close"; session_id: string; caller_token: string; wait_ms?: number };
+
+export type MacGuidanceRequest = {
+  type: "mac_guidance";
+  context: RequestContext;
+  action: MacGuidanceAction;
+};
+
+export type GuidanceCapabilities = {
+  supported: boolean;
+  guide_only_no_input: boolean;
+  capture_exclusion_proven: boolean;
+  safe_capture_barrier: boolean;
+  reduced_motion: boolean;
+  max_marks: number;
+  max_text_bytes: number;
+  max_stroke_points: number;
+  max_memory_bytes: number;
+  max_ttl_ms: number;
+  max_updates_per_sec: number;
+  max_paint_cost_units: number;
+  supported_mark_kinds?: GuidanceMarkKindTag[];
+};
+
+export type MacGuidanceCaptureProtection = "window_server_exclusion" | "service_capture_barrier" | "none";
+
+export type MacGuidanceHostState = {
+  available: boolean;
+  visible_overlay: boolean;
+  click_through: boolean;
+  capture_hidden: boolean;
+  screen_locked: boolean;
+  permission_lost: boolean;
+  reduced_motion: boolean;
+  active_mark_count: number;
+};
+
+export type MacGuidanceTiming = {
+  service_us: number;
+  host_round_trip_us?: number;
+  presented?: boolean;
+  present_us?: number;
+  first_paint_us?: number;
+  clear_us?: number;
+};
+
+export type MacGuidanceMark = {
+  id: string;
+  generation: number;
+  kind: GuidanceMarkKindTag;
+  authority: GuidanceAuthority;
+  visible: boolean;
+  hidden_reason?: GuidanceClearReason;
+  decision_id?: string;
+  first_paint_us?: number;
+  expires_at_ms: number;
+};
+
+export type MacGuidanceResult = {
+  op: MacGuidanceOp;
+  /** False when the overlay host refused the change; see `diagnostics`. */
+  accepted: boolean;
+  session_id?: string;
+  /** Returned once, by `open`. */
+  caller_token?: string;
+  generation?: number;
+  capabilities?: GuidanceCapabilities;
+  capture_protection: MacGuidanceCaptureProtection;
+  host: MacGuidanceHostState;
+  marks: MacGuidanceMark[];
+  timing: MacGuidanceTiming;
+  diagnostics: WindowActionDiagnostic[];
+};
+
+export type MacGuidanceResponse = {
+  type: "mac_guidance";
+  session_id: string;
+  turn_id: string;
+  result: MacGuidanceResult;
+};
+
 export type ServiceRequest =
   | { type: "list_windows" }
   | MacAppShotRequest
   | MacCompactMapRequest
   | MacOperatorSessionRequest
+  | MacGuidanceRequest
   | MacActionRequest
   | HealthRequest
   | ClickRequest
@@ -531,6 +759,7 @@ export type ServiceRequest =
 
 export type CuaJsCapability =
   | typeof SERVICE_PROTOCOL.mac.capabilities[number]
+  | typeof MAC_GUIDANCE_V1
   | "appshot_capture.v1"
   | "action.held_key"
   | "action.post_action_sleep_ms"
@@ -717,7 +946,9 @@ export type BackendServiceErrorCode =
   | "SKY_CUA_OPERATOR_FOREIGN"
   | "SKY_CUA_OPERATOR_BUSY"
   | "SKY_CUA_OPERATOR_NOT_READY"
-  | "SKY_CUA_OPERATOR_INPUT_BUSY";
+  | "SKY_CUA_OPERATOR_INPUT_BUSY"
+  | "SKY_CUA_GUIDANCE_NOT_OWNER"
+  | "SKY_CUA_GUIDANCE_UNKNOWN_SESSION";
 
 export type ServiceErrorCode = CuaJsServiceErrorCode | BackendServiceErrorCode;
 
@@ -742,6 +973,7 @@ export type ServiceResponse =
   | { type: "mac_action"; session_id: string; turn_id: string; snapshot_id: string; outcome: WindowActionOutcome; effect?: MacEffectReceipt }
   | MacCompactMapResponse
   | MacOperatorSessionResponse
+  | MacGuidanceResponse
   | HealthResponse
   | ActionResponse
   | GetScreenshotResponse
@@ -772,6 +1004,7 @@ export const REQUEST_IDEMPOTENCY: Readonly<Record<
   mac_appshot: "idempotent_read",
   mac_compact_map: "idempotent_read",
   mac_operator_session: "non_idempotent_mutation",
+  mac_guidance: "non_idempotent_mutation",
   mac_action: "non_idempotent_mutation",
   click: "non_idempotent_mutation",
   drag: "non_idempotent_mutation",
@@ -1971,6 +2204,7 @@ export const SERVICE_PROTOCOL = {
       "mac_appshot": "idempotent_read",
       "mac_compact_map": "idempotent_read",
       "mac_operator_session": "non_idempotent_mutation",
+      "mac_guidance": "non_idempotent_mutation",
       "mac_action": "non_idempotent_mutation",
       "click": "non_idempotent_mutation",
       "drag": "non_idempotent_mutation",
@@ -2030,6 +2264,7 @@ export const SERVICE_PROTOCOL = {
       "get_app_state",
       "list_apps",
       "move",
+      "openGuidance",
       "openOperatorSession",
       "perform_action",
       "perform_secondary_action",

@@ -358,6 +358,8 @@ impl GuidanceStore {
             last_clear_us: self.last_clear_us,
             marks,
             counters: self.counters.clone(),
+            revision: self.revision,
+            presented_revision: self.last_presented_revision,
         }
     }
 

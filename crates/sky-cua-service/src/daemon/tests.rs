@@ -31,6 +31,7 @@ use tokio::sync::Notify;
 
 mod app_launch;
 mod appshot_fence;
+mod guidance;
 mod mac_cua;
 #[cfg(target_os = "macos")]
 mod macos_observe;
@@ -2745,6 +2746,7 @@ fn daemon_with_phone_and_overlay(
         cua_cancellations: std::sync::Mutex::new(std::collections::HashMap::new()),
         operator: Default::default(),
         public_operator: Default::default(),
+        guidance_sessions: Default::default(),
         cua_screenshot_planes: std::sync::Mutex::new(std::collections::HashMap::new()),
         browser_health_paths: Default::default(),
         browser_control_mode: Ok(crate::browser::BrowserControlMode::Browse),

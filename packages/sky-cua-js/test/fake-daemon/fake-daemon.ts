@@ -23,6 +23,7 @@ export class FakeDaemon {
   readonly path: string;
   readonly requests: TransportRequest[] = [];
   readonly connectionIds: Socket[] = [];
+  private readonly closedSockets = new WeakSet<Socket>();
   private readonly options: FakeDaemonOptions;
   private server: Server | undefined;
 
@@ -65,6 +66,10 @@ export class FakeDaemon {
 
   private handleConnection(socket: Socket): void {
     this.connectionIds.push(socket);
+    socket.on("error", () => {});
+    socket.once("close", () => {
+      this.closedSockets.add(socket);
+    });
     let buffer = "";
     socket.on("data", (chunk: Uint8Array) => {
       buffer += Buffer.from(chunk).toString("utf8");
@@ -98,6 +103,9 @@ export class FakeDaemon {
     }
     if (response === undefined) {
       response = defaultResponse(request);
+    }
+    if (this.closedSockets.has(socket)) {
+      return;
     }
     const encoded = `${JSON.stringify(response)}\n`;
     if (this.options.fragmentResponses === true) {
@@ -199,6 +207,32 @@ function defaultResponse(request: TransportRequest): TransportResponse {
           events: [],
           last_seq: 1,
           missed_events: 0
+        }
+      };
+    case "mac_guidance":
+      return {
+        type: "mac_guidance",
+        session_id: request.context.session_id,
+        turn_id: request.context.turn_id,
+        result: {
+          op: request.action.op,
+          accepted: true,
+          session_id: "gd-1",
+          ...(request.action.op === "open" ? { caller_token: "gd-tok-1" } : {}),
+          capture_protection: "window_server_exclusion",
+          host: {
+            available: true,
+            visible_overlay: false,
+            click_through: true,
+            capture_hidden: false,
+            screen_locked: false,
+            permission_lost: false,
+            reduced_motion: false,
+            active_mark_count: 0
+          },
+          marks: [],
+          timing: { service_us: 100 },
+          diagnostics: []
         }
       };
     default:

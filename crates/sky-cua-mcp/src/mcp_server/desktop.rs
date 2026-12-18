@@ -81,6 +81,13 @@ impl<S: DaemonClient> McpService for Call<S> {
     }
 
     fn call(&self, request: &ServiceRequest) -> Result<ServiceResponse> {
+        if matches!(request, ServiceRequest::MacGuidance { .. }) {
+            return self.service.call_mcp_action(
+                request,
+                self.cancel.clone(),
+                &[sky_cua_platform::model::MAC_GUIDANCE_V1],
+            );
+        }
         if matches!(request, ServiceRequest::MacOperatorSession { .. }) {
             return self.service.call_mcp_action(
                 request,
@@ -176,5 +183,93 @@ impl<S: DaemonClient> McpService for Call<S> {
 
     fn is_isolated(&self) -> bool {
         self.service.is_isolated()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use sky_cua_platform::model::{
+        CuaRequestContext, MAC_GUIDANCE_V1, MacGuidanceAction, MacGuidanceCaptureProtection,
+        MacGuidanceHostState, MacGuidanceOp, MacGuidanceResult, MacGuidanceTiming,
+    };
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct RecordingDaemon {
+        capabilities_requested: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl McpService for RecordingDaemon {
+        fn call(&self, _request: &ServiceRequest) -> Result<ServiceResponse> {
+            unreachable!("guidance must use call_mcp_action for capability negotiation")
+        }
+    }
+
+    impl DaemonClient for RecordingDaemon {
+        fn call_mcp_action(
+            &self,
+            request: &ServiceRequest,
+            _cancel: Arc<CuaCancellation>,
+            required_capabilities: &[&str],
+        ) -> Result<ServiceResponse> {
+            self.capabilities_requested.lock().unwrap().push(
+                required_capabilities
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+            );
+            let ServiceRequest::MacGuidance { context, .. } = request else {
+                panic!("expected MacGuidance request");
+            };
+            Ok(ServiceResponse::MacGuidance {
+                session_id: context.session_id.clone(),
+                turn_id: context.turn_id.clone(),
+                result: Box::new(MacGuidanceResult {
+                    op: MacGuidanceOp::Status,
+                    accepted: true,
+                    session_id: None,
+                    caller_token: None,
+                    generation: None,
+                    capabilities: None,
+                    capture_protection: MacGuidanceCaptureProtection::None,
+                    host: MacGuidanceHostState::default(),
+                    marks: Vec::new(),
+                    timing: MacGuidanceTiming::default(),
+                    diagnostics: Vec::new(),
+                }),
+            })
+        }
+
+        fn reader_gone(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn mac_guidance_negotiates_only_guidance_capability() {
+        let daemon = RecordingDaemon::default();
+        let calls = Calls::default();
+        let call = calls.prepare(daemon.clone(), &serde_json::json!({"id": 1}), "conn-1");
+        let request = ServiceRequest::MacGuidance {
+            context: CuaRequestContext {
+                session_id: "mcp-conn-1".to_string(),
+                turn_id: "t1".to_string(),
+                appshot_id: None,
+                deadline_ms: None,
+            },
+            action: Box::new(MacGuidanceAction::Status {
+                session_id: None,
+                caller_token: None,
+            }),
+        };
+        let reply = call.call(&request).expect("mac guidance call");
+        assert!(matches!(reply, ServiceResponse::MacGuidance { .. }));
+        assert_eq!(
+            *daemon.capabilities_requested.lock().unwrap(),
+            vec![vec![MAC_GUIDANCE_V1.to_string()]]
+        );
     }
 }

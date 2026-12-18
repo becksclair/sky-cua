@@ -85,6 +85,7 @@ FUNCTIONAL_SUITES = (
     "dialogs-installed",
     "display-recovery",
     "gestures",
+    "guidance",
     "indexed",
     "menu",
     "observation",

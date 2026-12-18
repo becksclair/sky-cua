@@ -62,6 +62,12 @@ open an interruptible operator session (`desktop_operator_session` in MCP, or
   planning again. When controls cannot explain a canvas or unlabeled target,
   fall back to `observe(surface="desktop")` + `desktop_pointer`. Always `close`
   the operator session when finished so the window and takeover tap are released.
+- **Guide-only pointing & pending-decision feedback (macOS):** use
+  `desktop_guidance` in MCP or `sky.openGuidance()` in JS to highlight controls,
+  draw arrows/labels, or show a `pending_decision` target mark while approval is
+  pending — without stealing focus, blocking input, or authorizing any click.
+  Always clear with `resolve_decision` / `close`; pending-decision marks are
+  feedback only and never evidence that an action ran.
 Report missing access before continuing.
 
 ## Mandatory plan fields

@@ -63,6 +63,7 @@ for suite in "${suites[@]}"; do
         engines | chromium | electron) need tests "${daemon[@]}" Fixture engines ;;
         all) need tests "${daemon[@]}" Fixture Dialogs engines ;;
         overlay) need tests sky-cua-overlay-host Fixture OverlayFixture OrderTrace.dylib ;;
+        guidance) need tests "${daemon[@]}" Fixture OverlayFixture ;;
         menu) need tests "${daemon[@]}" Fixture OverlayFixture ;;
         cold) need tests "${daemon[@]}" Fixture ColdCover engines ;;
         scroll) need tests "${daemon[@]}" Fixture ScrollFixture engines ;;

@@ -72,6 +72,7 @@ function actionResponse(
         | "mac_appshot"
         | "mac_compact_map"
         | "mac_operator_session"
+        | "mac_guidance"
         | "mac_action"
         | "list_windows";
     }
@@ -1001,7 +1002,7 @@ describe("Node 24 release surface", () => {
     expect(result.exitCode).toBe(1);
     expect(rerun.exitCode).toBe(0);
     expect(new TextDecoder().decode(rerun.stdout)).toEqual(
-      "[\"activate_window\",\"appshot_capture\",\"click\",\"compactMap\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"openOperatorSession\",\"perform_action\",\"perform_secondary_action\",\"press\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
+      "[\"activate_window\",\"appshot_capture\",\"click\",\"compactMap\",\"drag\",\"drag_between\",\"get_app_state\",\"list_apps\",\"move\",\"openGuidance\",\"openOperatorSession\",\"perform_action\",\"perform_secondary_action\",\"press\",\"press_key\",\"scroll\",\"select_text\",\"set_value\",\"type_text\"]\n"
     );
   });
 });

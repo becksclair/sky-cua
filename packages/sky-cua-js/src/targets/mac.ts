@@ -5,11 +5,17 @@ import { invalidArgument, SkyCuaError } from "../errors";
 import {
   type AppShotCaptureResult,
   type CompactContextUpdate,
+  type GuidanceAnchor,
+  type GuidanceMarkInput,
+  type GuidanceRect,
+  type GuidanceTargetRef,
   type MacAppShot,
   type MacAppShotRequest,
   type MacCompactMapOptions,
   type MacEffect,
   type MacEffectReceipt,
+  type MacGuidanceAction,
+  type MacGuidanceResult,
   type MacOperation,
   type MacSequenceStep,
   type MacWindow,
@@ -21,7 +27,16 @@ import {
   type OperatorSessionMode,
   type OperatorSessionPhase,
   type OperatorSessionResult,
-  type WindowActionOutcome
+  type PendingDecisionOutcome,
+  type WindowActionOutcome,
+  GUIDANCE_MAX_PENDING_DECISION_TTL_MS,
+  GUIDANCE_MAX_TTL_MS,
+  GUIDANCE_MIN_TTL_MS,
+  MAC_GUIDANCE_MAX_IDLE_TTL_MS,
+  MAC_GUIDANCE_MAX_MARK_ID_BYTES,
+  MAC_GUIDANCE_MAX_PRESENT_WAIT_MS,
+  MAC_GUIDANCE_MIN_IDLE_TTL_MS,
+  MAC_GUIDANCE_V1
 } from "../protocol/generated";
 import { SkyCuaTransport } from "../transport/ndjson-client";
 import {
@@ -116,6 +131,40 @@ export type MacOperatorSessionHandle = {
   close(options?: MacOptions): Promise<OperatorSessionResult>;
 };
 
+export type MacGuidanceOpenInput = { idle_ttl_ms?: number };
+export type MacGuidanceWaitInput = { wait_ms?: number };
+export type MacGuidanceUpsertInput = { mark: GuidanceMarkInput; generation?: number; wait_ms?: number };
+export type MacGuidanceRemoveInput = { mark_id: string; wait_ms?: number };
+export type MacGuidancePendingDecisionInput = Omit<
+  Extract<MacGuidanceAction, { op: "pending_decision" }>,
+  "op" | "session_id" | "caller_token"
+>;
+export type MacGuidanceResolveDecisionInput = {
+  decision_id: string;
+  outcome: PendingDecisionOutcome;
+  wait_ms?: number;
+};
+export type MacGuidanceClearSessionInput = { generation?: number; wait_ms?: number };
+
+/**
+ * Guide-only overlay session (`mac.guidance.v1`). Marks are feedback only:
+ * nothing here grants input, focus, or activation authority.
+ */
+export type MacGuidanceHandle = {
+  readonly session_id: string;
+  readonly caller_token: string;
+  readonly initial: MacGuidanceResult;
+  readonly state: MacGuidanceResult;
+  upsert(input: MacGuidanceUpsertInput, options?: MacOptions): Promise<MacGuidanceResult>;
+  remove(input: MacGuidanceRemoveInput, options?: MacOptions): Promise<MacGuidanceResult>;
+  pendingDecision(input: MacGuidancePendingDecisionInput, options?: MacOptions): Promise<MacGuidanceResult>;
+  resolveDecision(input: MacGuidanceResolveDecisionInput, options?: MacOptions): Promise<MacGuidanceResult>;
+  clearSession(input?: MacGuidanceClearSessionInput, options?: MacOptions): Promise<MacGuidanceResult>;
+  clearAll(input?: MacGuidanceWaitInput, options?: MacOptions): Promise<MacGuidanceResult>;
+  status(options?: MacOptions): Promise<MacGuidanceResult>;
+  close(input?: MacGuidanceWaitInput, options?: MacOptions): Promise<MacGuidanceResult>;
+};
+
 type Kind = MacOperation["kind"];
 type Input<K extends Kind> = { observation: MacObservation; background_only?: boolean } &
   (K extends "press" | "perform_action" ? { effect?: MacEffect } : {}) & Omit<Extract<MacOperation, { kind: K }>, "kind">;
@@ -127,6 +176,7 @@ export type MacClient = { [K in Kind]: Action<K> } & {
   appshot_capture: Capture;
   compactMap(input: MacCompactMapInput, options?: MacOptions): Promise<MacCompactMapResult>;
   get_app_state: Capture;
+  openGuidance(input?: MacGuidanceOpenInput, options?: MacOptions): Promise<MacGuidanceHandle>;
   openOperatorSession(
     input: MacOperatorSessionOpenInput,
     options?: MacOptions
@@ -420,6 +470,125 @@ function checkedOpenOperatorInput(value: unknown): Extract<OperatorSessionAction
   };
 }
 
+const GUIDANCE_MARK_KINDS = new Set([
+  "point", "halo", "rectangle", "arrow", "label", "ink_stroke", "pending_decision"
+]);
+const GUIDANCE_ANCHOR_MODES = new Set(["target_relative", "pixel_region", "desktop_logical", "output_local"]);
+const GUIDANCE_TONES = new Set(["guide", "emphasis", "pending_decision"]);
+const PENDING_DECISION_OUTCOMES = new Set(["approved", "refused", "stopped", "superseded", "target_stale"]);
+
+// Mirrors the service: non-empty, untrimmed, at most 63 UTF-8 bytes, no
+// control characters. The service namespaces these with the session ID.
+function guidanceId(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length === 0 || value.trim() !== value ||
+      Buffer.byteLength(value) > MAC_GUIDANCE_MAX_MARK_ID_BYTES || /\p{Cc}/u.test(value)) {
+    throw invalidArgument(`${name} must be a non-empty string of at most ${MAC_GUIDANCE_MAX_MARK_ID_BYTES} bytes.`);
+  }
+  return value;
+}
+
+function guidanceWait(value: unknown): { wait_ms?: number } {
+  const wait_ms = optionalInteger(value, "wait_ms", 0, MAC_GUIDANCE_MAX_PRESENT_WAIT_MS);
+  return wait_ms === undefined ? {} : { wait_ms };
+}
+
+function guidanceGeneration(value: unknown): { generation?: number } {
+  const generation = optionalInteger(value, "generation", 1, Number.MAX_SAFE_INTEGER);
+  return generation === undefined ? {} : { generation };
+}
+
+function guidanceTtl(value: unknown, max: number): { ttl_ms?: number } {
+  const ttl_ms = optionalInteger(value, "ttl_ms", GUIDANCE_MIN_TTL_MS, max);
+  return ttl_ms === undefined ? {} : { ttl_ms };
+}
+
+function optionalBoolean<K extends string>(value: unknown, name: K): { [P in K]?: boolean } {
+  if (value === undefined) return {};
+  if (typeof value !== "boolean") throw invalidArgument(`${name} must be a boolean.`);
+  return { [name]: value } as { [P in K]?: boolean };
+}
+
+function optionalString<K extends string>(value: unknown, name: K): { [P in K]?: string } {
+  if (value === undefined) return {};
+  return { [name]: nonempty(value, name) } as { [P in K]?: string };
+}
+
+function guidanceRect(value: unknown, name: string): GuidanceRect {
+  const input = recordInput(value, name);
+  assertKeys(input, ["x", "y", "width", "height"], name);
+  const rect = {
+    x: finiteNumber(input.x, `${name}.x`),
+    y: finiteNumber(input.y, `${name}.y`),
+    width: finiteNumber(input.width, `${name}.width`),
+    height: finiteNumber(input.height, `${name}.height`)
+  };
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw invalidArgument(`${name} needs a positive width and height.`);
+  }
+  return rect;
+}
+
+function guidanceTarget(value: unknown): { target?: GuidanceTargetRef } {
+  if (value === undefined) return {};
+  const input = recordInput(value, "target");
+  assertKeys(input, ["window_id", "control_id", "target_revision", "owner_pid"], "target");
+  const target_revision = optionalInteger(input.target_revision, "target.target_revision", 0, Number.MAX_SAFE_INTEGER);
+  const owner_pid = optionalInteger(input.owner_pid, "target.owner_pid", 1, 0xffff_ffff);
+  return {
+    target: {
+      ...optionalString(input.window_id, "window_id"),
+      ...optionalString(input.control_id, "control_id"),
+      ...(target_revision !== undefined ? { target_revision } : {}),
+      ...(owner_pid !== undefined ? { owner_pid } : {})
+    }
+  };
+}
+
+// The service validates anchor and geometry contents against live bounds;
+// the facade only rejects shapes the service could never accept.
+function guidanceAnchor(value: unknown): { anchor?: GuidanceAnchor } {
+  if (value === undefined) return {};
+  const input = recordInput(value, "anchor");
+  if (typeof input.mode !== "string" || !GUIDANCE_ANCHOR_MODES.has(input.mode)) {
+    throw invalidArgument("anchor.mode must be target_relative, pixel_region, desktop_logical, or output_local.");
+  }
+  return { anchor: { ...input } as GuidanceAnchor };
+}
+
+function guidanceMark(value: unknown): GuidanceMarkInput {
+  const input = recordInput(value, "mark");
+  assertKeys(
+    input,
+    ["id", "target", "screen_id", "anchor", "geometry", "tone", "ttl_ms", "reduced_motion", "require_capture_exclusion"],
+    "mark"
+  );
+  const geometry = recordInput(input.geometry, "mark.geometry");
+  if (typeof geometry.kind !== "string" || !GUIDANCE_MARK_KINDS.has(geometry.kind)) {
+    throw invalidArgument("mark.geometry.kind must be a supported guidance mark kind.");
+  }
+  if (input.tone !== undefined && (typeof input.tone !== "string" || !GUIDANCE_TONES.has(input.tone))) {
+    throw invalidArgument("mark.tone must be guide, emphasis, or pending_decision.");
+  }
+  const maxTtl = geometry.kind === "pending_decision" ? GUIDANCE_MAX_PENDING_DECISION_TTL_MS : GUIDANCE_MAX_TTL_MS;
+  return {
+    id: guidanceId(input.id, "mark.id"),
+    ...guidanceTarget(input.target),
+    ...optionalString(input.screen_id, "screen_id"),
+    ...guidanceAnchor(input.anchor),
+    geometry: { ...geometry } as GuidanceMarkInput["geometry"],
+    ...(input.tone !== undefined ? { tone: input.tone as GuidanceMarkInput["tone"] } : {}),
+    ...guidanceTtl(input.ttl_ms, maxTtl),
+    ...optionalBoolean(input.reduced_motion, "reduced_motion"),
+    ...optionalBoolean(input.require_capture_exclusion, "require_capture_exclusion")
+  };
+}
+
+function optionalInput(value: unknown, name: string, keys: readonly string[]): Record<string, unknown> {
+  const input = recordInput(value ?? {}, name);
+  assertKeys(input, keys, name);
+  return input;
+}
+
 export function createMacClient(config: SkyConfig): MacClient {
   const transport = new SkyCuaTransport(config);
 
@@ -673,6 +842,120 @@ export function createMacClient(config: SkyConfig): MacClient {
     };
   };
 
+  // Guidance needs no input capability: a guide-only service advertises
+  // mac.guidance.v1 without any mac.<action> grant.
+  const sendGuidanceAction = async (
+    action: MacGuidanceAction,
+    options?: MacOptions
+  ): Promise<MacGuidanceResult> => {
+    const signal = signalFor(options);
+    const context = requestContext();
+    const response = await withSuspendedTimeout(() =>
+      transport.request(
+        { type: "mac_guidance", context, action },
+        { context, signal, requiredCapabilities: [MAC_GUIDANCE_V1] }
+      )
+    );
+    if (response.type !== "mac_guidance") {
+      throw new SkyCuaError("SKY_CUA_INVALID_REQUEST", "Invalid Mac guidance reply.");
+    }
+    setComputerUseResponseMeta();
+    return response.result;
+  };
+
+  const openGuidance = async (
+    input: MacGuidanceOpenInput = {},
+    options?: MacOptions
+  ): Promise<MacGuidanceHandle> => {
+    const raw = optionalInput(input, "openGuidance", ["idle_ttl_ms"]);
+    const idle_ttl_ms = optionalInteger(
+      raw.idle_ttl_ms, "idle_ttl_ms", MAC_GUIDANCE_MIN_IDLE_TTL_MS, MAC_GUIDANCE_MAX_IDLE_TTL_MS
+    );
+    const initial = await sendGuidanceAction(
+      { op: "open", ...(idle_ttl_ms !== undefined ? { idle_ttl_ms } : {}) },
+      options
+    );
+    const session_id = nonempty(initial.session_id, "session_id");
+    const caller_token = nonempty(initial.caller_token, "caller_token");
+    const owner = { session_id, caller_token };
+    let latest = initial;
+
+    const call = async (action: MacGuidanceAction, callOptions?: MacOptions) => {
+      latest = await sendGuidanceAction(action, callOptions);
+      return latest;
+    };
+
+    return {
+      session_id,
+      caller_token,
+      initial,
+      get state() {
+        return latest;
+      },
+      async upsert(upsertInput, callOptions) {
+        const raw = optionalInput(upsertInput, "upsert", ["mark", "generation", "wait_ms"]);
+        return await call({
+          op: "upsert", ...owner, mark: guidanceMark(raw.mark),
+          ...guidanceGeneration(raw.generation), ...guidanceWait(raw.wait_ms)
+        }, callOptions);
+      },
+      async remove(removeInput, callOptions) {
+        const raw = optionalInput(removeInput, "remove", ["mark_id", "wait_ms"]);
+        return await call({
+          op: "remove", ...owner, mark_id: guidanceId(raw.mark_id, "mark_id"), ...guidanceWait(raw.wait_ms)
+        }, callOptions);
+      },
+      async pendingDecision(pendingInput, callOptions) {
+        const raw = optionalInput(pendingInput, "pendingDecision", [
+          "mark_id", "decision_id", "bounds", "target", "screen_id", "anchor",
+          "action_hint", "ttl_ms", "require_capture_exclusion", "wait_ms"
+        ]);
+        return await call({
+          op: "pending_decision", ...owner,
+          mark_id: guidanceId(raw.mark_id, "mark_id"),
+          decision_id: guidanceId(raw.decision_id, "decision_id"),
+          bounds: guidanceRect(raw.bounds, "bounds"),
+          ...guidanceTarget(raw.target),
+          ...optionalString(raw.screen_id, "screen_id"),
+          ...guidanceAnchor(raw.anchor),
+          ...optionalString(raw.action_hint, "action_hint"),
+          ...guidanceTtl(raw.ttl_ms, GUIDANCE_MAX_PENDING_DECISION_TTL_MS),
+          ...optionalBoolean(raw.require_capture_exclusion, "require_capture_exclusion"),
+          ...guidanceWait(raw.wait_ms)
+        }, callOptions);
+      },
+      async resolveDecision(resolveInput, callOptions) {
+        const raw = optionalInput(resolveInput, "resolveDecision", ["decision_id", "outcome", "wait_ms"]);
+        if (typeof raw.outcome !== "string" || !PENDING_DECISION_OUTCOMES.has(raw.outcome)) {
+          throw invalidArgument("outcome must be approved, refused, stopped, superseded, or target_stale.");
+        }
+        return await call({
+          op: "resolve_decision", ...owner,
+          decision_id: guidanceId(raw.decision_id, "decision_id"),
+          outcome: raw.outcome as PendingDecisionOutcome,
+          ...guidanceWait(raw.wait_ms)
+        }, callOptions);
+      },
+      async clearSession(clearInput, callOptions) {
+        const raw = optionalInput(clearInput, "clearSession", ["generation", "wait_ms"]);
+        return await call({
+          op: "clear_session", ...owner, ...guidanceGeneration(raw.generation), ...guidanceWait(raw.wait_ms)
+        }, callOptions);
+      },
+      async clearAll(clearInput, callOptions) {
+        const raw = optionalInput(clearInput, "clearAll", ["wait_ms"]);
+        return await call({ op: "clear_all", ...owner, ...guidanceWait(raw.wait_ms) }, callOptions);
+      },
+      async status(callOptions) {
+        return await call({ op: "status", ...owner }, callOptions);
+      },
+      async close(closeInput, callOptions) {
+        const raw = optionalInput(closeInput, "close", ["wait_ms"]);
+        return await call({ op: "close", ...owner, ...guidanceWait(raw.wait_ms) }, callOptions);
+      }
+    };
+  };
+
   const click = action("click");
   return {
     activate_window: action("activate_window"),
@@ -703,6 +986,7 @@ export function createMacClient(config: SkyConfig): MacClient {
       return [...apps.values()];
     },
     move: action("move"),
+    openGuidance,
     openOperatorSession,
     perform_action: action("perform_action"),
     async perform_secondary_action(input, options) {

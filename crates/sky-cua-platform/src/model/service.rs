@@ -600,6 +600,13 @@ pub enum ServiceRequest {
         context: CuaRequestContext,
         action: Box<super::OperatorSessionAction>,
     },
+    /// Guide-only overlay annotations (`mac.guidance.v1`). Carries no input,
+    /// focus, activation, or sleep-prevention authority.
+    #[serde(rename = "mac_guidance")]
+    MacGuidance {
+        context: CuaRequestContext,
+        action: Box<super::MacGuidanceAction>,
+    },
     MacSequence {
         context: CuaRequestContext,
         plan: Box<super::MacSequence>,
@@ -840,6 +847,7 @@ impl ServiceRequest {
             | Self::TypeText { .. } => false,
             Self::CancelTurn { .. } => true,
             Self::MacOperatorSession { action, .. } => action.is_idempotent(),
+            Self::MacGuidance { action, .. } => action.is_idempotent(),
             Self::Browser { request, .. } => request.is_idempotent(),
             Self::Phone { request, .. } => request.is_idempotent(),
         }
@@ -870,6 +878,12 @@ pub enum ServiceResponse {
         session_id: String,
         turn_id: String,
         result: Box<super::OperatorSessionResult>,
+    },
+    #[serde(rename = "mac_guidance")]
+    MacGuidance {
+        session_id: String,
+        turn_id: String,
+        result: Box<super::MacGuidanceResult>,
     },
     MacAction {
         session_id: String,
@@ -2424,6 +2438,48 @@ mod tests {
         assert!(bad_opts.validate().is_err());
         bad_opts.max_response_bytes = Some(8192);
         assert!(bad_opts.validate().is_ok());
+    }
+
+    #[test]
+    fn mac_guidance_wire_fixture_round_trips_and_validates() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/mac-guidance-v1.json"
+        )))
+        .expect("mac guidance fixture must remain valid JSON");
+        assert_eq!(fixture["capability"], super::super::MAC_GUIDANCE_V1);
+        // Independent of the input capability set: never implied by it.
+        assert!(!MAC_CUA_CAPABILITIES.contains(&super::super::MAC_GUIDANCE_V1));
+
+        for (key, expected_idempotent) in [
+            ("open_request", false),
+            ("upsert_request", false),
+            ("pending_decision_request", false),
+            ("resolve_decision_request", true),
+            ("status_request", true),
+            ("close_request", true),
+        ] {
+            let request: ServiceRequest = serde_json::from_value(fixture[key].clone()).expect(key);
+            assert_eq!(request.is_idempotent(), expected_idempotent, "{key}");
+            let ServiceRequest::MacGuidance { action, .. } = &request else {
+                panic!("expected MacGuidance for {key}");
+            };
+            action.validate().expect(key);
+        }
+
+        let response: ServiceResponse =
+            serde_json::from_value(fixture["upsert_response"].clone()).expect("upsert_response");
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            fixture["upsert_response"]
+        );
+
+        let mut smuggled = fixture["upsert_request"].clone();
+        smuggled["action"]["mark"]["authority"] = json!("pending_decision_feedback_only");
+        assert!(serde_json::from_value::<ServiceRequest>(smuggled).is_err());
+        let mut unknown = fixture["open_request"].clone();
+        unknown["action"]["click"] = json!(true);
+        assert!(serde_json::from_value::<ServiceRequest>(unknown).is_err());
     }
 
     #[test]

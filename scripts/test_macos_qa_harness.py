@@ -128,6 +128,10 @@ def compiled(calls: list[str]) -> set[str]:
             "overlay",
             TESTS | {"sky-cua-overlay-host", "Fixture", "OverlayFixture", "OrderTrace.dylib"},
         ),
+        (
+            "guidance",
+            TESTS | DAEMON | {"Fixture", "OverlayFixture"},
+        ),
         ("compact-context ax-revisions", BOTH),
         ("compact-context,ax-revisions", BOTH),
     ],

@@ -309,6 +309,7 @@ export class SkyCuaTransport {
       request.type === "mac_appshot" ||
       request.type === "mac_compact_map" ||
       request.type === "mac_operator_session" ||
+      request.type === "mac_guidance" ||
       request.type === "list_windows";
     const queued = mac
       ? timed(() => prior.then(run))
@@ -441,7 +442,8 @@ export class SkyCuaTransport {
           if (
             request.type === "mac_action" ||
             request.type === "mac_compact_map" ||
-            request.type === "mac_operator_session"
+            request.type === "mac_operator_session" ||
+            request.type === "mac_guidance"
           ) {
             // Protocol v1 serializes errors as {type, code, message}. There
             // is one outstanding request on this connection. If a peer
@@ -632,7 +634,8 @@ export class SkyCuaTransport {
           (type === "mac_action" ||
             type === "mac_appshot" ||
             type === "mac_compact_map" ||
-            type === "mac_operator_session");
+            type === "mac_operator_session" ||
+            type === "mac_guidance");
         if (draining) {
           // CancelTurn acknowledges the signal, not release of the turn ID.
           // Let the caller return promptly but keep the queue reserved until
@@ -648,6 +651,11 @@ export class SkyCuaTransport {
         if (draining) {
           const error = cancellationError(reason);
           const failure = isMacMutation ? this.unknownOutcome(context, error) : error;
+          if (type === "mac_guidance" && !this.health?.capabilities.includes("turn.cancel")) {
+            this.dropActionConnection();
+            finish(() => reject(failure));
+            return;
+          }
           void this.waitForCancel(context, reason).catch(() => false).then((registered) => {
             // CancelTurn can reach the daemon before dispatch registration.
             // In that case EOF still cancels this specific request.
@@ -756,6 +764,22 @@ export class SkyCuaTransport {
               "SKY_CUA_INVALID_REQUEST",
               "The sky-cua service returned an invalid or mismatched operator session response."
             );
+      }
+      return;
+    }
+    if (request.type === "mac_guidance") {
+      if (
+        response.type !== "mac_guidance" ||
+        response.session_id !== request.context.session_id ||
+        response.turn_id !== request.context.turn_id ||
+        typeof response.result !== "object" ||
+        response.result === null ||
+        response.result.op !== request.action.op
+      ) {
+        throw new SkyCuaError(
+          "SKY_CUA_INVALID_REQUEST",
+          "The sky-cua service returned an invalid or mismatched guidance response."
+        );
       }
       return;
     }

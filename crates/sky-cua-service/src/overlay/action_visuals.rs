@@ -35,8 +35,9 @@ enum Work {
 }
 
 pub(crate) struct ActionVisuals {
-    controller: Arc<Mutex<OverlayController>>,
+    pub(super) controller: Arc<Mutex<OverlayController>>,
     enabled: bool,
+    guidance_enabled: bool,
     pending: watch::Sender<VecDeque<Work>>,
     command_lane: Arc<Mutex<()>>,
     calls: AtomicU64,
@@ -46,8 +47,10 @@ pub(crate) struct ActionVisuals {
 
 impl From<OverlayController> for ActionVisuals {
     fn from(controller: OverlayController) -> Self {
+        let enabled = controller.agent_cursor_mode != CursorMode::Never;
         Self {
-            enabled: controller.agent_cursor_mode != CursorMode::Never,
+            enabled,
+            guidance_enabled: enabled && !controller.host.is_disabled(),
             controller: Arc::new(Mutex::new(controller)),
             pending: watch::channel(VecDeque::new()).0,
             command_lane: Arc::default(),
@@ -59,6 +62,11 @@ impl From<OverlayController> for ActionVisuals {
 }
 
 impl ActionVisuals {
+    /// Whether this service can reach an overlay host for guidance at all.
+    pub(crate) fn guidance_enabled(&self) -> bool {
+        self.guidance_enabled
+    }
+
     pub(crate) async fn lock(&self) -> MutexGuard<'_, OverlayController> {
         if !self.pending.borrow().is_empty() {
             let _ = self.pending.subscribe().wait_for(VecDeque::is_empty).await;
