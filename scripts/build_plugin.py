@@ -97,14 +97,51 @@ COMPANION_APK_DIR = Path("resources") / "android"
 COMPANION_APK_FILE = COMPANION_APK_DIR / "phone-companion.apk"
 COMPANION_APK_METADATA_FILE = COMPANION_APK_DIR / "phone-companion.json"
 
+# Command line --config overrides both ~/.cargo/config.toml and
+# CARGO_PROFILE_RELEASE_* environment variables.
+RELEASE_PROFILE_OVERRIDES = (
+    ("profile.release.opt-level", "3"),
+    ("profile.release.lto", '"thin"'),
+    ("profile.release.codegen-units", "16"),
+    ("profile.release.panic", '"unwind"'),
+    ("profile.release.debug", "1"),
+    ("profile.release.strip", '"none"'),
+)
+DARWIN_BASELINE_CPU = "apple-m1"
+DARWIN_RUSTFLAGS = f"-Ctarget-cpu={DARWIN_BASELINE_CPU}"
+# Recorded in the build command and provenance; release_cargo_env's RUSTFLAGS
+# is what overrides developer target rustflags because RUSTFLAGS outranks it.
+DARWIN_RUSTFLAGS_CONFIG = f'target.aarch64-apple-darwin.rustflags=["{DARWIN_RUSTFLAGS}"]'
+
+
+def release_profile_config_args() -> list[str]:
+    return [
+        item for key, value in RELEASE_PROFILE_OVERRIDES for item in ("--config", f"{key}={value}")
+    ]
+
+
 CARGO_BUILD_PACKAGES = platform_runtime_binary_base_names(current_runtime_platform())
 
-CARGO_BUILD_COMMAND = [
-    "cargo",
-    "build",
-    "--release",
-    *[item for package in CARGO_BUILD_PACKAGES for item in ("--package", package)],
-]
+
+def cargo_build_command(platform_id: str | None = None) -> list[str]:
+    platform_id = current_runtime_platform() if platform_id is None else platform_id
+    command = [
+        "cargo",
+        "build",
+        "--release",
+        *release_profile_config_args(),
+    ]
+    if platform_id == DARWIN_ARM64:
+        command.extend(("--config", DARWIN_RUSTFLAGS_CONFIG))
+    command.extend(
+        item
+        for package in platform_runtime_binary_base_names(platform_id)
+        for item in ("--package", package)
+    )
+    return command
+
+
+CARGO_BUILD_COMMAND = cargo_build_command()
 
 RELEASE_CORE_INPUT_PROVENANCE = Path("resources") / "release" / "CORE_BUILD_INPUTS.json"
 PORTABLE_X86_64_V3_TARGET_DIR_NAME = "portable-x86-64-v3"
@@ -121,12 +158,24 @@ PORTABLE_X86_64_V3_NATIVE_FLAG_ENV = (
 )
 
 
+def release_cargo_env(platform_id: str | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    if platform_id is None and sys.platform == "darwin":
+        platform_id = current_runtime_platform()
+    if platform_id == DARWIN_ARM64:
+        # RUSTFLAGS outranks target rustflags in Cargo configuration, while
+        # CARGO_ENCODED_RUSTFLAGS outranks RUSTFLAGS.
+        env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+        env["RUSTFLAGS"] = DARWIN_RUSTFLAGS
+    return env
+
+
 def run_cargo_build(env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         CARGO_BUILD_COMMAND,
         cwd=REPO_ROOT,
         check=False,
-        env=env,
+        env=release_cargo_env() if env is None else env,
         text=True,
         capture_output=True,
     )
@@ -150,7 +199,7 @@ def is_windows_sccache_shim_failure(result: subprocess.CompletedProcess[str]) ->
 
 
 def cargo_env_without_rustc_wrappers() -> dict[str, str]:
-    env = os.environ.copy()
+    env = release_cargo_env()
     env["RUSTC_WRAPPER"] = ""
     env["RUSTC_WORKSPACE_WRAPPER"] = ""
     return env

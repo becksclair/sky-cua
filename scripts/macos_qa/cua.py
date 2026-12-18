@@ -122,9 +122,17 @@ def action(cell: Cell, method: str, label: str | None = None, /, **fields: Any) 
 
 
 def covered(cell: Cell, pid: int, cover: int, owner: int, sibling: int) -> None:
-    before = sample()
-    order = [w["id"] for w in before["windows"] if w["pid"] in (cover, pid) and w["layer"] == 0]
-    assert len(order) == 3 and order[1:] == [owner, sibling] and before["front"] == cover, order
+    before: Payload = {}
+    order: list[int] = []
+
+    def cover_above_target() -> bool:
+        nonlocal before, order
+        before = sample()
+        order = [w["id"] for w in before["windows"] if w["pid"] in (cover, pid) and w["layer"] == 0]
+        return len(order) == 3 and order[1:] == [owner, sibling] and before["front"] == cover
+
+    # The cover can become the front app before macOS orders its window above the target.
+    wait_for(cover_above_target, "cover window ordered above target", 3)
     start = time.time()
     point, _ = button(capture(cell, "keyboard"))
     assert sample(*point)["hit"] == cover

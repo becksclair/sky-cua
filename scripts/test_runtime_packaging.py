@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import _plugin_bundle as plugin_bundle
+import build_plugin
 import build_runtime_packages
 import package_runtime_artifact
 from _plugin_bundle import (
@@ -211,42 +212,19 @@ def test_package_runtime_artifact_rejects_invalid_platform_before_cleanup(
 def test_build_runtime_packages_uses_packaging_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], Path, dict[str, str]]] = []
 
-    def fake_run(command: list[str], *, check: bool) -> None:
-        calls.append(command)
+    def fake_run(command: list[str], *, cwd: Path, env: dict[str, str], check: bool) -> None:
+        calls.append((command, cwd, env))
         assert check is True
 
     monkeypatch.setattr(build_runtime_packages.subprocess, "run", fake_run)
 
-    build_runtime_packages.build_runtime_packages("linux-x64")
-    build_runtime_packages.build_runtime_packages("windows-x64")
+    for platform_id in ("linux-x64", "windows-x64", "darwin-arm64"):
+        build_runtime_packages.build_runtime_packages(platform_id)
 
-    assert calls == [
-        [
-            "cargo",
-            "build",
-            "--release",
-            "--package",
-            "sky-cua-client",
-            "--package",
-            "sky-cua-service",
-            "--package",
-            "sky-cua-overlay-host",
-            "--package",
-            "sky-cua-cosmic-helper",
-            "--package",
-            "sky-cua-input-helper",
-        ],
-        [
-            "cargo",
-            "build",
-            "--release",
-            "--package",
-            "sky-cua-client",
-            "--package",
-            "sky-cua-service",
-            "--package",
-            "sky-cua-overlay-host",
-        ],
+    assert [(command, cwd) for command, cwd, _ in calls] == [
+        (build_plugin.cargo_build_command(platform_id), build_plugin.REPO_ROOT)
+        for platform_id in ("linux-x64", "windows-x64", "darwin-arm64")
     ]
+    assert calls[2][2]["RUSTFLAGS"] == "-Ctarget-cpu=apple-m1"

@@ -47,10 +47,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
+opt-level = 3
 lto = "thin"
 codegen-units = 16
 panic = "unwind"
 debug = 1
+strip = "none"
 
 [workspace]
 members = [
