@@ -26,5 +26,5 @@ tokio-tungstenite.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
-[target.'cfg(unix)'.dev-dependencies]
+[dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

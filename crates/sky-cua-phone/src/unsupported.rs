@@ -6,14 +6,15 @@
 //! this platform" diagnostic. The public surface (`PhoneManager::new` plus
 //! `handle`) matches the Unix module so the daemon dispatch is identical.
 
+#[cfg(not(unix))]
+use sky_cua_platform::model::DisplayInfo;
 use sky_cua_platform::model::{
-    DiagnosticEntry, DisplayInfo, PhoneAccessibilityTreeResponse, PhoneActionResponse,
-    PhoneAppResponse, PhoneAppResponseKind, PhoneBackendKind, PhoneCameraResponse,
-    PhoneCapabilityRefreshState, PhoneClipboardResponse, PhoneCompanionCapabilities,
-    PhoneCompanionStatusResponse, PhoneContentResponse, PhoneDisconnectResponse,
-    PhoneEditorOutcome, PhoneEditorResponse, PhoneListDevicesResponse, PhoneNotificationsResponse,
+    DiagnosticEntry, PhoneAccessibilityTreeResponse, PhoneActionResponse, PhoneAppResponse,
+    PhoneAppResponseKind, PhoneBackendKind, PhoneCapabilityRefreshState,
+    PhoneCompanionCapabilities, PhoneCompanionStatusResponse, PhoneDisconnectResponse,
+    PhoneFeatureError, PhoneListDevicesResponse, PhoneNotificationsResponse,
     PhonePairWirelessResponse, PhoneRequest, PhoneResponse, PhoneSession, PhoneSessionSelector,
-    PhoneSmsQueryResponse, PhoneStatusReport, PhoneStorageResponse, PixelSize, RectF, WindowInfo,
+    PhoneSmsQueryResponse, PhoneStatusReport, PixelSize, RectF, WindowInfo,
 };
 
 /// Platform-unsupported phone runtime. Holds no state; every request returns an
@@ -158,36 +159,11 @@ impl PhoneManager {
             PhoneRequest::InstallCompanion(request) => {
                 PhoneResponse::Action(action(&request.session, "phone_install_companion"))
             }
-            PhoneRequest::Content(_) => PhoneResponse::Content(PhoneContentResponse {
-                content: None,
-                path: None,
-                released: false,
-            }),
-            PhoneRequest::Clipboard(_) => PhoneResponse::Clipboard(PhoneClipboardResponse {
-                payload: None,
-                sequence: 0,
-                changes: Vec::new(),
-            }),
-            PhoneRequest::Editor(_) => PhoneResponse::Editor(PhoneEditorResponse {
-                outcome: PhoneEditorOutcome::NoEditableTarget,
-                surrounding_text: None,
-                selection_start: None,
-                selection_end: None,
-                accepted_mime_types: Vec::new(),
-            }),
-            PhoneRequest::Camera(_) => PhoneResponse::Camera(PhoneCameraResponse {
-                cameras: Vec::new(),
-                camera_session_id: None,
-                content: None,
-                metadata: None,
-            }),
-            PhoneRequest::Storage(_) => PhoneResponse::Storage(PhoneStorageResponse {
-                entries: Vec::new(),
-                roots: Vec::new(),
-                content: None,
-                metadata: None,
-                result_uri: None,
-            }),
+            PhoneRequest::Content(_)
+            | PhoneRequest::Clipboard(_)
+            | PhoneRequest::Editor(_)
+            | PhoneRequest::Camera(_)
+            | PhoneRequest::Storage(_) => PhoneResponse::FeatureError(unsupported_feature_error()),
             PhoneRequest::Status(_)
             | PhoneRequest::Connect(_)
             | PhoneRequest::Observe(_)
@@ -256,6 +232,7 @@ impl PhoneManager {
 /// no managed scrcpy mirror to size, this always returns `None`, leaving any
 /// configured `[phone] max_size` to stand (there is none to apply anyway). The
 /// crate root re-exports it under the same name as the Unix helper.
+#[cfg(not(unix))]
 pub fn host_scrcpy_default_max_size(_displays: &[DisplayInfo]) -> Option<u32> {
     None
 }
@@ -266,6 +243,14 @@ fn unsupported_diagnostic() -> DiagnosticEntry {
         message: "phone-use requires a Unix host for adb/companion/scrcpy process control"
             .to_string(),
         details: None,
+    }
+}
+
+fn unsupported_feature_error() -> PhoneFeatureError {
+    let diagnostic = unsupported_diagnostic();
+    PhoneFeatureError {
+        code: diagnostic.code,
+        message: diagnostic.message,
     }
 }
 
@@ -382,5 +367,66 @@ fn disconnect(selector: &PhoneSessionSelector) -> PhoneDisconnectResponse {
         serial,
         disconnected: false,
         diagnostics: vec![unsupported_diagnostic()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sky_cua_platform::model::{
+        PhoneCameraRequest, PhoneClipboardRequest, PhoneContentRequest, PhoneEditorRequest,
+        PhoneFeatureCall, PhoneStorageRequest,
+    };
+
+    use super::*;
+
+    fn selector() -> PhoneSessionSelector {
+        PhoneSessionSelector {
+            session_id: Some("sess-1".to_string()),
+            ..PhoneSessionSelector::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn feature_operations_report_phone_unsupported_platform() {
+        let mut manager = PhoneManager::new();
+        let requests = [
+            PhoneRequest::Content(PhoneFeatureCall {
+                session: selector(),
+                request: PhoneContentRequest::Describe {
+                    content_id: "content-1".to_string(),
+                },
+            }),
+            PhoneRequest::Clipboard(PhoneFeatureCall {
+                session: selector(),
+                request: PhoneClipboardRequest::Get,
+            }),
+            PhoneRequest::Editor(PhoneFeatureCall {
+                session: selector(),
+                request: PhoneEditorRequest::Context,
+            }),
+            PhoneRequest::Camera(PhoneFeatureCall {
+                session: selector(),
+                request: PhoneCameraRequest::Enumerate,
+            }),
+            PhoneRequest::Storage(PhoneFeatureCall {
+                session: selector(),
+                request: PhoneStorageRequest::Roots,
+            }),
+            PhoneRequest::Storage(PhoneFeatureCall {
+                session: selector(),
+                request: PhoneStorageRequest::List {
+                    uri: "shared://primary/".to_string(),
+                },
+            }),
+        ];
+        for request in requests {
+            match manager.handle(request).await {
+                PhoneResponse::FeatureError(error) => {
+                    assert_eq!(error.code, "PhoneUnsupportedPlatform");
+                    assert!(error.message.contains("Unix host"));
+                }
+                other => panic!("unsupported feature request must be an error: {other:?}"),
+            }
+        }
     }
 }

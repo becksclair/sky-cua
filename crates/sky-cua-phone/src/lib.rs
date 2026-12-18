@@ -25,7 +25,6 @@ mod protocol;
 mod scrcpy;
 #[cfg(unix)]
 mod snapshot;
-#[cfg(not(unix))]
 mod unsupported;
 
 #[cfg(all(test, unix))]
@@ -39,5 +38,8 @@ pub use direct::{DirectRuntime, DirectRuntimeHandle};
 pub use manager::{PhoneManager, ScrcpyAdoptionCandidate};
 #[cfg(unix)]
 pub use scrcpy::host_scrcpy_default_max_size;
+/// Platform-independent stand-in used on non-Unix hosts (and by tests that
+/// exercise the unsupported-platform fallback on Unix hosts).
+pub use unsupported::PhoneManager as UnsupportedPhoneManager;
 #[cfg(not(unix))]
 pub use unsupported::{PhoneManager, ScrcpyAdoptionCandidate, host_scrcpy_default_max_size};
