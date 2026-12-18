@@ -134,6 +134,9 @@ def fixture(role: str, *args: str, binary: str | None = None) -> Iterator[int]:
     contents.mkdir(parents=True, exist_ok=True)
     (contents / "MacOS").mkdir(exist_ok=True)
     executable = contents / "MacOS" / role
+    # Unlink before copying so Apple Silicon AMFI never sees an in-place
+    # rewrite on a vnode with a cached code signature.
+    executable.unlink(missing_ok=True)
     shutil.copy2(
         BUILD / (binary or (role if role in ("Shortcuts", "Gestures") else "Fixture")), executable
     )

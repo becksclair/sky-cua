@@ -721,6 +721,20 @@ also gives `x` and `y`, which are then the action point. A request that names
 no element is typed at the given point or the current focus. An
 empty value deletes the selected content.
 
+The fallback reads the field's character count and selection before
+Select All, then waits for the field to show all of its text selected before
+it types anything. That selection is the baseline. A field that exposes no
+readable count and selection is refused before Select All. If Select All does
+not take effect within the edit wait, no replacement is typed and the call
+returns `CuaActionOutcomeUnknown`. After the last event, which can be the last
+segment of a multiline value or the Backspace for an empty one, the field
+must show the replacement's UTF-16 length with the caret after it. Otherwise
+the call returns `CuaActionOutcomeUnknown` and resends nothing. A multiline
+value still proves each edit through its last Return or Tab, and only the
+final count follows. A matching count and caret cannot detect different
+characters of the same length. If a focus click was sent before a refusal,
+the call reports an unknown outcome.
+
 For `press_key`, `a` means the US A key position. On French AZERTY it produces
 **q**. Use `char:a` to press the unmodified key that produces **a** on the
 current layout. This requires a unique, direct mapping. Dead keys and
@@ -765,7 +779,7 @@ when only a prefix has appeared. An absent, partial or
 unexpected edit returns `CuaActionOutcomeUnknown`. Input is never repeated.
 An app that rewrites the text can also trigger this stop. Matching counts do
 not prove the characters themselves, so the call grants no verified effect.
-Other recipients, selections and physical replacements keep the ordinary
+Other recipients and selections keep the ordinary
 posting behavior. Observe the result before continuing.
 
 A line break posts Return, and a tab posts Tab. Either can change the key
@@ -778,11 +792,12 @@ prefix. This can include a standard one-line text field that reports a
 caret but cannot rule out another selection. Send a navigation key as
 a separate action and observe the next recipient before typing into it.
 For a physical replacement, Sky also waits for Select All to cover
-the original text before typing. If the editor cannot show an edit,
-rewrites it or handles the key as a command, typing can stop after a
-partial write. Extra readbacks count toward the deadline. A final Return or
-Tab has no suffix to withhold. Success still means the last event was
-posted and does not guarantee delivery.
+the original text before typing, and confirms the final segment after the last
+event as described above. If the editor cannot show an edit, rewrites it or
+handles the key as a command, typing can stop after a partial write. Extra
+readbacks count toward the deadline. For `type_text`, a final Return or Tab has
+no suffix to withhold, so success still means the last event was posted and
+does not guarantee delivery.
 
 Both `press_key` and `type_text` require the focused element to report
 protection as false or the protection attribute as unsupported. An empty

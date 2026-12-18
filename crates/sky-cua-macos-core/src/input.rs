@@ -370,8 +370,13 @@ pub enum TextCheck {
     #[default]
     Recipient,
     PlainStart,
+    /// After the last post: this many UTF-16 units follow the last proven
+    /// state, with the caret after them.
     PlainEnd(usize),
     Start,
+    /// The count and range of a field before Select All, even when it does
+    /// not list its selections.
+    Field,
     Replace,
     Inserted(Vec<u16>),
 }
@@ -397,10 +402,37 @@ pub fn type_text(
     if text.is_empty() {
         return recheck(TextCheck::Recipient).map(drop);
     }
+    type_segments(route, text, false, cancelled, recheck)
+}
+
+/// Types `text` over the selection that `TextCheck::Replace` must first
+/// show, then confirms that the last segment arrived. Never resends.
+pub fn replace_text(
+    text: &str,
+    cancelled: &impl Fn() -> bool,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
+) -> Result<(), BackendError> {
+    if text.is_empty() {
+        // Typing nothing would leave the old content selected.
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidRequest,
+            "an empty replacement must delete the selection instead",
+        ));
+    }
+    type_segments(Route::HidTap, text, true, cancelled, recheck)
+}
+
+fn type_segments(
+    route: Route,
+    text: &str,
+    replace: bool,
+    cancelled: &impl Fn() -> bool,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
+) -> Result<(), BackendError> {
     let segments = plan::text_segments(text);
     text_fits(segments.len(), MAX_TEXT_KEY_EVENTS)?;
     let mut poster = Poster::new(route)?;
-    post_text_segments(segments, recheck, |segment, target| {
+    post_segments(segments, replace, recheck, |segment, target| {
         // Only the initial check can select a target. Every pair after it
         // uses the same event source and the same destination.
         poster.route = plain_route(poster.route, text, target);
@@ -429,8 +461,18 @@ pub fn requires_edit_proof(value: &str) -> bool {
         && last_key_with_suffix(&plan::text_segments(value)).is_some()
 }
 
+#[cfg(test)]
 fn post_text_segments(
     segments: Vec<TextSegment>,
+    recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
+    post: impl FnMut(TextSegment, Option<i32>) -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    post_segments(segments, false, recheck, post)
+}
+
+fn post_segments(
+    segments: Vec<TextSegment>,
+    replace: bool,
     recheck: impl Fn(TextCheck) -> Result<Option<i32>, BackendError>,
     mut post: impl FnMut(TextSegment, Option<i32>) -> Result<(), BackendError>,
 ) -> Result<(), BackendError> {
@@ -442,7 +484,26 @@ fn post_text_segments(
         TextSegment::Unicode(units) => Some(count + units.len()),
         TextSegment::Key(_) => None,
     });
-    let mut check = if plain.is_some() {
+    // A replacement also counts what follows the last proven segment, so
+    // its reply cannot come before its final segment. Return and Tab each
+    // insert one unit.
+    let end = if replace {
+        let unproven = &segments[boundary.map_or(0, |last| last + 1)..];
+        Some(
+            unproven
+                .iter()
+                .map(|segment| match segment {
+                    TextSegment::Unicode(units) => units.len(),
+                    TextSegment::Key(_) => 1,
+                })
+                .sum(),
+        )
+    } else {
+        plain
+    };
+    let mut check = if replace {
+        TextCheck::Replace
+    } else if plain.is_some() {
         TextCheck::PlainStart
     } else if boundary.is_some() {
         TextCheck::Start
@@ -480,7 +541,7 @@ fn post_text_segments(
     }
     // A successful post is not an edit. No more events may be sent from
     // this point, even when the editor has not moved at all.
-    if let Some(units) = plain {
+    if let Some(units) = end {
         recheck(TextCheck::PlainEnd(units)).map_err(|_| {
             BackendError::new(
                 BackendErrorCode::CuaActionOutcomeUnknown,
@@ -1062,6 +1123,109 @@ mod tests {
         .unwrap();
         let expected: Vec<_> = segments.into_iter().flat_map(|s| [None, Some(s)]).collect();
         assert_eq!(steps.into_inner(), expected);
+    }
+
+    fn replacement_checks(text: &str) -> (Result<(), BackendError>, Vec<String>, usize) {
+        let steps = std::cell::RefCell::new(Vec::new());
+        let posted = std::cell::Cell::new(0);
+        let result = post_segments(
+            plan::text_segments(text),
+            true,
+            |check| {
+                steps.borrow_mut().push(match check {
+                    TextCheck::Replace => "replace".into(),
+                    TextCheck::Recipient => "recipient".into(),
+                    TextCheck::Inserted(units) => String::from_utf16(&units).unwrap(),
+                    TextCheck::PlainEnd(units) => format!("end {units}"),
+                    _ => panic!("unexpected replacement check"),
+                });
+                Ok(Some(7))
+            },
+            |_, target| {
+                // Replacement keys stay on the HID route with Select All.
+                assert_eq!(target, None);
+                posted.set(posted.get() + 1);
+                Ok(())
+            },
+        );
+        (result, steps.into_inner(), posted.get())
+    }
+
+    #[test]
+    fn a_replacement_waits_for_select_all_and_confirms_its_last_segment() {
+        // Plain text: one end check after every part, counted in UTF-16.
+        let (result, steps, posted) = replacement_checks(&("a".repeat(19) + "🦀bc"));
+        result.unwrap();
+        assert_eq!(steps, ["replace", "recipient", "end 23"]);
+        assert_eq!(posted, 2);
+
+        // Multiline keeps proving each edit through the last line break and
+        // then counts the final segment before reporting completion.
+        let (result, steps, posted) = replacement_checks("one\ntwo");
+        result.unwrap();
+        assert_eq!(steps, ["replace", "one", "\n", "end 3"]);
+        assert_eq!(posted, 3);
+        let (result, steps, _) = replacement_checks("a\tb\r\nlast segment");
+        result.unwrap();
+        assert_eq!(steps, ["replace", "a", "\t", "b", "\n", "end 12"]);
+
+        // A trailing line break has no suffix to prove but still counts.
+        let (result, steps, _) = replacement_checks("send\n");
+        result.unwrap();
+        assert_eq!(steps, ["replace", "recipient", "end 5"]);
+    }
+
+    #[test]
+    fn a_replacement_never_types_before_select_all_or_repeats_a_lost_end() {
+        for text in ["plain", "one\ntwo"] {
+            let posted = std::cell::Cell::new(0);
+            let error = post_segments(
+                plan::text_segments(text),
+                true,
+                |check| match check {
+                    TextCheck::Replace => Err(BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        "select all did not settle",
+                    )),
+                    _ => panic!("checked past an unconfirmed Select All"),
+                },
+                |_, _| {
+                    posted.set(posted.get() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.message, "select all did not settle");
+            assert_eq!(posted.get(), 0);
+        }
+
+        for text in ["plain words", "one\ntwo"] {
+            let ends = std::cell::Cell::new(0);
+            let posted = std::cell::Cell::new(0);
+            let error = post_segments(
+                plan::text_segments(text),
+                true,
+                |check| match check {
+                    TextCheck::PlainEnd(_) => {
+                        ends.set(ends.get() + 1);
+                        Err(BackendError::new(
+                            BackendErrorCode::SnapshotStale,
+                            "the editor did not change",
+                        ))
+                    }
+                    _ => Ok(None),
+                },
+                |_, _| {
+                    posted.set(posted.get() + 1);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "CuaActionOutcomeUnknown");
+            assert!(error.message.contains("Do not repeat"), "{}", error.message);
+            assert_eq!(ends.get(), 1);
+            assert_eq!(posted.get(), plan::text_segments(text).len());
+        }
     }
 
     #[test]

@@ -173,6 +173,7 @@ impl KeyboardRecipient {
                 return Ok(current);
             }
             TextCheck::Start => super::shortcut::typing_selection(&current.focus)?,
+            TextCheck::Field => super::shortcut::field_selection(&current.focus)?,
             TextCheck::Replace => previous()?.wait_for_select_all(&current.focus, confirm)?,
             TextCheck::Inserted(units) => {
                 previous()?.wait_for_insertion(&current.focus, units, confirm)?
