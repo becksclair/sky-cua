@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import macos_desktop_smoke as smoke
-from macos_qa import background_only, presence, probes
+from macos_qa import background_only, cua, presence, probes
 
 SOURCES = Path(__file__).parent / "macos_qa"
 DAEMON = {"sky-cua-client", "sky-cua-service", "sky-cua-overlay-host"}
@@ -375,6 +375,47 @@ def test_a_sharing_notice_that_stays_is_an_error(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(probes, "sample", lambda: {"windows": [{"owner": "SSMenuAgent"}]})
     with pytest.raises(AssertionError, match="stayed"):
         probes.let_sharing_notice_pass()
+
+
+def test_covered_waits_for_cover_window_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    samples = iter(
+        [
+            {
+                "front": 20,
+                "windows": [
+                    {"id": 100, "pid": 10, "layer": 0},
+                    {"id": 200, "pid": 20, "layer": 0},
+                    {"id": 99, "pid": 10, "layer": 0},
+                ],
+            },
+            {
+                "front": 20,
+                "windows": [
+                    {"id": 200, "pid": 20, "layer": 0},
+                    {"id": 100, "pid": 10, "layer": 0},
+                    {"id": 99, "pid": 10, "layer": 0},
+                ],
+            },
+        ]
+    )
+    captured: list[str] = []
+    clock = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal clock
+        clock += seconds
+
+    def stop_at_capture(_cell: object, label: str) -> dict[str, object]:
+        captured.append(label)
+        raise RuntimeError("reached capture")
+
+    monkeypatch.setattr(probes, "time", SimpleNamespace(monotonic=lambda: clock, sleep=sleep))
+    monkeypatch.setattr(cua, "sample", lambda *_args: next(samples))
+    monkeypatch.setattr(cua, "capture", stop_at_capture)
+    with pytest.raises(RuntimeError, match="reached capture"):
+        cua.covered(lambda *_args, **_kwargs: None, pid=10, cover=20, owner=100, sibling=99)
+    assert captured == ["keyboard"]
+    assert clock == pytest.approx(0.05)
 
 
 def test_a_probe_runs_one_exact_test_in_its_package(binary: Callable[..., None]) -> None:
