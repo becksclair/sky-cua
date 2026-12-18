@@ -95,6 +95,14 @@ the Codex marketplace, Linux helpers, phone companion and generated model docs.
 The separate native artifact staging scripts also know other platform names.
 They do not produce standalone archives for those platforms.
 
+Release builds pin the repository's `[profile.release]` settings (`opt-level = 3`,
+`lto = "thin"`, `codegen-units = 16`, `panic = "unwind"`, `debug = 1`,
+`strip = "none"`) through `.cargo/config.toml` and `build_plugin.py --config`
+overrides. Apple Silicon release builds also set
+`RUSTFLAGS=-Ctarget-cpu=apple-m1`, so a developer's `~/.cargo/config.toml` or
+`CARGO_PROFILE_RELEASE_*` environment cannot turn shipped binaries into
+`panic = "abort"`, stripped, or build-Mac-tuned artifacts.
+
 Inspect the Linux archive directly:
 
 ```bash
