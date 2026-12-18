@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
 
 fn usage() {
     eprintln!(
-        "usage: session_presence_probe <status|unlock|inhibit-suspend SECONDS|inhibit-lock SECONDS>"
+        "usage: linux_session_presence_probe <status|unlock|inhibit-suspend SECONDS|inhibit-lock SECONDS>"
     );
 }
 
