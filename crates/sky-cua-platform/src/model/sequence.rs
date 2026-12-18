@@ -84,10 +84,9 @@ impl MacSequence {
                     && node.bounds.is_some()
                     && node.semantic_actions.iter().any(|a| a == "click")
                     && node.state_flags.iter().any(|f| f == "enabled")
-                    && !node
-                        .state_flags
-                        .iter()
-                        .any(|f| matches!(f.as_str(), "offscreen" | "password"))
+                    && !node.state_flags.iter().any(|f| {
+                        matches!(f.as_str(), "offscreen" | "password" | "protection_unknown")
+                    })
                     && snapshot
                         .elements
                         .iter()

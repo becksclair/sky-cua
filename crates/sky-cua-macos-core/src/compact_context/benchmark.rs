@@ -424,7 +424,10 @@ fn render_fixture_png(
             continue;
         }
 
-        let protected = data.state_flags.iter().any(|f| f == "password")
+        let protected = data
+            .state_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "password" | "protection_unknown"))
             || data.text.as_ref().is_some_and(|t| t.content_suppressed);
         let fill = if protected {
             // Masked password box: grey interior + dark bullet dots (never secret text).
@@ -667,7 +670,10 @@ fn evaluate_full_json_choice(
         },
         1 => {
             let m = matches[0];
-            let protected = m.state_flags.iter().any(|f| f == "password")
+            let protected = m
+                .state_flags
+                .iter()
+                .any(|f| matches!(f.as_str(), "password" | "protection_unknown"))
                 || m.text.as_ref().is_some_and(|t| t.content_suppressed);
             if query.require_full_text && protected {
                 return ChoiceEvaluation {

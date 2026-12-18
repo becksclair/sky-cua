@@ -404,7 +404,7 @@
         "approval": "resolved production provenance"
       },
       "destination": "lib/node_modules/@heliasar/sky-cua",
-      "integrity": "sha512-gLMTpEMD8C8Mk/qMRbQh6H7CqWzj+32gXb+1Rj8qvPIWh9fRWKtfvUwTt6PVHaQy/4UBBAFuP52N3Qu9zVlLVQ=="
+      "integrity": "sha512-RyTIdZEnMD/4QGydB2k2Yt6R7eCOLDJBfC1B3qyxJ1//Z5leah93iPZg506ogr/CVuMJOpCAAPLyfLuqJCpkLg=="
     },
     {
       "name": "@img/colour",

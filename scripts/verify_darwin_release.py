@@ -181,6 +181,7 @@ SUITES = {
             "gestures",
             "indexed",
             "sequence",
+            "webkit_foreground",
         ),
         Suite(REPL),
     ),
@@ -227,6 +228,7 @@ HARNESS_OWNERS = {
         (("preview.py",), ("preview",)),
         (("takeover.py",), ("takeover",)),
         (("upgrade.py",), ("browse", "upgrade", "upgrade-denied")),
+        (("WebKitProbe.swift",), ("webkit_foreground",)),
     )
     for name in names
 }

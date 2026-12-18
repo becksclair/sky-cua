@@ -35,7 +35,7 @@ pub(crate) struct RawAttrs {
     pub expanded: Option<bool>,
     pub disclosing: Option<bool>,
     pub number_of_characters: Option<i64>,
-    pub protected: bool,
+    pub protection: crate::ProtectionState,
     pub selection_settable: bool,
     pub selected_text_range: Option<(isize, isize)>,
     pub min_value: Option<f64>,
@@ -96,8 +96,16 @@ pub(crate) fn wants_value_settable(role: &str, subrole: Option<&str>) -> bool {
     ) && !matches!(role, "AXProgressIndicator" | "AXLevelIndicator")
 }
 
+fn protection(attrs: &RawAttrs) -> crate::ProtectionState {
+    if is_secure(attrs.subrole.as_deref()) {
+        crate::ProtectionState::Protected
+    } else {
+        attrs.protection
+    }
+}
+
 fn protected(attrs: &RawAttrs) -> bool {
-    attrs.protected || is_secure(attrs.subrole.as_deref())
+    !protection(attrs).is_unprotected()
 }
 
 pub(crate) fn is_secure(subrole: Option<&str>) -> bool {
@@ -344,8 +352,10 @@ pub(crate) fn state_flags(attrs: &RawAttrs, offscreen: bool) -> Vec<String> {
     if attrs.selected == Some(true) {
         flags.push("selected".to_string());
     }
-    if protected(attrs) {
-        flags.push("password".to_string());
+    match protection(attrs) {
+        crate::ProtectionState::Protected => flags.push("password".to_string()),
+        crate::ProtectionState::Unknown => flags.push("protection_unknown".to_string()),
+        crate::ProtectionState::Unprotected => {}
     }
     if attrs.value_settable == Some(false)
         && attrs

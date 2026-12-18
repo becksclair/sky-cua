@@ -1965,9 +1965,9 @@ fn extract_control(element: &Value) -> Option<ControlEntry> {
         .map(ToOwned::to_owned)
         .collect();
 
-    let has_password_flag = raw_states
-        .iter()
-        .any(|flag| flag.eq_ignore_ascii_case("password"));
+    let has_password_flag = raw_states.iter().any(|flag| {
+        flag.eq_ignore_ascii_case("password") || flag.eq_ignore_ascii_case("protection_unknown")
+    });
     let enabled = raw_states
         .iter()
         .any(|flag| flag.eq_ignore_ascii_case("enabled"));

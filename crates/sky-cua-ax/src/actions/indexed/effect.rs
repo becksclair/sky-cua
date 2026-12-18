@@ -94,7 +94,7 @@ impl Target {
             || node
                 .state_flags
                 .iter()
-                .any(|f| f == "password" || f == "offscreen")
+                .any(|f| matches!(f.as_str(), "password" | "protection_unknown" | "offscreen"))
         {
             return Err(stale("invalid effect owner or control"));
         }

@@ -63,6 +63,7 @@ SUITES = (
     "background_typing",
     "background_web",
     "background_pointer",
+    "webkit_foreground",
     "chromium",
     "electron",
     "effects",
@@ -298,6 +299,7 @@ def run_suite(suite: str, args: argparse.Namespace) -> None:
         "background_typing",
         "background_web",
         "background_pointer",
+        "webkit_foreground",
     ):
         from macos_qa.background_only import run_background_only
         from macos_qa.packaging import record_archive

@@ -97,6 +97,7 @@ FUNCTIONAL_SUITES = (
     "shortcuts",
     "signed-observation",
     "takeover",
+    "webkit_foreground",
 )
 WAVE = (*FUNCTIONAL_SUITES, *TIMED_SOLO_SUITES)
 # Older source probes, and the suites that combine them. Among others they cover native
@@ -172,6 +173,7 @@ SECONDS = {
     "preview-regions": 178,
     "sequence": 810,
     "shortcuts": 140,
+    "webkit_foreground": 90,
 }
 FAST_SECONDS = {"sequence": 130, "checked-effects": 70, "appshot-fence": 35}
 
