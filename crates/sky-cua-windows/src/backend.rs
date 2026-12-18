@@ -8,7 +8,7 @@ use sky_cua_platform::backend::DesktopBackend;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{
     ActionName, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
-    CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, CoordinateSpace, DisplayInfo,
+    CaptureBackendKind, CaptureScope, CaptureScreenMode, CoordinateSpace, DisplayInfo,
     DisplayIntersection, DisplayRef, DisplayTarget, DoctorReport, ElementNode, EnvironmentInfo,
     FocusedApp, InputBackendKind, PixelSize, PortalCapabilities, RectF, ScrollDirection,
     SemanticBackendKind, SessionKind, SessionPresenceIntent, SessionPresenceStatus,
@@ -46,6 +46,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
 };
 
+use crate::capture_ladder::{
+    CaptureLadderFailure, CaptureTargetIdentity, PersistedCaptureOutput, empty_capture_for_backend,
+    persist_ladder_capture, run_capture_ladder,
+};
+use crate::wgc::{self, WgcTarget};
 use crate::{session_presence::SessionPresenceManager, uia};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,12 +64,6 @@ enum WindowsInputBackend {
     SendInput,
     WindowMessages,
     None,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CaptureBlankFrame {
-    Black,
-    White,
 }
 
 impl WindowsInputBackend {
@@ -199,6 +198,11 @@ impl DesktopBackend for WindowsDesktopBackend {
     async fn probe_environment(&self) -> Result<EnvironmentInfo, BackendError> {
         ensure_dpi_awareness();
         let input_backend = select_input_backend().model_kind();
+        let capture_backend = if wgc::is_supported() {
+            CaptureBackendKind::WindowsWgc
+        } else {
+            CaptureBackendKind::WindowsGdi
+        };
         let semantic_backend = if uia::is_available() {
             SemanticBackendKind::Uia
         } else {
@@ -208,7 +212,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             session_kind: SessionKind::Windows,
             compositor: Some("windows-desktop".to_string()),
             desktop_environment: std::env::var("SESSIONNAME").ok(),
-            capture_backend: CaptureBackendKind::WindowsGdi,
+            capture_backend,
             input_backend,
             semantic_backend,
             portal_capabilities: PortalCapabilities {
@@ -313,40 +317,28 @@ impl DesktopBackend for WindowsDesktopBackend {
             .or_else(|| windows.iter().find(|window| window.is_foreground).cloned())
             .or_else(|| windows.first().cloned());
 
-        let capture_result = if capture_screen == CaptureScreenMode::Never {
+        let capture = if capture_screen == CaptureScreenMode::Never {
             None
         } else {
             match capture_desktop(&snapshot_id, selected.as_ref()).await {
-                Ok(result) => Some(result),
+                Ok(output) => {
+                    for entry in output.diagnostics {
+                        diagnostics.push_code(entry.code, entry.message, entry.details);
+                    }
+                    Some(output.capture)
+                }
                 Err(error) => {
-                    diagnostics.push(
-                        BackendErrorCode::Internal,
-                        "Windows GDI screenshot capture failed",
-                        Some(error.message),
+                    diagnostics.push_code(
+                        error.diagnostic.code,
+                        error.diagnostic.message,
+                        error.diagnostic.details,
                     );
-                    Some(CaptureResult {
-                        capture: empty_capture(),
-                        blank_frame: None,
-                    })
+                    Some(empty_capture_for_backend(
+                        environment.capture_backend.clone(),
+                    ))
                 }
             }
         };
-
-        if let Some(blank_frame) = capture_result
-            .as_ref()
-            .and_then(|result| result.blank_frame)
-        {
-            let details = capture_result
-                .as_ref()
-                .and_then(|result| result.capture.screenshot_path.clone())
-                .map(|path| format!("kind={} path={path}", blank_frame.as_str()))
-                .unwrap_or_else(|| format!("kind={}", blank_frame.as_str()));
-            diagnostics.push(
-                BackendErrorCode::CaptureFrameBlank,
-                "Windows GDI screenshot appears blank; browser GPU or protected surfaces may not be capturable through GDI",
-                Some(details),
-            );
-        }
 
         let (focused_app, elements) = if let Some(window) = selected.as_ref() {
             let focused_app = Some(Self::focused_from_window(window));
@@ -355,7 +347,7 @@ impl DesktopBackend for WindowsDesktopBackend {
                     window.hwnd,
                     &window.title,
                     &window.bounds,
-                    capture_result.as_ref().map(|result| &result.capture),
+                    capture.as_ref(),
                 )
             } else {
                 Err(BackendError::new(
@@ -405,7 +397,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             environment,
             capabilities,
             focused_app,
-            capture: capture_result.map(|result| result.capture),
+            capture,
             elements,
             diagnostics: diagnostics.finish(),
             app_guidance: None,
@@ -471,14 +463,12 @@ impl DesktopBackend for WindowsDesktopBackend {
             )
         };
 
-        let capture_result = capture_desktop_with_source(&snapshot_id, source, scope, display)
+        let capture_output = capture_desktop_with_source(&snapshot_id, source, scope, display)
             .await
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!("Windows GDI screenshot capture failed: {}", error.message),
-                )
-            })?;
+            .map_err(|error| error.backend_error)?;
+        for entry in capture_output.diagnostics {
+            diagnostics.push_code(entry.code, entry.message, entry.details);
+        }
 
         Ok(AppStateSnapshot {
             snapshot_id,
@@ -486,7 +476,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             environment,
             capabilities,
             focused_app,
-            capture: Some(capture_result.capture),
+            capture: Some(capture_output.capture),
             elements: Vec::new(),
             diagnostics: diagnostics.finish(),
             app_guidance: None,
@@ -747,15 +737,6 @@ fn success(message: &str) -> ActionOutcome {
     }
 }
 
-impl CaptureBlankFrame {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Black => "black",
-            Self::White => "white",
-        }
-    }
-}
-
 fn scroll_delta_y(request: &ActionRequest) -> f64 {
     if let Some(delta_y) = request
         .arguments
@@ -1011,6 +992,7 @@ fn window_element(window: &WindowInfo, element_index: usize) -> ElementNode {
 #[derive(Debug, Clone)]
 struct CaptureSource {
     hwnd: Option<usize>,
+    window_title: Option<String>,
     source_x: i32,
     source_y: i32,
     width: i32,
@@ -1019,26 +1001,41 @@ struct CaptureSource {
     display: Option<DisplayRef>,
 }
 
-#[derive(Debug, Clone)]
-struct CaptureResult {
-    capture: CaptureInfo,
-    blank_frame: Option<CaptureBlankFrame>,
+struct CaptureRunError {
+    backend_error: BackendError,
+    diagnostic: sky_cua_platform::model::DiagnosticEntry,
 }
 
-#[derive(Debug, Clone)]
-struct CaptureImageResult {
-    model: sky_cua_capture::ModelCaptureImage,
-    blank_frame: Option<CaptureBlankFrame>,
+impl CaptureRunError {
+    fn from_backend_error(error: BackendError) -> Self {
+        let diagnostic = sky_cua_platform::model::DiagnosticEntry {
+            code: BackendErrorCode::Internal.as_str().to_string(),
+            message: "Windows screenshot capture failed".to_string(),
+            details: Some(error.message.clone()),
+        };
+        Self {
+            backend_error: error,
+            diagnostic,
+        }
+    }
+
+    fn from_ladder_failure(failure: CaptureLadderFailure) -> Self {
+        Self {
+            diagnostic: failure.to_diagnostic(),
+            backend_error: failure.to_backend_error(),
+        }
+    }
 }
 
 async fn capture_desktop(
     snapshot_id: &str,
     window: Option<&WindowInfo>,
-) -> Result<CaptureResult, BackendError> {
+) -> Result<PersistedCaptureOutput, CaptureRunError> {
     let source = match window {
-        Some(window) => capture_source_for_window(window)?,
-        None => virtual_desktop_capture_source()?,
-    };
+        Some(window) => capture_source_for_window(window),
+        None => virtual_desktop_capture_source(),
+    }
+    .map_err(CaptureRunError::from_backend_error)?;
     let scope = if window.is_some() {
         CaptureScope::Window
     } else {
@@ -1053,53 +1050,46 @@ async fn capture_desktop_with_source(
     source: CaptureSource,
     capture_scope: CaptureScope,
     display: Option<DisplayRef>,
-) -> Result<CaptureResult, BackendError> {
-    let captures_dir = captures_dir()?;
+) -> Result<PersistedCaptureOutput, CaptureRunError> {
+    let captures_dir = captures_dir().map_err(CaptureRunError::from_backend_error)?;
     tokio::fs::create_dir_all(&captures_dir)
         .await
         .map_err(|error| {
-            BackendError::new(
+            CaptureRunError::from_backend_error(BackendError::new(
                 BackendErrorCode::Internal,
                 format!(
                     "failed to create Windows capture directory {}: {error}",
                     captures_dir.display()
                 ),
-            )
+            ))
         })?;
-    let raw_path = raw_capture_output_path(snapshot_id)?;
-    let logical_rect = source.logical_rect.clone();
+    let raw_path =
+        raw_capture_output_path(snapshot_id).map_err(CaptureRunError::from_backend_error)?;
     let snapshot = snapshot_id.to_owned();
     let captures_dir_for_task = captures_dir.clone();
-    let image_result = tokio::task::spawn_blocking(move || {
-        capture_desktop_blocking(&snapshot, &captures_dir_for_task, &raw_path, source)
+    tokio::task::spawn_blocking(move || {
+        capture_desktop_blocking(
+            &snapshot,
+            &captures_dir_for_task,
+            &raw_path,
+            source,
+            capture_scope,
+            display,
+        )
     })
     .await
     .map_err(|error| {
-        BackendError::new(
+        CaptureRunError::from_backend_error(BackendError::new(
             BackendErrorCode::Internal,
             format!("Windows capture task failed to join cleanly: {error}"),
-        )
-    })??;
-
-    let CaptureImageResult { model, blank_frame } = image_result;
-    let mut capture = CaptureInfo {
-        image_backend: Some(CaptureBackendKind::WindowsGdi),
-        capture_scope,
-        display,
-        source_logical_rect: logical_rect.clone(),
-        logical_rect,
-        ..empty_capture()
-    };
-    model.apply_to(&mut capture);
-    Ok(CaptureResult {
-        capture,
-        blank_frame,
-    })
+        ))
+    })?
 }
 
 fn capture_source_for_window(window: &WindowInfo) -> Result<CaptureSource, BackendError> {
     Ok(CaptureSource {
         hwnd: Some(window.hwnd),
+        window_title: Some(window.title.clone()),
         source_x: 0,
         source_y: 0,
         width: rounded_positive_i32(window.bounds.width, "window width")?,
@@ -1115,6 +1105,7 @@ fn capture_source_for_rect(
 ) -> Result<CaptureSource, BackendError> {
     Ok(CaptureSource {
         hwnd: None,
+        window_title: None,
         source_x: rounded_i32(rect.x, "display x")?,
         source_y: rounded_i32(rect.y, "display y")?,
         width: rounded_positive_i32(rect.width, "display width")?,
@@ -1138,6 +1129,7 @@ fn virtual_desktop_capture_source() -> Result<CaptureSource, BackendError> {
         let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
         Ok(CaptureSource {
             hwnd: None,
+            window_title: None,
             source_x: x,
             source_y: y,
             width,
@@ -1174,30 +1166,6 @@ fn rounded_positive_i32(value: f64, label: &str) -> Result<i32, BackendError> {
     Ok(value.round() as i32)
 }
 
-fn empty_capture() -> CaptureInfo {
-    CaptureInfo {
-        backend: CaptureBackendKind::WindowsGdi,
-        image_backend: None,
-        capture_scope: CaptureScope::Unknown,
-        display: None,
-        coordinate_space: Some(CoordinateSpace::StreamPixels),
-        stream_id: None,
-        source_type: None,
-        mapping_id: None,
-        logical_rect: None,
-        source_logical_rect: None,
-        pixel_size: None,
-        original_pixel_size: None,
-        logical_to_pixel_scale: Some(1.0),
-        screenshot_path: None,
-        original_screenshot_path: None,
-        model_image_format: None,
-        model_image_quality: None,
-        model_image_bytes: None,
-        model_image_encode_ms: None,
-    }
-}
-
 fn captures_dir() -> Result<PathBuf, BackendError> {
     let dir = sky_cua_state_dir().map_err(|error| {
         BackendError::new(
@@ -1217,8 +1185,114 @@ fn capture_desktop_blocking(
     captures_dir: &Path,
     raw_path: &Path,
     source: CaptureSource,
-) -> Result<CaptureImageResult, BackendError> {
+    capture_scope: CaptureScope,
+    display: Option<DisplayRef>,
+) -> Result<PersistedCaptureOutput, CaptureRunError> {
     ensure_dpi_awareness();
+    let target = CaptureTargetIdentity {
+        scope: capture_scope,
+        hwnd: source.hwnd,
+        window_title: source.window_title.clone(),
+        display_id: display
+            .as_ref()
+            .map(|display| display.display_id.clone())
+            .or_else(|| {
+                source
+                    .display
+                    .as_ref()
+                    .map(|display| display.display_id.clone())
+            }),
+        width: u32::try_from(source.width).unwrap_or(0),
+        height: u32::try_from(source.height).unwrap_or(0),
+    };
+    let wgc_target = resolve_wgc_target(&source);
+
+    let output = run_capture_ladder(
+        &target,
+        |_| match wgc_target {
+            Some(target) => wgc::capture_target(target),
+            None => Err(
+                "Windows.Graphics.Capture requires a window or single-monitor target".to_string(),
+            ),
+        },
+        |_| capture_gdi_rgb(&source),
+    )
+    .map_err(CaptureRunError::from_ladder_failure)?;
+
+    persist_ladder_capture(
+        snapshot_id,
+        captures_dir,
+        raw_path,
+        &target,
+        source.logical_rect,
+        display,
+        output,
+    )
+    .map_err(CaptureRunError::from_backend_error)
+}
+
+fn resolve_wgc_target(source: &CaptureSource) -> Option<WgcTarget> {
+    if let Some(hwnd) = source.hwnd {
+        return Some(WgcTarget::Window(hwnd));
+    }
+    source.display.as_ref()?;
+    find_monitor_for_rect(
+        source.source_x,
+        source.source_y,
+        source.width,
+        source.height,
+    )
+    .map(WgcTarget::Monitor)
+}
+
+fn find_monitor_for_rect(x: i32, y: i32, width: i32, height: i32) -> Option<usize> {
+    struct Search {
+        target: RECT,
+        matched: Option<usize>,
+    }
+
+    unsafe extern "system" fn callback(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> i32 {
+        let search = unsafe { &mut *(lparam as *mut Search) };
+        let mut info: MONITORINFO = unsafe { zeroed() };
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0
+            && info.rcMonitor.left == search.target.left
+            && info.rcMonitor.top == search.target.top
+            && info.rcMonitor.right == search.target.right
+            && info.rcMonitor.bottom == search.target.bottom
+        {
+            search.matched = Some(monitor as usize);
+            return 0;
+        }
+        1
+    }
+
+    let mut search = Search {
+        target: RECT {
+            left: x,
+            top: y,
+            right: x.checked_add(width)?,
+            bottom: y.checked_add(height)?,
+        },
+        matched: None,
+    };
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            std::ptr::null(),
+            Some(callback),
+            &mut search as *mut Search as LPARAM,
+        );
+    }
+    search.matched
+}
+
+fn capture_gdi_rgb(source: &CaptureSource) -> Result<image::RgbImage, String> {
     unsafe {
         let capture_window = if let Some(hwnd) = source.hwnd {
             hwnd as HWND
@@ -1229,21 +1303,19 @@ fn capture_desktop_blocking(
         let height = source.height;
         let screen_dc = GetWindowDC(capture_window);
         if screen_dc.is_null() {
-            return Err(win32_error("GetDC failed for the virtual screen"));
+            return Err(win32_error("GetWindowDC failed for screenshot capture").message);
         }
         let memory_dc = CreateCompatibleDC(screen_dc);
         if memory_dc.is_null() {
             ReleaseDC(capture_window, screen_dc);
-            return Err(win32_error(
-                "CreateCompatibleDC failed for screenshot capture",
-            ));
+            return Err(win32_error("CreateCompatibleDC failed for screenshot capture").message);
         }
         let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
         if bitmap.is_null() {
             cleanup_capture_dc(capture_window, screen_dc, memory_dc, null_mut());
-            return Err(win32_error(
-                "CreateCompatibleBitmap failed for screenshot capture",
-            ));
+            return Err(
+                win32_error("CreateCompatibleBitmap failed for screenshot capture").message,
+            );
         }
         let old = SelectObject(memory_dc, bitmap as HGDIOBJ);
         let copied = if source.hwnd.is_some() {
@@ -1264,9 +1336,7 @@ fn capture_desktop_blocking(
         if copied == 0 {
             SelectObject(memory_dc, old);
             cleanup_capture_dc(capture_window, screen_dc, memory_dc, bitmap);
-            return Err(win32_error(
-                "Windows GDI copy failed for screenshot capture",
-            ));
+            return Err(win32_error("Windows GDI copy failed for screenshot capture").message);
         }
 
         let mut info: BITMAPINFO = zeroed();
@@ -1278,13 +1348,9 @@ fn capture_desktop_blocking(
         info.bmiHeader.biCompression = BI_RGB;
         let byte_len = usize::try_from(width)
             .ok()
-            .and_then(|w| usize::try_from(height).ok().map(|h| w * h * 4))
-            .ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    "screenshot dimensions overflowed",
-                )
-            })?;
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| "screenshot dimensions overflowed".to_string())?;
         let mut pixels = vec![0u8; byte_len];
         let rows = GetDIBits(
             memory_dc,
@@ -1298,60 +1364,11 @@ fn capture_desktop_blocking(
         SelectObject(memory_dc, old);
         cleanup_capture_dc(capture_window, screen_dc, memory_dc, bitmap);
         if rows == 0 {
-            return Err(win32_error("GetDIBits failed for screenshot capture"));
+            return Err(win32_error("GetDIBits failed for screenshot capture").message);
         }
 
-        let image = crate::pixels::dib_to_rgb(&pixels, width as u32, height as u32)?;
-        let blank_frame = detect_blank_rgb_frame(image.as_raw());
-        // Persist the raw full-resolution capture as PNG, then derive the bounded,
-        // re-encoded model image from it. Coordinate remapping relies on the raw
-        // size being reported as the original pixel size.
-        image
-            .save_with_format(raw_path, image::ImageFormat::Png)
-            .map_err(|error| {
-                BackendError::new(
-                    BackendErrorCode::Internal,
-                    format!(
-                        "failed to write Windows raw screenshot {}: {error}",
-                        raw_path.display()
-                    ),
-                )
-            })?;
-        let model = sky_cua_capture::prepare_model_capture_from_image(
-            captures_dir,
-            snapshot_id,
-            image::DynamicImage::ImageRgb8(image),
-            Some(raw_path),
-            None,
-        )?;
-        Ok(CaptureImageResult { model, blank_frame })
-    }
-}
-
-fn detect_blank_rgb_frame(rgb_pixels: &[u8]) -> Option<CaptureBlankFrame> {
-    let (pixels, remainder) = rgb_pixels.as_chunks::<3>();
-    if pixels.is_empty() || !remainder.is_empty() {
-        return None;
-    }
-
-    let mut dark = 0usize;
-    let mut light = 0usize;
-    for &[red, green, blue] in pixels {
-        if red <= 8 && green <= 8 && blue <= 8 {
-            dark += 1;
-        }
-        if red >= 247 && green >= 247 && blue >= 247 {
-            light += 1;
-        }
-    }
-
-    let threshold = ((pixels.len() as f64) * 0.995).ceil() as usize;
-    if dark >= threshold {
-        Some(CaptureBlankFrame::Black)
-    } else if light >= threshold {
-        Some(CaptureBlankFrame::White)
-    } else {
-        None
+        crate::pixels::dib_to_rgb(&pixels, width as u32, height as u32)
+            .map_err(|error| error.message)
     }
 }
 
@@ -2198,11 +2215,11 @@ mod tests {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_RETURN};
 
     use super::{
-        CaptureBlankFrame, WindowInfo, WindowsInputBackend, absolute_pointer_coord,
-        absolute_pointer_coords, assign_window_displays, capture_source_for_rect,
-        desktop_action_point, desktop_drag_from_point, detect_blank_rgb_frame, parse_hwnd,
-        primary_display, resolve_display_target, resolve_window_target, scroll_delta_y,
-        uia_backend_ref_for_fallback, virtual_key, window_element,
+        WindowInfo, WindowsInputBackend, absolute_pointer_coord, absolute_pointer_coords,
+        assign_window_displays, capture_source_for_rect, desktop_action_point,
+        desktop_drag_from_point, parse_hwnd, primary_display, resolve_display_target,
+        resolve_window_target, scroll_delta_y, uia_backend_ref_for_fallback, virtual_key,
+        window_element,
     };
 
     #[test]
@@ -2391,52 +2408,6 @@ mod tests {
         );
 
         assert_eq!(scroll_delta_y(&request), -360.0);
-    }
-
-    #[test]
-    fn detects_black_and_white_blank_capture_frames() {
-        let black = vec![0u8; 300];
-        let white = vec![255u8; 300];
-
-        assert_eq!(
-            detect_blank_rgb_frame(&black),
-            Some(CaptureBlankFrame::Black)
-        );
-        assert_eq!(
-            detect_blank_rgb_frame(&white),
-            Some(CaptureBlankFrame::White)
-        );
-    }
-
-    #[test]
-    fn rejects_empty_or_incomplete_capture_frames() {
-        assert_eq!(detect_blank_rgb_frame(&[]), None);
-        assert_eq!(detect_blank_rgb_frame(&[0, 0, 0, 0]), None);
-        assert_eq!(detect_blank_rgb_frame(&[255; 5]), None);
-    }
-
-    #[test]
-    fn blank_capture_frames_require_at_least_995_per_mille() {
-        for (value, kind) in [
-            (8, CaptureBlankFrame::Black),
-            (247, CaptureBlankFrame::White),
-        ] {
-            let mut pixels = [value; 200 * 3];
-            pixels[0] = 128;
-            assert_eq!(detect_blank_rgb_frame(&pixels), Some(kind));
-            pixels[3] = 128;
-            assert_eq!(detect_blank_rgb_frame(&pixels), None);
-        }
-    }
-
-    #[test]
-    fn does_not_mark_varied_capture_frames_as_blank() {
-        let mut pixels = vec![0u8; 300];
-        for (index, value) in pixels.iter_mut().enumerate() {
-            *value = (index % 251) as u8;
-        }
-
-        assert_eq!(detect_blank_rgb_frame(&pixels), None);
     }
 
     #[test]

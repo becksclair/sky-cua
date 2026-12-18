@@ -854,6 +854,7 @@ export type CaptureBackendKind =
   | "portal_pipe_wire"
   | "portal_screenshot"
   | "x11"
+  | "windows_wgc"
   | "windows_gdi"
   | "screen_capture_kit"
   | "none";

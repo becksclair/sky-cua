@@ -53,7 +53,7 @@ pub fn windows_doctor_report(
         blockers.push("Windows UI Automation is unavailable".to_string());
     }
     if !can_capture_screen {
-        blockers.push("Windows GDI screenshot capture is unavailable".to_string());
+        blockers.push("Windows screenshot capture is unavailable".to_string());
     }
     if !can_send_input {
         blockers.push("Windows input injection is unavailable".to_string());

@@ -177,6 +177,7 @@ pub enum CaptureBackendKind {
     PortalPipeWire,
     PortalScreenshot,
     X11,
+    WindowsWgc,
     WindowsGdi,
     ScreenCaptureKit,
     None,
