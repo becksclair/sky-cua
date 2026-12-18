@@ -738,37 +738,114 @@ def multiline_typing(desktop: Desktop) -> None:
     print("Return and its suffix edited the original text view", flush=True)
 
 
-def multiline_replacement(desktop: Desktop) -> None:
-    """A late Select All must cover the original text before any replacement key."""
+def physical_replacement(desktop: Desktop, label: str, value: str, drop: str = "") -> Payload:
+    """Replace the held editor's text once through the physical fallback.
+
+    A `drop` makes that editor ignore Select All or the keys it names.
+    """
+    marker = CONTROL / "replacement-drop"
     with fixture("Repl", "replacement") as pid:
         owner = desktop.window(pid, "Repl 0")
         bring_forward("Repl", pid)
-        record = settled_typing(
-            desktop, "replacement-multiline", owner, "one\ntwo", replace="Multiline Repl"
-        )
+        marker.unlink(missing_ok=True)
+        if drop:
+            marker.write_text(drop)
+        try:
+            record = settled_typing(desktop, label, owner, value, replace="Multiline Repl")
+        finally:
+            marker.unlink(missing_ok=True)
         sibling, main = expected_rows(0)
         assert record["before"] == [sibling, [*main, "start end", "{5, 0}"]], record
-        assert record["error"] is None and "CGEvent" in record["result"]["message"], record
-
-        # One Select All, applied before the first key, and no replay of either.
-        edits = [e for e in record["events"] if "edit" in e]
-        hold, release, selected, *keys = edits
-        assert [e["edit"] for e in edits] == ["hold", "release", "selected", *["key"] * len(keys)]
-        assert "".join(e["typed"] for e in keys) == "one\rtwo", record
-        assert selected["uptime"] - hold["uptime"] >= 0.065, record
-
-        # The focus click left one caret. Accessibility still reported it after
-        # the chord ended, so success required waiting for the selection.
-        caret = hold["selections"]
-        assert len(caret) == 1 and caret[0].endswith(", 0}"), record
-        assert release["selections"] == caret and set(release["reads"]) == set(caret), record
-        assert hold["text"] == release["text"] == "start end", record
-        for event in (selected, keys[0]):
-            assert (event["text"], event["selections"]) == ("start end", ["{0, 9}"]), record
-
-        assert record["after"] == [sibling, [*main, "one\ntwo", "{7, 0}"]], record
         assert record["front"] == pid, record
+        return record
+
+
+def applied_before_reply(record: Payload) -> None:
+    """The final segment reached the editor before the call returned."""
+    applied = [e["uptime"] for e in record["events"] if "applied" in e]
+    assert applied and max(applied) < record["returned"], record
+
+
+def assert_delayed_select_all(record: Payload, expected_typed: str) -> None:
+    """One delayed Select All covered the original text before the first replacement key."""
+    edits = [e for e in record["events"] if "edit" in e]
+    hold, release, selected, *keys = edits
+    assert [e["edit"] for e in edits] == ["hold", "release", "selected", *["key"] * len(keys)]
+    assert "".join(e["typed"] for e in keys) == expected_typed, record
+    assert selected["uptime"] - hold["uptime"] >= 0.065, record
+
+    # The focus click left one caret. Accessibility still reported it after
+    # the chord ended, so success required waiting for the selection.
+    caret = hold["selections"]
+    assert len(caret) == 1 and caret[0].endswith(", 0}"), record
+    assert release["selections"] == caret and set(release["reads"]) == set(caret), record
+    assert hold["text"] == release["text"] == "start end", record
+    for event in (selected, keys[0]):
+        assert (event["text"], event["selections"]) == ("start end", ["{0, 9}"]), record
+
+
+def multiline_replacement(desktop: Desktop) -> None:
+    """A late Select All must cover the original text before any replacement key."""
+    record = physical_replacement(desktop, "replacement-multiline", "one\ntwo")
+    sibling, main = expected_rows(0)
+    assert record["error"] is None and "CGEvent" in record["result"]["message"], record
+    assert_delayed_select_all(record, "one\rtwo")
+    applied_before_reply(record)
+    assert record["after"] == [sibling, [*main, "one\ntwo", "{7, 0}"]], record
     print("Replacement waited for a late Select All and left the sibling alone", flush=True)
+
+
+def checked_replacements(desktop: Desktop) -> None:
+    """Plain, empty and final-segment replacements are confirmed, never repeated."""
+    record = physical_replacement(desktop, "replacement-plain", "one two")
+    sibling, main = expected_rows(0)
+    assert record["error"] is None and "CGEvent" in record["result"]["message"], record
+    assert_delayed_select_all(record, "one two")
+    applied_before_reply(record)
+    assert record["after"] == [sibling, [*main, "one two", "{7, 0}"]], record
+
+    # Empty replacement deletes the selection after Select All settles.
+    record = physical_replacement(desktop, "replacement-empty", "")
+    assert record["error"] is None and "CGEvent" in record["result"]["message"], record
+    assert_delayed_select_all(record, "\x7f")
+    applied_before_reply(record)
+    assert record["after"] == [sibling, [*main, "", "{0, 0}"]], record
+
+    # Every key is ignored. Each was sent once and the result is unknown.
+    record = physical_replacement(desktop, "replacement-plain-dropped", "plain words", "keys")
+    assert record["error"] == "CuaActionOutcomeUnknown", record
+    edits = [e["edit"] for e in record["events"] if "edit" in e]
+    assert edits == ["hold", "release", "selected", "dropped"], record
+    dropped = [e["typed"] for e in record["events"] if e.get("edit") == "dropped"]
+    assert dropped == ["plain words"], record
+    assert record["after"] == [sibling, [*main, "start end", "{0, 9}"]], record
+
+    # Dropped Backspace on empty replacement reports unknown without retrying.
+    record = physical_replacement(desktop, "replacement-empty-dropped", "", "keys")
+    assert record["error"] == "CuaActionOutcomeUnknown", record
+    edits = [e["edit"] for e in record["events"] if "edit" in e]
+    assert edits == ["hold", "release", "selected", "dropped"], record
+    dropped = [e["typed"] for e in record["events"] if e.get("edit") == "dropped"]
+    assert dropped == ["\x7f"], record
+    assert record["after"] == [sibling, [*main, "start end", "{0, 9}"]], record
+
+    # The proven lines landed, the final segment did not.
+    record = physical_replacement(
+        desktop, "replacement-multiline-dropped", "one\ntwo", "after-return"
+    )
+    assert record["error"] == "CuaActionOutcomeUnknown", record
+    keys = [(e["edit"], e["typed"]) for e in record["events"] if "typed" in e]
+    assert keys == [("key", "one"), ("key", "\r"), ("dropped", "two")], record
+    assert record["after"] == [sibling, [*main, "one\n", "{4, 0}"]], record
+
+    # Select All never takes effect, so no replacement key is sent at all.
+    record = physical_replacement(desktop, "replacement-no-select-all", "never", "select-all")
+    assert record["error"] == "CuaActionOutcomeUnknown", record
+    assert "Select All" in record["result"]["message"], record
+    edits = [e["edit"] for e in record["events"] if "edit" in e]
+    assert edits == ["ignored"], record
+    assert record["after"][1][-2] == "start end", record
+    print("Replacement confirmed delivered text and reported lost keys as unknown", flush=True)
 
 
 def focus_owner(front: int, target: int, peer: int, cover: int | None) -> str:
@@ -873,6 +950,7 @@ def run_cua(suite: str, *, steal_focus: bool = False) -> None:
                 desktop_typing(desktop, delays=(0, 0.12))
                 multiline_typing(desktop)
                 multiline_replacement(desktop)
+                checked_replacements(desktop)
                 assert service_pid() == peer
         launcher = LAUNCHER.parent / "node_repl"
         assert launcher.resolve() == INSTALL / "bin/node_repl"

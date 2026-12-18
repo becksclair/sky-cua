@@ -1171,3 +1171,90 @@ async fn live_cancel_drag() {
     // Dropping execute_action must cause a prompt release, not completion
     // of the drag. The fixture records the release point independently.
 }
+
+#[test]
+fn replacement_after_select_all_reports_unconfirmed_selection_and_empty_delete_failures() {
+    // Unconfirmed Select All withholds Backspace for an empty value and reports Unknown.
+    let deleted = std::cell::Cell::new(false);
+    let err = replace_after_select_all(
+        "",
+        &|check| {
+            assert!(matches!(check, input::TextCheck::Replace));
+            Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "selection did not cover field",
+            ))
+        },
+        |confirm| {
+            confirm()?;
+            deleted.set(true);
+            Ok(())
+        },
+        |_, _| panic!("empty replacement must delete, not type"),
+    )
+    .unwrap_err();
+    assert!(!deleted.get());
+    assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+    assert!(err.message.contains("Select All"), "{}", err.message);
+
+    // Dropped Backspace fails PlainEnd(0) with Unknown and never repeats Backspace.
+    let deletes = std::cell::Cell::new(0);
+    let err = replace_after_select_all(
+        "",
+        &|check| match check {
+            input::TextCheck::Replace => Ok(None),
+            input::TextCheck::PlainEnd(0) => Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "field still has old selection",
+            )),
+            _ => panic!("unexpected check for empty replacement"),
+        },
+        |confirm| {
+            confirm()?;
+            deletes.set(deletes.get() + 1);
+            Ok(())
+        },
+        |_, _| panic!("empty replacement must delete, not type"),
+    )
+    .unwrap_err();
+    assert_eq!(deletes.get(), 1);
+    assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+    assert!(err.message.contains("Do not repeat"), "{}", err.message);
+
+    // Post-select Unknown error passes through; non-Unknown maps to interrupted after select-all.
+    let err = replace_after_select_all(
+        "ok",
+        &|_| Ok(None),
+        |_| panic!("non-empty replacement must type"),
+        |_, recheck| {
+            recheck(input::TextCheck::Replace)?;
+            Err(BackendError::new(
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "specific unknown reason",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+    assert_eq!(err.message, "specific unknown reason");
+
+    let err = replace_after_select_all(
+        "ok",
+        &|_| Ok(None),
+        |_| panic!("non-empty replacement must type"),
+        |_, recheck| {
+            recheck(input::TextCheck::Replace)?;
+            Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "focus left window",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, BackendErrorCode::CuaActionOutcomeUnknown.as_str());
+    assert!(
+        err.message.contains("interrupted after select-all"),
+        "{}",
+        err.message
+    );
+}

@@ -6,7 +6,7 @@ mod edit;
 mod selection;
 mod typing;
 
-pub(super) use typing::{plain_field, typing_selection};
+pub(super) use typing::{field_selection, plain_field, typing_selection};
 
 use std::ptr::NonNull;
 use std::sync::Arc;

@@ -317,13 +317,16 @@ pub(super) fn perform(
                 input::click(x, y, MouseButton::Left, 1, &cancelled)?;
                 std::thread::sleep(FOCUS_CLICK_SETTLE);
             }
+            // Read the field before Select All. Cmd+A is queued like any key,
+            // so nothing is typed until the field shows all of its text
+            // selected, which becomes the baseline of the final readback.
             let proof = input::requires_edit_proof(&value);
             let before_select = || {
-                if proof {
-                    validate(input::TextCheck::Start)
+                validate(if proof {
+                    input::TextCheck::Start
                 } else {
-                    check_focus()
-                }
+                    input::TextCheck::Field
+                })
             };
             input::press_keys_checked(
                 Route::HidTap,
@@ -341,32 +344,19 @@ pub(super) fn perform(
                     error
                 }
             })?;
-            let replace = if value.is_empty() {
-                // Typing nothing would leave the old content selected.
-                input::press_keys_checked(
-                    Route::HidTap,
-                    &["Backspace".to_string()],
-                    &cancelled,
-                    check_focus,
-                )
-            } else {
-                input::type_text(Route::HidTap, &value, &cancelled, |check| {
-                    // Select All may still be queued. Its pending selection
-                    // cannot be used as the baseline of a plain insertion.
-                    match check {
-                        input::TextCheck::PlainStart => check_focus().map(|()| None),
-                        input::TextCheck::PlainEnd(_) => Ok(None),
-                        input::TextCheck::Start => recheck_text(input::TextCheck::Replace),
-                        other => recheck_text(other),
-                    }
-                })
-            };
-            replace.map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::CuaActionOutcomeUnknown,
-                    "Replacement interrupted after select-all. Observe again.",
-                )
-            })?;
+            replace_after_select_all(
+                &value,
+                &recheck_text,
+                |check| {
+                    input::press_keys_checked(
+                        Route::HidTap,
+                        &["Backspace".to_string()],
+                        &cancelled,
+                        check,
+                    )
+                },
+                |value, recheck| input::replace_text(value, &cancelled, recheck),
+            )?;
             let mut outcome =
                 success("macOS used CGEvent focus/select-all/type fallback for set_value");
             outcome.diagnostics.push(
@@ -379,6 +369,56 @@ pub(super) fn perform(
             Ok(outcome)
         }
     }
+}
+
+fn replace_after_select_all(
+    value: &str,
+    recheck_text: &impl Fn(input::TextCheck) -> Result<Option<i32>, BackendError>,
+    delete_selection: impl FnOnce(&dyn Fn() -> Result<(), BackendError>) -> Result<(), BackendError>,
+    type_replacement: impl FnOnce(
+        &str,
+        &dyn Fn(input::TextCheck) -> Result<Option<i32>, BackendError>,
+    ) -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    let selected = std::cell::Cell::new(false);
+    let recheck = |check| {
+        let replace = matches!(check, input::TextCheck::Replace);
+        let target = recheck_text(check)?;
+        selected.set(selected.get() || replace);
+        Ok(target)
+    };
+    let replace = if value.is_empty() {
+        // Typing nothing would leave the old content selected.
+        let confirm_select = || recheck(input::TextCheck::Replace).map(drop);
+        delete_selection(&confirm_select)
+            .and_then(|()| {
+                recheck(input::TextCheck::PlainEnd(0)).map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        "The macOS text edit could not be confirmed. Observe again. Do not repeat.",
+                    )
+                })
+            })
+            .map(drop)
+    } else {
+        type_replacement(value, &recheck)
+    };
+    replace.map_err(|error| {
+        let (code, message) = if !selected.get() {
+            (
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "Select All was not confirmed, so no replacement key was sent. Observe again.",
+            )
+        } else if error.code == BackendErrorCode::CuaActionOutcomeUnknown.as_str() {
+            return error;
+        } else {
+            (
+                BackendErrorCode::CuaActionOutcomeUnknown,
+                "Replacement interrupted after select-all. Observe again.",
+            )
+        };
+        BackendError::new(code, message)
+    })
 }
 
 pub(super) fn success(message: &str) -> ActionOutcome {

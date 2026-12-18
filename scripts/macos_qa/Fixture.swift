@@ -237,9 +237,12 @@ final class Counter: NSButton {
 
 // Click-to-edit, so the value setter can go away after an observation. Select
 // All waits on the run loop while accessibility keeps reporting the old caret.
+// A "replacement-drop" control file makes it ignore Select All ("select-all"),
+// every key ("keys") or each key after a Return ("after-return").
 final class HeldEditor: NSTextView {
     var held = false
     var chordEnded = false
+    var returned = false
     var reads = [String]()
     var selections: [String] { selectedRanges.map { NSStringFromRange($0.rangeValue) } }
 
@@ -270,10 +273,18 @@ final class HeldEditor: NSTextView {
         super.flagsChanged(with: event)
     }
 
+    var drop: String {
+        (try? String(contentsOf: control.appendingPathComponent("replacement-drop"), encoding: .utf8)) ?? ""
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self, event.modifierFlags.contains(.command),
               event.charactersIgnoringModifiers == "a" else {
             return super.performKeyEquivalent(with: event)
+        }
+        if drop == "select-all" {
+            note("ignored")
+            return true
         }
         note("hold")
         held = true
@@ -287,8 +298,16 @@ final class HeldEditor: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        let mode = drop
+        if mode == "keys" || (mode == "after-return" && returned) {
+            note("dropped", ["typed": event.characters ?? ""])
+            return
+        }
         note("key", ["typed": event.characters ?? ""])
         super.keyDown(with: event)
+        returned = returned || event.keyCode == 36
+        // When the edit was applied, on the clock the driver compares with its reply.
+        emit(["applied": string.utf16.count, "uptime": ProcessInfo.processInfo.systemUptime])
     }
 }
 

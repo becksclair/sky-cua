@@ -23,6 +23,22 @@ pub(crate) fn typing_selection(focus: &AxElement) -> Result<Selection, BackendEr
     value.confirmed_single.then_some(value).ok_or_else(single)
 }
 
+/// The count and range of the field that a replacement will select. The
+/// field need not list its selections: the final count and caret can still
+/// disprove delivery, though never authorize a verified effect.
+pub(crate) fn field_selection(focus: &AxElement) -> Result<Selection, BackendError> {
+    selection::read(focus, false).map_err(|error| {
+        if error.code == BackendErrorCode::ActionUnsupportedForEnvironment.as_str() {
+            BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "To confirm a physical replacement the field must expose its character count and selection.",
+            )
+        } else {
+            error
+        }
+    })
+}
+
 /// Only check a plain insertion at an observed, writable native field.
 /// The primary caret cannot rule out other selections. It can disprove
 /// delivery, but never authorizes a suffix or a verified effect.
@@ -82,22 +98,36 @@ impl Selection {
         mut wait: impl FnMut() -> Result<(), BackendError>,
     ) -> Result<(), BackendError> {
         let expected = self.after_inserting(isize::try_from(units).map_err(|_| unknown())?)?;
+        // Text outside a replaced selection stays.
+        let kept = self.length - self.range.1;
         loop {
             let actual = read()?;
             if self.confirmed_single != actual.confirmed_single {
                 return Err(unknown());
             }
+            if (actual.range, actual.length) == (expected.range, expected.length) {
+                return Ok(());
+            }
+            // Nothing has arrived yet, not even a deletion of the selection.
+            if actual == *self {
+                wait()?;
+                continue;
+            }
             // A native field may select an inline completion after what
             // was typed. Exclude only the selected suffix from its length.
             let (caret, selected) = actual.range;
             let length = actual.length - selected;
-            if caret == expected.range.0 && length == expected.length {
+            if units > 0 && caret == expected.range.0 && length == expected.length {
                 return Ok(());
             }
             // The final edit can still be queued behind a visible prefix.
             // Never count a selection change or just a caret move as entry.
-            let added = length - self.length;
-            if added < 0 || length >= expected.length || caret != self.range.0 + added {
+            let added = length - kept;
+            if added < 0
+                || (selected > 0 && added == 0)
+                || length >= expected.length
+                || caret != self.range.0 + added
+            {
                 return Err(unknown());
             }
             wait()?;
@@ -145,7 +175,33 @@ impl Selection {
         focus: &AxElement,
         confirm: impl Fn() -> Result<(), BackendError>,
     ) -> Result<Self, BackendError> {
-        self.wait_for_selection(focus, self.all(), confirm)
+        if self.confirmed_single {
+            return self.wait_for_selection(focus, self.all(), confirm);
+        }
+        self.wait_for_state(
+            self.all(),
+            || selection::read(focus, false),
+            poll_editor(confirm),
+        )
+    }
+
+    // A field that lists no selections must keep reporting none.
+    fn wait_for_state(
+        &self,
+        expected: Self,
+        mut read: impl FnMut() -> Result<Self, BackendError>,
+        mut wait: impl FnMut() -> Result<(), BackendError>,
+    ) -> Result<Self, BackendError> {
+        loop {
+            let actual = read()?;
+            if actual == expected {
+                return Ok(expected);
+            }
+            if actual != *self {
+                return Err(unknown());
+            }
+            wait()?;
+        }
     }
 
     fn after_inserting(&self, count: isize) -> Result<Self, BackendError> {
@@ -317,6 +373,147 @@ mod tests {
                 || panic!("already selected"),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_replacement_must_show_its_whole_length_and_caret() {
+        for listed in [true, false] {
+            let field = Selection {
+                range: (0, 9),
+                length: 9,
+                first_line: false,
+                confirmed_single: listed,
+            };
+            let typed = |n: isize| Selection {
+                range: (n, 0),
+                length: n,
+                ..field.clone()
+            };
+            // Still selected, then a prefix, then the whole replacement.
+            let mut late = [field.clone(), typed(4), typed(7)].into_iter();
+            field
+                .check_plain(7, || Ok(late.next().unwrap()), || Ok(()))
+                .unwrap();
+            assert!(late.next().is_none());
+
+            // Dropped keys leave the selection. Time runs out, nothing repeats.
+            let mut waits = 0;
+            let error = field
+                .check_plain(
+                    7,
+                    || Ok(field.clone()),
+                    || {
+                        waits += 1;
+                        if waits < 3 { Ok(()) } else { Err(unknown()) }
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(error.code, "CuaActionOutcomeUnknown");
+            assert_eq!(waits, 3);
+
+            // An insertion at the old caret, a short or long result, or a
+            // different selection never confirms the replacement.
+            for actual in [
+                Selection {
+                    range: (7, 0),
+                    length: 16,
+                    ..field.clone()
+                },
+                typed(6),
+                typed(8),
+                Selection {
+                    range: (3, 0),
+                    length: 7,
+                    ..field.clone()
+                },
+                Selection {
+                    confirmed_single: !listed,
+                    ..typed(7)
+                },
+            ] {
+                let result = field.check_plain(7, || Ok(actual.clone()), || Err(unknown()));
+                assert!(result.is_err(), "{actual:?}");
+            }
+
+            // Deleting the selection must be seen, never assumed from it.
+            let mut deleted = [field.clone(), typed(0)].into_iter();
+            field
+                .check_plain(0, || Ok(deleted.next().unwrap()), || Ok(()))
+                .unwrap();
+            assert!(
+                field
+                    .check_plain(0, || Ok(field.clone()), || Err(unknown()))
+                    .is_err()
+            );
+
+            // An unexpected shrunk selection fails immediately without waiting.
+            let shrunk = Selection {
+                range: (0, 4),
+                length: 4,
+                ..field.clone()
+            };
+            for units in [0, 7] {
+                assert!(
+                    field
+                        .check_plain(
+                            units,
+                            || Ok(shrunk.clone()),
+                            || panic!("waited on shrunk selection")
+                        )
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unlisted_selection_must_settle_on_the_whole_text() {
+        let caret = Selection {
+            range: (5, 0),
+            length: 9,
+            first_line: false,
+            confirmed_single: false,
+        };
+        let mut states = [caret.clone(), caret.clone(), caret.all()].into_iter();
+        let mut waits = 0;
+        let baseline = caret
+            .wait_for_state(
+                caret.all(),
+                || Ok(states.next().unwrap()),
+                || {
+                    waits += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!((baseline.range, baseline.length, waits), ((0, 9), 9, 2));
+
+        // Select All never arriving, or any third state, withholds typing.
+        assert!(
+            caret
+                .wait_for_state(caret.all(), || Ok(caret.clone()), || Err(unknown()))
+                .is_err()
+        );
+        for other in [
+            Selection {
+                range: (0, 4),
+                ..caret.clone()
+            },
+            Selection {
+                confirmed_single: true,
+                ..caret.all()
+            },
+        ] {
+            assert!(
+                caret
+                    .wait_for_state(
+                        caret.all(),
+                        || Ok(other.clone()),
+                        || panic!("never wait on a different state")
+                    )
+                    .is_err()
+            );
+        }
     }
 
     #[test]
