@@ -136,7 +136,7 @@ fn verify_selection_attrs(
     if !after.selection_settable
         || after.number_of_characters != before.number_of_characters
         || after.value != before.value
-        || after.protected
+        || !after.protection.is_unprotected()
         || after.subrole != before.subrole
         || after.role != before.role
     {
@@ -208,8 +208,11 @@ fn validate_control(
         || node
             .state_flags
             .iter()
-            .any(|f| matches!(f.as_str(), "password" | "offscreen"))
-        || live.state_flags.iter().any(|f| f == "password")
+            .any(|f| matches!(f.as_str(), "password" | "protection_unknown" | "offscreen"))
+        || live
+            .state_flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "password" | "protection_unknown"))
     {
         return Err(unsupported(
             "The control must be enabled, on screen and unprotected",
@@ -616,7 +619,11 @@ mod tests {
                 ..editor.clone()
             },
             RawAttrs {
-                protected: true,
+                protection: crate::ProtectionState::Protected,
+                ..editor.clone()
+            },
+            RawAttrs {
+                protection: crate::ProtectionState::Unknown,
                 ..editor.clone()
             },
             RawAttrs {
@@ -833,7 +840,11 @@ mod tests {
                 ..matched.clone()
             },
             RawAttrs {
-                protected: true,
+                protection: crate::ProtectionState::Protected,
+                ..matched.clone()
+            },
+            RawAttrs {
+                protection: crate::ProtectionState::Unknown,
                 ..matched.clone()
             },
             RawAttrs {

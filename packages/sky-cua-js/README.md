@@ -62,8 +62,10 @@ of at most 4,096 UTF-16 units and a single current selection. The service
 checks focus, text and range, sets only the selection, and verifies the range
 and unchanged value. The reply contains no selected text.
 
-These three methods require their own `mac.<method>` capability. They refuse
-`background_only: true` before input. In ordinary mode the app can raise
+`press`, `perform_action`, and `select_text` each require their own
+`mac.<method>` capability (`mac.press`, `mac.perform_action`,
+`mac.select_text`). They refuse `background_only: true` in the backend before
+input after capability negotiation. In ordinary mode the app can raise
 itself or open a menu. Activate explicitly and reobserve if the editor needs
 focus. Acknowledgement of an action does not establish its effect. A press
 or `show_menu` can time out while a native dialog or menu remains open. After
@@ -115,8 +117,11 @@ to do next.
 ### Background-only actions
 
 Set `background_only: true` alongside `observation` on a Darwin action.
-Omission and `false` keep ordinary delivery. Both installed clients require
-`mac.background_only.v1` on the dispatch connection. The target application must be inactive.
+Omission and `false` keep ordinary delivery. Dispatched strict actions require
+`mac.background_only.v1` on the dispatch connection (rechecked after
+reconnect); `drag_between` refuses locally with
+`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` before transport. The target application
+must be inactive.
 
 Use `set_value` on a writable, numeric Accessibility slider.
 Supply an in-range numeric string. Sky checks ownership and reads back the
@@ -148,10 +153,14 @@ and function keys. Sky checks the recipient and insertion between pairs.
 Interruption or redirection can leave a prefix. Observe again before
 continuing and never replay a request whose outcome is unknown.
 
-Both ordinary and background-only shortcuts require a reliable check
-for protected editor content. A WebKit text area can return an empty
-value for this check even in the foreground. In that case `Cmd+A`
-can be refused. Do not retry with a different input method.
+Both ordinary and background-only keyboard input require a reliable check for
+protected content. On WebKit and Safari, an ordinary foreground text control
+that returns `kAXErrorNoValue` for `AXContainsProtectedContent` is permitted
+only when `AXUIElementCopyAttributeNames` reads cleanly, includes `AXRole`,
+omits `AXContainsProtectedContent`, and `AXSubrole` is not `AXSecureTextField`.
+Password inputs (`AXSecureTextField`), protected AppKit editors, and
+unverifiable fields remain refused. Do not retry a refusal with a different
+input method.
 
 In Brave and Electron, use vertical `scroll` in one fully visible named
 region with a single column of aligned text rows. Leave more than 1.5
@@ -162,8 +171,10 @@ clipped row through Accessibility and checks that the row became visible,
 the sampled rows moved in the requested direction and the region stayed
 put. At a confirmed edge it sends nothing. Both installed clients passed
 up and down in both fixtures.
-Page scrolling, partly clipped regions, activation and pointer gestures
-are refused before input with
+Page scrolling, partly clipped regions, activation, indexed actions (`press`,
+`perform_action`, `select_text`), and pointer gestures (`click`,
+`perform_secondary_action`, `drag`, `drag_between`, `move`) across AppKit,
+Brave, Electron, and WebKit windows are refused before input with
 `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and a reason. Permission and stale
 observation errors still apply. Never retry a refusal without the policy.
 

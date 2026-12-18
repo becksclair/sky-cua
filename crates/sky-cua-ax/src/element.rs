@@ -238,6 +238,23 @@ impl AxElement {
         Ok(array.iter().filter_map(|name| as_string(&name)).collect())
     }
 
+    pub(crate) fn attribute_names(&self) -> Result<Vec<String>, AxErr> {
+        let mut names: *const CFArray = ptr::null();
+        // SAFETY: valid out-pointer that receives a +1 array of CFStrings.
+        check(unsafe { self.0.copy_attribute_names(NonNull::from(&mut names)) })?;
+        let Some(array) = NonNull::new(names.cast_mut()) else {
+            return Err(AxErr::NO_VALUE);
+        };
+        // SAFETY: a non-null +1 CFArray.
+        let array: CFRetained<CFArray<CFType>> =
+            unsafe { CFRetained::from_raw(array.cast::<CFArray<CFType>>()) };
+        array
+            .iter()
+            .map(|name| as_string(&name))
+            .collect::<Option<Vec<String>>>()
+            .ok_or(AxErr::FAILURE)
+    }
+
     pub(crate) fn is_settable(&self, attribute: &CFString) -> Result<bool, AxErr> {
         let mut settable: u8 = 0;
         // SAFETY: valid out-pointer.

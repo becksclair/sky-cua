@@ -301,9 +301,22 @@ fn snapshot(
         return Ok(Snapshot::Foreground);
     }
     // Keep only the reason, never the editor or its selection. A missing
-    // value does not establish whether the app protects this field.
+    // value does not establish whether the app protects this field unless
+    // its attribute catalog omits the protection attribute cleanly.
     if !unprotected_element(&focus)? {
         return Ok(Snapshot::ProtectionUnverified);
+    }
+    // WebKit text areas expose AXTextArea inside an AXWebArea and omit
+    // AXSelectedTextRanges; they never qualify for background native shortcuts,
+    // so hand verified unprotected web editors (including deep DOM trees) back
+    // to ordinary foreground input.
+    match native_editor_path(&focus, root, guard) {
+        Ok(true) => {}
+        Ok(false) => return Ok(Snapshot::Foreground),
+        Err(error) if error.code == BackendErrorCode::AccessibilityCoverageLimited.as_str() => {
+            return Ok(Snapshot::Foreground);
+        }
+        Err(error) => return Err(error),
     }
     Ok(Snapshot::Editor {
         process: u32::try_from(context.pid)
@@ -669,6 +682,67 @@ mod tests {
         ] {
             assert_eq!(
                 unprotected_content(Err(error)).unwrap_err().code,
+                code.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn missing_protection_attribute_uses_attribute_catalog_and_secure_subrole() {
+        use crate::{ProtectionState, protected_content_attribute, resolve_missing_protection};
+
+        let webkit_catalog = vec![
+            "AXRole".to_string(),
+            "AXValue".to_string(),
+            "AXSelectedTextRange".to_string(),
+        ];
+        assert_eq!(
+            resolve_missing_protection(Ok(&webkit_catalog), false).unwrap(),
+            ProtectionState::Unprotected
+        );
+        // Secure subrole is always Protected even when the catalog omits the flag.
+        assert_eq!(
+            resolve_missing_protection(Ok(&webkit_catalog), true).unwrap(),
+            ProtectionState::Protected
+        );
+        // Listing AXContainsProtectedContent while returning NO_VALUE stays Unknown.
+        let listed_catalog = vec![
+            "AXRole".to_string(),
+            protected_content_attribute().to_string(),
+        ];
+        assert_eq!(
+            resolve_missing_protection(Ok(&listed_catalog), false).unwrap(),
+            ProtectionState::Unknown
+        );
+        // Empty or suspicious catalog without AXRole stays Unknown.
+        assert_eq!(
+            resolve_missing_protection(Ok(&[]), false).unwrap(),
+            ProtectionState::Unknown
+        );
+        assert_eq!(
+            resolve_missing_protection(Ok(&["AXValue".to_string()]), false).unwrap(),
+            ProtectionState::Unknown
+        );
+        // Non-fatal catalog error stays Unknown; fatal AX errors propagate.
+        assert_eq!(
+            resolve_missing_protection(Err(AxErr::FAILURE), false).unwrap(),
+            ProtectionState::Unknown
+        );
+        assert_eq!(
+            resolve_missing_protection(Err(AxErr::NO_VALUE), false).unwrap(),
+            ProtectionState::Unknown
+        );
+        for (error, code) in [
+            (AxErr::INVALID_ELEMENT, BackendErrorCode::SnapshotStale),
+            (
+                AxErr::CANNOT_COMPLETE,
+                BackendErrorCode::DesktopRequestDeadlineExceeded,
+            ),
+        ] {
+            assert_eq!(
+                resolve_missing_protection(Err(error), false)
+                    .unwrap_err()
+                    .code,
                 code.as_str()
             );
         }

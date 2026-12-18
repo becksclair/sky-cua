@@ -183,6 +183,16 @@ class Scene:
                 method, fields = {
                     "activate": ("activate_window", {}),
                     "click": ("click", pixels),
+                    "secondary_click": ("perform_secondary_action", pixels),
+                    "drag": (
+                        "drag",
+                        {
+                            "from_x": pixels["x"],
+                            "from_y": pixels["y"],
+                            "to_x": pixels["x"] + 24,
+                            "to_y": pixels["y"],
+                        },
+                    ),
                     "hover": ("move", pixels),
                     "scroll": ("scroll", {**pixels, "direction": direction}),
                     "chord": ("press_key", {"key": "Cmd+Shift+k"}),
@@ -204,6 +214,21 @@ class Scene:
                         "element_index": index,
                         # The ordinary click must return before the app's delayed raise.
                         "include_observation": strict,
+                    },
+                ),
+                "secondary_click": (
+                    "desktop_pointer",
+                    {**fences, "operation": "secondary_click", "element_index": index},
+                ),
+                "drag": (
+                    "desktop_pointer",
+                    {
+                        **fences,
+                        "operation": "drag",
+                        "from_x": pixels["x"],
+                        "from_y": pixels["y"],
+                        "to_x": pixels["x"] + 24,
+                        "to_y": pixels["y"],
                     },
                 ),
                 "focus": (
@@ -416,7 +441,11 @@ def run_background_only(suite: str) -> None:
                 const show = v=>nodeRepl.write(JSON.stringify(v)); let shot; show(true);
             """,
             )
-            if suite == "background_pointer":
+            if suite == "webkit_foreground":
+                from macos_qa.webkit_foreground import run_webkit_foreground
+
+                run_webkit_foreground(desktop, cell, report)
+            elif suite == "background_pointer":
                 from macos_qa.strict_pointer import run_pages
 
                 run_pages(desktop, cell, report)
@@ -469,6 +498,8 @@ def appkit(desktop: Desktop, cell: Cell) -> None:
             scene.exercise(caller, "slider", level=level)
             for case in (
                 "click",
+                "secondary_click",
+                "drag",
                 "chord",
                 "scroll",
                 "activate",

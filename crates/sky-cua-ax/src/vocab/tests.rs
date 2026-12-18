@@ -182,11 +182,39 @@ fn secure_fields_suppress_content_and_never_advertise_set_value() {
     let node = draft(&secure, None);
     assert_eq!(node.value, None);
     assert!(node.state_flags.iter().any(|flag| flag == "password"));
+    assert!(
+        !node
+            .state_flags
+            .iter()
+            .any(|flag| flag == "protection_unknown")
+    );
     assert!(!node.semantic_actions.iter().any(|a| a == "set_value"));
     let text = node.text.unwrap();
     assert!(text.content_suppressed);
     assert_eq!(text.content, None);
     assert_eq!(text.character_count, 7);
+}
+
+#[test]
+fn unknown_protection_distinguishes_flag_from_password_while_suppressing_content() {
+    let mut unknown = attrs("AXTextArea");
+    unknown.protection = crate::ProtectionState::Unknown;
+    unknown.value = Some(RawValue::Text("maybe-secret".to_string()));
+    unknown.number_of_characters = Some(12);
+    unknown.value_settable = Some(true);
+    let node = draft(&unknown, None);
+    assert_eq!(node.value, None);
+    assert!(
+        node.state_flags
+            .iter()
+            .any(|flag| flag == "protection_unknown")
+    );
+    assert!(!node.state_flags.iter().any(|flag| flag == "password"));
+    assert!(!node.semantic_actions.iter().any(|a| a == "set_value"));
+    let text = node.text.unwrap();
+    assert!(text.content_suppressed);
+    assert_eq!(text.content, None);
+    assert_eq!(text.character_count, 12);
 }
 
 #[test]

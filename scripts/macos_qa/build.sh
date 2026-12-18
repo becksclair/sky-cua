@@ -115,6 +115,7 @@ for suite in "${suites[@]}"; do
         background_only) need archive Fixture Background ;;
         background_web | background_pointer) need archive Fixture Background engines ;;
         background_editor | background_typing) need archive Fixture Background Shortcuts ;;
+        webkit_foreground) need archive Fixture WebKitProbe ;;
         sequence)
             : "${MACOS_QA_ARCHIVE:?Pin the desktop archive for sequence replay}"
             need archive Fixture Keypad ReadingList VirtualDisplay

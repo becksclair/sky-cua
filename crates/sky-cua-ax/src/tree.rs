@@ -594,11 +594,33 @@ pub(super) fn read_element(
             let selection = detail.selection(attrs.value.as_ref());
             attrs.selected_text_range = selection.map(|s| s.primary);
             attrs.placeholder = detail.get(1).and_then(as_string);
-            attrs.protected = unreadable(Slot::Subrole) || detail.text_protected()?;
+            attrs.protection = if vocab::is_secure(attrs.subrole.as_deref()) {
+                crate::ProtectionState::Protected
+            } else if unreadable(Slot::Subrole) {
+                crate::ProtectionState::Unknown
+            } else {
+                match detail.text_protection()? {
+                    TextProtection::Resolved(state) => state,
+                    TextProtection::MissingFlag => {
+                        within(deadline)?;
+                        stats.round_trips += 1;
+                        match element.attribute_names() {
+                            Ok(catalog) => super::resolve_missing_protection(Ok(&catalog), false)
+                                .unwrap_or(crate::ProtectionState::Unknown),
+                            Err(
+                                error @ (AxErr::CANNOT_COMPLETE
+                                | AxErr::INVALID_ELEMENT
+                                | AxErr::API_DISABLED),
+                            ) => return Err(error),
+                            Err(_) => crate::ProtectionState::Unknown,
+                        }
+                    }
+                }
+            };
             if selection.is_some_and(|s| s.confirmed_single)
                 && attrs.enabled == Some(true)
                 && attrs.focused == Some(true)
-                && !attrs.protected
+                && attrs.protection.is_unprotected()
                 && !vocab::is_secure(attrs.subrole.as_deref())
             {
                 stats.round_trips += 1;
@@ -662,6 +684,12 @@ struct Selection {
     confirmed_single: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TextProtection {
+    Resolved(crate::ProtectionState),
+    MissingFlag,
+}
+
 impl Details {
     fn get(&self, index: usize) -> Option<&CFType> {
         self.0.get(index)?.as_deref().ok()
@@ -703,11 +731,11 @@ impl Details {
         })
     }
 
-    fn text_protected(&self) -> Result<bool, AxErr> {
+    fn text_protection(&self) -> Result<TextProtection, AxErr> {
         // Keep the control and its descendants on inconclusive detail reads,
         // but suppress its value and withhold selection.
         let [count, _, flag, ranges, range] = self.0.as_slice() else {
-            return Ok(true);
+            return Ok(TextProtection::Resolved(crate::ProtectionState::Unknown));
         };
         for error in [flag, ranges, range, count]
             .into_iter()
@@ -720,10 +748,23 @@ impl Details {
                 return Err(*error);
             }
         }
-        if matches!(ranges, Err(error) if !error.is_unsupported()) {
-            return Ok(true);
+        if matches!(flag, Err(AxErr::NO_VALUE)) {
+            if matches!(ranges, Err(error) if !error.is_unsupported()) {
+                return Ok(TextProtection::Resolved(crate::ProtectionState::Unknown));
+            }
+            return Ok(TextProtection::MissingFlag);
         }
-        Ok(!super::unprotected_content(flag.as_deref().map_err(|e| *e)).unwrap_or(false))
+        let state = match super::protection_from_value(flag.as_deref().map_err(|e| *e)) {
+            Ok(state) => state,
+            Err(_) => crate::ProtectionState::Unknown,
+        };
+        if state == crate::ProtectionState::Protected {
+            return Ok(TextProtection::Resolved(crate::ProtectionState::Protected));
+        }
+        if matches!(ranges, Err(error) if !error.is_unsupported()) {
+            return Ok(TextProtection::Resolved(crate::ProtectionState::Unknown));
+        }
+        Ok(TextProtection::Resolved(state))
     }
 }
 
@@ -856,9 +897,21 @@ mod tests {
 
     #[test]
     fn incomplete_text_details_do_not_establish_an_unprotected_editor() {
+        use crate::ProtectionState;
+        use objc2_core_foundation::CFBoolean;
+
         let count = text_detail().len();
         let mut slots = vec![Err(AxErr::ATTRIBUTE_UNSUPPORTED); count];
-        assert_eq!(Details(slots.clone()).text_protected(), Ok(false));
+        assert_eq!(
+            Details(slots.clone()).text_protection(),
+            Ok(TextProtection::Resolved(ProtectionState::Unprotected))
+        );
+        slots[2] = Ok(CFBoolean::new(true).into());
+        assert_eq!(
+            Details(slots.clone()).text_protection(),
+            Ok(TextProtection::Resolved(ProtectionState::Protected))
+        );
+        slots[2] = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
         for index in [0, 2, 3, 4] {
             for error in [
                 AxErr::CANNOT_COMPLETE,
@@ -866,21 +919,32 @@ mod tests {
                 AxErr::API_DISABLED,
             ] {
                 slots[index] = Err(error);
-                assert_eq!(Details(slots.clone()).text_protected(), Err(error));
+                assert_eq!(Details(slots.clone()).text_protection(), Err(error));
             }
             slots[index] = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
         }
         for index in [2, 3] {
             slots[index] = Err(AxErr::FAILURE);
-            assert_eq!(Details(slots.clone()).text_protected(), Ok(true));
+            assert_eq!(
+                Details(slots.clone()).text_protection(),
+                Ok(TextProtection::Resolved(ProtectionState::Unknown))
+            );
             slots[index] = Err(AxErr::ATTRIBUTE_UNSUPPORTED);
         }
         slots[2] = Err(AxErr::NO_VALUE);
-        assert_eq!(Details(slots).text_protected(), Ok(true));
+        assert_eq!(
+            Details(slots.clone()).text_protection(),
+            Ok(TextProtection::MissingFlag)
+        );
+        slots[3] = Err(AxErr::FAILURE);
+        assert_eq!(
+            Details(slots).text_protection(),
+            Ok(TextProtection::Resolved(ProtectionState::Unknown))
+        );
         for n in [0, 3, 4] {
             assert_eq!(
-                Details(vec![Err(AxErr::NO_VALUE); n]).text_protected(),
-                Ok(true)
+                Details(vec![Err(AxErr::NO_VALUE); n]).text_protection(),
+                Ok(TextProtection::Resolved(ProtectionState::Unknown))
             );
         }
     }

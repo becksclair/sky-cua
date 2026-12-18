@@ -66,6 +66,7 @@ stage = [
     "scripts/macos_qa/strict_web.py",
     "scripts/macos_qa/strict_pointer.py",
     "scripts/macos_qa/strict_page.html",
+    "scripts/macos_qa/webkit_foreground.py",
     "scripts/macos_qa/scroll.html",
     "scripts/macos_qa/scroll.py",
     "scripts/macos_qa/shortcuts.py",

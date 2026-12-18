@@ -85,8 +85,13 @@ Diagnostics specific to this backend:
   was not posted to its process, with the reason in `details`; the window
   was brought to the front instead.
 
-MCP tool schemas are unchanged. `setup_desktop` with operation
-`accessibility` requests every missing permission.
+On macOS, eight desktop MCP tools (`activate_window`, `desktop_keyboard`,
+`desktop_pointer`, `desktop_action`, `desktop_semantic`, `desktop_scroll`,
+`desktop_toggle`, `desktop_set_value`) expose the optional macOS-only boolean
+field `background_only`; the seven action tools other than `activate_window`
+also expose `include_observation`. Other platforms keep their existing schemas.
+`setup_desktop` with operation `accessibility` requests every missing
+permission.
 
 ## Behavior
 
@@ -289,30 +294,53 @@ after one hour. Later captures reclaim up to 128 expired files at a time.
 The image lifetime does not extend the validity of an action snapshot.
 
 **Background-only actions.** Pass `background_only: true` on a desktop MCP or
-Darwin JavaScript action to require `mac.background_only.v1` on the dispatch
-connection. For inactive AppKit windows the installed suite covers both
-callers on writable numeric sliders, vertical scroll panes, editor shortcuts
-and text insertion. Use
-`desktop_scroll` with the pane's `element_index`, or JavaScript `scroll`
-with image coordinates in one unambiguous pane. A direct scroll requires
-one measurable document and a writable vertical AX scroll bar. Sky checks
-that both moved in the requested direction and sends nothing at a confirmed
-edge. Use `desktop_keyboard` with `operation: "press_key"` or JavaScript
-`press_key` to change the selection in the existing editor. For Brave and
-Electron, target the index of a named, fully visible scrolling region in
-one document with a single column of aligned text rows. The Accessibility
-tree must split into rows at just one parent. Wrappers with one child
-are fine. An inner list can otherwise supply every visible row while
-its siblings are clipped to the edge of the outer list. The region must
-clear the page and enclosing containers by over 1.5 points on all four
-sides. Give JavaScript a point near the start of the text within every
-row’s width. Sky reveals a clipped row and
-verifies the direction of movement against the sampled visible rows.
-Ambiguous columns, clipped regions, unconfirmed edges, whole pages,
-and unsupported actions return `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`
-before input. Background-only actions neither request nor extend automatic
-sleep prevention. Sky verifies the AX value, but an app can react independently.
-The [JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)
+Darwin JavaScript action to forbid foreground fallback, focus changes, window
+raising, physical pointer movement, global input, cursor feedback, and
+automatic sleep assertions. Dispatched strict actions require
+`mac.background_only.v1` on the actual dispatch connection (including after
+reconnect); locally early-refused calls (MCP `desktop_action press` / press
+steps, MCP `drag_between`, and JavaScript `drag_between`) return
+`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` immediately before transport.
+
+| Operation | AppKit | Brave / Chromium | Electron | WebKit / Safari | Callers (`MCP` / `JS`) |
+| --- | --- | --- | --- | --- | --- |
+| Slider `set_value` | Allowed (verified writable numeric `AXSlider`, AX value readback) | Allowed only when a writable numeric `AXSlider` exposes matching AX readback (unverified in QA; non-writable controls refuse) | Allowed only when a writable numeric `AXSlider` exposes matching AX readback (unverified in QA; non-writable controls refuse) | Allowed only when a writable numeric `AXSlider` exposes matching AX readback (unverified in QA; non-writable controls refuse) | `desktop_set_value` / `set_value` |
+| Vertical `scroll` (`up`/`down`) | Allowed (unambiguous pane with writable vertical `AXScrollBar` and one measurable document) | Allowed (named fully visible single-column text region with >1.5 pt clearance; row reveal + sampled row movement) | Allowed (same named-region rules as Brave) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | `desktop_scroll` / `scroll` |
+| Editor shortcuts (`Cmd+A`, `Cmd+Up`, `Cmd+Down` caret-only, `Ctrl+A` first-line caret) | Allowed (focused unprotected native `AXTextArea` in inactive key window, single `AXSelectedTextRanges` entry) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | `desktop_keyboard` `press_key` / `press_key` |
+| Typing & single lowercase ASCII letter | Allowed (same focused writable unprotected native `AXTextArea`; <=4,096 UTF-16 units, <=12 segments of <=20 units) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | `desktop_keyboard` `type_text`, `press_key` / `type_text`, `press_key` |
+| Primary click | Refused (`Sky cannot verify a covered click through Accessibility`) | Refused (`Sky cannot verify a covered click through Accessibility`) | Refused (`Sky cannot verify a covered click through Accessibility`) | Refused (`Sky cannot verify a covered click through Accessibility`) | `desktop_pointer` `click` / `click` |
+| Secondary click | Refused (`Sky cannot verify a covered menu without activation notices`) | Refused (`Sky cannot verify a covered menu without activation notices`) | Refused (`Sky cannot verify a covered menu without activation notices`) | Refused (`Sky cannot verify a covered menu without activation notices`) | `desktop_pointer` `secondary_click` / `perform_secondary_action` |
+| In-window drag | Refused (`Sky cannot verify a covered drop without activation notices`) | Refused (`Sky cannot verify a covered drop without activation notices`) | Refused (`Sky cannot verify a covered drop without activation notices`) | Refused (`Sky cannot verify a covered drop without activation notices`) | `desktop_pointer` `drag` / `drag` |
+| Pointer `move` / hover | Refused (`Sky cannot trigger hover in a covered window without physical pointer motion`) | Refused (`Sky cannot trigger hover in a covered window without physical pointer motion`) | Refused (`Sky cannot trigger hover in a covered window without physical pointer motion`) | Refused (`Sky cannot trigger hover in a covered window without physical pointer motion`) | JS `move` |
+| Cross-window `drag_between`, activation, indexed AX / checked press, sequences | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | Refused (`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`) | All corresponding MCP tools and JS methods |
+
+For inactive AppKit windows the installed suites cover both callers on writable
+numeric sliders, vertical scroll panes, editor shortcuts, text insertion, and
+pointer/activation refusals. Use `desktop_scroll` with the pane's
+`element_index`, or JavaScript `scroll` with image coordinates in one
+unambiguous pane. A direct scroll requires one measurable document and a
+writable vertical AX scroll bar. Sky checks that both moved in the requested
+direction and sends nothing at a confirmed edge. Use `desktop_keyboard` with
+`operation: "press_key"` or JavaScript `press_key` to change the selection in
+the existing editor. For Brave and Electron, target the index of a named, fully
+visible scrolling region in one document with a single column of aligned text
+rows. The Accessibility tree must split into rows at just one parent. Wrappers
+with one child are fine. An inner list can otherwise supply every visible row
+while its siblings are clipped to the edge of the outer list. The region must
+clear the page and enclosing containers by over 1.5 points on all four sides.
+Give JavaScript a point near the start of the text within every row’s width.
+Sky reveals a clipped row and verifies the direction of movement against the
+sampled visible rows. Ambiguous columns, clipped regions, unconfirmed edges,
+whole pages, and unsupported actions return
+`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` before input. Permission (`PermissionRequired`)
+and stale observation (`SnapshotStale`) errors remain distinct. After a
+possible write, an unverified or interrupted outcome returns
+`CuaActionOutcomeUnknown` on desktop MCP and `SKY_CUA_ACTION_OUTCOME_UNKNOWN`
+on Darwin JavaScript, without replay. Background-only actions neither request
+nor extend automatic sleep prevention. Sky verifies the AX value for sliders
+and AX scroll/selection/text state for scrolls and edits, but an app can react
+independently. The
+[JavaScript guide](../../packages/sky-cua-js/README.md#background-only-actions)
 describes the readback and window-order limits.
 
 **Typing under cover.** In an inactive AppKit window, both desktop MCP
@@ -375,18 +403,19 @@ Command+Down with a nonempty selection. The background effect covers
 the caret position only. It promises no scrolling or other responder
 side effects.
 
-**Covered page input.** Desktop MCP and Darwin JavaScript refuse primary
-clicks, secondary clicks and drags before input in background-only mode.
-A trial Accessibility press changed a checkbox in Brave and Electron while
-the observed accessibility state still showed the previous value more than
-two seconds later. Ordinary window-targeted pointer delivery can send
-activation notices, which strict mode forbids.
+**Covered pointer input.** Desktop MCP and Darwin JavaScript refuse primary
+clicks, secondary clicks and drags before input in background-only mode across
+AppKit, Brave, Electron and WebKit windows. A trial Accessibility press changed
+a checkbox in Brave and Electron while the observed accessibility state still
+showed the previous value more than two seconds later. Ordinary window-targeted
+pointer delivery can send activation notices, which strict mode forbids.
 
-The installed `background_pointer` suite checks zero effects for those
-refusals, browser controls, embedded documents and cross-document drags.
-It also checks an unchanged exposure without input, separate ordinary
-covered gestures and foreground and inactive Accessibility presses. These
-controls establish that the fixtures respond. They do not authorize a retry.
+The installed `background_only` and `background_pointer` suites check zero
+effects for those refusals across AppKit, Brave and Electron, including browser
+controls, embedded documents and cross-document drags. `background_pointer`
+also checks an unchanged exposure without input, separate ordinary covered
+gestures and foreground and inactive Accessibility presses. These controls
+establish that the fixtures respond. They do not authorize a retry.
 
 With `background_only: true`, neither caller can take the foreground path.
 The installed `background_editor` suite checks each of the four chords
@@ -411,22 +440,39 @@ Sky cannot detect a hidden second selection. A missing value for the list
 is ambiguous and blocks both shortcut paths.
 
 An ordinary AppKit text view can mark its content as protected without
-changing its role. The shortcut path checks `AXContainsProtectedContent`
-when identifying the editor and again after reading its selection.
-Before ordinary key delivery, it rechecks the flag after the last
-selection and menu reads, then confirms the focused editor and window.
-A true, empty or malformed flag blocks the shortcut. A false flag or an
-explicitly unsupported attribute permits the remaining checks.
+changing its role. Keyboard delivery, shortcut validation, semantic `set_value`,
+and observation check `AXSubrole` (`AXSecureTextField`) and
+`AXContainsProtectedContent`. Before ordinary key delivery, the shortcut path
+rechecks protection after the last selection and menu reads, then confirms the
+focused editor and window. A true or malformed flag blocks input. A false flag
+or an explicitly unsupported attribute (`kAXErrorAttributeUnsupported`) permits
+the remaining checks.
 
-This guard applies to both ordinary and background-only shortcuts.
-In a foreground WKWebView test, the focused textarea omitted the flag
-from its attribute list and returned `kAXErrorNoValue` when queried.
-Ordinary Command+A previously selected all six characters. It now
-refuses and leaves the caret at position two. The same missing flag
-also occurred on a WebKit password input. Its absence cannot establish
-that a field is unprotected. In the covered test, both clients refused
-the shortcut and the caret stayed put. Application focus was also
-unavailable there, so the test cannot identify which check stopped it.
+When `AXContainsProtectedContent` returns `kAXErrorNoValue` on a non-secure
+element, Sky reads the element's attribute catalog via
+`AXUIElementCopyAttributeNames`. Only when the catalog reads cleanly, includes
+`AXRole`, omits `AXContainsProtectedContent`, and the element's `AXSubrole`
+remains non-`AXSecureTextField` (confirmed again after reading the catalog) is
+the missing value treated as unsupported rather than protected. WebKit and
+Safari ordinary `<textarea>` and `<input type="text">` controls satisfy this
+rule, so foreground `type_text`, `press_key`, and selection shortcuts
+(`Command+A`, `Command+Up`, `Command+Down`) work cleanly on ordinary WebKit and
+Safari editors while WebKit `<input type="password">` controls (initial,
+toggled hidden <-> visible -> hidden, or dynamically flipped from text to
+password) continue to report `AXSecureTextField` (plus `IsSecureEventInputEnabled`)
+and are refused. Covered WebKit editors remain refused in `background_only`
+mode because they sit inside `AXWebArea` rather than a native AppKit responder
+path.
+
+In observation, confirmed protected elements (`AXSecureTextField` or
+`AXContainsProtectedContent == true`) carry `state_flags` `"password"`, while
+elements whose protection cannot be verified (for example, `kAXErrorNoValue`
+when the attribute catalog lists `AXContainsProtectedContent` or fails to read,
+a malformed flag, or an unreadable subrole) carry `"protection_unknown"` instead
+of `"password"`. Both suppress `value` and `text.content` (`content_suppressed:
+true`) and withhold `set_value` and `select_text`. The installed
+`webkit_foreground` suite verifies both desktop MCP and Darwin JavaScript across
+WKWebView and Safari 26.6.2.
 
 `ShortcutEffectVerified` records a matching selection readback or an
 already satisfied destination with no dispatch. The backend refuses
@@ -605,11 +651,13 @@ landed, cancellation stops later text segments or drag movement and reports
 desktop queue locked through release and cursor cleanup. It never replays
 the action. A completed write cannot be undone.
 
-For an unfocused window, the backend can scroll an AppKit scroll bar or
-reveal a clipped Chromium or Electron row through Accessibility. It reads
-back the effect. At a known boundary it sends nothing. If no suitable
-route is found, `BackgroundScrollUnavailable` explains the foreground
-fallback in ordinary mode. An uncertain write is never retried.
+In ordinary mode for an unfocused window, the backend can scroll an AppKit
+scroll bar or reveal a clipped Chromium or Electron row through Accessibility.
+It reads back the effect. At a known boundary it sends nothing. If no suitable
+route is found, `BackgroundScrollUnavailable` explains the foreground fallback
+in ordinary mode; with `background_only: true`, Sky instead refuses before
+input with `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` and never posts a wheel event.
+An uncertain write is never retried.
 
 When a row shrinks to a sliver at the edge, the reported distance is
 a lower bound. It excludes the part of the row that might still be

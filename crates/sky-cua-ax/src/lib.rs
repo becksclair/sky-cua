@@ -62,6 +62,25 @@ pub use target::{KeyboardProbe, KeyboardRecipient};
 use tree::{Names, WalkOutput};
 use types::MacWindow;
 
+/// Protection status of an Accessibility text control.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ProtectionState {
+    /// Confirmed unprotected.
+    #[default]
+    Unprotected,
+    /// Confirmed protected (`AXSecureTextField` or `AXContainsProtectedContent == true`).
+    Protected,
+    /// Protection could not be established (e.g. `kAXErrorNoValue` when the attribute catalog
+    /// lists `AXContainsProtectedContent` or cannot be read, malformed value, or unreadable subrole).
+    Unknown,
+}
+
+impl ProtectionState {
+    pub(crate) fn is_unprotected(self) -> bool {
+        self == Self::Unprotected
+    }
+}
+
 /// AppKit's protected-content flag also applies to ordinary text views.
 pub(crate) fn protected_content_attribute() -> &'static str {
     static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -71,25 +90,99 @@ pub(crate) fn protected_content_attribute() -> &'static str {
     &NAME
 }
 
-/// Only an explicit false flag or an unsupported attribute permits access.
-/// An existing attribute with no value does not establish that it is safe.
-pub(crate) fn unprotected_content(
+/// Classifies an `AXContainsProtectedContent` read before consulting the attribute catalog.
+/// `kAXErrorNoValue` returns `Unknown`; callers may resolve it via `resolve_missing_protection`
+/// when the element's attribute catalog was read cleanly, omits the protection attribute,
+/// and the element is not `AXSecureTextField`.
+pub(crate) fn protection_from_value(
     value: Result<&objc2_core_foundation::CFType, AxErr>,
-) -> Result<bool, BackendError> {
+) -> Result<ProtectionState, BackendError> {
     match value {
-        Ok(v) => Ok(v
-            .downcast_ref::<objc2_core_foundation::CFBoolean>()
-            .is_some_and(|flag| !flag.as_bool())),
-        Err(AxErr::ATTRIBUTE_UNSUPPORTED) => Ok(true),
-        Err(AxErr::NO_VALUE) => Ok(false),
+        Ok(v) => Ok(match v.downcast_ref::<objc2_core_foundation::CFBoolean>() {
+            Some(flag) if flag.as_bool() => ProtectionState::Protected,
+            Some(_) => ProtectionState::Unprotected,
+            None => ProtectionState::Unknown,
+        }),
+        Err(AxErr::ATTRIBUTE_UNSUPPORTED) => Ok(ProtectionState::Unprotected),
+        Err(AxErr::NO_VALUE) => Ok(ProtectionState::Unknown),
         Err(error) => Err(tree::ax_error(error, "protected content")),
     }
 }
 
+/// Resolves `kAXErrorNoValue` for `AXContainsProtectedContent` using the element's
+/// attribute catalog (`AXUIElementCopyAttributeNames`) and secure-subrole check.
+/// Only treats `NO_VALUE` as unprotected when the catalog was read cleanly,
+/// contains `AXRole`, omits `AXContainsProtectedContent`, and the element is not
+/// `AXSecureTextField`.
+pub(crate) fn resolve_missing_protection(
+    names: Result<&[String], AxErr>,
+    secure_subrole: bool,
+) -> Result<ProtectionState, BackendError> {
+    if secure_subrole {
+        return Ok(ProtectionState::Protected);
+    }
+    match names {
+        Ok(catalog)
+            if catalog.iter().any(|name| name == "AXRole")
+                && !catalog
+                    .iter()
+                    .any(|name| name == protected_content_attribute()) =>
+        {
+            Ok(ProtectionState::Unprotected)
+        }
+        Ok(_) => Ok(ProtectionState::Unknown),
+        Err(error @ (AxErr::CANNOT_COMPLETE | AxErr::INVALID_ELEMENT | AxErr::API_DISABLED)) => {
+            Err(tree::ax_error(error, "protected content"))
+        }
+        Err(_) => Ok(ProtectionState::Unknown),
+    }
+}
+
+/// Only an explicit false flag or an unsupported attribute permits access without a catalog check.
+/// An existing attribute with no value does not establish that it is safe.
+#[cfg(test)]
+pub(crate) fn unprotected_content(
+    value: Result<&objc2_core_foundation::CFType, AxErr>,
+) -> Result<bool, BackendError> {
+    Ok(protection_from_value(value)?.is_unprotected())
+}
+
+fn read_secure_subrole(element: &AxElement) -> Result<Option<bool>, BackendError> {
+    match element.copy_attribute(&element::cf_string("AXSubrole")) {
+        Ok(value) => Ok(element::as_string(&value).map(|role| vocab::is_secure(Some(&role)))),
+        Err(error) if error.is_unsupported() => Ok(Some(false)),
+        Err(error) => Err(tree::ax_error(error, "protected content")),
+    }
+}
+
+/// Reads an element's live protection status, consulting `AXUIElementCopyAttributeNames`
+/// only when `AXContainsProtectedContent` returns `kAXErrorNoValue` on a non-secure element.
+pub(crate) fn element_protection(element: &AxElement) -> Result<ProtectionState, BackendError> {
+    match read_secure_subrole(element)? {
+        Some(true) => return Ok(ProtectionState::Protected),
+        Some(false) => {}
+        None => return Ok(ProtectionState::Unknown),
+    }
+    let flag = element.copy_attribute(&element::cf_string(protected_content_attribute()));
+    if matches!(flag, Err(AxErr::NO_VALUE)) {
+        let names = element.attribute_names();
+        let resolved = resolve_missing_protection(names.as_deref().map_err(|e| *e), false)?;
+        if resolved.is_unprotected() {
+            // Confirm subrole did not flip to AXSecureTextField during attribute_names IPC.
+            match read_secure_subrole(element)? {
+                Some(true) => return Ok(ProtectionState::Protected),
+                Some(false) => {}
+                None => return Ok(ProtectionState::Unknown),
+            }
+        }
+        return Ok(resolved);
+    }
+    protection_from_value(flag.as_deref().map_err(|error| *error))
+}
+
 /// A single read distinguishes unsupported attributes from empty batch slots.
 pub(crate) fn unprotected_element(element: &AxElement) -> Result<bool, BackendError> {
-    let flag = element.copy_attribute(&element::cf_string(protected_content_attribute()));
-    unprotected_content(flag.as_deref().map_err(|error| *error))
+    Ok(element_protection(element)?.is_unprotected())
 }
 
 /// Limits for one tree read.

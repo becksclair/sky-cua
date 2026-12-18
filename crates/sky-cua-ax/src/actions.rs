@@ -139,7 +139,10 @@ pub(crate) fn action_for_request(
                         "set_value requires a string value argument",
                     )
                 })?;
-            if element.state_flags.iter().any(|flag| flag == "password")
+            if element
+                .state_flags
+                .iter()
+                .any(|flag| matches!(flag.as_str(), "password" | "protection_unknown"))
                 || element
                     .text
                     .as_ref()
@@ -739,16 +742,21 @@ mod tests {
             value_settable: Some(true),
             ..Default::default()
         };
-        for (secure, protected) in [(true, false), (false, true), (false, false)] {
+        for (secure, protection) in [
+            (true, crate::ProtectionState::Unprotected),
+            (false, crate::ProtectionState::Protected),
+            (false, crate::ProtectionState::Unknown),
+            (false, crate::ProtectionState::Unprotected),
+        ] {
             attrs.subrole = secure.then(|| "AXSecureTextField".into());
-            attrs.protected = protected;
+            attrs.protection = protection;
             let node = req.resolved_element.as_mut().unwrap();
             let draft = vocab::draft(&attrs, None);
             node.text = draft.text;
             node.state_flags = draft.state_flags;
             node.semantic_actions = draft.semantic_actions;
             let action = action_for_request(&req);
-            if secure || protected {
+            if secure || !protection.is_unprotected() {
                 assert_eq!(action.unwrap_err().code, "ActionUnsupportedForEnvironment");
             } else {
                 assert!(!action.unwrap().unwrap().action.requires_ax_success());

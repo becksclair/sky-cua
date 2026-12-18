@@ -1002,7 +1002,9 @@ fn parse_description(description: Option<&str>) -> ParsedDescription {
 }
 
 fn is_protected(data: &ElementNode, parsed: &ParsedDescription) -> bool {
-    data.state_flags.iter().any(|flag| flag == "password")
+    data.state_flags
+        .iter()
+        .any(|flag| matches!(flag.as_str(), "password" | "protection_unknown"))
         || data.text.as_ref().is_some_and(|t| t.content_suppressed)
         || parsed.subrole.as_deref() == Some("AXSecureTextField")
 }
