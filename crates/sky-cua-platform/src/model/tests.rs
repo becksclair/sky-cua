@@ -265,6 +265,22 @@ fn element_node_serializes_readback_and_skips_absent_defaults() {
 }
 
 #[test]
+fn capture_backend_kind_round_trips_windows_wgc_and_gdi() {
+    let wgc_json = serde_json::to_string(&CaptureBackendKind::WindowsWgc).unwrap();
+    let gdi_json = serde_json::to_string(&CaptureBackendKind::WindowsGdi).unwrap();
+    assert_eq!(wgc_json, "\"windows_wgc\"");
+    assert_eq!(gdi_json, "\"windows_gdi\"");
+    assert_eq!(
+        serde_json::from_str::<CaptureBackendKind>(&wgc_json).unwrap(),
+        CaptureBackendKind::WindowsWgc
+    );
+    assert_eq!(
+        serde_json::from_str::<CaptureBackendKind>(&gdi_json).unwrap(),
+        CaptureBackendKind::WindowsGdi
+    );
+}
+
+#[test]
 fn boxed_get_app_state_preserves_wire_shape() {
     let rendered = serde_json::to_value(ServiceResponse::GetAppState {
         snapshot: Box::new(AppStateSnapshot {

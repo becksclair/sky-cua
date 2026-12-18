@@ -19,14 +19,23 @@ diagnosable rather than mysterious.
   images for Edge while keyboard input still works and window titles
   change. Added a blank-frame diagnostic so the failure is visible
   through `get_app_state` instead of silent.
-- [ ] Decide between Windows Graphics Capture (WGC) and DXGI Desktop
-  Duplication as the first additional capture lane.
-- [ ] Implement the chosen lane behind a Windows-only feature flag,
-  preserving GDI as the fallback.
-- [ ] Wire `capture.image_backend` so the snapshot reports which lane
-  produced the image.
-- [ ] Add a Windows host smoke that proves non-black Edge capture or
-  records the structured diagnostic.
+- [x] (2026-12-18) Chose Windows Graphics Capture (WGC) via
+  `IGraphicsCaptureItemInterop` (`CreateForWindow` / `CreateForMonitor`)
+  and `Direct3D11CaptureFramePool::CreateFreeThreaded` as the primary
+  Windows capture lane.
+- [x] (2026-12-18) Implemented WGC (`crates/sky-cua-windows/src/wgc.rs`)
+  ahead of GDI (`PrintWindow` / `BitBlt`) in the shared capture ladder
+  (`crates/sky-cua-windows/src/capture_ladder.rs`), preserving GDI as the
+  deterministic fallback and extending `CaptureBackendKind` with
+  `WindowsWgc` (`windows_wgc`).
+- [x] (2026-12-18) Wired `capture.image_backend` and structured
+  `CaptureBackendDowngraded` / `CaptureFrameBlank` diagnostics (carrying
+  target identity, supplying capture method, attempted methods, blank
+  classification, and persisted screenshot path) for both `get_app_state`
+  and `screenshot`, backed by cross-platform deterministic ladder tests.
+- [ ] Run a live interactive Windows desktop smoke against a non-sensitive
+  Microsoft Edge fixture that compares captured pixels against known
+  visible content (or records the structured diagnostic).
 
 ## Surprises & Discoveries
 
@@ -34,6 +43,11 @@ diagnosable rather than mysterious.
   but the underlying capture limitation was not addressed. See
   `docs/research/2026-05-windows-uia-investigation.md` for the original
   investigation.
+- `detect_blank_rgb_frame` classifies a tightly packed 24-bit RGB frame
+  as blank when at least `99.5%` (995 per mille) of pixels are near-black
+  (`R <= 8 && G <= 8 && B <= 8`) or near-white (`R >= 247 && G >= 247 &&
+  B >= 247`). Uniform non-extreme colors (such as mid-gray) and empty or
+  non-3-byte-aligned buffers are intentionally not classified as blank.
 
 ## Decision Log
 
@@ -44,14 +58,32 @@ diagnosable rather than mysterious.
   bundling unrelated risk in one slice.
   Date/Author: 2026-05-17 / Codex (extracted from the original goal
   package).
+- Decision: Use Windows Graphics Capture (WGC) via the typed `windows`
+  crate (`0.62.2`) ahead of GDI, rather than DXGI Desktop Duplication or
+  `windows-sys`.
+  Rationale: WGC natively targets individual HWNDs (`CreateForWindow`) as
+  well as single monitors (`CreateForMonitor`) and runs free-threaded
+  (`Direct3D11CaptureFramePool::CreateFreeThreaded`) without a UI message
+  pump, whereas DXGI Desktop Duplication only captures whole monitor
+  outputs and `windows-sys` does not expose WinRT/WGC interop bindings.
+  Virtual-desktop (multi-monitor) captures and any WGC error or blank
+  frame fall back deterministically to the existing GDI path.
+  Date/Author: 2026-12-18 / Kate.
 
 ## Outcomes & Retrospective
 
-Pending implementation. At completion, record:
+Code, deterministic ladder tests, and blank-frame diagnostic contract
+landed; live interactive Windows Edge pixel verification remains open in
+`becksclair/sky-cua#57`:
 
-- Which capture lane was selected and why.
-- Whether the GDI fallback path is preserved unchanged.
-- Live evidence for at least one browser-like GPU window.
+- Primary lane selected: `CaptureBackendKind::WindowsWgc` (`windows_wgc`)
+  in `crates/sky-cua-windows/src/wgc.rs`.
+- Fallback lane preserved unchanged: `CaptureBackendKind::WindowsGdi`
+  (`windows_gdi`, `PrintWindow` for HWNDs and `BitBlt` for displays and
+  virtual desktop).
+- Remaining live check: verify a non-sensitive Edge fixture on a real
+  interactive Windows desktop and confirm visible pixels against the
+  fixture content.
 
 ## Context and Orientation
 

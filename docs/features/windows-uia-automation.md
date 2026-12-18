@@ -15,9 +15,10 @@ The Windows backend inspects real app-shell controls through Windows UI
 Automation (UIA) and prefers semantic UIA pattern invocation over
 SendInput where available. Browser-like apps such as Edge are driven
 through native chrome controls (address bar, tab strip, menu buttons)
-rather than as opaque rectangles. GDI capture remains the primary
-screenshot lane with explicit blank-frame diagnostics; richer Windows
-capture paths are tracked separately.
+rather than as opaque rectangles. Windows Graphics Capture (WGC) is
+attempted first for window and single-monitor screenshots, with GDI
+(`PrintWindow` / `BitBlt`) preserved as the deterministic fallback and
+explicit blank-frame diagnostics.
 
 ## Contract surface
 
@@ -25,7 +26,7 @@ Public model in `crates/sky-cua-platform/src/model.rs`:
 
 - `SemanticBackendKind::Uia` — Windows backend reports `uia` when UIA
   inspection succeeded for the selected window.
-- `CaptureBackendKind::WindowsGdi` — primary Windows capture lane.
+- `CaptureBackendKind::WindowsWgc` (`windows_wgc`) / `CaptureBackendKind::WindowsGdi` (`windows_gdi`) — Windows Graphics Capture is attempted first for window and single-monitor targets, with GDI (`PrintWindow` / `BitBlt`) preserved as the deterministic fallback. `capture.backend` reports the primary lane and `capture.image_backend` reports the lane that supplied the frame.
 - `InputBackendKind::SendInput` / `WindowsMessages` — physical input
   fallbacks; preserved for non-UIA paths.
 
@@ -89,21 +90,43 @@ Element readback:
 
 Capture:
 
-- GDI / `PrintWindow` is the primary lane.
+- Windows Graphics Capture (`windows_wgc`, via `IGraphicsCaptureItemInterop`
+  and `Direct3D11CaptureFramePool::CreateFreeThreaded`) is attempted first
+  for window and single-monitor targets. When WGC is unsupported, fails,
+  times out, targets a multi-monitor virtual desktop, or returns a blank
+  frame, the capture ladder falls back to the existing GDI (`windows_gdi`,
+  `PrintWindow` / `BitBlt`) path for the exact same target and emits a
+  `CaptureBackendDowngraded` diagnostic naming the target identity,
+  supplying capture method, and attempted methods.
 - Capture coordinates use the same observe-act contract as the rest of
   the plugin: model-visible action coordinates are screenshot / stream
   pixels, and the backend translates them through `capture.logical_rect`
   to desktop pixels only at the native input boundary.
-- Blank-frame detection emits a structured diagnostic instead of
-  silently accepting a black screenshot as normal state. This was
-  prompted by Edge accepting keyboard input and changing window titles
-  while GDI returned a black image.
+- Blank-frame detection (`detect_blank_rgb_frame` in
+  `crates/sky-cua-windows/src/capture_ladder.rs`) inspects tightly packed
+  24-bit RGB pixels and classifies a frame as `black` when at least
+  `99.5%` (995 per mille) of pixels are near-black (`R <= 8 && G <= 8 &&
+  B <= 8`) or `white` when at least `99.5%` are near-white (`R >= 247 &&
+  G >= 247 && B >= 247`). Uniform non-extreme colors (e.g., mid-gray) and
+  empty or non-3-byte-aligned buffers are not flagged as blank.
+- When all attempted lanes produce only blank frames (or one produces a
+  blank frame and the other fails), both `get_app_state` and `screenshot`
+  emit `CaptureFrameBlank` with structured `details` containing `kind`,
+  `threshold=99.5%`, `target` (window HWND/title, display ID, or virtual
+  desktop dimensions), `capture_method`, `attempted` (each lane and its
+  outcome), and persisted `path`. If all lanes fail without pixels, the
+  structured failure diagnostic and error report `target` and `attempted`.
 
 ## Source paths
 
 - `crates/sky-cua-windows/src/backend.rs` — Win32 discovery, GDI
-  capture, UIA inspection wiring, semantic action routing, SendInput
-  fallback
+  fallback capture, UIA inspection wiring, semantic action routing,
+  SendInput fallback
+- `crates/sky-cua-windows/src/wgc.rs` — Windows Graphics Capture (WGC)
+  and D3D11 staging readback
+- `crates/sky-cua-windows/src/capture_ladder.rs` — capture ladder
+  orchestration, blank-frame classification, target identity, and
+  structured diagnostics
 - `crates/sky-cua-windows/src/uia.rs` — UIA traversal and pattern
   invocation
 - `crates/sky-cua-platform/src/model.rs` — `SemanticBackendKind::Uia`,
@@ -210,11 +233,12 @@ devbox, `cargo +nightly test -p sky-cua-windows` / `-p sky-cua-platform` /
   smoke harness that can launch Sumwall in a disposable profile with
   accessibility-friendly flags) is tracked in
   [`plans/windows_app_shell_smokes.md`](../../plans/windows_app_shell_smokes.md).
-- **Edge GDI capture can be black.** Browser-like GPU windows are not
-  reliably captured by GDI / `PrintWindow`. The blank-frame diagnostic
-  fires; the capture-ladder upgrade to Windows Graphics Capture or DXGI
-  Desktop Duplication is tracked in
-  [`plans/windows_capture_ladder.md`](../../plans/windows_capture_ladder.md).
+- **Live Edge WGC pixel verification is still pending.** The WGC-first
+  capture ladder, GDI fallback, blank-frame detector contract, and
+  deterministic cross-platform tests are implemented, but live pixel
+  verification against a non-sensitive Microsoft Edge fixture on an
+  interactive Windows desktop remains open in
+  `becksclair/sky-cua#57` and [`plans/windows_capture_ladder.md`](../../plans/windows_capture_ladder.md).
 - **Windows native overlay is deferred.** See
   [`docs/features/agent-cursor-overlay.md`](agent-cursor-overlay.md).
 
