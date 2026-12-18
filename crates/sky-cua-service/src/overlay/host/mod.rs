@@ -33,7 +33,10 @@ pub(super) enum OverlayHostConnection {
     },
     /// The real message handler and guidance store, without a process.
     #[cfg(test)]
-    InProcess(Box<sky_cua_overlay_host::NoopOverlayBackend>),
+    InProcess {
+        backend: Box<sky_cua_overlay_host::NoopOverlayBackend>,
+        fail_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
     /// Answers nothing until `delay` passes, like a wedged host.
     #[cfg(test)]
     Stalled {
@@ -92,9 +95,21 @@ impl OverlayHostConnection {
 
     #[cfg(test)]
     pub(super) fn in_process_for_tests() -> Self {
-        Self::InProcess(Box::new(
-            sky_cua_overlay_host::NoopOverlayBackend::with_reason("in-process test host"),
-        ))
+        Self::in_process_with_fail_flag(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
+    }
+
+    #[cfg(test)]
+    pub(super) fn in_process_with_fail_flag(
+        fail_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self::InProcess {
+            backend: Box::new(sky_cua_overlay_host::NoopOverlayBackend::with_reason(
+                "in-process test host",
+            )),
+            fail_next,
+        }
     }
 
     #[cfg(test)]
@@ -146,7 +161,17 @@ impl OverlayHostConnection {
             #[cfg(test)]
             Self::Failing { diagnostic } => Err(diagnostic.clone()),
             #[cfg(test)]
-            Self::InProcess(backend) => Ok(backend.handle_message(message)),
+            Self::InProcess { backend, fail_next } => {
+                if fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    Err(diagnostic(
+                        "AgentCursorHostRequestFailed",
+                        "injected overlay host failure",
+                        None,
+                    ))
+                } else {
+                    Ok(backend.handle_message(message))
+                }
+            }
             #[cfg(test)]
             Self::Stalled { delay } => {
                 std::thread::sleep(*delay);
@@ -193,7 +218,7 @@ impl OverlayHostConnection {
             #[cfg(test)]
             Self::Failing { diagnostic } => Err(diagnostic.clone()),
             #[cfg(test)]
-            Self::InProcess(backend) => Ok(backend.handle_message(message)),
+            Self::InProcess { backend, .. } => Ok(backend.handle_message(message)),
             #[cfg(test)]
             Self::Stalled { .. } => Err(diagnostic(
                 "AgentCursorHostRequestFailed",
@@ -214,7 +239,7 @@ impl OverlayHostConnection {
             #[cfg(test)]
             Self::Failing { diagnostic } => diagnostic.message.clone(),
             #[cfg(test)]
-            Self::InProcess(_) => "in-process test host".to_string(),
+            Self::InProcess { .. } => "in-process test host".to_string(),
             #[cfg(test)]
             Self::Stalled { .. } => "stalled test host".to_string(),
             Self::Transport(transport) => transport.default_reason(),

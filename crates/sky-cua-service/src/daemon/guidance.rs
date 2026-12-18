@@ -1,10 +1,11 @@
 //! Public guide-only overlay annotations (`mac.guidance.v1`, issue #180).
 //!
 //! A caller opens a guidance session and receives an unguessable token. The
-//! service owns each session's overlay-host scope and namespaces its mark IDs,
-//! so one caller can never name, overwrite, remove, or clear another's marks.
-//! Requests bypass the desktop lane, never touch input, focus, activation, or
-//! session presence, and bound every overlay-host wait.
+//! service owns each session's overlay-host scope and namespaces its mark and
+//! decision IDs, so one caller can never name, overwrite, remove, clear, or
+//! probe another's marks. Requests bypass the desktop lane, never touch input,
+//! focus, activation, or session presence, register for `CancelTurn`, and bound
+//! every overlay-host wait.
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ use sky_cua_platform::model::{
 };
 
 use super::{ServiceDaemon, cua_error_response};
-use crate::overlay::GuidanceHostReply;
+use crate::overlay::{GuidanceHostReply, GuidanceHostWaitError};
 
 /// Upper bound on one overlay-host round trip seen by a guidance caller.
 #[cfg(not(test))]
@@ -48,19 +49,52 @@ enum Auth {
     NotOwner,
 }
 
+/// Lightweight `cua_cancellations` registration for `mac_guidance` requests so
+/// `CancelTurn` cancels `peer` without touching `desktop_lane`.
+struct GuidanceTurnGuard<'a> {
+    daemon: &'a ServiceDaemon,
+    key: (String, String),
+    cancel: CuaCancellation,
+}
+
+impl Drop for GuidanceTurnGuard<'_> {
+    fn drop(&mut self) {
+        self.daemon
+            .cua_cancellations
+            .lock()
+            .expect("CUA cancellation registry should not be poisoned")
+            .remove(&self.key);
+        self.cancel.cancel();
+    }
+}
+
 impl GuidanceSessions {
-    /// Drops idle sessions and returns their IDs so their marks can be cleared.
-    fn reap(&self, now: Instant) -> Vec<String> {
-        let mut sessions = self.sessions.lock().unwrap();
-        let expired: Vec<String> = sessions
+    fn has_expired(&self, now: Instant) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .values()
+            .any(|session| now.duration_since(session.last_used) >= session.idle_ttl)
+    }
+
+    /// Returns IDs of idle sessions without removing them yet; callers remove
+    /// each session only once the overlay host confirms teardown.
+    fn expired_ids(&self, now: Instant) -> Vec<String> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
             .iter()
             .filter(|(_, session)| now.duration_since(session.last_used) >= session.idle_ttl)
             .map(|(id, _)| id.clone())
-            .collect();
-        for id in &expired {
-            sessions.remove(id);
+            .collect()
+    }
+
+    fn close_if_expired(&self, session_id: &str, now: Instant) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if sessions
+            .get(session_id)
+            .is_some_and(|session| now.duration_since(session.last_used) >= session.idle_ttl)
+        {
+            sessions.remove(session_id);
         }
-        expired
     }
 
     fn open(&self, idle_ttl: Duration, now: Instant) -> Option<(String, String)> {
@@ -109,6 +143,21 @@ impl GuidanceSessions {
     fn close(&self, session_id: &str) {
         self.sessions.lock().unwrap().remove(session_id);
     }
+
+    fn current_generation(&self, session_id: &str) -> Option<u64> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .map(|session| session.generation)
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_for_tests(&self, session_id: &str) {
+        if let Some(session) = self.sessions.lock().unwrap().get_mut(session_id) {
+            session.last_used = Instant::now() - session.idle_ttl - Duration::from_secs(1);
+        }
+    }
 }
 
 fn token_matches(expected: &str, provided: &str) -> bool {
@@ -121,8 +170,8 @@ fn token_matches(expected: &str, provided: &str) -> bool {
     diff == 0
 }
 
-fn store_mark_id(session_id: &str, mark_id: &str) -> String {
-    format!("{session_id}/{mark_id}")
+fn store_scoped_id(session_id: &str, id: &str) -> String {
+    format!("{session_id}/{id}")
 }
 
 /// Removes this session's store prefix from host diagnostics.
@@ -155,7 +204,12 @@ fn own_marks(session_id: &str, status: Option<&GuidanceStatus>) -> Vec<MacGuidan
                     authority: mark.authority,
                     visible: mark.visible,
                     hidden_reason: mark.hidden_reason,
-                    decision_id: mark.decision_id.clone(),
+                    decision_id: mark.decision_id.as_ref().map(|decision_id| {
+                        decision_id
+                            .strip_prefix(&prefix)
+                            .unwrap_or(decision_id)
+                            .to_string()
+                    }),
                     first_paint_us: mark.first_paint_us,
                     expires_at_ms: mark.expires_at_ms,
                 })
@@ -180,6 +234,51 @@ fn host_state(reply: &GuidanceHostReply) -> MacGuidanceHostState {
 
 fn elapsed_us(started: Instant) -> u64 {
     started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
+}
+
+fn remaining_budget(request_deadline: Option<Instant>, cap: Duration) -> Duration {
+    match request_deadline {
+        Some(deadline) => deadline.saturating_duration_since(Instant::now()).min(cap),
+        None => cap,
+    }
+}
+
+fn map_host_wait_error(
+    error: GuidanceHostWaitError,
+    context: &CuaRequestContext,
+    request_deadline: Option<Instant>,
+) -> ServiceResponse {
+    match error {
+        GuidanceHostWaitError::Cancelled => cua_error_response(
+            "SKY_CUA_TURN_CANCELLED",
+            "guidance request cancelled",
+            Some(context),
+            Some("never"),
+        ),
+        GuidanceHostWaitError::Timeout(message) => {
+            if request_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                cua_error_response(
+                    "SKY_CUA_DEADLINE_EXCEEDED",
+                    message,
+                    Some(context),
+                    Some("never"),
+                )
+            } else {
+                cua_error_response(
+                    "SKY_CUA_GUIDANCE_HOST_UNAVAILABLE",
+                    message,
+                    Some(context),
+                    Some("safe"),
+                )
+            }
+        }
+        GuidanceHostWaitError::Failed(message) => cua_error_response(
+            "SKY_CUA_GUIDANCE_HOST_UNAVAILABLE",
+            message,
+            Some(context),
+            Some("safe"),
+        ),
+    }
 }
 
 /// A resolved mark change, ready for the host.
@@ -219,8 +318,20 @@ impl MarkChange {
         protection: MacGuidanceCaptureProtection,
     ) -> GuidanceMarkSpec {
         let pending = self.geometry.kind_tag() == GuidanceMarkKindTag::PendingDecision;
+        let geometry = match self.geometry {
+            GuidanceMarkGeometry::PendingDecision {
+                bounds,
+                decision_id,
+                action_hint,
+            } => GuidanceMarkGeometry::PendingDecision {
+                bounds,
+                decision_id: store_scoped_id(session_id, &decision_id),
+                action_hint,
+            },
+            other => other,
+        };
         GuidanceMarkSpec {
-            id: store_mark_id(session_id, &self.mark_id),
+            id: store_scoped_id(session_id, &self.mark_id),
             scope: GuidanceScope {
                 session_id: session_id.to_string(),
                 generation,
@@ -228,7 +339,7 @@ impl MarkChange {
                 screen_id: self.screen_id,
             },
             anchor: self.anchor,
-            geometry: self.geometry,
+            geometry,
             tone: self.tone.unwrap_or(if pending {
                 GuidanceTone::PendingDecision
             } else {
@@ -251,27 +362,83 @@ impl MarkChange {
 }
 
 impl ServiceDaemon {
-    async fn guidance_host(&self, command: GuidanceCommand) -> Result<GuidanceHostReply, String> {
-        self.overlay
-            .guidance(command, HOST_ROUND_TRIP_TIMEOUT)
-            .await
-            .map_err(|entry| match entry.details {
-                Some(details) => format!("{}: {details}", entry.message),
-                None => entry.message,
-            })
+    async fn guidance_host(
+        &self,
+        command: GuidanceCommand,
+        timeout: Duration,
+        cancel: Option<&CuaCancellation>,
+    ) -> Result<GuidanceHostReply, GuidanceHostWaitError> {
+        self.overlay.guidance(command, timeout, cancel).await
     }
 
-    /// Clears marks of sessions that went idle. Best effort.
-    async fn reap_guidance_sessions(&self) {
-        for session_id in self.guidance_sessions.reap(Instant::now()) {
-            let _ = self
-                .guidance_host(GuidanceCommand::ClearSession {
-                    session_id,
-                    generation: None,
-                    reason: GuidanceClearReason::Expired,
-                })
-                .await;
+    fn register_guidance_turn<'a>(
+        &'a self,
+        context: &CuaRequestContext,
+        cancel: CuaCancellation,
+    ) -> Result<GuidanceTurnGuard<'a>, Box<ServiceResponse>> {
+        let key = (context.session_id.clone(), context.turn_id.clone());
+        let mut active = self
+            .cua_cancellations
+            .lock()
+            .expect("CUA cancellation registry should not be poisoned");
+        if active.contains_key(&key) {
+            return Err(Box::new(cua_error_response(
+                "SKY_CUA_DUPLICATE_ACTIVE_TURN",
+                "an action with this session_id and turn_id is already active",
+                Some(context),
+                Some("never"),
+            )));
         }
+        active.insert(key.clone(), cancel.clone());
+        Ok(GuidanceTurnGuard {
+            daemon: self,
+            key,
+            cancel,
+        })
+    }
+
+    /// Clears marks and host state for idle guidance sessions. Stops on the
+    /// first host error/timeout so a wedged host is never hammered serially
+    /// and unconfirmed sessions stay tracked for the next watchdog tick.
+    pub(super) async fn reap_guidance_sessions(
+        &self,
+        request_deadline: Option<Instant>,
+        cancel: Option<&CuaCancellation>,
+    ) -> Result<(), GuidanceHostWaitError> {
+        let now = Instant::now();
+        if !self.guidance_sessions.has_expired(now) {
+            return Ok(());
+        }
+        for session_id in self.guidance_sessions.expired_ids(now) {
+            let budget = remaining_budget(request_deadline, HOST_ROUND_TRIP_TIMEOUT);
+            match self
+                .guidance_host(
+                    GuidanceCommand::Invalidate {
+                        event: GuidanceInvalidationEvent::SessionDisconnected {
+                            session_id: session_id.clone(),
+                        },
+                    },
+                    budget,
+                    cancel,
+                )
+                .await
+            {
+                Ok(reply) if reply.delivered => {
+                    self.guidance_sessions
+                        .close_if_expired(&session_id, Instant::now());
+                }
+                Ok(_) => break,
+                Err(error) => {
+                    if matches!(error, GuidanceHostWaitError::Cancelled)
+                        || request_deadline.is_some_and(|d| Instant::now() >= d)
+                    {
+                        return Err(error);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn handle_mac_guidance(
@@ -305,7 +472,23 @@ impl ServiceDaemon {
                 Some("never"),
             );
         }
-        self.reap_guidance_sessions().await;
+
+        let request_deadline = context
+            .deadline_ms
+            .map(|ms| started + Duration::from_millis(u64::from(ms)));
+        let cancel = peer.unwrap_or_default();
+        let _turn_guard = match self.register_guidance_turn(&context, cancel.clone()) {
+            Ok(guard) => guard,
+            Err(response) => return *response,
+        };
+
+        if let Err(error) = self
+            .reap_guidance_sessions(request_deadline, Some(&cancel))
+            .await
+        {
+            return map_host_wait_error(error, &context, request_deadline);
+        }
+
         let op = action.op();
         let now = Instant::now();
 
@@ -423,7 +606,10 @@ impl ServiceDaemon {
                 }
                 advance_to = Some(generation);
                 changed_mark = Some(mark.id.clone());
-                let protection = self.guidance_protection().await;
+                let protection = match self.guidance_protection(request_deadline, &cancel).await {
+                    Ok(protection) => protection,
+                    Err(error) => return map_host_wait_error(error, &context, request_deadline),
+                };
                 GuidanceCommand::UpsertMark {
                     mark: Box::new(MarkChange::from(*mark).into_spec(
                         &session_id,
@@ -448,7 +634,10 @@ impl ServiceDaemon {
                 wait_ms = wait;
                 changed_mark = Some(mark_id.clone());
                 let (session_id, generation) = owner.clone().expect("authorized");
-                let protection = self.guidance_protection().await;
+                let protection = match self.guidance_protection(request_deadline, &cancel).await {
+                    Ok(protection) => protection,
+                    Err(error) => return map_host_wait_error(error, &context, request_deadline),
+                };
                 GuidanceCommand::UpsertMark {
                     mark: Box::new(
                         MarkChange {
@@ -478,7 +667,7 @@ impl ServiceDaemon {
                 wait_ms = wait;
                 let (session_id, generation) = owner.clone().expect("authorized");
                 GuidanceCommand::RemoveMark {
-                    mark_id: store_mark_id(&session_id, &mark_id),
+                    mark_id: store_scoped_id(&session_id, &mark_id),
                     session_id,
                     generation,
                     reason: GuidanceClearReason::ExplicitClear,
@@ -494,8 +683,8 @@ impl ServiceDaemon {
                 let (session_id, _) = owner.clone().expect("authorized");
                 GuidanceCommand::Invalidate {
                     event: GuidanceInvalidationEvent::DecisionResolved {
+                        decision_id: store_scoped_id(&session_id, &decision_id),
                         session_id,
-                        decision_id,
                         outcome,
                     },
                 }
@@ -513,40 +702,47 @@ impl ServiceDaemon {
                     reason: GuidanceClearReason::ExplicitClear,
                 }
             }
-            MacGuidanceAction::ClearAll { wait_ms: wait, .. }
-            | MacGuidanceAction::Close { wait_ms: wait, .. } => {
+            MacGuidanceAction::ClearAll { wait_ms: wait, .. } => {
                 wait_ms = wait;
                 let (session_id, _) = owner.clone().expect("authorized");
-                if op == MacGuidanceOp::Close {
-                    self.guidance_sessions.close(&session_id);
-                }
                 GuidanceCommand::ClearSession {
                     session_id,
                     generation: None,
                     reason: GuidanceClearReason::ExplicitClear,
                 }
             }
+            MacGuidanceAction::Close { wait_ms: wait, .. } => {
+                wait_ms = wait;
+                let (session_id, _) = owner.clone().expect("authorized");
+                // Drop session marks and per-session tracking in the overlay host;
+                // local ownership is released only after delivery succeeds so a
+                // failed close can always be retried safely.
+                GuidanceCommand::Invalidate {
+                    event: GuidanceInvalidationEvent::SessionStopped { session_id },
+                }
+            }
         };
 
         let command_started = Instant::now();
-        let reply = match self.guidance_host(command).await {
+        let command_budget = remaining_budget(request_deadline, HOST_ROUND_TRIP_TIMEOUT);
+        let reply = match self
+            .guidance_host(command, command_budget, Some(&cancel))
+            .await
+        {
             Ok(reply) => reply,
-            Err(message) => {
+            Err(error) => {
                 if op == MacGuidanceOp::Open
                     && let Some((session_id, _)) = &owner
                 {
                     self.guidance_sessions.close(session_id);
                 }
-                return cua_error_response(
-                    "SKY_CUA_GUIDANCE_HOST_UNAVAILABLE",
-                    message,
-                    Some(&context),
-                    Some("safe"),
-                );
+                return map_host_wait_error(error, &context, request_deadline);
             }
         };
-        if op == MacGuidanceOp::Open && !reply.delivered {
-            if let Some((session_id, _)) = &owner {
+        if !reply.delivered && matches!(op, MacGuidanceOp::Open | MacGuidanceOp::Close) {
+            if op == MacGuidanceOp::Open
+                && let Some((session_id, _)) = &owner
+            {
                 self.guidance_sessions.close(session_id);
             }
             let detail = reply
@@ -561,6 +757,11 @@ impl ServiceDaemon {
                 Some("safe"),
             );
         }
+        if op == MacGuidanceOp::Close
+            && let Some((session_id, _)) = &owner
+        {
+            self.guidance_sessions.close(session_id);
+        }
         if reply.ok
             && let (Some(generation), Some((session_id, _))) = (advance_to, &owner)
         {
@@ -573,21 +774,27 @@ impl ServiceDaemon {
         };
         let mut final_reply = reply.clone();
         if let Some(wait) = wait_ms.filter(|wait| *wait > 0 && reply.ok)
-            && let Some(target) = reply.status.as_ref().map(|status| status.revision)
+            && let Some(status) = reply.status.as_ref()
         {
-            let (presented, latest) = self
-                .wait_for_guidance_present(
-                    target,
-                    Duration::from_millis(u64::from(wait)),
-                    peer.as_ref(),
-                )
-                .await;
-            timing.presented = Some(presented);
-            if presented {
+            if status.presented_revision >= status.revision {
+                timing.presented = Some(true);
                 timing.present_us = Some(elapsed_us(command_started));
-            }
-            if let Some(latest) = latest {
-                final_reply = latest;
+            } else {
+                let (presented, latest) = self
+                    .wait_for_guidance_present(
+                        status.revision,
+                        Duration::from_millis(u64::from(wait)),
+                        request_deadline,
+                        &cancel,
+                    )
+                    .await;
+                timing.presented = Some(presented);
+                if presented {
+                    timing.present_us = Some(elapsed_us(command_started));
+                }
+                if let Some(latest) = latest {
+                    final_reply = latest;
+                }
             }
         }
 
@@ -609,7 +816,9 @@ impl ServiceDaemon {
             | MacGuidanceOp::ClearSession
             | MacGuidanceOp::ClearAll
             | MacGuidanceOp::Close
-                if timing.presented == Some(true) && status.active_mark_count == 0 =>
+                if reply.transitioned_to_empty
+                    && timing.presented == Some(true)
+                    && status.active_mark_count == 0 =>
             {
                 timing.clear_us = status.last_clear_us;
             }
@@ -648,18 +857,24 @@ impl ServiceDaemon {
         }
     }
 
-    async fn guidance_protection(&self) -> MacGuidanceCaptureProtection {
+    async fn guidance_protection(
+        &self,
+        request_deadline: Option<Instant>,
+        cancel: &CuaCancellation,
+    ) -> Result<MacGuidanceCaptureProtection, GuidanceHostWaitError> {
+        let budget = remaining_budget(request_deadline, HOST_ROUND_TRIP_TIMEOUT);
         if let Some(protection) = self
             .overlay
-            .cached_guidance_protection(HOST_ROUND_TRIP_TIMEOUT)
-            .await
+            .cached_guidance_protection(budget, Some(cancel))
+            .await?
         {
-            return protection;
+            return Ok(protection);
         }
-        match self.guidance_host(GuidanceCommand::Status).await {
-            Ok(reply) => reply.protection,
-            Err(_) => MacGuidanceCaptureProtection::None,
-        }
+        let probe_budget = remaining_budget(request_deadline, HOST_ROUND_TRIP_TIMEOUT);
+        let reply = self
+            .guidance_host(GuidanceCommand::Status, probe_budget, Some(cancel))
+            .await?;
+        Ok(reply.protection)
     }
 
     /// Polls host status until a frame at or after `revision` was presented.
@@ -667,15 +882,28 @@ impl ServiceDaemon {
         &self,
         revision: u64,
         wait: Duration,
-        peer: Option<&CuaCancellation>,
+        request_deadline: Option<Instant>,
+        cancel: &CuaCancellation,
     ) -> (bool, Option<GuidanceHostReply>) {
-        let deadline = Instant::now() + wait;
+        let wait_deadline = Instant::now() + wait;
+        let deadline = match request_deadline {
+            Some(req_deadline) => wait_deadline.min(req_deadline),
+            None => wait_deadline,
+        };
         let mut latest = None;
         loop {
-            if peer.is_some_and(CuaCancellation::is_cancelled) {
+            if cancel.is_cancelled() {
                 return (false, latest);
             }
-            let Ok(reply) = self.guidance_host(GuidanceCommand::Status).await else {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return (false, latest);
+            }
+            let poll_budget = remaining.min(HOST_ROUND_TRIP_TIMEOUT);
+            let Ok(reply) = self
+                .guidance_host(GuidanceCommand::Status, poll_budget, Some(cancel))
+                .await
+            else {
                 return (false, latest);
             };
             let presented = reply
@@ -686,29 +914,17 @@ impl ServiceDaemon {
             if presented {
                 return (true, latest);
             }
-            if Instant::now() >= deadline {
+            let sleep_for = deadline
+                .saturating_duration_since(Instant::now())
+                .min(PRESENT_POLL);
+            if sleep_for.is_zero() {
                 return (false, latest);
             }
-            match peer {
-                Some(cancel) => {
-                    tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => return (false, latest),
-                        () = tokio::time::sleep(PRESENT_POLL) => {}
-                    }
-                }
-                None => tokio::time::sleep(PRESENT_POLL).await,
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return (false, latest),
+                () = tokio::time::sleep(sleep_for) => {}
             }
         }
-    }
-}
-
-impl GuidanceSessions {
-    fn current_generation(&self, session_id: &str) -> Option<u64> {
-        self.sessions
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .map(|session| session.generation)
     }
 }

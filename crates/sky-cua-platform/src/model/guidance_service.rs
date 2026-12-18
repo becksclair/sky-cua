@@ -213,6 +213,11 @@ impl GuidanceMarkInput {
         if !valid_mark_id(&self.id) {
             return Err("mark id must be a non-empty string of at most 63 bytes");
         }
+        if let GuidanceMarkGeometry::PendingDecision { decision_id, .. } = &self.geometry
+            && !valid_mark_id(decision_id)
+        {
+            return Err("decision_id must be a non-empty string of at most 63 bytes");
+        }
         let max_ttl = if self.geometry.kind_tag() == GuidanceMarkKindTag::PendingDecision {
             GUIDANCE_MAX_PENDING_DECISION_TTL_MS
         } else {
@@ -329,10 +334,17 @@ impl MacGuidanceAction {
             Self::ClearSession {
                 session_id,
                 caller_token,
+                generation,
                 wait_ms,
-                ..
+            } => {
+                check_owner(session_id, caller_token)?;
+                check_wait(*wait_ms)?;
+                if *generation == Some(0) {
+                    return Err("generation must be at least 1");
+                }
+                Ok(())
             }
-            | Self::ClearAll {
+            Self::ClearAll {
                 session_id,
                 caller_token,
                 wait_ms,
@@ -577,6 +589,41 @@ mod tests {
             .validate()
             .is_err()
         );
+
+        let (sid, tok) = owner();
+        // ClearSession rejects generation 0.
+        assert!(
+            MacGuidanceAction::ClearSession {
+                session_id: sid.clone(),
+                caller_token: tok.clone(),
+                generation: Some(0),
+                wait_ms: None,
+            }
+            .validate()
+            .is_err()
+        );
+        // Upsert with PendingDecision geometry validates decision_id bounds.
+        let bad_decision = GuidanceMarkInput {
+            id: "p1".into(),
+            target: GuidanceTargetRef::default(),
+            screen_id: None,
+            anchor: GuidanceAnchor::DesktopLogical,
+            geometry: GuidanceMarkGeometry::PendingDecision {
+                bounds: GuidanceRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                decision_id: "d".repeat(MAC_GUIDANCE_MAX_MARK_ID_BYTES + 1),
+                action_hint: None,
+            },
+            tone: None,
+            ttl_ms: None,
+            reduced_motion: None,
+            require_capture_exclusion: None,
+        };
+        assert!(bad_decision.validate().is_err());
     }
 
     #[test]

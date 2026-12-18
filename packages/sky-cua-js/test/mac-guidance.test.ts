@@ -281,14 +281,38 @@ test("client-side validation rejects out-of-contract input before any write", as
   await rejects(guide.upsert({ mark: { id: "é".repeat(32), geometry: point } }), "SKY_CUA_INVALID_ARGUMENT");
 });
 
-test("a guide-only client works without any mutation capability", async () => {
-  const guideOnly: CuaJsCapability[] = [MAC_GUIDANCE_V1, "turn.cancel", "transport.ndjson", "transport.max_frame_64_mib"];
-  const client = await start(guidanceService(), guideOnly);
+test("a guide-only client works with only mac.guidance.v1 advertised and aborts without cancel_turn", async () => {
+  const guideOnly: CuaJsCapability[] = [MAC_GUIDANCE_V1];
+  let releasePending: (() => void) | undefined;
+  let pendingArrived: (() => void) | undefined;
+  const arrived = new Promise<void>(resolve => { pendingArrived = resolve; });
+  const base = guidanceService();
+  const client = await start((input) => {
+    if (input.request.type === "mac_guidance" && input.request.action.op === "status") {
+      pendingArrived?.();
+      return new Promise(resolve => {
+        releasePending = () => resolve(base!(input));
+      });
+    }
+    return base!(input);
+  }, guideOnly);
   const guide = await client.openGuidance();
   const upserted = await guide.upsert({
     mark: { id: "hint", geometry: { kind: "label", position: { x: 5, y: 5 }, text: "Click Save" } }
   });
   expect(upserted.accepted).toBe(true);
+
+  // Aborting against a guide-only daemon without turn.cancel drops cleanly and
+  // never sends an unsupported cancel_turn RPC.
+  const controller = new AbortController();
+  const pendingStatus = guide.status({ signal: controller.signal });
+  await arrived;
+  controller.abort();
+  await rejects(pendingStatus, "SKY_CUA_TURN_CANCELLED");
+  releasePending?.();
+  expect(daemon!.requests.some(r => r.type === "cancel_turn")).toBe(false);
+
+  // Subsequent calls reconnect cleanly.
   await guide.close();
 
   // Input stays refused on the same daemon: guidance grants no input authority.
@@ -297,6 +321,55 @@ test("a guide-only client works without any mutation capability", async () => {
     "SKY_CUA_CAPABILITY_MISSING"
   );
   expect(daemon!.requests.some(r => r.type === "mac_action")).toBe(false);
+});
+
+test("aborting guidance sends cancel_turn and preserves the shared socket when turn.cancel is advertised", async () => {
+  let pendingReply: ((value: ServiceResponse | undefined) => void) | undefined;
+  let statusArrived: (() => void) | undefined;
+  const arrived = new Promise<void>(resolve => { statusArrived = resolve; });
+  const base = guidanceService();
+  const client = await start((input) => {
+    if (input.request.type === "cancel_turn") {
+      pendingReply?.({
+        type: "error",
+        code: "SKY_CUA_TURN_CANCELLED",
+        message: "guidance request cancelled",
+        session_id: input.request.session_id,
+        turn_id: input.request.turn_id,
+        retry: "never"
+      });
+      return {
+        type: "cancel_turn",
+        ok: true,
+        session_id: input.request.session_id,
+        turn_id: input.request.turn_id,
+        status: "cancel_requested"
+      };
+    }
+    if (input.request.type === "mac_guidance" && input.request.action.op === "status") {
+      statusArrived?.();
+      return new Promise(resolve => {
+        pendingReply = resolve;
+      });
+    }
+    return base!(input);
+  }, [MAC_GUIDANCE_V1, "turn.cancel"]);
+
+  const guide = await client.openGuidance();
+  const initialActionSocket = daemon!.connectionIds[0]!;
+  let actionSocketClosed = false;
+  initialActionSocket.once("close", () => { actionSocketClosed = true; });
+  const controller = new AbortController();
+  const inFlight = guide.status({ signal: controller.signal });
+  await arrived;
+  controller.abort();
+  await rejects(inFlight, "SKY_CUA_TURN_CANCELLED");
+  expect(daemon!.requests.some(r => r.type === "cancel_turn")).toBe(true);
+
+  // The original action socket remained open and reusable after CancelTurn.
+  await guide.close();
+  expect(actionSocketClosed).toBe(false);
+  expect(daemon!.requests.filter(r => r.type === "health").length).toBe(1);
 });
 
 test("service ownership errors surface with their code and never retry", async () => {

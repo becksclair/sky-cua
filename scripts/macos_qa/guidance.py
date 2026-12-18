@@ -6,14 +6,17 @@ CLI, `desktop_guidance` MCP tool, and socket RPC:
 
 - Guide-only capability works without any mutation grant or operator session.
 - Marks paint and clear cleanly with p50/p95 first-paint and clear latencies.
+- Independent CGWindowList witness confirms `sky-cua-overlay-host` panel is
+  stacked above `Target` while marks are painted and absent after clear/close.
 - Click-through and non-activating: zero focus steal, zero spurious fixture
   input, and a deliberate user click through a visible mark lands on `Target`.
 - Cross-session isolation: foreign caller/token cannot mutate, clear, or read
   the owner's marks.
 - Pending-decision marks are feedback-only and clear immediately on resolution.
-- #132 capture exclusion: both window (`appshot_capture`) and whole-display
-  (`screenshot`) model captures contain zero guidance pixels in the marked
-  region while the overlay host confirms the mark is presented on screen.
+- #132 capture exclusion: tightly bracketed window (`appshot_capture`) and
+  whole-display (`screenshot`) model captures contain zero guidance pixels in
+  the marked region while the overlay host + CGWindowList confirm the mark is
+  presented on screen.
 """
 
 from __future__ import annotations
@@ -29,8 +32,17 @@ from typing import Any
 
 from macos_qa.appshot import rpc
 from macos_qa.delivery import Desktop, Payload, daemon, save
-from macos_qa.overlay import lines
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, held, process, sample, wait_for
+from macos_qa.overlay import HOST, labelled, lines
+from macos_qa.probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    held,
+    let_sharing_notice_pass,
+    process,
+    sample,
+    wait_for,
+)
 
 FIXTURE = str(BUILD / "OverlayFixture")
 CLIENT = str(BUILD / "sky-cua-client")
@@ -44,7 +56,7 @@ def _percentile_ms(samples_us: list[int], pct: float) -> float:
     return round(ordered[idx] / 1000.0, 2)
 
 
-def _cli(env: dict[str, str], *args: str, expect_error: bool = False) -> Payload:
+def _cli(env: dict[str, str], *args: str) -> Payload:
     run = subprocess.run(
         [CLIENT, *args],
         env=env,
@@ -58,10 +70,7 @@ def _cli(env: dict[str, str], *args: str, expect_error: bool = False) -> Payload
             f"sky-cua-client exited {run.returncode} with empty stdout: {run.stderr}"
         )
     payload: Payload = json.loads(run.stdout)
-    if expect_error:
-        assert run.returncode != 0, payload
-    else:
-        assert run.returncode == 0, (run.returncode, payload, run.stderr)
+    assert run.returncode == 0, (run.returncode, payload, run.stderr)
     return payload
 
 
@@ -138,6 +147,18 @@ def _region_diff(
     }
 
 
+def _panel_above_target(target_wid: int) -> bool:
+    """Independent CGWindowList check: overlay host panel stacked above Target."""
+    windows = sample()["windows"]
+    order = " > ".join(labelled(windows, {target_wid: "Target"}))
+    return "panel > Target" in order
+
+
+def _panel_absent() -> bool:
+    """Independent CGWindowList check: no overlay host panels on screen."""
+    return not any(w["owner"] == HOST for w in sample()["windows"])
+
+
 def _mcp_guidance(desktop: Desktop, **args: Any) -> Payload:
     return desktop.call("desktop_guidance", **args)
 
@@ -146,19 +167,34 @@ def run_guidance() -> None:
     log_path = EVIDENCE / "guidance-menu.log"
     with ExitStack() as stack:
         stack.enter_context(process("guidance-menu", [FIXTURE, "Menu", str(CONTROL)]))
+        # Wait for all three Menu fixture windows so Custom cannot appear later
+        # and overlap Target's HitCounter mid-test.
         wait_for(
-            lambda: any(e.get("created") == "Target" for e in lines(log_path)),
-            "OverlayFixture Menu target window",
+            lambda: sum("created" in e for e in lines(log_path)) == 3,
+            "all three OverlayFixture Menu windows",
         )
         target_entry = next(e for e in lines(log_path) if e.get("created") == "Target")
         target_pid = int(target_entry["pid"])
         target_wid = int(target_entry["window"])
 
-        # Raise Target and confirm it is foreground before guidance begins.
         desktop = stack.enter_context(daemon())
         endpoint = Path(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"])
         desktop.call("activate_window", window_id=str(target_wid))
         wait_for(lambda: sample()["front"] == target_pid, "Target window foreground")
+
+        # Trigger one warm-up ScreenCaptureKit capture and let macOS's
+        # SSMenuAgent sharing notice finish before any focus or pixel checks.
+        warmup = rpc(
+            endpoint,
+            "appshot_capture",
+            request_id="guidance-warmup",
+            target={"pid": target_pid, "window_id": str(target_wid)},
+            flags={"include_ax_text": False},
+        )
+        assert warmup["type"] == "appshot_capture", warmup
+        let_sharing_notice_pass()
+        desktop.call("activate_window", window_id=str(target_wid))
+        wait_for(lambda: sample()["front"] == target_pid, "Target window foreground after notice")
 
         snap = sample()
         target_win = next(w for w in snap["windows"] if w["id"] == target_wid)
@@ -167,6 +203,12 @@ def run_guidance() -> None:
         # AppKit NSRect(x: 60, y: 160, width: 120, height: 80) in 600x360 content.
         hit_x = float(tb["X"]) + 120.0
         hit_y = float(tb["Y"]) + float(tb["Height"]) - 200.0
+        hit_probe = sample(hit_x, hit_y)
+        assert hit_probe["front"] == target_pid and hit_probe["hit"] == target_pid, (
+            hit_probe,
+            target_pid,
+            (hit_x, hit_y),
+        )
         mark_rect = {
             "x": hit_x - 55.0,
             "y": hit_y - 35.0,
@@ -257,13 +299,14 @@ def run_guidance() -> None:
             cu = clr["timing"]["clear_us"]
             assert isinstance(cu, int) and cu > 0, clr["timing"]
             clear_us.append(cu)
+        wait_for(_panel_absent, "overlay panel absent after latency clear")
 
         # 4. Paint a persistent composite (rectangle + arrow + label) over Target's
         # HitCounter and verify:
-        #   a) zero focus steal, zero spurious fixture input
+        #   a) zero focus steal, zero spurious fixture input, CGWindowList panel witness
         #   b) foreign session cannot mutate/clear/read owner's marks
-        #   c) #132 capture exclusion (window + whole-display model captures)
-        #   d) click-through: deliberate physical click lands on Target HitCounter
+        #   c) tightly bracketed #132 capture exclusion (active -> clear -> clean)
+        #   d) click-through while CGWindowList confirms panel is visibly above Target
         mark_json = json.dumps(
             {
                 "id": "guide-box",
@@ -298,6 +341,27 @@ def run_guidance() -> None:
         assert cli_up["accepted"] is True and cli_up["timing"]["presented"] is True, cli_up
         assert cli_up["marks"][0]["visible"] is True, cli_up
 
+        arrow_up = _mcp_guidance(
+            desktop,
+            operation="upsert",
+            session_id=owner_sid,
+            caller_token=owner_tok,
+            mark={
+                "id": "guide-arrow",
+                "target": {"window_id": str(target_wid), "owner_pid": target_pid},
+                "anchor": {"mode": "desktop_logical"},
+                "geometry": {
+                    "kind": "arrow",
+                    "from": {"x": mark_rect["x"] - 40.0, "y": mark_rect["y"] - 20.0},
+                    "to": {"x": mark_rect["x"] + 6.0, "y": mark_rect["y"] + 6.0},
+                },
+                "tone": "guide",
+                "ttl_ms": 20000,
+            },
+            wait_ms=1500,
+        )
+        assert arrow_up["accepted"] is True and arrow_up["timing"]["presented"] is True, arrow_up
+
         lbl_up = _mcp_guidance(
             desktop,
             operation="upsert",
@@ -318,7 +382,13 @@ def run_guidance() -> None:
             wait_ms=1500,
         )
         assert lbl_up["accepted"] is True and lbl_up["timing"]["presented"] is True, lbl_up
-        assert len(lbl_up["marks"]) == 2 and all(m["visible"] for m in lbl_up["marks"]), lbl_up
+        assert len(lbl_up["marks"]) == 3 and all(m["visible"] for m in lbl_up["marks"]), lbl_up
+
+        # Independent CGWindowList witness: overlay panel is visibly stacked above Target.
+        wait_for(
+            lambda: _panel_above_target(target_wid),
+            "CGWindowList overlay panel stacked above Target",
+        )
 
         # Confirm zero focus steal and zero spurious input during guidance painting.
         assert sample()["front"] == target_pid, "guidance stole foreground focus"
@@ -359,20 +429,21 @@ def run_guidance() -> None:
                 refused
             )
 
-        # Foreign session's own clear_all must leave owner's 2 marks untouched.
+        # Foreign session's own clear_all must leave owner's 3 marks untouched.
         foreign_clear = _mcp_guidance(
             desktop,
             operation="clear_all",
             session_id=foreign_sid,
             caller_token=foreign_tok,
         )
-        assert foreign_clear["marks"] == [] and foreign_clear["host"]["active_mark_count"] == 2, (
+        assert foreign_clear["marks"] == [] and foreign_clear["host"]["active_mark_count"] == 3, (
             foreign_clear
         )
         _mcp_guidance(desktop, operation="close", session_id=foreign_sid, caller_token=foreign_tok)
 
-        # 4c. #132 capture exclusion while marks are confirmed visible & presented.
-        # Window model capture (appshot_capture) with marks active:
+        # 4c. Tightly bracketed #132 capture exclusion (zero clicks or focus
+        # changes between the active and clean capture pairs).
+        assert _panel_above_target(target_wid), "panel must remain stacked above Target"
         win_active = rpc(
             endpoint,
             "appshot_capture",
@@ -383,14 +454,69 @@ def run_guidance() -> None:
         assert win_active["type"] == "appshot_capture", win_active
         win_active_path = Path(win_active["result"]["image"]["path"])
 
-        # Whole-display model capture (screenshot) with marks active:
         disp_active = rpc(endpoint, "screenshot")
         assert disp_active["type"] == "screenshot", disp_active
         disp_capture = disp_active["snapshot"]["capture"]
         disp_active_path = Path(disp_capture["inspection_image_path"])
         disp_rect = disp_capture.get("source_logical_rect") or disp_capture["logical_rect"]
 
-        # 4d. Click-through check: deliberate physical click through the visible mark!
+        # Wait for capture-barrier restore before clearing so we also verify
+        # restore works on macOS < 27, then clear and capture clean baselines.
+        wait_for(
+            lambda: _panel_above_target(target_wid),
+            "overlay panel restored above Target after capture",
+        )
+        cleared_for_baseline = _mcp_guidance(
+            desktop,
+            operation="clear_all",
+            session_id=owner_sid,
+            caller_token=owner_tok,
+            wait_ms=1500,
+        )
+        assert cleared_for_baseline["accepted"] is True, cleared_for_baseline
+        assert cleared_for_baseline["marks"] == [], cleared_for_baseline
+        wait_for(_panel_absent, "overlay panel absent before clean baseline captures")
+
+        win_clean = rpc(
+            endpoint,
+            "appshot_capture",
+            request_id="guidance-win-clean",
+            target={"pid": target_pid, "window_id": str(target_wid)},
+            flags={"include_ax_text": False},
+        )
+        assert win_clean["type"] == "appshot_capture", win_clean
+        win_clean_path = Path(win_clean["result"]["image"]["path"])
+
+        disp_clean = rpc(endpoint, "screenshot")
+        assert disp_clean["type"] == "screenshot", disp_clean
+        disp_clean_path = Path(disp_clean["snapshot"]["capture"]["inspection_image_path"])
+
+        # 4d. Re-paint mark over HitCounter, wait for independent CGWindowList
+        # witness proving the panel is visibly above Target, then click through it.
+        repaint = _mcp_guidance(
+            desktop,
+            operation="upsert",
+            session_id=owner_sid,
+            caller_token=owner_tok,
+            mark={
+                "id": "click-through-box",
+                "target": {"window_id": str(target_wid), "owner_pid": target_pid},
+                "anchor": {"mode": "desktop_logical"},
+                "geometry": {
+                    "kind": "rectangle",
+                    "bounds": mark_rect,
+                    "corner_radius_px": 8.0,
+                },
+                "tone": "guide",
+                "ttl_ms": 20000,
+            },
+            wait_ms=1500,
+        )
+        assert repaint["accepted"] is True and repaint["timing"]["presented"] is True, repaint
+        wait_for(
+            lambda: _panel_above_target(target_wid),
+            "CGWindowList overlay panel visible above Target before click-through",
+        )
         with held("mouse", hit_x, hit_y):
             time.sleep(0.08)
         wait_for(
@@ -436,7 +562,8 @@ def run_guidance() -> None:
         assert resolved["accepted"] is True, resolved
         assert all(m["id"] != "approve-box" for m in resolved["marks"]), resolved
 
-        # Clear all marks and capture unmarked baselines for #132 pixel diff.
+        # Close session, verify CGWindowList panel absent, and verify closed
+        # session token is rejected with SKY_CUA_GUIDANCE_UNKNOWN_SESSION.
         closed = _mcp_guidance(
             desktop,
             operation="close",
@@ -446,20 +573,18 @@ def run_guidance() -> None:
         )
         assert closed["accepted"] is True and closed["timing"]["presented"] is True, closed
         assert closed["marks"] == [] and closed["host"]["active_mark_count"] == 0, closed
+        wait_for(_panel_absent, "overlay panel absent after session close")
 
-        win_clean = rpc(
+        after_close = rpc(
             endpoint,
-            "appshot_capture",
-            request_id="guidance-win-clean",
-            target={"pid": target_pid, "window_id": str(target_wid)},
-            flags={"include_ax_text": False},
+            "mac_guidance",
+            context={"session_id": "qa-after-close", "turn_id": "status-after-close"},
+            action={"op": "status", "session_id": owner_sid, "caller_token": owner_tok},
         )
-        assert win_clean["type"] == "appshot_capture", win_clean
-        win_clean_path = Path(win_clean["result"]["image"]["path"])
-
-        disp_clean = rpc(endpoint, "screenshot")
-        assert disp_clean["type"] == "screenshot", disp_clean
-        disp_clean_path = Path(disp_clean["snapshot"]["capture"]["inspection_image_path"])
+        assert (
+            after_close["type"] == "error"
+            and after_close["code"] == "SKY_CUA_GUIDANCE_UNKNOWN_SESSION"
+        ), after_close
 
         win_diff = _region_diff(win_active_path, win_clean_path, "guidance-window")
         # Crop the exact marked region in normalized display coordinates.
@@ -490,16 +615,18 @@ def run_guidance() -> None:
                 "p95": _percentile_ms(clear_us, 95),
                 "samples_us": clear_us,
             },
+            "cgwindowlist_panel_witness": True,
             "click_through_hits": 1,
             "focus_stolen": False,
             "foreign_caller_refused": True,
             "pending_decision_resolved": True,
+            "post_close_unknown_session": True,
             "window_capture_exclusion": win_diff,
             "display_capture_exclusion": disp_diff,
             "scope_note": (
-                "Verified overlay-host presentation plus window and whole-display "
-                "model capture exclusion inside the Sky Box guest; external host-display "
-                "scanout recording was not run in this check."
+                "Verified overlay-host presentation, CGWindowList panel stacking, "
+                "and window + whole-display model capture exclusion inside the Sky Box "
+                "guest; external host-display scanout recording was not run in this check."
             ),
         }
         save("guidance-functional", report)

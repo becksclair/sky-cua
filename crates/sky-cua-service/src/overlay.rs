@@ -22,7 +22,7 @@ pub(crate) use action_visuals::ActionVisuals;
 mod cursor_geometry;
 mod gesture;
 mod guidance;
-pub(crate) use guidance::GuidanceHostReply;
+pub(crate) use guidance::{GuidanceHostReply, GuidanceHostWaitError};
 mod host;
 mod synthetic_cursor;
 #[cfg(test)]
@@ -141,6 +141,15 @@ impl OverlayController {
     #[cfg(test)]
     pub(crate) fn new_for_tests_in_process() -> Self {
         Self::new_for_tests_with_connection(OverlayHostConnection::in_process_for_tests())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_tests_in_process_with_fail_flag(
+        fail_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self::new_for_tests_with_connection(OverlayHostConnection::in_process_with_fail_flag(
+            fail_next,
+        ))
     }
 
     /// A host that never answers within `delay`.

@@ -651,6 +651,11 @@ export class SkyCuaTransport {
         if (draining) {
           const error = cancellationError(reason);
           const failure = isMacMutation ? this.unknownOutcome(context, error) : error;
+          if (type === "mac_guidance" && !this.health?.capabilities.includes("turn.cancel")) {
+            this.dropActionConnection();
+            finish(() => reject(failure));
+            return;
+          }
           void this.waitForCancel(context, reason).catch(() => false).then((registered) => {
             // CancelTurn can reach the daemon before dispatch registration.
             // In that case EOF still cancels this specific request.

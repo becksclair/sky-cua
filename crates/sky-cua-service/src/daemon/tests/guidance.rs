@@ -548,3 +548,232 @@ fn guidance_never_holds_session_presence() {
     };
     assert!(!request_should_hold_presence(&request));
 }
+
+#[tokio::test]
+async fn concurrent_sessions_sharing_decision_id_are_isolated_and_idempotent() {
+    let daemon = guidance_daemon(mac_backend(), OverlayController::new_for_tests_in_process());
+    let first = open(&daemon).await;
+    let second = open(&daemon).await;
+
+    for session in [&first, &second] {
+        let pending = ok(
+            &daemon,
+            MacGuidanceAction::PendingDecision {
+                session_id: session.0.clone(),
+                caller_token: session.1.clone(),
+                mark_id: "approve-send".into(),
+                decision_id: "dec-1".into(),
+                bounds: GuidanceRect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 80.0,
+                    height: 30.0,
+                },
+                target: GuidanceTargetRef::default(),
+                screen_id: None,
+                anchor: GuidanceAnchor::DesktopLogical,
+                action_hint: Some("Approve Send".into()),
+                ttl_ms: Some(5_000),
+                require_capture_exclusion: Some(false),
+                wait_ms: None,
+            },
+        )
+        .await;
+        assert!(pending.accepted, "{:?}", pending.diagnostics);
+        assert_eq!(pending.marks.len(), 1);
+        assert_eq!(
+            pending.marks[0].decision_id.as_deref(),
+            Some("dec-1"),
+            "store prefix must never leak on decision_id"
+        );
+    }
+
+    // First session resolves "dec-1": only its own mark clears; second's stays intact.
+    let resolved = ok(
+        &daemon,
+        MacGuidanceAction::ResolveDecision {
+            session_id: first.0.clone(),
+            caller_token: first.1.clone(),
+            decision_id: "dec-1".into(),
+            outcome: PendingDecisionOutcome::Approved,
+            wait_ms: None,
+        },
+    )
+    .await;
+    assert!(resolved.accepted, "{:?}", resolved.diagnostics);
+    assert!(resolved.marks.is_empty());
+    assert_eq!(resolved.host.active_mark_count, 1);
+
+    // Retrying resolve_decision on first session is idempotent even though second
+    // still holds its own "dec-1".
+    let retried = ok(
+        &daemon,
+        MacGuidanceAction::ResolveDecision {
+            session_id: first.0.clone(),
+            caller_token: first.1.clone(),
+            decision_id: "dec-1".into(),
+            outcome: PendingDecisionOutcome::Approved,
+            wait_ms: None,
+        },
+    )
+    .await;
+    assert!(retried.accepted, "{:?}", retried.diagnostics);
+    assert!(retried.diagnostics.is_empty(), "{:?}", retried.diagnostics);
+
+    let second_status = ok(&daemon, status(&second)).await;
+    assert_eq!(second_status.marks.len(), 1);
+    assert_eq!(second_status.marks[0].decision_id.as_deref(), Some("dec-1"));
+}
+
+#[tokio::test]
+async fn failed_close_preserves_session_for_retry_and_clears_marks_on_success() {
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let daemon = guidance_daemon(
+        mac_backend(),
+        OverlayController::new_for_tests_in_process_with_fail_flag(fail_next.clone()),
+    );
+    let session = open(&daemon).await;
+    assert!(ok(&daemon, upsert(&session, "step-1")).await.accepted);
+
+    // Inject a single host failure on Close: must return unavailable and keep session alive.
+    fail_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        error_code(
+            &daemon,
+            MacGuidanceAction::Close {
+                session_id: session.0.clone(),
+                caller_token: session.1.clone(),
+                wait_ms: None,
+            },
+        )
+        .await,
+        "SKY_CUA_GUIDANCE_HOST_UNAVAILABLE"
+    );
+
+    // Retrying Close succeeds, clears marks, and removes the session.
+    let closed = ok(
+        &daemon,
+        MacGuidanceAction::Close {
+            session_id: session.0.clone(),
+            caller_token: session.1.clone(),
+            wait_ms: None,
+        },
+    )
+    .await;
+    assert!(closed.accepted);
+    assert!(closed.marks.is_empty());
+    assert_eq!(closed.host.active_mark_count, 0);
+    assert_eq!(
+        error_code(&daemon, status(&session)).await,
+        "SKY_CUA_GUIDANCE_UNKNOWN_SESSION"
+    );
+}
+
+#[tokio::test]
+async fn idle_watchdog_reaps_abandoned_guidance_session_and_clears_host_marks() {
+    let daemon = Arc::new(guidance_daemon(
+        mac_backend(),
+        OverlayController::new_for_tests_in_process(),
+    ));
+    let session = open(&daemon).await;
+    assert!(ok(&daemon, upsert(&session, "abandoned")).await.accepted);
+
+    daemon.guidance_sessions.expire_for_tests(&session.0);
+    daemon
+        .reap_guidance_sessions(None, None)
+        .await
+        .expect("reap succeeds");
+
+    let anonymous = ok(
+        &daemon,
+        MacGuidanceAction::Status {
+            session_id: None,
+            caller_token: None,
+        },
+    )
+    .await;
+    assert_eq!(anonymous.host.active_mark_count, 0);
+    assert_eq!(
+        error_code(&daemon, status(&session)).await,
+        "SKY_CUA_GUIDANCE_UNKNOWN_SESSION"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_turn_and_deadline_bound_stalled_guidance_requests() {
+    let daemon = Arc::new(guidance_daemon(
+        mac_backend(),
+        OverlayController::new_for_tests_stalled(Duration::from_secs(2)),
+    ));
+
+    // 1. CancelTurn cancels an in-flight guidance turn registered in cua_cancellations.
+    let cancel_ctx = CuaRequestContext {
+        session_id: "guide-cancel".into(),
+        turn_id: "turn-cancel-1".into(),
+        appshot_id: None,
+        deadline_ms: Some(5_000),
+    };
+    let in_flight = {
+        let daemon = daemon.clone();
+        let ctx = cancel_ctx.clone();
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let resp = daemon
+                .handle(ServiceRequest::MacGuidance {
+                    context: ctx,
+                    action: Box::new(MacGuidanceAction::Open { idle_ttl_ms: None }),
+                })
+                .await;
+            (resp, started.elapsed())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    match daemon
+        .handle(ServiceRequest::CancelTurn {
+            session_id: cancel_ctx.session_id.clone(),
+            turn_id: cancel_ctx.turn_id.clone(),
+            reason: "caller aborted".into(),
+        })
+        .await
+    {
+        ServiceResponse::CancelTurn { status, .. } => {
+            assert_eq!(
+                status,
+                sky_cua_platform::model::CuaCancelStatus::CancelRequested
+            );
+        }
+        other => panic!("expected CancelTurn reply, got {other:?}"),
+    }
+    let (resp, elapsed) = in_flight.await.unwrap();
+    match resp {
+        ServiceResponse::Error { code, .. } => assert_eq!(code, "SKY_CUA_TURN_CANCELLED"),
+        other => panic!("expected SKY_CUA_TURN_CANCELLED, got {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "CancelTurn must interrupt stalled host promptly: {elapsed:?}"
+    );
+
+    // 2. Short context.deadline_ms returns SKY_CUA_DEADLINE_EXCEEDED promptly.
+    let started = std::time::Instant::now();
+    let deadline_resp = daemon
+        .handle(ServiceRequest::MacGuidance {
+            context: CuaRequestContext {
+                session_id: "guide-deadline".into(),
+                turn_id: "turn-deadline-1".into(),
+                appshot_id: None,
+                deadline_ms: Some(60),
+            },
+            action: Box::new(MacGuidanceAction::Open { idle_ttl_ms: None }),
+        })
+        .await;
+    match deadline_resp {
+        ServiceResponse::Error { code, .. } => assert_eq!(code, "SKY_CUA_DEADLINE_EXCEEDED"),
+        other => panic!("expected SKY_CUA_DEADLINE_EXCEEDED, got {other:?}"),
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "deadline_ms must cap stalled wait: {:?}",
+        started.elapsed()
+    );
+}

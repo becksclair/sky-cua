@@ -23,6 +23,7 @@ export class FakeDaemon {
   readonly path: string;
   readonly requests: TransportRequest[] = [];
   readonly connectionIds: Socket[] = [];
+  private readonly closedSockets = new WeakSet<Socket>();
   private readonly options: FakeDaemonOptions;
   private server: Server | undefined;
 
@@ -65,6 +66,10 @@ export class FakeDaemon {
 
   private handleConnection(socket: Socket): void {
     this.connectionIds.push(socket);
+    socket.on("error", () => {});
+    socket.once("close", () => {
+      this.closedSockets.add(socket);
+    });
     let buffer = "";
     socket.on("data", (chunk: Uint8Array) => {
       buffer += Buffer.from(chunk).toString("utf8");
@@ -98,6 +103,9 @@ export class FakeDaemon {
     }
     if (response === undefined) {
       response = defaultResponse(request);
+    }
+    if (this.closedSockets.has(socket)) {
+      return;
     }
     const encoded = `${JSON.stringify(response)}\n`;
     if (this.options.fragmentResponses === true) {

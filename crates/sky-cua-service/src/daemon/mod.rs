@@ -332,6 +332,7 @@ impl ServiceDaemon {
                         "overlay idle cleanup"
                     );
                 }
+                let _ = daemon.reap_guidance_sessions(None, None).await;
             }
         })
     }

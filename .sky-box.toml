@@ -43,6 +43,7 @@ stage = [
     "scripts/macos_qa/fast_actions.py",
     "scripts/macos_qa/sequence.py",
     "scripts/macos_qa/overlay.py",
+    "scripts/macos_qa/guidance.py",
     "scripts/macos_qa/exclusion.py",
     "scripts/macos_qa/scanout.py",
     "scripts/macos_qa/menu.py",

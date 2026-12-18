@@ -853,7 +853,7 @@ export function createMacClient(config: SkyConfig): MacClient {
     const response = await withSuspendedTimeout(() =>
       transport.request(
         { type: "mac_guidance", context, action },
-        { context, signal, requiredCapabilities: [MAC_GUIDANCE_V1, "turn.cancel"] }
+        { context, signal, requiredCapabilities: [MAC_GUIDANCE_V1] }
       )
     );
     if (response.type !== "mac_guidance") {

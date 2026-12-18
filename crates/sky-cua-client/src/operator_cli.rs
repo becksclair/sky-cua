@@ -798,7 +798,7 @@ const MAC_GUIDANCE_USAGE: &str = "mac-guidance requires one of open, status, ups
 const MAC_GUIDANCE_CONTEXT_FLAGS: [&str; 3] =
     ["--context-session-id", "--turn-id", "--deadline-ms"];
 
-const MAC_GUIDANCE_FLAGS: [&str; 13] = [
+const MAC_GUIDANCE_FLAGS: [&str; 16] = [
     "--idle-ttl-ms",
     "--session-id",
     "--caller-token",
@@ -808,6 +808,9 @@ const MAC_GUIDANCE_FLAGS: [&str; 13] = [
     "--mark-id",
     "--decision-id",
     "--bounds",
+    "--target-json",
+    "--screen-id",
+    "--anchor-json",
     "--action-hint",
     "--ttl-ms",
     "--outcome",
@@ -838,6 +841,9 @@ fn parse_mac_guidance_args(args: &[String]) -> Result<MacGuidanceArgs> {
             "--mark-id",
             "--decision-id",
             "--bounds",
+            "--target-json",
+            "--screen-id",
+            "--anchor-json",
             "--action-hint",
             "--ttl-ms",
             "--require-capture-exclusion",
@@ -925,15 +931,25 @@ fn parse_mac_guidance_args(args: &[String]) -> Result<MacGuidanceArgs> {
                 Some(&"false") => Some(false),
                 Some(other) => bail!("invalid value for --require-capture-exclusion: {other}"),
             };
+            let target = match flags.get("--target-json") {
+                None => GuidanceTargetRef::default(),
+                Some(raw) => serde_json::from_str(raw)
+                    .map_err(|error| anyhow!("invalid --target-json: {error}"))?,
+            };
+            let anchor = match flags.get("--anchor-json") {
+                None => GuidanceAnchor::DesktopLogical,
+                Some(raw) => serde_json::from_str(raw)
+                    .map_err(|error| anyhow!("invalid --anchor-json: {error}"))?,
+            };
             MacGuidanceAction::PendingDecision {
                 session_id,
                 caller_token,
                 mark_id: required("--mark-id")?,
                 decision_id: required("--decision-id")?,
                 bounds: parse_guidance_bounds(&required("--bounds")?)?,
-                target: GuidanceTargetRef::default(),
-                screen_id: None,
-                anchor: GuidanceAnchor::DesktopLogical,
+                target,
+                screen_id: text("--screen-id"),
+                anchor,
                 action_hint: text("--action-hint"),
                 ttl_ms: parse_guidance_number(&flags, "--ttl-ms")?,
                 require_capture_exclusion,
@@ -2317,6 +2333,12 @@ mod tests {
                 "d-1",
                 "--bounds",
                 "10,20,100,40",
+                "--target-json",
+                r#"{"window_id":"42","owner_pid":77}"#,
+                "--screen-id",
+                "1",
+                "--anchor-json",
+                r#"{"mode":"target_relative","normalized":true}"#,
                 "--action-hint",
                 "Approve Send",
                 "--ttl-ms",
@@ -2337,9 +2359,14 @@ mod tests {
                     width: 100.0,
                     height: 40.0,
                 },
-                target: GuidanceTargetRef::default(),
-                screen_id: None,
-                anchor: GuidanceAnchor::DesktopLogical,
+                target: GuidanceTargetRef {
+                    window_id: Some("42".into()),
+                    control_id: None,
+                    target_revision: None,
+                    owner_pid: Some(77),
+                },
+                screen_id: Some("1".into()),
+                anchor: GuidanceAnchor::TargetRelative { normalized: true },
                 action_hint: Some("Approve Send".into()),
                 ttl_ms: Some(5_000),
                 require_capture_exclusion: None,
