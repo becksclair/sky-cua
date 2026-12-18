@@ -1272,7 +1272,8 @@ def test_build_release_binaries_retries_windows_sccache_shim_failure(
     build_plugin.build_release_binaries()
 
     assert len(calls) == 2
-    assert calls[0] is None
+    assert calls[0] is not None
+    assert calls[0]["RUSTC_WRAPPER"] == "sccache"
     assert calls[1] is not None
     assert calls[1]["RUSTC_WRAPPER"] == ""
     assert calls[1]["RUSTC_WORKSPACE_WRAPPER"] == ""

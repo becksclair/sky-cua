@@ -16,19 +16,15 @@ from __future__ import annotations
 import argparse
 import subprocess
 
-from _plugin_bundle import current_runtime_platform, platform_runtime_binary_base_names
-
-
-def runtime_package_args(platform_id: str) -> list[str]:
-    args: list[str] = []
-    for package_name in platform_runtime_binary_base_names(platform_id):
-        args.extend(("--package", package_name))
-    return args
+import build_plugin
+from _plugin_bundle import current_runtime_platform
 
 
 def build_runtime_packages(platform_id: str) -> None:
     subprocess.run(
-        ["cargo", "build", "--release", *runtime_package_args(platform_id)],
+        build_plugin.cargo_build_command(platform_id),
+        cwd=build_plugin.REPO_ROOT,
+        env=build_plugin.release_cargo_env(platform_id),
         check=True,
     )
 
