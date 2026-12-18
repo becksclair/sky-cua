@@ -12,13 +12,13 @@ use sky_cua_platform::model::{
     AppShotTrigger, ContentPersistence, ContentRef, ContentSource, CoordinateSpace,
     DiagnosticEntry, PhoneAccessibilityNode, PhoneAccessibilityTreeResponse, PhoneActionResponse,
     PhoneAppInfo, PhoneAppInstallMode, PhoneAppResponse, PhoneAppResponseKind,
-    PhoneBackendCapabilities, PhoneBackendKind, PhoneCallerProvenance, PhoneCapabilityProfile,
-    PhoneCapabilityRefreshState, PhoneCompanionCapabilities, PhoneConnectionIdentity,
-    PhoneConnectionKind, PhoneCoordinateMapping, PhoneImage, PhoneListDevicesResponse,
-    PhoneMcpClientInfo, PhoneNotificationsResponse, PhoneObserveResponse, PhonePairWirelessRequest,
-    PhoneRequest, PhoneRequestContext, PhoneResponse, PhoneScrcpyCapabilities,
-    PhoneScreenshotResponse, PhoneSession, PhoneStatusReport, PhoneTargetDeviceKind, PixelSize,
-    RectF, ServiceRequest, ServiceResponse,
+    PhoneBackendCapabilities, PhoneBackendKind, PhoneCallerProvenance, PhoneCameraResponse,
+    PhoneCapabilityProfile, PhoneCapabilityRefreshState, PhoneCompanionCapabilities,
+    PhoneConnectionIdentity, PhoneConnectionKind, PhoneCoordinateMapping, PhoneImage,
+    PhoneListDevicesResponse, PhoneMcpClientInfo, PhoneNotificationsResponse, PhoneObserveResponse,
+    PhonePairWirelessRequest, PhoneRequest, PhoneRequestContext, PhoneResponse,
+    PhoneScrcpyCapabilities, PhoneScreenshotResponse, PhoneSession, PhoneStatusReport,
+    PhoneStorageResponse, PhoneTargetDeviceKind, PixelSize, RectF, ServiceRequest, ServiceResponse,
 };
 
 use super::{build_tool_definitions, handle_tool_call, validation_tool_definitions};
@@ -1134,6 +1134,129 @@ fn phone_service_error_becomes_tool_error() {
     let result = call(&service, &image_model(), "phone_status", json!({}));
     assert_eq!(result["isError"], true);
     assert_eq!(result["structuredContent"]["code"], "PhoneServiceFailure");
+}
+
+struct UnsupportedPhoneService;
+
+impl super::McpService for UnsupportedPhoneService {
+    fn call(&self, request: &ServiceRequest) -> anyhow::Result<ServiceResponse> {
+        let ServiceRequest::Phone { request, .. } = request else {
+            anyhow::bail!("expected phone request, got {request:?}");
+        };
+        let mut manager = sky_cua_phone::UnsupportedPhoneManager::new();
+        let response = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("test runtime")
+            .block_on(manager.handle(request.clone()));
+        Ok(ServiceResponse::Phone { response })
+    }
+}
+
+#[test]
+fn unsupported_phone_feature_operations_become_mcp_feature_errors() {
+    for (tool, arguments) in [
+        (
+            "phone_camera",
+            json!({"session_id": "sess-1", "operation": "enumerate"}),
+        ),
+        (
+            "phone_camera",
+            json!({"session_id": "sess-1", "operation": "capabilities", "camera_id": "0"}),
+        ),
+        (
+            "phone_storage",
+            json!({"session_id": "sess-1", "operation": "roots"}),
+        ),
+        (
+            "phone_storage",
+            json!({
+                "session_id": "sess-1",
+                "operation": "list",
+                "uri": "shared://primary/"
+            }),
+        ),
+        (
+            "phone_content",
+            json!({
+                "session_id": "sess-1",
+                "operation": "describe",
+                "content_id": "content-1"
+            }),
+        ),
+        (
+            "phone_clipboard",
+            json!({"session_id": "sess-1", "operation": "get"}),
+        ),
+        (
+            "phone_editor",
+            json!({"session_id": "sess-1", "operation": "context"}),
+        ),
+    ] {
+        let result = handle_tool_call(
+            &UnsupportedPhoneService,
+            &heuristics(),
+            &image_model(),
+            tool,
+            arguments,
+        )
+        .expect("unsupported phone tool call");
+        assert_eq!(result["isError"], true, "{tool} must surface an MCP error");
+        assert_eq!(
+            result["structuredContent"]["error"]["code"], "PhoneUnsupportedPlatform",
+            "{tool} must preserve the structured diagnostic code"
+        );
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("Unix host"), "{tool} text: {text}");
+        let serialized = serde_json::to_string(&result).expect("serialize result");
+        assert!(
+            !serialized.contains("operation completed"),
+            "{tool} must not report a completed operation on an unsupported platform: {serialized}"
+        );
+    }
+}
+
+#[test]
+fn supported_empty_phone_inventories_still_succeed() {
+    let camera = PhoneCameraResponse {
+        cameras: Vec::new(),
+        camera_session_id: None,
+        content: None,
+        metadata: None,
+    };
+    let service = FakeService::with_response(phone_service_response!(Camera(camera)));
+    let result = call(
+        &service,
+        &image_model(),
+        "phone_camera",
+        json!({"session_id": "sess-1", "operation": "enumerate"}),
+    );
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        result["content"][0]["text"],
+        "Phone camera operation completed."
+    );
+    assert!(result["structuredContent"].get("error").is_none());
+
+    let storage = PhoneStorageResponse {
+        entries: Vec::new(),
+        roots: Vec::new(),
+        content: None,
+        metadata: None,
+        result_uri: None,
+    };
+    let service = FakeService::with_response(phone_service_response!(Storage(storage)));
+    let result = call(
+        &service,
+        &image_model(),
+        "phone_storage",
+        json!({"session_id": "sess-1", "operation": "roots"}),
+    );
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        result["content"][0]["text"],
+        "Phone storage operation completed."
+    );
+    assert!(result["structuredContent"].get("error").is_none());
 }
 
 // ---------------------------------------------------------------------------

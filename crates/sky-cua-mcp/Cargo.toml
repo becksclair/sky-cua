@@ -23,4 +23,5 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+sky-cua-phone = { path = "../sky-cua-phone" }
 sky-cua-platform = { path = "../sky-cua-platform", features = ["test-support"] }
