@@ -44,6 +44,9 @@ fn eligible(
                 "Sky cannot verify a covered menu without activation notices"
             }
             ActionName::Drag => "Sky cannot verify a covered drop without activation notices",
+            ActionName::Move => {
+                "Sky cannot trigger hover in a covered window without physical pointer motion"
+            }
             _ => "This action has no verified inactive-window route",
         }));
     }
@@ -248,8 +251,10 @@ mod tests {
             (ActionName::Click, Some("right"), "covered menu"),
             (ActionName::PerformSecondaryAction, None, "covered menu"),
             (ActionName::Drag, None, "covered drop"),
+            (ActionName::Move, None, "hover in a covered window"),
         ] {
             let error = eligible(true, &action, button).unwrap_err();
+            assert_eq!(error.code, "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE");
             assert!(error.message.contains(reason));
         }
     }
