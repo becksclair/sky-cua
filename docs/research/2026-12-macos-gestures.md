@@ -36,24 +36,45 @@ before dispatch and never repeats a posted gesture through another route.
 ## Other covered routes
 
 [#145](https://github.com/becksclair/sky-cua/issues/145) looked for a
-different trigger under full cover on the same macOS version. Each trial
-compared the app's own callbacks with the cover's samples. None of these
-routes is enabled.
+different trigger under full cover on macOS 26.6.2 (Build 25G83), starting
+with `Cover` frontmost above a same-process sibling above the target window
+and the physical pointer parked at `(10, 10)`. Each trial compared the app's
+own callbacks or DOM event stream with 20 ms window-order, focus, pointer and
+button samples through 1.5 s of settlement. None of these routes satisfies the
+background invariants, so all three remain foreground in ordinary mode and
+refuse before dispatch with `SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` in strict
+background-only mode.
 
 | Route to the covered window | Independent effect | Why it stays off |
 | --- | --- | --- |
-| AppKit hover: a posted move, bare or after activation notices, a priming click, a drag type or a scroll event | `sendEvent` received the move. No tracking callback ran. | No hover |
-| AppKit hover: a window enter event, then a move | With the window's own tracking number, one `mouseEntered` and its moves arrived. Order and pointer stayed unchanged. With zero in a fresh window, neither an entry nor the moves arrived. An adjacent number, tried after a successful entry, added no second entry. | The number changed on each launch. Only the target process saw it, in an earlier physical hover. |
-| Brave and Electron hover: the same moves and a window enter event with number zero | The page title showed no new entry during these trials, before or after a physical hover. A posted secondary click in the same trial did reach it. In an earlier Electron trial one move arrived after that click had already set the hover state. The last click also logged an entry and a move before its press, and the trace cannot show which input caused them. | No hover confirmed |
-| AppKit context menu: posted secondary click or `AXShowMenu` | Every route that opened the menu also raised a window of the app over the cover. `AXShowMenu` raised the sibling. | Order changed |
-| AppKit drag on a plain view or slider: window-addressed drag after balanced activation notices | Most trials delivered one press, its moves and one release with order unchanged. One plain-view trial lost all of them, and an earlier slider trial had no effect. | Inconsistent |
-| AppKit drag session: the same events | The session started and then ended as cancelled, with no drop. | No drop |
+| AppKit hover: clean `MouseMoved` (pressure 0, click count 0, subtype 0, delta X = 1) bare, after balanced or open activation notices, primed, raw `CGEvent`, or zero-delta `ScrollWheel` | `NSWindow.sendEvent` received the moves and forwarded them only to `firstResponder`. Neither `TrackView` nor an `inVisibleRect` tracking area on `firstResponder` ran `mouseEntered` or tracking-area `mouseMoved`. | No hover |
+| AppKit hover: `NSEvent.enterExitEvent(.mouseEntered)` then clean `MouseMoved` sweep | With open activation and the window's own private per-launch `trackingNumber` (captured only from an earlier foreground physical hover), one `mouseEntered` arrived with order, focus and pointer unchanged. The same number bare (inactive), `0`, `1`, and `trackingNumber + 1` under open activation all produced zero `mouseEntered` callbacks. | `trackingNumber` is per-launch and unavailable via KVC or cross-process WindowServer/AX APIs. |
+| Brave 159.1.101.63 and Electron 45.4.1 hover: clean `MouseMoved` (bare, balanced, open, primed, raw `CGEvent`), `MouseEntered` with `0`, zero-delta `ScrollWheel`, and an open-activation `MouseMoved` sweep after a covered left-click | Zero DOM `mousemove`, `pointermove` or `:hover` events reached Blink across all hover trials at calibrated pixel-exact coordinates. The covered left-click and a covered `balanced` right-click positive control at `(60, 40)` both reached the page without raising the window, yet the subsequent `MouseMoved` sweep still produced zero hover events. | No hover |
+| AppKit context menu: bare, balanced, balanced down-only, open-activation, primed (held or deactivated), `Control`+left-click, or `AXShowMenu` on both `NSMenu.popUpContextMenu` and `NSView.menu` | Every route that opened a native menu raised the target window above `Cover` (and above its sibling). Sending synthetic deactivation after priming closed the menu (`menuDidClose`) while leaving the target raised. Non-raising routes (`Control`+left balanced, down-only on `NSView.menu`, `AXShowMenu` on a custom `rightMouseDown` view) opened no menu. | Order changed |
+| AppKit drag on `NSDraggingSession` (`beginDraggingSession`): balanced, open-activation, or primed (subtype `0` or `3`) | Balanced and open notices delivered all 14 events to `NSWindow.sendEvent` with zero view callbacks. Primed notices raised the target above `Cover`, started `NSDraggingSession`, fired `draggingEntered` and four `draggingUpdated` callbacks at `x = 45..60`, and then `CoreDrag` cancelled (`operation = 0`) ~456 ms before `LeftMouseUp` arrived because physical `NSEvent.pressedMouseButtons` stayed `0`. | Raises and cancels (`CoreDrag` requires physical drag state) |
+| AppKit drag on a plain custom `NSView` (`mouseDown`/`mouseDragged`/`mouseUp`) or `NSSlider`: balanced, open-activation, or primed | Under genuine full cover (`Cover` frontmost), balanced and open notices gave zero callbacks on the plain `NSView` (and were inconsistent even when the app was active); primed notices completed the drop but raised the target above `Cover`. `NSSlider` moved to 100 in 6/6 balanced and 6/6 open trials without raising, while primed raised the target. | Plain views drop or raise; `NSSlider` already has strict `AXValue` (`SetValue`), and external callers cannot distinguish view drag implementations. |
 
-The AppKit result fits its tracking code. A window ignores moves until an
-enter event carries the private region number that the window server gave
-it. Without the balanced notices, the same drag raised the target over the
-cover. Sky cannot tell from outside whether a view runs its own drag loop
-or starts a drag session, so a covered native drag stays physical.
+The AppKit results confirm hard OS, AppKit and CoreDrag limits on macOS
+26.6.2. A window ignores `NSTrackingArea` moves until an enter event carries
+both open activation and the private region number WindowServer assigned at
+launch; `NSWindow.sendEvent` otherwise routes `MouseMoved` only to
+`firstResponder`. Brave and Electron similarly delivered zero DOM `mousemove`,
+`pointermove` or `:hover` events under cover even immediately after a covered
+click reached the renderer. Every route that opened a native `NSMenu` popup
+ordered the owner window above the cover, and synthetic deactivation closed it.
+`CoreDrag` sessions read physical button state from WindowServer and cancel before
+`LeftMouseUp`, while custom `NSView` drags either receive no callbacks when
+inactive or raise the owner when primed. Because Sky cannot tell from outside
+whether a native AppKit view is a slider, a custom drag handler or an
+`NSDraggingSession`, covered native drags stay physical (and sliders keep
+their verified `AXValue` route).
+
+The installed `gestures` suite locks these limits with live negative controls
+alongside the ordinary foreground fallbacks: in strict `background_only: true`
+mode, covered AppKit `move`, `secondary_click` and `drag`, as well as covered
+Brave and Electron `move`, all refuse before dispatch with
+`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE`, zero callbacks, stationary pointer and
+unchanged window order.
 
 Background delivery requires an inactive Chromium engine, window-local
 event support and both endpoints inside one measured document. The suite

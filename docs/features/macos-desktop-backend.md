@@ -514,13 +514,24 @@ A single secondary click or drag can also use an inactive Chromium or
 Electron window. Both endpoints must lie in one document measured by
 Accessibility. A drag from page content onto native controls is refused
 before mouse-down. The [gesture probes](../research/2026-12-macos-gestures.md)
-verified a covered page menu and an in-document token drag. The AppKit
-fixture required foreground input for its context menu and native drag.
-Hover required foreground input in all three apps, and the [covered
-alternatives](../research/2026-12-macos-gestures.md#other-covered-routes)
-tried since have not changed either result. Activating a covered
-window can raise it and change hover under the old pointer even before the
-physical move arrives.
+verified a covered page menu and an in-document token drag. On macOS 26.6.2, controlled [covered-route probes](../research/2026-12-macos-gestures.md#other-covered-routes)
+confirmed hard OS, AppKit, CoreDrag and browser barriers for the remaining
+covered gestures: every route that opened a native AppKit context menu
+(`NSMenu.popUpContextMenu`, `NSView.menu` or `AXShowMenu`) raised the owner
+window above the cover; AppKit `NSDraggingSession` drags cancelled inside
+`CoreDrag` without physical button state (and primed plain-view drags raised
+the owner); and covered hover required WindowServer's private per-launch
+tracking number in AppKit, while Brave and Electron delivered zero DOM hover
+or move events under cover even immediately after a covered click reached the
+renderer. Coordinate pointer hover, AppKit secondary clicks and AppKit drags
+therefore stay foreground in ordinary mode (reporting
+`ProcessTargetedInputUnavailable`) — while an element-targeted `AXShowMenu`
+in ordinary mode runs through Accessibility and reports `WindowOrderChanged`
+when it raises its owner — and all of those routes refuse before dispatch with
+`SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE` in strict background-only mode (native
+sliders keep their verified `AXValue` route). Activating a covered window can
+raise it and change hover under the old pointer even before the physical move
+arrives.
 
 For a window-scoped drag, both routes check the window ID, frame, process
 generation and foreground application during the hold. Background delivery
@@ -967,7 +978,8 @@ it would mark every replacement daemon stale as well. The daemon exits after
 - [`just verify-macos-smokes gestures`](../research/2026-12-macos-gestures.md#reproduce)
   compares foreground and fully covered AppKit, Brave and Electron windows
   through the installed launcher and JavaScript client. It checks callbacks,
-  menu dismissal, changed frames, cancellation and button release.
+  strict `background_only` refusals for covered hover and native AppKit
+  gestures, menu dismissal, changed frames, cancellation and button release.
 - `just verify-macos-smokes cua-cancellation` runs the installed client and
   service under the guest fixture's permissions. It checks interruption of
   a drag, multi-part typing and a queued key by notification, client exit

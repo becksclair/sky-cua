@@ -121,21 +121,13 @@ pub(super) async fn prepare(
                 "CGEventSetWindowLocation is not available on this macOS version".to_string(),
             ))
         }
-        Background::Move => Err(unavailable(
-            window,
-            "Pointer",
-            "a posted mouse move does not reliably trigger hover in a covered window".to_string(),
-        )),
+        Background::Move => Err(move_unavailable(window)),
         Background::Gesture(gesture) => {
-            if !ax::hosts_chromium_engine(window)
-                || app_is_active(windows_front_to_back, window.pid)
-            {
-                Err(unavailable(
-                    window,
-                    "Pointer",
-                    "background gestures require an inactive Chromium or Electron application"
-                        .to_string(),
-                ))
+            if let Some(reason) = gesture_unavailable_reason(
+                ax::hosts_chromium_engine(window),
+                app_is_active(windows_front_to_back, window.pid),
+            ) {
+                Err(unavailable(window, "Pointer", reason.to_string()))
             } else {
                 let target = GestureTarget::new(window, gesture)?;
                 if !ax
@@ -248,6 +240,22 @@ async fn foreground(
 
 /// Fallback for inputs without a process-targeted implementation.
 const NO_PROCESS_ROUTE: &str = "no background route for this input (including unsupported Command or Control shortcuts and repeated secondary clicks)";
+
+fn move_unavailable(window: &MacWindow) -> DiagnosticEntry {
+    unavailable(
+        window,
+        "Pointer",
+        "a posted mouse move does not reliably trigger hover in a covered window".to_string(),
+    )
+}
+
+fn gesture_unavailable_reason(chromium_engine: bool, app_active: bool) -> Option<&'static str> {
+    if !chromium_engine || app_active {
+        Some("background gestures require an inactive Chromium or Electron application")
+    } else {
+        None
+    }
+}
 
 /// Whether `pid` is the active application, whose front window the window
 /// list marks as focused.
@@ -502,5 +510,28 @@ mod tests {
                 .unwrap()
                 .contains("AccessibilityCoverageLimited")
         );
+    }
+
+    #[test]
+    fn covered_hover_and_appkit_gestures_stay_on_the_foreground_path() {
+        let hover = move_unavailable(&window());
+        assert_eq!(hover.code, PROCESS_TARGETED_INPUT_UNAVAILABLE);
+        assert!(hover.message.starts_with("Pointer input"));
+        assert!(hover.details.unwrap().contains("hover"));
+
+        assert!(gesture_unavailable_reason(false, false).is_some());
+        assert!(gesture_unavailable_reason(false, true).is_some());
+        assert!(gesture_unavailable_reason(true, true).is_some());
+        assert_eq!(gesture_unavailable_reason(true, false), None);
+
+        let appkit = unavailable(
+            &window(),
+            "Pointer",
+            gesture_unavailable_reason(false, false)
+                .unwrap()
+                .to_string(),
+        );
+        assert_eq!(appkit.code, PROCESS_TARGETED_INPUT_UNAVAILABLE);
+        assert!(appkit.details.unwrap().contains("Chromium or Electron"));
     }
 }

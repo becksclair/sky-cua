@@ -94,8 +94,13 @@ class Target:
     sibling: int
     cover: int
 
-    def move(self, offset: float) -> Payload:
+    def move(self, offset: float, *, strict: bool = False) -> Payload:
         # Only the JS facade exposes move. Use its own observation and stream pixels.
+        policy = ", background_only: true" if strict else ""
+        call = (
+            f"await sky.move({{observation:shot.observation,x:b.x+b.width*{offset},y:b.y+b.height/2{policy}}})"
+            + (".catch(e=>({code:e.code,message:e.message,retry:e.retry}))" if strict else "")
+        )
         return self.cell(
             "Move on observed track",
             f"""
@@ -107,11 +112,42 @@ class Target:
             if (matches.length !== 1) throw Error('missing track');
             const b = matches[0].bounds;
             if (b.space !== 'stream_pixels') throw Error(JSON.stringify(b));
-            const result = await sky.move({{observation:shot.observation,x:b.x+b.width*{offset},y:b.y+b.height/2}});
+            const result = {call};
             nodeRepl.write(JSON.stringify(result));
           }}
         """,
         )
+
+    def strict_refusal(self, label: str, operation: str) -> None:
+        shot, points, args = track_input(self.desktop, self.owner, operation)
+        before = sample(*points[0])
+        stack = covered_stack(before, points, self.cover, self.sibling, self.owner)
+
+        def dispatch() -> Payload:
+            if operation == "move":
+                return self.move(0.5, strict=True)
+            return self.desktop.call(
+                "desktop_pointer",
+                operation=operation,
+                expected_error="SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE",
+                background_only=True,
+                **appshot_action_fences(shot),
+                **args,
+            )
+
+        result, after, trace = measure(label, points, before, dispatch)
+        assert result.get("code") == "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE", result
+        expected_reason = {
+            "move": "hover",
+            "drag": "covered drop",
+            "secondary_click": "covered menu",
+        }[operation]
+        assert expected_reason in str(result.get("message", "")), result
+        if operation == "move":
+            assert result.get("retry") == "never", result
+        verify_covered(trace, stack, before["pointer"], self.cover, len(points))
+        verify_peers(before, after, self.sibling, self.cover)
+        assert window_state(before, self.owner) == window_state(after, self.owner)
 
     def physical(self, label: str, operation: str, *, covered: bool) -> None:
         shot, points, args = track_input(self.desktop, self.owner, operation)
@@ -297,6 +333,12 @@ def native_cases(desktop: Desktop, cell: Cell, report: Results) -> None:
                     bring_forward("Gestures", pid, "sibling")
                     bring_forward("Cover", cover, "full")
                 assert states() == [[False] * 3] * 2
+                if covered:
+                    strict_prior = len(events())
+                    target.strict_refusal(f"native-strict-{operation}", operation)
+                    assert events()[strict_prior:] == [], events()[strict_prior:]
+                    assert states() == [[False] * 3] * 2
+                    report.record(f"native-strict-{operation}", "REFUSED")
                 prior = len(events())
                 target.physical(label, operation, covered=covered)
                 callbacks = events()[prior:]
@@ -361,6 +403,8 @@ def page_cases(desktop: Desktop, cell: Cell, report: Results, engine: str) -> No
         if engine == "electron":
             cancel_page_drag(target)
             report.record("electron-mcp-cancel", "INTERRUPTED + RELEASED")
+        target.strict_refusal(engine + "-strict-move", "move")
+        report.record(engine + "-strict-move", "REFUSED")
         target.physical(engine + "-covered-move", "move", covered=True)
         assert window_state(sample(), owner)["title"] == "SkyTarget hover 120"
         shown = desktop.observe(owner)

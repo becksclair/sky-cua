@@ -528,12 +528,15 @@ def test_installed_gestures_disables_hit_testing_only_for_unverified_hit_callers
     with pytest.raises(RuntimeError, match="stop after measure"):
         target.physical("native-reference-drag", "drag", covered=False)
     with pytest.raises(RuntimeError, match="stop after measure"):
+        target.strict_refusal("native-strict-drag", "drag")
+    with pytest.raises(RuntimeError, match="stop after measure"):
         ig.cancel_page_drag(target)
 
     assert calls == [
         ("native-blocked", False),
         ("native-close", False),
         ("native-reference-drag", True),
+        ("native-strict-drag", True),
         ("electron-cancel", True),
     ]
 
