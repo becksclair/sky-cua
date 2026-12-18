@@ -275,7 +275,7 @@ fn poll_until_gone(expected: &ProcessIdentity, timeout: Duration) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, Stdio};
 
     fn stat_line(state: &str, start_ticks: u64) -> String {
         // Fields after the comm: state is field 3, start time is field 22.
@@ -324,7 +324,14 @@ mod tests {
     }
 
     fn spawn(script: &str) -> (Child, ProcessIdentity) {
-        let child = Command::new("sh").arg("-c").arg(script).spawn().unwrap();
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            // Keep stdin open so a shell fixture can block in `read` without
+            // spawning a descendant that would inherit the test's pipes.
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
         let identity = identify(child.id()).unwrap();
         (child, identity)
     }
@@ -339,7 +346,10 @@ mod tests {
 
     #[test]
     fn terminate_generation_escalates_when_sigterm_is_ignored() {
-        let (mut child, identity) = spawn("trap '' TERM; while :; do sleep 1; done");
+        // `read` blocks on the parent-held stdin pipe as a shell builtin, so
+        // the TERM-immune fixture stays one process and leaves no descendant
+        // holding the test's output pipes after SIGKILL.
+        let (mut child, identity) = spawn("trap '' TERM; read ignored");
         // Give the shell time to install the trap before signalling.
         std::thread::sleep(Duration::from_millis(200));
         let started = Instant::now();
