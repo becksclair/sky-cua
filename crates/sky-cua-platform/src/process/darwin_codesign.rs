@@ -9,18 +9,22 @@ use std::ptr;
 use super::MACOS_SERVICE;
 
 /// Stable bundle identifier for persistently signed `Sky CUA Service.app` builds.
-pub const DARWIN_SERVICE_BUNDLE_ID: &str = "com.github.becksclair.sky-cua.service";
+pub const DARWIN_SERVICE_BUNDLE_ID: &str = "com.heliasar.sky-cua.service";
 /// Bundle identifier for local ad-hoc `Sky CUA Service.app` builds.
-pub const DARWIN_LOCAL_SERVICE_BUNDLE_ID: &str = "com.github.becksclair.sky-cua.service.local";
+pub const DARWIN_LOCAL_SERVICE_BUNDLE_ID: &str = "com.heliasar.sky-cua.service.local";
+/// Pre-0.12.21 local ad-hoc bundle identifier, recognized only when replacing a
+/// stale daemon during an in-place upgrade.
+const LEGACY_LOCAL_SERVICE_BUNDLE_ID: &str = "com.github.becksclair.sky-cua.service.local";
 
 /// Codesign requirement for persistently signed `Sky CUA Service.app` builds.
 ///
 /// Accepts Apple-anchored Developer ID Application (`1.2.840.113635.100.6.2.6` +
 /// `1.2.840.113635.100.6.1.13`) and Apple Development (`1.2.840.113635.100.6.2.1` +
 /// `1.2.840.113635.100.6.1.12`) certificates with an Organizational Unit (Team ID).
-const PERSISTENT_SERVICE_REQUIREMENT: &str = r#"identifier "com.github.becksclair.sky-cua.service" and anchor apple generic and ((certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists) or (certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[field.1.2.840.113635.100.6.1.12] exists)) and certificate leaf[subject.OU] exists"#;
+const PERSISTENT_SERVICE_REQUIREMENT: &str = r#"identifier "com.heliasar.sky-cua.service" and anchor apple generic and ((certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists) or (certificate 1[field.1.2.840.113635.100.6.2.1] exists and certificate leaf[field.1.2.840.113635.100.6.1.12] exists)) and certificate leaf[subject.OU] exists"#;
 
-const LOCAL_SERVICE_REQUIREMENT: &str =
+const LOCAL_SERVICE_REQUIREMENT: &str = r#"identifier "com.heliasar.sky-cua.service.local""#;
+const LEGACY_LOCAL_SERVICE_REQUIREMENT: &str =
     r#"identifier "com.github.becksclair.sky-cua.service.local""#;
 
 type OSStatus = i32;
@@ -41,10 +45,6 @@ const ERR_SEC_CS_STATIC_CODE_CHANGED: OSStatus = -67034;
 const K_SEC_CS_DEFAULT_FLAGS: SecCSFlags = 0;
 const K_SEC_CS_SIGNING_INFORMATION: SecCSFlags = 1 << 1;
 const K_SEC_CS_STRICT_VALIDATE: SecCSFlags = 1 << 4;
-/// Match the requirement in the macOS kernel against the running guest's
-/// kernel-held code signature rather than re-reading an unlinked executable
-/// from disk after an in-place upgrade.
-const K_SEC_CS_MATCH_GUEST_REQUIREMENT_IN_KERNEL: SecCSFlags = 1 << 23;
 const K_SEC_CS_NO_NETWORK_ACCESS: SecCSFlags = 1 << 29;
 const K_CF_NUMBER_SINT32_TYPE: CFIndex = 3;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
@@ -297,7 +297,7 @@ fn verify_unlinked_peer_via_csops(pid: u32, expected_team_id: Option<&str>) -> R
     }
     let ident = csops_blob_string(raw_pid, CS_OPS_IDENTITY)
         .ok_or_else(|| format!("unlinked peer pid {pid} has no kernel signing identity"))?;
-    if ident == DARWIN_LOCAL_SERVICE_BUNDLE_ID {
+    if ident == DARWIN_LOCAL_SERVICE_BUNDLE_ID || ident == LEGACY_LOCAL_SERVICE_BUNDLE_ID {
         return Ok(());
     }
     if ident == DARWIN_SERVICE_BUNDLE_ID {
@@ -521,49 +521,41 @@ pub fn verify_peer_code_signature(pid: u32, app_bundle: &Path) -> Result<(), Str
 ///
 /// The newly installed `app_bundle` on disk must still pass strict verification.
 /// When the old executable is still reachable, verifies the live guest against
-/// the installed bundle's designated requirement or the `.local` identifier via
-/// `SecCodeCheckValidity(..., kSecCSMatchGuestRequirementInKernel)`. When an
-/// in-place upgrade has unlinked the old bundle on disk (so
-/// `SecCodeCopyGuestWithAttributes` cannot open the deleted binary), verifies
-/// the live process's kernel-held code signature (`CS_VALID`, signing identity,
-/// and matching Team ID) directly via `csops(2)`.
+/// the installed bundle's designated requirement or a local build identifier via
+/// `SecCodeCheckValidity`. When an in-place upgrade has unlinked or replaced the
+/// old bundle on disk (so `SecCodeCopyGuestWithAttributes` fails or
+/// `SecCodeCheckValidity` returns `errSecCSStaticCodeChanged`), verifies the
+/// live process's kernel-held code signature (`CS_VALID`, signing identity, and
+/// matching Team ID) directly via `csops(2)`.
 pub fn verify_stale_upgrade_peer_signature(pid: u32, app_bundle: &Path) -> Result<(), String> {
     let (_static_code, _expected_id, expected_team_id, designated) =
         open_static_bundle(app_bundle)?;
     let Ok(guest) = open_guest_code(pid) else {
         return verify_unlinked_peer_via_csops(pid, expected_team_id.as_deref());
     };
-    // SAFETY: `guest` and `designated` are valid retained Security refs.
-    let same_identity = unsafe {
-        SecCodeCheckValidity(
-            guest.as_ptr(),
-            K_SEC_CS_MATCH_GUEST_REQUIREMENT_IN_KERNEL | K_SEC_CS_NO_NETWORK_ACCESS,
-            designated.as_ptr(),
-        )
-    };
-    if same_identity == ERR_SEC_SUCCESS {
-        return Ok(());
-    }
-    if same_identity == ERR_SEC_CS_STATIC_CODE_CHANGED {
-        return verify_unlinked_peer_via_csops(pid, expected_team_id.as_deref());
-    }
     let local_req = compile_requirement(LOCAL_SERVICE_REQUIREMENT)?;
-    // SAFETY: `guest` and `local_req` are valid retained Security refs.
-    let local_identity = unsafe {
-        SecCodeCheckValidity(
-            guest.as_ptr(),
-            K_SEC_CS_MATCH_GUEST_REQUIREMENT_IN_KERNEL | K_SEC_CS_NO_NETWORK_ACCESS,
-            local_req.as_ptr(),
-        )
-    };
-    if local_identity == ERR_SEC_SUCCESS {
-        return Ok(());
-    }
-    if local_identity == ERR_SEC_CS_STATIC_CODE_CHANGED {
-        return verify_unlinked_peer_via_csops(pid, expected_team_id.as_deref());
+    let legacy_local_req = compile_requirement(LEGACY_LOCAL_SERVICE_REQUIREMENT)?;
+    let mut statuses = [0_i32; 3];
+    for (slot, requirement) in statuses.iter_mut().zip([
+        designated.as_ptr(),
+        local_req.as_ptr(),
+        legacy_local_req.as_ptr(),
+    ]) {
+        // SAFETY: `guest` and `requirement` are valid retained Security refs.
+        let status = unsafe {
+            SecCodeCheckValidity(guest.as_ptr(), K_SEC_CS_NO_NETWORK_ACCESS, requirement)
+        };
+        if status == ERR_SEC_SUCCESS {
+            return Ok(());
+        }
+        if status == ERR_SEC_CS_STATIC_CODE_CHANGED {
+            return verify_unlinked_peer_via_csops(pid, expected_team_id.as_deref());
+        }
+        *slot = status;
     }
     Err(format!(
-        "stale socket peer pid {pid} does not match installed Sky CUA Service or local build ({same_identity}/{local_identity})"
+        "stale socket peer pid {pid} does not match installed Sky CUA Service or local build ({}/{}/{})",
+        statuses[0], statuses[1], statuses[2]
     ))
 }
 
@@ -759,14 +751,64 @@ mod tests {
 
     #[test]
     fn unexpected_bundle_identifier_is_rejected() {
-        let dir = temp_bundle_dir("codesign-other-id");
-        let app = write_signed_test_bundle(&dir, "com.example.other", Path::new("/bin/sleep"));
-        let err = verify_installed_bundle_signature(&app)
-            .expect_err("foreign bundle identifier must be rejected");
-        assert!(
-            err.contains("unexpected Sky CUA Service bundle identifier"),
-            "got {err}"
+        assert_eq!(DARWIN_SERVICE_BUNDLE_ID, "com.heliasar.sky-cua.service");
+        assert_eq!(
+            DARWIN_LOCAL_SERVICE_BUNDLE_ID,
+            "com.heliasar.sky-cua.service.local"
         );
+        for invalid in [
+            "com.example.other",
+            "com.github.becksclair.sky-cua.service",
+            LEGACY_LOCAL_SERVICE_BUNDLE_ID,
+        ] {
+            let dir = temp_bundle_dir("codesign-other-id");
+            let app = write_signed_test_bundle(&dir, invalid, Path::new("/bin/sleep"));
+            let err = verify_installed_bundle_signature(&app)
+                .expect_err("foreign or legacy bundle identifier must be rejected");
+            assert!(
+                err.contains("unexpected Sky CUA Service bundle identifier"),
+                "for {invalid}: got {err}"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn legacy_local_peer_is_rejected_steady_state_but_replaceable_during_upgrade() {
+        let dir = temp_bundle_dir("codesign-legacy-upgrade");
+        let old_root = dir.join("old");
+        let new_root = dir.join("new");
+        let old_app = write_signed_test_bundle(
+            &old_root,
+            LEGACY_LOCAL_SERVICE_BUNDLE_ID,
+            Path::new("/bin/sleep"),
+        );
+        let new_app = write_signed_test_bundle(
+            &new_root,
+            DARWIN_LOCAL_SERVICE_BUNDLE_ID,
+            Path::new("/bin/sleep"),
+        );
+
+        let mut peer = Command::new(old_app.join("Contents/MacOS/sky-cua-service"))
+            .arg("10")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn legacy local service");
+
+        // Steady-state calls must never accept a legacy-ID peer.
+        assert!(verify_peer_code_signature(peer.id(), &new_app).is_err());
+
+        // Startup replacement accepts the pre-0.12.21 local peer both before and after unlink.
+        let before_unlink = verify_stale_upgrade_peer_signature(peer.id(), &new_app);
+        fs::remove_dir_all(&old_root).expect("unlink legacy bundle");
+        let after_unlink = verify_stale_upgrade_peer_signature(peer.id(), &new_app);
+        let _ = peer.kill();
+        let _ = peer.wait();
+        before_unlink.expect("legacy local peer should be replaceable before unlink");
+        after_unlink.expect("legacy local peer should be replaceable after unlink");
+
         let _ = fs::remove_dir_all(dir);
     }
 }

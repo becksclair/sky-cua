@@ -233,7 +233,7 @@ the installed copies, with no independent Git pin.
 The desktop checks include the arm64 binaries and the service app's identity
 and signature. Both Apple-anchored persistent signatures (Developer ID
 Application and Apple Development, using
-`com.github.becksclair.sky-cua.service` with a non-`cdhash` designated
+`com.heliasar.sky-cua.service` with a non-`cdhash` designated
 requirement) and the ad hoc `.local` identity are valid; ad hoc builds
 cannot claim the persistent identifier, and in-place upgrades refuse to
 replace a signed installation with a different signing identity or ad hoc

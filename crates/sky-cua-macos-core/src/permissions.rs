@@ -14,6 +14,7 @@ use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
     AccessibilitySetupReport, DoctorReport, EnvironmentInfo, SetupCommandReport,
 };
+use sky_cua_platform::process::darwin::{DARWIN_LOCAL_SERVICE_BUNDLE_ID, DARWIN_SERVICE_BUNDLE_ID};
 use sky_cua_platform::request_scope;
 
 /// The TCC services the backend depends on.
@@ -57,8 +58,8 @@ impl GrantOwner {
             autoreleasepool(|_| {
                 let id = NSBundle::mainBundle().bundleIdentifier();
                 match id.as_ref().map(|id| id.to_string()).as_deref() {
-                    Some("com.github.becksclair.sky-cua.service") => Self::Installed,
-                    Some("com.github.becksclair.sky-cua.service.local") => Self::Local,
+                    Some(DARWIN_SERVICE_BUNDLE_ID) => Self::Installed,
+                    Some(DARWIN_LOCAL_SERVICE_BUNDLE_ID) => Self::Local,
                     _ => Self::Host,
                 }
             })
@@ -67,10 +68,8 @@ impl GrantOwner {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Installed => "Sky CUA Service (com.github.becksclair.sky-cua.service)",
-            Self::Local => {
-                "Sky CUA Service (com.github.becksclair.sky-cua.service.local, local build)"
-            }
+            Self::Installed => "Sky CUA Service (com.heliasar.sky-cua.service)",
+            Self::Local => "Sky CUA Service (com.heliasar.sky-cua.service.local, local build)",
             Self::Host => "the application that launched sky-cua (your terminal, Codex, or Claude)",
         }
     }
@@ -672,6 +671,18 @@ mod tests {
         assert_eq!(
             settings_paths(&Permission::ALL),
             format!("{ACCESSIBILITY_SETTINGS_PATH} and {SCREEN_CAPTURE_SETTINGS_PATH}")
+        );
+    }
+
+    #[test]
+    fn grant_owner_labels_match_heliasar_bundle_identifiers() {
+        assert_eq!(
+            GrantOwner::Installed.label(),
+            format!("Sky CUA Service ({DARWIN_SERVICE_BUNDLE_ID})")
+        );
+        assert_eq!(
+            GrantOwner::Local.label(),
+            format!("Sky CUA Service ({DARWIN_LOCAL_SERVICE_BUNDLE_ID}, local build)")
         );
     }
 }

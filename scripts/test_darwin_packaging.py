@@ -421,6 +421,8 @@ def test_release_signing_is_explicit_and_never_falls_back(
     assert "and anchor apple generic" in str(verify)
     assert "100.6.1.13" in str(verify) and "100.6.1.12" in str(verify)
     assert 'subject.OU] = "AB12CD34EF"' in str(verify)
+    assert bundle.DARWIN_ID == "com.heliasar.sky-cua.service"
+    assert bundle.DARWIN_LOCAL_ID == "com.heliasar.sky-cua.service.local"
     assert (
         plistlib.loads((runtime / bundle.DARWIN_APP_METADATA[0]).read_bytes())["CFBundleIdentifier"]
         == bundle.DARWIN_ID
