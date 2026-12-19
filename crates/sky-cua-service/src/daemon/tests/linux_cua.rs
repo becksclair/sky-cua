@@ -42,6 +42,8 @@ enum PostWriteBehavior {
     MarkProtected(usize),
     /// Sequence of titles applied on each action call.
     ScriptedTitles(Vec<String>),
+    /// Sequence of titles applied on successive polls after a single action call.
+    PollTitles(Vec<String>),
     /// Never transition (stays at baseline).
     NoChange,
 }
@@ -258,6 +260,10 @@ impl DesktopBackend for ScriptedLinuxBackend {
                     } if polls >= delay_polls => {
                         state.windows[0].title = Some(next_title);
                     }
+                    PostWriteBehavior::PollTitles(titles) if !titles.is_empty() => {
+                        let idx = polls.min(titles.len() - 1);
+                        state.windows[0].title = Some(titles[idx].clone());
+                    }
                     PostWriteBehavior::LoseFocus => {
                         state.windows[0].focused = false;
                     }
@@ -301,6 +307,10 @@ impl DesktopBackend for ScriptedLinuxBackend {
                         next_title,
                     } if polls >= delay_polls => {
                         state.windows[0].title = Some(next_title);
+                    }
+                    PostWriteBehavior::PollTitles(titles) if !titles.is_empty() => {
+                        let idx = (polls.saturating_sub(1)).min(titles.len() - 1);
+                        state.windows[0].title = Some(titles[idx].clone());
                     }
                     PostWriteBehavior::TransitionValue {
                         delay_polls,
@@ -710,7 +720,7 @@ async fn linux_action_fails_closed_with_unknown_on_post_write_ambiguity() {
                     session_id: "s1".into(),
                     turn_id: format!("t-{label}"),
                     appshot_id: None,
-                    deadline_ms: Some(1_000),
+                    deadline_ms: Some(250),
                 }),
                 window: target_win1(),
                 snapshot_id: snapshot.snapshot_id.clone(),
@@ -733,6 +743,55 @@ async fn linux_action_fails_closed_with_unknown_on_post_write_ambiguity() {
         assert_eq!(outcome.code, "SKY_CUA_ACTION_OUTCOME_UNKNOWN", "{label}");
         assert!(receipt.consistent_with(&outcome), "{label}");
     }
+}
+
+#[tokio::test]
+async fn linux_action_continues_polling_across_transient_intermediate_states() {
+    let backend = ScriptedLinuxBackend::new(PostWriteBehavior::PollTitles(vec![
+        "Loading...".to_string(),
+        "Still loading...".to_string(),
+        "North".to_string(),
+    ]));
+    let daemon = daemon_with_backend(Box::new(backend));
+    let ServiceResponse::GetAppStateForWindow { snapshot } = daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: target_win1(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+
+    let resp = daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: Some(CuaRequestContext {
+                session_id: "s1".into(),
+                turn_id: "t-transient".into(),
+                appshot_id: None,
+                deadline_ms: Some(1_000),
+            }),
+            window: target_win1(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            request: click_req(&snapshot.snapshot_id, 0),
+            effect: Some(MacEffect::WindowTitle {
+                expected: "North".into(),
+            }),
+            post_action_sleep_ms: None,
+        })
+        .await;
+    let ServiceResponse::LinuxAction {
+        effect: Some(receipt),
+        outcome,
+        ..
+    } = resp
+    else {
+        panic!("expected verified LinuxAction across transient titles, got {resp:?}");
+    };
+    assert_eq!(receipt.outcome, MacEffectOutcome::Verified);
+    assert!(receipt.reads >= 3);
+    assert!(outcome.success);
+    assert!(receipt.consistent_with(&outcome));
 }
 
 #[tokio::test]

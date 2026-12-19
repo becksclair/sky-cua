@@ -582,17 +582,13 @@ impl DesktopBackend for LinuxDesktopBackend {
             })?;
         let current_window: sky_cua_platform::model::WindowInfo = target_window.clone().into();
 
-        let collect_browser_url = browser_url::is_known_desktop_browser(
-            current_window.app_id.as_deref(),
-            current_window.wm_class.as_deref(),
-            None,
-        );
         let (mut elements, browser_url) = match self
             .discover_accessible_apps_for_window_pid(current_window.pid, true)
             .await
         {
             Ok((connection, apps)) => match match_window_accessibility(&current_window, &apps) {
                 WindowAccessibilityMatch::Matched {
+                    app,
                     top_level,
                     provenance,
                 } => {
@@ -612,6 +608,11 @@ impl DesktopBackend for LinuxDesktopBackend {
                                 .map(|value| format!("{value:.3}"))
                                 .unwrap_or_else(|| "not_required".to_string())
                         )),
+                    );
+                    let collect_browser_url = browser_url::is_known_desktop_browser(
+                        current_window.app_id.as_deref(),
+                        current_window.wm_class.as_deref(),
+                        app.info.desktop_file_id.as_deref(),
                     );
                     let (elements, browser_url, snapshot_diags) = self
                         .at_spi_call_with_timeout(snapshot_for_top_level_with_browser_url(

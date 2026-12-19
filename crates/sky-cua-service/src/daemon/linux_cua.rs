@@ -614,11 +614,8 @@ impl ServiceDaemon {
             match read {
                 EffectRead::Torn => continue,
                 EffectRead::State(observed) => {
-                    if observed == binding.before {
-                        continue;
-                    }
                     if observed != binding.expected {
-                        break;
+                        continue;
                     }
                     // Post-action focus/ownership re-validation on the exact window.
                     let Ok(confirm_windows) =

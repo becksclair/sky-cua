@@ -64,6 +64,7 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
     let mut stats = TreeWalkStats::default();
     let mut nodes = Vec::new();
     let mut browser_url_candidates = Vec::new();
+    let mut browser_url_walk_incomplete = false;
     let mut stack = vec![(root.clone(), None, 0usize, false, false)];
 
     while let Some((object_ref, parent_index, depth, in_document, in_chrome_toolbar)) = stack.pop()
@@ -75,12 +76,20 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
             .as_accessible_proxy(connection.connection())
             .await
         else {
+            if collect_browser_url && !in_document {
+                browser_url_walk_incomplete = true;
+            }
             continue;
         };
-        let role = accessible
-            .get_role_name()
-            .await
-            .unwrap_or_else(|_| "unknown".to_string());
+        let (role, role_unknown) = match accessible.get_role_name().await {
+            Ok(role) => (role, false),
+            Err(_) => {
+                if collect_browser_url && !in_document {
+                    browser_url_walk_incomplete = true;
+                }
+                ("unknown".to_string(), true)
+            }
+        };
         let name = accessible
             .name()
             .await
@@ -200,7 +209,8 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
         }
 
         let child_in_document = in_document || is_doc;
-        let child_in_toolbar = !child_in_document && (in_chrome_toolbar || is_toolbar_role(&role));
+        let child_in_toolbar =
+            !child_in_document && !role_unknown && (in_chrome_toolbar || is_toolbar_role(&role));
 
         let keep = depth == 0
             || name.is_some()
@@ -234,7 +244,15 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
             parent_index
         };
 
-        let children = accessible.get_children().await.unwrap_or_default();
+        let children = match accessible.get_children().await {
+            Ok(children) => children,
+            Err(_) => {
+                if collect_browser_url && !in_document && !is_doc {
+                    browser_url_walk_incomplete = true;
+                }
+                Vec::new()
+            }
+        };
         if !children.is_empty() && children.iter().all(is_null_object_ref) {
             stats.null_only_parents += 1;
         }
@@ -257,6 +275,7 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
         nodes.len(),
         max_nodes,
         !browser_url_candidates.is_empty(),
+        browser_url_walk_incomplete,
     ) {
         BrowserUrlWalkResolution::Skip => None,
         BrowserUrlWalkResolution::ShallowScan => scan_browser_url_shallow(connection, root).await,
@@ -278,12 +297,14 @@ fn browser_url_walk_resolution(
     nodes_len: usize,
     max_nodes: usize,
     has_candidates: bool,
+    walk_incomplete: bool,
 ) -> BrowserUrlWalkResolution {
     if !collect_browser_url {
         BrowserUrlWalkResolution::Skip
-    } else if nodes_len >= max_nodes {
-        // Always run the shallow BFS when DFS truncated, even if partial
-        // candidates were collected before hitting max_nodes.
+    } else if nodes_len >= max_nodes || walk_incomplete {
+        // Always run the shallow BFS when DFS truncated or encountered an
+        // AT-SPI read error outside document content; shallow scan fails
+        // closed on any read error instead of resolving partial candidates.
         BrowserUrlWalkResolution::ShallowScan
     } else if has_candidates {
         BrowserUrlWalkResolution::ResolveCandidates
@@ -707,30 +728,38 @@ mod tests {
     }
 
     #[test]
-    fn dfs_truncation_always_triggers_shallow_browser_url_scan() {
+    fn dfs_truncation_and_read_errors_trigger_shallow_browser_url_scan() {
         // Even when partial candidates were already collected during DFS,
-        // hitting max_nodes must run the shallow BFS scan instead of resolving
-        // partial DFS candidates.
+        // hitting max_nodes or any AT-SPI read error must run the shallow BFS
+        // scan instead of resolving partial DFS candidates.
         assert_eq!(
-            browser_url_walk_resolution(true, 500, 500, true),
+            browser_url_walk_resolution(true, 500, 500, true, false),
             BrowserUrlWalkResolution::ShallowScan
         );
         assert_eq!(
-            browser_url_walk_resolution(true, 500, 500, false),
+            browser_url_walk_resolution(true, 500, 500, false, false),
             BrowserUrlWalkResolution::ShallowScan
         );
-        // Untruncated DFS resolves candidates directly.
         assert_eq!(
-            browser_url_walk_resolution(true, 120, 500, true),
+            browser_url_walk_resolution(true, 120, 500, true, true),
+            BrowserUrlWalkResolution::ShallowScan
+        );
+        assert_eq!(
+            browser_url_walk_resolution(true, 120, 500, false, true),
+            BrowserUrlWalkResolution::ShallowScan
+        );
+        // Untruncated error-free DFS resolves candidates directly.
+        assert_eq!(
+            browser_url_walk_resolution(true, 120, 500, true, false),
             BrowserUrlWalkResolution::ResolveCandidates
         );
         assert_eq!(
-            browser_url_walk_resolution(true, 120, 500, false),
+            browser_url_walk_resolution(true, 120, 500, false, false),
             BrowserUrlWalkResolution::Skip
         );
         // Disabled collection always skips.
         assert_eq!(
-            browser_url_walk_resolution(false, 500, 500, true),
+            browser_url_walk_resolution(false, 500, 500, true, true),
             BrowserUrlWalkResolution::Skip
         );
     }

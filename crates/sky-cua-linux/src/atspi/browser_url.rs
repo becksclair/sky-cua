@@ -362,12 +362,16 @@ pub(crate) async fn scan_browser_url_shallow(
             .as_accessible_proxy(connection.connection())
             .await
         else {
-            continue;
+            // Fail closed on any proxy error outside document content so a
+            // partial scan cannot return a URL when a conflicting active
+            // document or boundary lives behind the unreadable node.
+            return None;
         };
-        let role = accessible
-            .get_role_name()
-            .await
-            .unwrap_or_else(|_| "unknown".to_string());
+        let Ok(role) = accessible.get_role_name().await else {
+            // Fail closed if role cannot be read: an unreadable node could be
+            // a DocumentWeb boundary, so we must neither skip nor descend.
+            return None;
+        };
 
         if is_document_role(&role) {
             if !in_document {
@@ -438,7 +442,11 @@ pub(crate) async fn scan_browser_url_shallow(
         }
 
         if depth < MAX_SHALLOW_SCAN_DEPTH {
-            let children = accessible.get_children().await.unwrap_or_default();
+            let Ok(children) = accessible.get_children().await else {
+                // Fail closed if enumerating children fails: unread subtrees
+                // could hold a conflicting active document.
+                return None;
+            };
             for child in children {
                 if !is_null_object_ref(&child) {
                     queue.push_back((child, false, next_toolbar, depth + 1));
