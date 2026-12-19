@@ -363,9 +363,9 @@
         "provenance": "verified sky-cua-owned release input",
         "resolved": true
       },
-      "sha256": "4e5dbb65fd60755aa5a5b766ac0d3af110ff982d8b359170e4a85f490d479985",
+      "sha256": "29e86a21749534a8dad36bfa844042b099fcb61170174ec6626e3857f40a7085",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 366247,
+      "size_bytes": 367880,
       "license": {
         "expression": "LicenseRef-Heliasar-Proprietary",
         "notice_files": [
