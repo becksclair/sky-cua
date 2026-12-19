@@ -322,41 +322,58 @@ class SkyBox:
         with self.guard:
             self.stopped.set()
             running = list(self.running)
-        for run in running:
-            self._stop(run)
+        self._stop_all(running)
 
     def _stop(self, run: subprocess.Popen[str]) -> None:
-        """Escalate until the whole session is gone, not just its leader.
+        self._stop_all([run])
+
+    def _stop_all(self, runs: list[subprocess.Popen[str]]) -> None:
+        """Escalate until the whole sessions are gone, not just their leaders.
 
         A shell can miss a SIGINT while spawning or reaping a foreground child, and a
-        trap may run without exiting. Waiting on SIGINT alone would leave the session
+        trap may run without exiting. Waiting on SIGINT alone would leave a session
         running after the wave has moved on.
         """
+        pending = list(runs)
         for stop, grace in (
             (signal.SIGINT, self.interrupt_grace),
             (signal.SIGTERM, self.terminate_grace),
             (signal.SIGKILL, None),
         ):
-            # macOS refuses the signal if only an ended process is left to receive it.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(run.pid, stop)
-            if grace is not None and self._group_ended(run.pid, grace):
+            for run in pending:
+                # macOS refuses the signal if only an ended process is left to receive it.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(run.pid, stop)
+            if grace is None:
+                break
+            pending = self._wait_groups(pending, grace)
+            if not pending:
                 return
-        self._group_ended(run.pid, self.terminate_grace)
+        self._wait_groups(pending, self.terminate_grace)
+
+    @classmethod
+    def _wait_groups(
+        cls, runs: list[subprocess.Popen[str]], timeout: float
+    ) -> list[subprocess.Popen[str]]:
+        deadline = time.monotonic() + timeout
+        pending = list(runs)
+        while pending:
+            pending = [run for run in pending if cls._group_alive(run.pid)]
+            if not pending or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        return pending
 
     @staticmethod
-    def _group_ended(pgid: int, timeout: float) -> bool:
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                os.killpg(pgid, 0)
-            except ProcessLookupError:
-                return True
-            except PermissionError:
-                return False
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.01)
+    def _group_alive(pgid: int) -> bool:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            # macOS reports EPERM once only an ended process remains in the group.
+            return False
+        return True
 
     def changed(self, tree: Path, revision: str, inputs: dict[str, dict[str, str]]) -> list[str]:
         """Which inputs of a finished run no longer match what the wave recorded."""

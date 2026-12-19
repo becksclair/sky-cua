@@ -9,6 +9,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -940,16 +941,19 @@ def test_sky_box_client_reads_the_documented_contract(
     assert not approver.consent(tmp_path, "screen-recording")
 
 
-def _bounded_sky_box(script: str) -> str:
-    """A mock that cannot fork forever if a test leaves it behind."""
+def _stubborn_sky_box() -> str:
+    """A mock that records SIGINT, ignores SIGTERM, and exits after 30s if orphaned."""
     return (
-        "#!/bin/sh\n"
-        f"{script}"
-        "echo $$ > group\n"
-        "touch started\n"
-        "tries=0\n"
-        'while [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done\n'
-        "exit 2\n"
+        f"#!{sys.executable}\n"
+        "import os, signal, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGINT, lambda *_: Path('stopped').touch())\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "Path('group').write_text(str(os.getpid()))\n"
+        "Path('started').touch()\n"
+        "deadline = time.monotonic() + 30\n"
+        "while time.monotonic() < deadline:\n"
+        "    time.sleep(0.1)\n"
     )
 
 
@@ -975,10 +979,17 @@ def test_interrupt_stops_the_whole_sky_box_session(
     assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
     assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     program = tmp_path / "sky-box"
-    program.write_text(_bounded_sky_box("trap 'touch stopped; exit 1' INT\n"))
+    program.write_text(
+        "#!/bin/sh\n"
+        "trap ': > stopped; exit 1' INT\n"
+        "echo $$ > group\n"
+        ": > started\n"
+        "sleep 10\n"
+        "exit 2\n"
+    )
     program.chmod(0o755)
     monkeypatch.setattr(run_wave, "SKY_BOX", program)
-    box = SkyBox(0, interrupt_grace=0.2, terminate_grace=0.2)
+    box = SkyBox(0, interrupt_grace=2.0, terminate_grace=0.2)
     outcome = []
 
     def run() -> None:
@@ -994,16 +1005,13 @@ def test_interrupt_stops_the_whole_sky_box_session(
         group = int((tmp_path / "group").read_text())
         box.interrupt()
         worker.join(10)
+        assert not worker.is_alive()
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)
     finally:
-        if worker.is_alive():
-            _kill_group(group)
-            worker.join(10)
-        elif group is not None:  # Reap any foreground child left in the session.
-            _kill_group(group)
-    assert not worker.is_alive()
+        _kill_group(group)
+        worker.join(10)
     assert outcome and (tmp_path / "stopped").exists() and not box.running
-    with pytest.raises(ProcessLookupError):
-        os.killpg(group, 0)
     with pytest.raises(WaveError, match="interrupted"):
         box.test(tmp_path, Job(("menu",), 0), [], {}, tmp_path / "log")
 
@@ -1012,10 +1020,10 @@ def test_interrupt_escalates_when_the_script_survives_sigint_and_sigterm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     program = tmp_path / "sky-box"
-    program.write_text(_bounded_sky_box("trap 'touch stopped' INT\ntrap '' TERM\n"))
+    program.write_text(_stubborn_sky_box())
     program.chmod(0o755)
     monkeypatch.setattr(run_wave, "SKY_BOX", program)
-    box = SkyBox(0, interrupt_grace=0.05, terminate_grace=0.05)
+    box = SkyBox(0, interrupt_grace=0.5, terminate_grace=0.5)
     outcome = []
 
     def run() -> None:
@@ -1030,14 +1038,14 @@ def test_interrupt_escalates_when_the_script_survives_sigint_and_sigterm(
         _wait_for(tmp_path / "started")
         group = int((tmp_path / "group").read_text())
         box.interrupt()
-        worker.join(2)
+        worker.join(5)
         assert not worker.is_alive(), "interrupt left the process group running"
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)
     finally:
         _kill_group(group)
         worker.join(10)
     assert outcome and (tmp_path / "stopped").exists() and not box.running
-    with pytest.raises(ProcessLookupError):
-        os.killpg(group, 0)
 
 
 def test_every_running_virtual_machine_counts(
