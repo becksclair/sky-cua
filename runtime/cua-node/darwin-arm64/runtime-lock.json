@@ -363,9 +363,9 @@
         "provenance": "verified sky-cua-owned release input",
         "resolved": true
       },
-      "sha256": "4e5dbb65fd60755aa5a5b766ac0d3af110ff982d8b359170e4a85f490d479985",
+      "sha256": "29e86a21749534a8dad36bfa844042b099fcb61170174ec6626e3857f40a7085",
       "sha256_scope": "tree-manifest",
-      "size_bytes": 366247,
+      "size_bytes": 367880,
       "license": {
         "expression": "LicenseRef-Heliasar-Proprietary",
         "notice_files": [
@@ -404,7 +404,7 @@
         "approval": "resolved production provenance"
       },
       "destination": "lib/node_modules/@heliasar/sky-cua",
-      "integrity": "sha512-RyTIdZEnMD/4QGydB2k2Yt6R7eCOLDJBfC1B3qyxJ1//Z5leah93iPZg506ogr/CVuMJOpCAAPLyfLuqJCpkLg=="
+      "integrity": "sha512-cpPkU9/dvwW4zLm3MugrpMS8HlUfWbRK7Ub+DT0C7+LGY+cX2Tbh5kJVnhF3oWu0n1cVRP8YDEnBt+4jyYuKSg=="
     },
     {
       "name": "@img/colour",
