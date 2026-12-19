@@ -260,9 +260,18 @@ def git(tree: Path, *args: str) -> str:
 class SkyBox:
     """Everything the wave asks of the host. Tests replace it."""
 
-    def __init__(self, queue_wait: int, consent_command: str | None = None):
+    def __init__(
+        self,
+        queue_wait: int,
+        consent_command: str | None = None,
+        *,
+        interrupt_grace: float = 5.0,
+        terminate_grace: float = 1.0,
+    ):
         self.queue_wait = queue_wait
         self.consent_command = consent_command
+        self.interrupt_grace = interrupt_grace
+        self.terminate_grace = terminate_grace
         self.stopped = threading.Event()
         self.guard = threading.Lock()
         self.running: set[subprocess.Popen[str]] = set()
@@ -287,9 +296,16 @@ class SkyBox:
                         start_new_session=True,
                     )
                     self.running.add(run)
-                stdout, _ = run.communicate()
-                with self.guard:
-                    self.running.discard(run)
+                try:
+                    stdout, _ = run.communicate()
+                except BaseException:
+                    self._stop(run)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        run.wait(timeout=self.terminate_grace)
+                    raise
+                finally:
+                    with self.guard:
+                        self.running.discard(run)
                 out.write(stdout)
             try:
                 return json.loads(stdout.splitlines()[-1])
@@ -305,10 +321,59 @@ class SkyBox:
         """Stop the running suites and start no others. Their guests still need a release."""
         with self.guard:
             self.stopped.set()
-            for run in self.running:
+            running = list(self.running)
+        self._stop_all(running)
+
+    def _stop(self, run: subprocess.Popen[str]) -> None:
+        self._stop_all([run])
+
+    def _stop_all(self, runs: list[subprocess.Popen[str]]) -> None:
+        """Escalate until the whole sessions are gone, not just their leaders.
+
+        A shell can miss a SIGINT while spawning or reaping a foreground child, and a
+        trap may run without exiting. Waiting on SIGINT alone would leave a session
+        running after the wave has moved on.
+        """
+        pending = list(runs)
+        for stop, grace in (
+            (signal.SIGINT, self.interrupt_grace),
+            (signal.SIGTERM, self.terminate_grace),
+            (signal.SIGKILL, None),
+        ):
+            for run in pending:
                 # macOS refuses the signal if only an ended process is left to receive it.
                 with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(run.pid, signal.SIGINT)
+                    os.killpg(run.pid, stop)
+            if grace is None:
+                break
+            pending = self._wait_groups(pending, grace)
+            if not pending:
+                return
+        self._wait_groups(pending, self.terminate_grace)
+
+    @classmethod
+    def _wait_groups(
+        cls, runs: list[subprocess.Popen[str]], timeout: float
+    ) -> list[subprocess.Popen[str]]:
+        deadline = time.monotonic() + timeout
+        pending = list(runs)
+        while pending:
+            pending = [run for run in pending if cls._group_alive(run.pid)]
+            if not pending or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        return pending
+
+    @staticmethod
+    def _group_alive(pgid: int) -> bool:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            # macOS reports EPERM once only an ended process remains in the group.
+            return False
+        return True
 
     def changed(self, tree: Path, revision: str, inputs: dict[str, dict[str, str]]) -> list[str]:
         """Which inputs of a finished run no longer match what the wave recorded."""

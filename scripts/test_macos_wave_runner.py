@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -939,6 +941,35 @@ def test_sky_box_client_reads_the_documented_contract(
     assert not approver.consent(tmp_path, "screen-recording")
 
 
+def _stubborn_sky_box() -> str:
+    """A mock that records SIGINT, ignores SIGTERM, and exits after 30s if orphaned."""
+    return (
+        f"#!{sys.executable}\n"
+        "import os, signal, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGINT, lambda *_: Path('stopped').touch())\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "Path('group').write_text(str(os.getpid()))\n"
+        "Path('started').touch()\n"
+        "deadline = time.monotonic() + 30\n"
+        "while time.monotonic() < deadline:\n"
+        "    time.sleep(0.1)\n"
+    )
+
+
+def _wait_for(path: Path, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        assert time.monotonic() < deadline, f"timed out waiting for {path.name}"
+        time.sleep(0.01)
+
+
+def _kill_group(group: int | None) -> None:
+    if group is not None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)
+
+
 def test_interrupt_stops_the_whole_sky_box_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -949,11 +980,16 @@ def test_interrupt_stops_the_whole_sky_box_session(
     assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     program = tmp_path / "sky-box"
     program.write_text(
-        "#!/bin/sh\ntrap 'touch stopped; exit 1' INT\ntouch started\nwhile :; do sleep 0.1; done\n"
+        "#!/bin/sh\n"
+        "trap ': > stopped; exit 1' INT\n"
+        "echo $$ > group\n"
+        ": > started\n"
+        "sleep 10\n"
+        "exit 2\n"
     )
     program.chmod(0o755)
     monkeypatch.setattr(run_wave, "SKY_BOX", program)
-    box = SkyBox(0)
+    box = SkyBox(0, interrupt_grace=2.0, terminate_grace=0.2)
     outcome = []
 
     def run() -> None:
@@ -963,15 +999,53 @@ def test_interrupt_stops_the_whole_sky_box_session(
 
     worker = threading.Thread(target=run)
     worker.start()
-    deadline = time.monotonic() + 10
-    while not (tmp_path / "started").exists():
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-    box.interrupt()
-    worker.join(10)
+    group = None
+    try:
+        _wait_for(tmp_path / "started")
+        group = int((tmp_path / "group").read_text())
+        box.interrupt()
+        worker.join(10)
+        assert not worker.is_alive()
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)
+    finally:
+        _kill_group(group)
+        worker.join(10)
     assert outcome and (tmp_path / "stopped").exists() and not box.running
     with pytest.raises(WaveError, match="interrupted"):
         box.test(tmp_path, Job(("menu",), 0), [], {}, tmp_path / "log")
+
+
+def test_interrupt_escalates_when_the_script_survives_sigint_and_sigterm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "sky-box"
+    program.write_text(_stubborn_sky_box())
+    program.chmod(0o755)
+    monkeypatch.setattr(run_wave, "SKY_BOX", program)
+    box = SkyBox(0, interrupt_grace=0.5, terminate_grace=0.5)
+    outcome = []
+
+    def run() -> None:
+        with pytest.raises(WaveError, match="without a result") as error:
+            box.test(tmp_path, Job(("menu",), 0), [], {"PATH": "/usr/bin:/bin"}, tmp_path / "log")
+        outcome.append(error)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    group = None
+    try:
+        _wait_for(tmp_path / "started")
+        group = int((tmp_path / "group").read_text())
+        box.interrupt()
+        worker.join(5)
+        assert not worker.is_alive(), "interrupt left the process group running"
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)
+    finally:
+        _kill_group(group)
+        worker.join(10)
+    assert outcome and (tmp_path / "stopped").exists() and not box.running
 
 
 def test_every_running_virtual_machine_counts(

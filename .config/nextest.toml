@@ -22,7 +22,7 @@
 serial-integration = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(sky-cua-service) & (test(/browser::tests::/) | test(/overlay::host::/))'
+filter = 'package(sky-cua-service) & test(/overlay::host::/)'
 test-group = 'serial-integration'
 
 [[profile.default.overrides]]
