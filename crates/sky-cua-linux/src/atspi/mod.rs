@@ -1,4 +1,5 @@
 pub mod actions;
+pub(crate) mod browser_url;
 mod repair;
 pub mod snapshot;
 pub(crate) mod status;

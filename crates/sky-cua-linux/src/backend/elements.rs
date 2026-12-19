@@ -124,6 +124,7 @@ pub(super) fn linux_fallback_snapshot(
         elements: fallback_window_elements(&window),
         diagnostics: diagnostics.finish(),
         app_guidance: None,
+        browser_url: None,
         doctor_report,
         agent_cursor: None,
     }

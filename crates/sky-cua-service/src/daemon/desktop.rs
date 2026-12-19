@@ -94,6 +94,8 @@ impl ServiceDaemon {
             | ServiceRequest::MacGuidance { .. }
             | ServiceRequest::MacSequence { .. }
             | ServiceRequest::MacAction { .. }
+            | ServiceRequest::LinuxAction { .. }
+            | ServiceRequest::LinuxSequence { .. }
             | ServiceRequest::Click { .. }
             | ServiceRequest::Drag { .. }
             | ServiceRequest::GetScreenshot { .. }
@@ -422,6 +424,85 @@ impl ServiceDaemon {
                         }
                         self.snapshots.lock().await.store(snapshot.clone());
                         ServiceResponse::GetAppState {
+                            snapshot: Box::new(snapshot),
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(capture_guard) = capture_guard {
+                            let _ = self
+                                .overlay
+                                .lock()
+                                .await
+                                .restore_after_capture(capture_guard);
+                        }
+                        error_response(error.code, error.message)
+                    }
+                }
+            }
+            ServiceRequest::GetAppStateForWindow {
+                target,
+                capture_screen,
+            } => {
+                debug!(
+                    target = ?target,
+                    ?capture_screen,
+                    "handling get_app_state_for_window request"
+                );
+                let deadline = tokio::time::Instant::now() + self.desktop_request_deadline;
+                let windows = match self
+                    .with_desktop_deadline_until(deadline, self.backend.list_windows())
+                    .await
+                {
+                    Ok(windows) => windows,
+                    Err(error) => return error_response(error.code, error.message),
+                };
+                let window = match super::linux_cua::resolve_exact_window(&windows, &target) {
+                    Ok(window) => window,
+                    Err(error) => return error_response(error.code, error.message),
+                };
+                let capture_guard = if capture_screen != CaptureScreenMode::Never {
+                    Some(self.overlay.lock().await.prepare_for_capture())
+                } else {
+                    None
+                };
+                match self
+                    .with_desktop_deadline_until(
+                        deadline,
+                        self.backend
+                            .get_app_state_for_window(&window, capture_screen),
+                    )
+                    .await
+                {
+                    Ok(mut snapshot) => {
+                        let reused_capture = if capture_screen == CaptureScreenMode::IfChanged {
+                            let snapshots = self.snapshots.lock().await;
+                            reuse_unchanged_capture(&mut snapshot, snapshots.latest())
+                        } else {
+                            false
+                        };
+                        if reused_capture {
+                            snapshot.diagnostics.push(DiagnosticEntry {
+                                code: "CaptureScreenUnchanged".to_string(),
+                                message: "Screen capture matched the previous model-facing image; reusing the previous screenshot path.".to_string(),
+                                details: None,
+                            });
+                        }
+                        if let Some(capture_guard) = capture_guard.as_ref() {
+                            snapshot
+                                .diagnostics
+                                .extend(capture_guard.diagnostics.iter().cloned());
+                        }
+                        {
+                            let mut overlay = self.overlay.lock().await;
+                            overlay.apply_to_snapshot(&mut snapshot);
+                            if let Some(capture_guard) = capture_guard {
+                                snapshot
+                                    .diagnostics
+                                    .extend(overlay.restore_after_capture(capture_guard));
+                            }
+                        }
+                        self.snapshots.lock().await.store(snapshot.clone());
+                        ServiceResponse::GetAppStateForWindow {
                             snapshot: Box::new(snapshot),
                         }
                     }

@@ -4145,6 +4145,7 @@ mod tests {
             elements: Vec::new(),
             diagnostics: Vec::new(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: Some(report),
             agent_cursor: Some(AgentCursorState {
                 window_handle: None,
@@ -4679,6 +4680,7 @@ mod tests {
                 details: None,
             }],
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         };
@@ -4758,6 +4760,7 @@ mod tests {
             }],
             diagnostics: Vec::new(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         };
@@ -5667,6 +5670,7 @@ mod tests {
                 },
             ],
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         };
@@ -5756,6 +5760,7 @@ mod tests {
                 },
             ],
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         };
@@ -5828,6 +5833,7 @@ mod tests {
                 },
             ],
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         };
@@ -5972,6 +5978,7 @@ mod tests {
             }],
             diagnostics: Vec::new(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         }

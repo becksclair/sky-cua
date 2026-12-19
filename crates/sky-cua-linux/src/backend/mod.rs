@@ -21,9 +21,10 @@ use crate::actions::runtime::{
 };
 use crate::actions::{LinuxActionExecutor, runtime::LinuxActionRuntime, success_with_diagnostics};
 use crate::app_match::{
-    app_from_linux_window, best_x11_window_match, enrich_accessible_apps_from_windows,
-    linux_window_matches_app, merge_app_lists, preferred_linux_window, select_app,
-    select_linux_window, selector_match_score, selector_summary,
+    app_from_linux_window, best_x11_window_match, browser_url_window_for_app,
+    enrich_accessible_apps_from_windows, linux_window_matches_app, merge_app_lists,
+    preferred_linux_window, preferred_matching_linux_window, select_app, select_linux_window,
+    selector_match_score, selector_summary,
 };
 use crate::app_policy::{AppActionPolicies, ResolvedSetValueFallbackPolicy};
 use crate::apps::discovery::{DiscoveredApp, discover_apps};
@@ -31,8 +32,8 @@ use crate::apps::window_correlation::{
     NO_ROOT_FOR_PID_REASON, WindowAccessibilityMatch, match_window_accessibility,
 };
 use crate::atspi::{
-    RepairCoordinator, actions as atspi_actions, connect_attempt, connect_with_repair,
-    snapshot::{snapshot_for_app, snapshot_for_top_level},
+    RepairCoordinator, actions as atspi_actions, browser_url, connect_attempt, connect_with_repair,
+    snapshot::{snapshot_for_app, snapshot_for_top_level_with_browser_url},
 };
 use crate::env_probe::{probe_environment, require_supported_environment};
 use crate::focus::pick_focused_app_with_fallback;

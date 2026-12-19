@@ -2310,6 +2310,7 @@ mod tests {
             elements: Vec::new(),
             diagnostics: Vec::new(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         }

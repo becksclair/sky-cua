@@ -145,8 +145,8 @@ pub use phone_features::{
 mod mac_effect;
 pub use mac_effect::{MacEffect, MacEffectOutcome, MacEffectReceipt};
 pub use sequence::{
-    MacSequence, MacSequenceDispatch, MacSequenceEvidence, MacSequenceReceipt, MacSequenceStep,
-    MacSequenceStop,
+    LinuxSequence, MacSequence, MacSequenceDispatch, MacSequenceEvidence, MacSequenceReceipt,
+    MacSequenceStep, MacSequenceStop,
 };
 pub use service::{
     APPSHOT_CAPTURE_CAPABILITY_V1, AppShotAccessibilityStatus, AppShotApplication,
@@ -154,11 +154,13 @@ pub use service::{
     CUA_SERVICE_CAPABILITIES, CUA_SERVICE_DEFAULT_MOUSE_SIZE_PX, CUA_SERVICE_MAX_DEADLINE_MS,
     CUA_SERVICE_PROTOCOL_VERSION, CUA_SERVICE_VERSION, CuaActionRequest, CuaBackendRequest,
     CuaBackendResponse, CuaCancelStatus, CuaCancellation, CuaMouseButton, CuaRequestContext,
-    CuaScreenshot, CuaScrollDirection, MAC_BACKGROUND_ONLY_V1, MAC_COMPACT_MAP_V1,
-    MAC_CUA_CAPABILITIES, MAC_EFFECT_V1, MAC_OPERATOR_SESSION_V1, MacControlAction,
-    MacDragDestination, MacOperation, MacWindowTarget, ServiceRequest, ServiceResponse,
-    SessionPresenceAction, browser_control_mode_capability, browser_control_mode_from_capabilities,
-    cua_service_capabilities, cua_service_capabilities_for_input_backend,
+    CuaScreenshot, CuaScrollDirection, LINUX_BROWSER_URL_V1, LINUX_EFFECT_V1, LINUX_SEQUENCE_V1,
+    LINUX_WINDOW_STATE_V1, MAC_BACKGROUND_ONLY_V1, MAC_COMPACT_MAP_V1, MAC_CUA_CAPABILITIES,
+    MAC_EFFECT_V1, MAC_OPERATOR_SESSION_V1, MacControlAction, MacDragDestination, MacOperation,
+    MacWindowTarget, ServiceRequest, ServiceResponse, SessionPresenceAction,
+    browser_control_mode_capability, browser_control_mode_from_capabilities,
+    cua_service_capabilities, cua_service_capabilities_for_backends,
+    cua_service_capabilities_for_input_backend,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1359,6 +1361,8 @@ pub struct AppStateSnapshot {
     pub elements: Vec<ElementNode>,
     pub diagnostics: Vec<DiagnosticEntry>,
     pub app_guidance: Option<HeuristicMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doctor_report: Option<DoctorReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

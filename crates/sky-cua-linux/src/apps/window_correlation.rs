@@ -13,6 +13,7 @@ const MIN_BOUNDS_IOU_MARGIN: f64 = 0.50;
 #[derive(Debug)]
 pub(crate) enum WindowAccessibilityMatch<'a> {
     Matched {
+        app: &'a DiscoveredApp,
         top_level: &'a AccessibleTopLevel,
         provenance: MatchProvenance,
     },
@@ -75,6 +76,7 @@ pub(crate) fn match_window_accessibility<'a>(
     let title_candidates = top_levels
         .iter()
         .filter(|candidate| normalize_title(&candidate.title) == wanted_title)
+        .map(|candidate| (app, candidate))
         .collect::<Vec<_>>();
     match_title_candidates(
         &title_candidates,
@@ -88,8 +90,8 @@ pub(crate) fn match_window_accessibility<'a>(
 
 fn duplicate_title_winner<'a>(
     window_bounds: Option<&RectF>,
-    candidates: &[&'a AccessibleTopLevel],
-) -> Option<(&'a AccessibleTopLevel, f64)> {
+    candidates: &[(&'a DiscoveredApp, &'a AccessibleTopLevel)],
+) -> Option<(&'a DiscoveredApp, &'a AccessibleTopLevel, f64)> {
     let window_bounds = window_bounds?;
     if window_bounds.space != CoordinateSpace::DesktopLogical {
         return None;
@@ -97,12 +99,12 @@ fn duplicate_title_winner<'a>(
     let active = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.active || candidate.focused)
+        .filter(|(_, candidate)| candidate.active || candidate.focused)
         .collect::<Vec<_>>();
-    let [winner] = active.as_slice() else {
+    let [(winner_app, winner)] = active.as_slice() else {
         return None;
     };
-    if candidates.iter().any(|candidate| {
+    if candidates.iter().any(|(_, candidate)| {
         candidate
             .bounds
             .as_ref()
@@ -117,12 +119,12 @@ fn duplicate_title_winner<'a>(
     let runner_up_iou = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.object_ref != winner.object_ref)
-        .filter_map(|candidate| candidate.bounds.as_ref())
+        .filter(|(_, candidate)| candidate.object_ref != winner.object_ref)
+        .filter_map(|(_, candidate)| candidate.bounds.as_ref())
         .map(|bounds| rect_iou(window_bounds, bounds))
         .fold(0.0, f64::max);
     (winner_iou >= MIN_BOUNDS_IOU && winner_iou - runner_up_iou >= MIN_BOUNDS_IOU_MARGIN)
-        .then_some((*winner, winner_iou))
+        .then_some((*winner_app, *winner, winner_iou))
 }
 
 fn rect_iou(left: &RectF, right: &RectF) -> f64 {
@@ -148,7 +150,7 @@ fn rect_iou(left: &RectF, right: &RectF) -> f64 {
 /// every app in the session, so a title collision with clearly non-matching
 /// geometry must not silently win.
 fn match_title_candidates<'a>(
-    candidates: &[&'a AccessibleTopLevel],
+    candidates: &[(&'a DiscoveredApp, &'a AccessibleTopLevel)],
     window_bounds: Option<&RectF>,
     pid: Option<u32>,
     corroborate_single: bool,
@@ -159,7 +161,7 @@ fn match_title_candidates<'a>(
         [] => WindowAccessibilityMatch::Unavailable {
             reason: no_match_reason,
         },
-        [single] => {
+        [(app, single)] => {
             let bounds_corroborate = match (window_bounds, single.bounds.as_ref()) {
                 (Some(window_bounds), Some(candidate_bounds))
                     if window_bounds.space == CoordinateSpace::DesktopLogical
@@ -191,6 +193,7 @@ fn match_title_candidates<'a>(
                 }
             } else {
                 WindowAccessibilityMatch::Matched {
+                    app,
                     top_level: single,
                     provenance: MatchProvenance {
                         pid,
@@ -202,7 +205,8 @@ fn match_title_candidates<'a>(
             }
         }
         multiple => match duplicate_title_winner(window_bounds, multiple) {
-            Some((top_level, iou)) => WindowAccessibilityMatch::Matched {
+            Some((app, top_level, iou)) => WindowAccessibilityMatch::Matched {
+                app,
                 top_level,
                 provenance: MatchProvenance {
                     pid,
@@ -234,11 +238,15 @@ fn match_window_accessibility_without_pid<'a>(
         };
     }
 
-    let candidates: Vec<&'a AccessibleTopLevel> = apps
+    let candidates: Vec<(&'a DiscoveredApp, &'a AccessibleTopLevel)> = apps
         .iter()
-        .filter_map(|app| app.top_levels.as_ref())
+        .filter_map(|app| {
+            app.top_levels
+                .as_ref()
+                .map(|top_levels| top_levels.iter().map(move |tl| (app, tl)))
+        })
         .flatten()
-        .filter(|tl| normalize_title(&tl.title) == wanted_title)
+        .filter(|(_, tl)| normalize_title(&tl.title) == wanted_title)
         .collect();
 
     match_title_candidates(
@@ -905,5 +913,44 @@ mod tests {
             match_window_accessibility(&target, &apps),
             WindowAccessibilityMatch::Ambiguous { .. }
         ));
+    }
+
+    #[test]
+    fn matched_window_exposes_correlated_app_desktop_file_id() {
+        let mut browser_app = app(
+            4242,
+            "navigator",
+            vec![top_level(
+                "/org/a11y/browser/frame/1",
+                "Example — Browser",
+                true,
+                true,
+                bounds(0.0, 0.0, 1280.0, 800.0),
+            )],
+        );
+        browser_app.info.desktop_file_id = Some("brave-browser.desktop".to_string());
+        let apps = [browser_app];
+
+        let pid_target = window(4242, "Example — Browser", bounds(0.0, 0.0, 1280.0, 800.0));
+        match match_window_accessibility(&pid_target, &apps) {
+            WindowAccessibilityMatch::Matched { app, .. } => {
+                assert_eq!(
+                    app.info.desktop_file_id.as_deref(),
+                    Some("brave-browser.desktop")
+                );
+            }
+            other => panic!("expected PID-scoped match, got {other:?}"),
+        }
+
+        let pidless_target = pidless_window("Example — Browser", bounds(0.0, 0.0, 1280.0, 800.0));
+        match match_window_accessibility(&pidless_target, &apps) {
+            WindowAccessibilityMatch::Matched { app, .. } => {
+                assert_eq!(
+                    app.info.desktop_file_id.as_deref(),
+                    Some("brave-browser.desktop")
+                );
+            }
+            other => panic!("expected PID-less match, got {other:?}"),
+        }
     }
 }
