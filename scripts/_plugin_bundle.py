@@ -49,7 +49,7 @@ DARWIN_APP_METADATA = (
     DARWIN_APP / "Contents/Info.plist",
     DARWIN_APP / "Contents/_CodeSignature/CodeResources",
 )
-DARWIN_ID = "com.github.becksclair.sky-cua.service"
+DARWIN_ID = "com.heliasar.sky-cua.service"
 DARWIN_LOCAL_ID = f"{DARWIN_ID}.local"
 DARWIN_DEV_ID_OID = "1.2.840.113635.100.6.1.13"
 DARWIN_DEV_ID_CA_OID = "1.2.840.113635.100.6.2.6"

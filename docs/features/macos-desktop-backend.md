@@ -895,7 +895,7 @@ cannot be verified as the installed daemon. Quit it and use the installer.
    run setup and enable only the desired grants, then repeat this step.
 
 The default build signs the service ad hoc with the identifier
-`com.github.becksclair.sky-cua.service.local`. Its
+`com.heliasar.sky-cua.service.local`. Its
 [designated requirement](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
 depends on the build hash. A new build may require fresh consent even with
 the same display name. If a switch is on but doctor still reports missing
@@ -923,7 +923,7 @@ keychain and `SKY_CUA_MACOS_SIGNING_TEAM` to pin a 10-character Apple Team
 ID during verification.
 
 Persistent signed builds use the bundle identifier
-`com.github.becksclair.sky-cua.service`, Hardened Runtime (`--options
+`com.heliasar.sky-cua.service`, Hardened Runtime (`--options
 runtime`), a secure timestamp (`--timestamp`), and an Apple-anchored
 designated requirement (no `cdhash`). Both the installer and the runtime
 client verify the static bundle signature and enforce identity continuity:
