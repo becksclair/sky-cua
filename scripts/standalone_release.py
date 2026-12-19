@@ -63,7 +63,7 @@ from _standalone_topology import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LINUX_TARGET = "linux-x64-glibc"
-PRODUCT_VERSION = "0.12.20"
+PRODUCT_VERSION = "0.12.21"
 SURFACE_SKILL_MAP = {
     "desktop": "computer-use",
     "browser": "browser-use",
