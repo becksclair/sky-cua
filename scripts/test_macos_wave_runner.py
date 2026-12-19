@@ -184,8 +184,13 @@ def test_every_smoke_suite_has_one_place_in_the_wave() -> None:
     assert set(run_wave.WAVE) <= choices
     assert len(set(run_wave.WAVE)) == len(run_wave.WAVE)
     assert not set(run_wave.WAVE) & set(run_wave.NOT_IN_WAVE)
-    # Exclusion needs a host display recording; operator-soak is an opt-in standalone soak.
-    assert verify.SUITES.keys() - set(run_wave.WAVE) == {"exclusion", "operator-soak"}
+    # Exclusion needs a host display recording; operator-soak and upgrade-continuity
+    # are opt-in standalone suites.
+    assert verify.SUITES.keys() - set(run_wave.WAVE) == {
+        "exclusion",
+        "operator-soak",
+        "upgrade-continuity",
+    }
     assert set(run_wave.WAVE) <= verify.SUITES.keys()
     assert {"exclusion", "operator-soak"} <= set(run_wave.NOT_IN_WAVE)
     assert run_wave.SECONDS.keys() <= set(run_wave.WAVE)

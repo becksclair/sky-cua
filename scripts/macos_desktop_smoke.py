@@ -38,6 +38,7 @@ SUITES = (
     "packaging",
     "upgrade",
     "upgrade-denied",
+    "upgrade-continuity",
     "presence",
     "preflight",
     "dialogs",
@@ -131,6 +132,19 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Soak duration in seconds for operator-soak (default: 1800, min: 10)",
     )
+    parser.add_argument(
+        "--continuity-phase",
+        choices=(
+            "pre-consent",
+            "verify-a",
+            "upgrade-a-to-b",
+            "grants-screen-only",
+            "grants-accessibility-only",
+            "grants-all",
+        ),
+        default=None,
+        help="Phase to run for upgrade-continuity",
+    )
     args = parser.parse_args(argv)
 
     # build.sh splits MACOS_QA_SUITE the same way, so one quoted list works for both.
@@ -151,6 +165,10 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("appshot-fence needs at least one warm repetition")
     if (args.repetitions < 1 or args.block < 0) and "effects" in args.suites:
         parser.error("effects needs a nonnegative block and at least one warm repetition")
+    if args.continuity_phase is not None and "upgrade-continuity" not in args.suites:
+        parser.error("--continuity-phase requires upgrade-continuity")
+    if "upgrade-continuity" in args.suites and args.continuity_phase is None:
+        parser.error("upgrade-continuity requires --continuity-phase")
     if args.duration_seconds is not None:
         if "operator-soak" not in args.suites:
             parser.error("--duration-seconds requires operator-soak")
@@ -369,6 +387,16 @@ def run_suite(suite: str, args: argparse.Namespace) -> None:
         CONTROL.mkdir(mode=0o700)
         try:
             run_gestures()
+        finally:
+            shutil.rmtree(CONTROL)
+        return
+    if suite == "upgrade-continuity":
+        from macos_qa.upgrade_continuity import run_upgrade_continuity
+
+        assert args.continuity_phase is not None
+        CONTROL.mkdir(mode=0o700)
+        try:
+            run_upgrade_continuity(args.continuity_phase)
         finally:
             shutil.rmtree(CONTROL)
         return

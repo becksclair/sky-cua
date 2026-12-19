@@ -15,6 +15,15 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "darwin_codesign.rs"]
+mod codesign;
+
+pub use codesign::{
+    DARWIN_LOCAL_SERVICE_BUNDLE_ID, DARWIN_SERVICE_BUNDLE_ID, installed_bundle_root,
+    verify_installed_bundle_signature, verify_peer_code_signature,
+    verify_stale_upgrade_peer_signature,
+};
+
 /// Service location relative to the installed Mac runtime.
 pub const MACOS_SERVICE: &str = "Sky CUA Service.app/Contents/MacOS/sky-cua-service";
 

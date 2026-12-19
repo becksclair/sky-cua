@@ -104,6 +104,10 @@ for suite in "${suites[@]}"; do
             need archive BrowseToolbar engines
             ;;
         upgrade | upgrade-denied) need archive Fixture ;;
+        upgrade-continuity)
+            : "${MACOS_QA_ARCHIVE:?Set the signed Build A archive for upgrade-continuity}"
+            need archive Fixture
+            ;;
         cua | cua-cancellation | cua-denied | cua-screen-only) need archive Fixture ;;
         gestures)
             : "${MACOS_QA_CHROMIUM_APP:?Set the Brave application path}"
@@ -295,6 +299,9 @@ if selected upgrade upgrade-denied; then
 fi
 if selected upgrade-denied || { selected browse && [[ -n ${MACOS_QA_NODE_ONLY:-} ]]; }; then
     put "${MACOS_QA_NODE_ONLY:?Set the #112 component archive}" node-only.tar.gz
+fi
+if selected upgrade-continuity && [[ -n ${MACOS_QA_UPGRADE_ARCHIVE:-} ]]; then
+    put "$MACOS_QA_UPGRADE_ARCHIVE" upgrade-b.tar.gz
 fi
 if needed archive; then
     archive=${archives[0]}

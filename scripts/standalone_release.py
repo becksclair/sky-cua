@@ -787,17 +787,34 @@ def _preserve_darwin_files(source: Path, payload: Path, staged: Path) -> None:
                 shutil.copy2(entry, destination, follow_symlinks=False)
 
 
-def _install_darwin(payload: Path, root: Path, previous: Sequence[Path]) -> None:
+def _install_darwin(
+    payload: Path,
+    root: Path,
+    previous: Sequence[Path],
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
     """Validate a sibling tree before replacing the running installation."""
     with tempfile.TemporaryDirectory(dir=root.parent) as work:
         staged = Path(work) / "new"
         shutil.copytree(payload, staged)
         validate_payload(staged)
-        _plugin_bundle.mark_darwin_service_installed(staged / "bin/runtimes" / DARWIN_ARM64)
+        staged_runtime = staged / "bin/runtimes" / DARWIN_ARM64
+        _plugin_bundle.mark_darwin_service_installed(staged_runtime)
 
-        for source in previous:
+        checked_runtimes: set[Path] = set()
+        for source in (root, *previous):
             if source.exists() and not source.is_dir():
                 raise ValueError(f"refusing to replace unmanaged install root: {source}")
+            existing_runtime = source / "bin/runtimes" / DARWIN_ARM64
+            if existing_runtime.is_dir() and not existing_runtime.is_symlink():
+                resolved_runtime = existing_runtime.resolve()
+                if resolved_runtime not in checked_runtimes:
+                    checked_runtimes.add(resolved_runtime)
+                    _plugin_bundle.verify_darwin_upgrade_compatibility(
+                        existing_runtime, staged_runtime, env=env
+                    )
+        for source in previous:
             if source.is_dir() and not source.is_symlink() and any(source.iterdir()):
                 _preserve_darwin_files(source, payload, staged)
 
@@ -861,7 +878,7 @@ def install_payload(
                 continue
             if link.exists() or link.is_symlink():
                 raise ValueError(f"refusing to replace unmanaged launcher: {link}")
-        _install_darwin(payload_root, install_root, topology.stop_roots)
+        _install_darwin(payload_root, install_root, topology.stop_roots, env=active_env)
     else:
         _plugin_bundle.stop_unix_runtime_processes(list(topology.stop_roots))
         _remove_path(install_root)

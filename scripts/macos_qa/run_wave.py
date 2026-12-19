@@ -117,6 +117,7 @@ NOT_IN_WAVE = (
     "preflight",
     "probes",
     "sampler",
+    "upgrade-continuity",
 )
 
 REPEATED = ("sequence", "checked-effects", "appshot-fence")

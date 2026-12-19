@@ -909,12 +909,31 @@ process before retrying. A doctor response from the same process does not
 confirm a restart. After a restart discard old observations, capture the
 target again and check the effect of one action before continuing.
 
-For a distribution build, set
-`SKY_CUA_MACOS_SIGNING_IDENTITY` to the SHA-1 fingerprint of the Developer ID
-Application certificate at build time. Keep the same signing team and
-`com.github.becksclair.sky-cua.service` identifier across upgrades. The
-installer verifies the packaged signature and manifest before replacement.
-It never signs on the user’s behalf. This does not notarize the archive.
+For a persistent signed build (so macOS TCC grants survive unattended
+upgrades), build on macOS with a valid **Developer ID Application**
+certificate (preferred) or **Apple Development** certificate in the keychain.
+When `SKY_CUA_MACOS_SIGNING_IDENTITY` is unset, the build discovers an
+unambiguous Developer ID Application certificate first, then Apple
+Development, and falls back to ad hoc (`.local`) only when neither is
+present. If multiple certificates exist in the chosen tier, the build fails
+closed rather than guessing; set `SKY_CUA_MACOS_SIGNING_IDENTITY` to the
+40-character certificate SHA-1 fingerprint (or `-` to force an ad hoc
+`.local` build). Set `SKY_CUA_MACOS_SIGNING_KEYCHAIN` to target a specific
+keychain and `SKY_CUA_MACOS_SIGNING_TEAM` to pin a 10-character Apple Team
+ID during verification.
+
+Persistent signed builds use the bundle identifier
+`com.github.becksclair.sky-cua.service`, Hardened Runtime (`--options
+runtime`), a secure timestamp (`--timestamp`), and an Apple-anchored
+designated requirement (no `cdhash`). Both the installer and the runtime
+client verify the static bundle signature and enforce identity continuity:
+an in-place upgrade refuses to downgrade a signed installation to ad hoc
+`.local` or replace it with a different designated requirement unless
+`SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE=1` is set explicitly. The client
+also verifies the live socket peer's dynamic code signature against the
+installed app's designated requirement via `Security.framework` before
+sending requests. The installer never signs on the user’s behalf, and this
+does not notarize the archive.
 
 To check attribution independently, run `just verify-macos-smokes packaging`
 before granting access in a disposable guest. The smoke matches the socket
@@ -1112,6 +1131,33 @@ it would mark every replacement daemon stale as well. The daemon exits after
   restored the counter change. This exercise did not test a Developer ID
   upgrade.
 
+- On 2026-12-19 in a disposable macOS 26.6.2 guest, two distinct
+  `Apple Development`-signed standalone builds (different service SHA-256
+  and CDHash, shared `com.github.becksclair.sky-cua.service` bundle ID,
+  same Apple Team ID, and identical non-`cdhash` designated requirement)
+  passed `packaging` and `upgrade-continuity` end to end. Pre-consent
+  `doctor` attributed non-prompting preflights (`preflight=yes`) to
+  `com.github.becksclair.sky-cua.service` and refused capture with
+  `PermissionRequired` and zero fixture change. After granting Accessibility,
+  Screen Recording and event posting to Build A, both CLI-first and
+  MCP-first orders verified the actual service peer, all desktop doctor
+  checks, a usable window screenshot, and exactly one fixture counter change
+  (sibling unchanged). Performing a normal in-place upgrade from Build A to
+  Build B without altering System Settings or TCC automatically replaced the
+  running Build A daemon and preserved all three effective grants across
+  restart and both client orders (usable screenshot and one fixture change
+  each). The installer rejected an ad hoc `.local` downgrade, an ad hoc
+  signature claiming the persistent bundle ID, and a System-keychain-trusted
+  foreign self-signed certificate while leaving Build B intact; the runtime
+  client rejected both a tampered bundle launch and a foreign socket peer
+  with zero bytes sent. Revoking Screen Recording alone blocked capture with
+  truthful non-prompting diagnostics; revoking Accessibility/event posting
+  alone kept capture working while denying input (`PermissionRequired`,
+  counter unchanged); each re-grant and restart restored the verified action.
+  Same-team Developer ID Application continuity follows the same
+  Apple-anchored designated-requirement path but has not yet been tested
+  with a Developer ID certificate.
+
 An isolated daemon for testing uses a private `HOME` and XDG directories and
 a short `SKY_CUA_SERVICE_SOCKET_PATH`, because an absolute path under a
 deep directory exceeds the 104-byte Unix socket path limit. Swap a rebuilt
@@ -1168,9 +1214,11 @@ service binary into place with a rename, not an in-place overwrite.
   press actions, even after activation. Observation reports the gap and
   never uncovers the window. Electron woke under the same cover. See the
   [cold-start results](../research/2026-12-macos-desktop-probes.md#windows-covered-since-creation).
-- Multiple displays, mixed display scale factors and grant continuity for
-  Developer ID upgrades remain unverified. A changed ad hoc build can
-  require a fresh grant even if System Settings shows both switches on.
+- Multiple displays, mixed display scale factors and same-team Developer ID
+  Application upgrades (once a Developer ID certificate is enrolled) remain
+  unverified; same-identity Apple Development A→B upgrade continuity is
+  verified above. A changed ad hoc build can require a fresh grant even if
+  System Settings shows both switches on.
 - Bare development daemons retain the first launching host’s permissions.
   Installed builds use the app launch path described above.
 - Rebuild staleness is not detected when `SKY_CUA_SERVICE_PATH` points at a

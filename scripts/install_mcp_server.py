@@ -66,6 +66,7 @@ from _plugin_bundle import (
     stop_unix_runtime_processes,
     stop_windows_cache_processes,
     validate_darwin_runtime,
+    verify_darwin_upgrade_compatibility,
 )
 from deploy_freshness import STAMP_SUFFIX
 
@@ -373,7 +374,9 @@ def install_bundle_binaries(bundle_root: Path, target_dir: Path) -> Path:
     platform_id = current_platform()
     installed_client: Path | None = None
     if platform_id == DARWIN_ARM64:
-        validate_darwin_runtime(bundle_root / "bin/runtimes" / platform_id)
+        bundle_runtime = bundle_root / "bin/runtimes" / platform_id
+        validate_darwin_runtime(bundle_runtime)
+        verify_darwin_upgrade_compatibility(target_dir / "bin", bundle_runtime)
         wrapper = bundle_root / "bin/sky-cua-service"
         if not wrapper.is_file():
             raise FileNotFoundError(f"bundle service wrapper not found: {wrapper}")
