@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -939,6 +940,32 @@ def test_sky_box_client_reads_the_documented_contract(
     assert not approver.consent(tmp_path, "screen-recording")
 
 
+def _bounded_sky_box(script: str) -> str:
+    """A mock that cannot fork forever if a test leaves it behind."""
+    return (
+        "#!/bin/sh\n"
+        f"{script}"
+        "echo $$ > group\n"
+        "touch started\n"
+        "tries=0\n"
+        'while [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done\n'
+        "exit 2\n"
+    )
+
+
+def _wait_for(path: Path, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        assert time.monotonic() < deadline, f"timed out waiting for {path.name}"
+        time.sleep(0.01)
+
+
+def _kill_group(group: int | None) -> None:
+    if group is not None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(group, signal.SIGKILL)
+
+
 def test_interrupt_stops_the_whole_sky_box_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -948,12 +975,10 @@ def test_interrupt_stops_the_whole_sky_box_session(
     assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
     assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     program = tmp_path / "sky-box"
-    program.write_text(
-        "#!/bin/sh\ntrap 'touch stopped; exit 1' INT\ntouch started\nwhile :; do sleep 0.1; done\n"
-    )
+    program.write_text(_bounded_sky_box("trap 'touch stopped; exit 1' INT\n"))
     program.chmod(0o755)
     monkeypatch.setattr(run_wave, "SKY_BOX", program)
-    box = SkyBox(0)
+    box = SkyBox(0, interrupt_grace=0.2, terminate_grace=0.2)
     outcome = []
 
     def run() -> None:
@@ -963,15 +988,56 @@ def test_interrupt_stops_the_whole_sky_box_session(
 
     worker = threading.Thread(target=run)
     worker.start()
-    deadline = time.monotonic() + 10
-    while not (tmp_path / "started").exists():
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-    box.interrupt()
-    worker.join(10)
+    group = None
+    try:
+        _wait_for(tmp_path / "started")
+        group = int((tmp_path / "group").read_text())
+        box.interrupt()
+        worker.join(10)
+    finally:
+        if worker.is_alive():
+            _kill_group(group)
+            worker.join(10)
+        elif group is not None:  # Reap any foreground child left in the session.
+            _kill_group(group)
+    assert not worker.is_alive()
     assert outcome and (tmp_path / "stopped").exists() and not box.running
+    with pytest.raises(ProcessLookupError):
+        os.killpg(group, 0)
     with pytest.raises(WaveError, match="interrupted"):
         box.test(tmp_path, Job(("menu",), 0), [], {}, tmp_path / "log")
+
+
+def test_interrupt_escalates_when_the_script_survives_sigint_and_sigterm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "sky-box"
+    program.write_text(_bounded_sky_box("trap 'touch stopped' INT\ntrap '' TERM\n"))
+    program.chmod(0o755)
+    monkeypatch.setattr(run_wave, "SKY_BOX", program)
+    box = SkyBox(0, interrupt_grace=0.05, terminate_grace=0.05)
+    outcome = []
+
+    def run() -> None:
+        with pytest.raises(WaveError, match="without a result") as error:
+            box.test(tmp_path, Job(("menu",), 0), [], {"PATH": "/usr/bin:/bin"}, tmp_path / "log")
+        outcome.append(error)
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    group = None
+    try:
+        _wait_for(tmp_path / "started")
+        group = int((tmp_path / "group").read_text())
+        box.interrupt()
+        worker.join(2)
+        assert not worker.is_alive(), "interrupt left the process group running"
+    finally:
+        _kill_group(group)
+        worker.join(10)
+    assert outcome and (tmp_path / "stopped").exists() and not box.running
+    with pytest.raises(ProcessLookupError):
+        os.killpg(group, 0)
 
 
 def test_every_running_virtual_machine_counts(
