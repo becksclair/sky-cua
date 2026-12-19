@@ -22,7 +22,7 @@ use atspi_connection::AccessibilityConnection;
 
 use crate::atspi::tree::is_null_object_ref;
 
-const MAX_BROWSER_URL_BYTES: usize = 4096;
+pub(crate) const MAX_BROWSER_URL_BYTES: usize = 4096;
 const MAX_SHALLOW_SCAN_NODES: usize = 512;
 const MAX_SHALLOW_SCAN_DEPTH: usize = 12;
 
@@ -281,6 +281,23 @@ pub(crate) fn resolve_browser_url(candidates: &[BrowserUrlCandidate]) -> Option<
     resolve_tier(&toolbar_candidates)
 }
 
+pub(crate) fn toolbar_char_count_within_limit(count: i32) -> bool {
+    count > 0 && count <= MAX_BROWSER_URL_BYTES as i32
+}
+
+pub(crate) fn toolbar_url_from_text_readback(
+    text: &sky_cua_platform::model::ElementTextReadback,
+) -> Option<&str> {
+    if text.truncated
+        || text.content_suppressed
+        || !toolbar_char_count_within_limit(text.character_count)
+    {
+        return None;
+    }
+    let content = text.content.as_deref()?;
+    (content.len() <= MAX_BROWSER_URL_BYTES).then_some(content)
+}
+
 fn resolve_tier(candidates: &[&BrowserUrlCandidate]) -> Option<String> {
     let active: Vec<&BrowserUrlCandidate> = candidates
         .iter()
@@ -300,16 +317,8 @@ fn resolve_tier(candidates: &[&BrowserUrlCandidate]) -> Option<String> {
         return unique_url(&showing);
     }
 
-    let visible: Vec<&BrowserUrlCandidate> = candidates
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.is_visible)
-        .collect();
-    if !visible.is_empty() {
-        return unique_url(&visible);
-    }
-
-    unique_url(candidates)
+    // Fail closed: never fall back to non-showing `visible` or unflagged background tabs.
+    None
 }
 
 fn unique_url(candidates: &[&BrowserUrlCandidate]) -> Option<String> {
@@ -324,9 +333,10 @@ fn unique_url(candidates: &[&BrowserUrlCandidate]) -> Option<String> {
     }
 }
 
-/// Lightweight BFS scan used only when the main DFS tree walk hit `max_nodes`
-/// before encountering any document or toolbar URL candidate (for example, a
-/// browser with a large bookmarks toolbar ahead of the `DocumentWeb` sibling).
+/// Lightweight BFS scan used when the main DFS tree walk hit `max_nodes` or
+/// when extracting a URL from a correlated browser top-level window. Fails
+/// closed (`None`) if the scan hits `MAX_SHALLOW_SCAN_NODES` while unvisited
+/// nodes remain in the queue.
 pub(crate) async fn scan_browser_url_shallow(
     connection: &AccessibilityConnection,
     root: &atspi::ObjectRefOwned,
@@ -337,8 +347,14 @@ pub(crate) async fn scan_browser_url_shallow(
     let mut visited = 0usize;
 
     while let Some((object_ref, in_document, in_chrome_toolbar, depth)) = queue.pop_front() {
-        if visited >= MAX_SHALLOW_SCAN_NODES || depth > MAX_SHALLOW_SCAN_DEPTH {
-            break;
+        if visited >= MAX_SHALLOW_SCAN_NODES {
+            // Queue is still non-empty (we just popped an unvisited node) after
+            // exhausting the node budget; fail closed instead of resolving
+            // partial candidates.
+            return None;
+        }
+        if depth > MAX_SHALLOW_SCAN_DEPTH {
+            continue;
         }
         visited += 1;
 
@@ -406,10 +422,9 @@ pub(crate) async fn scan_browser_url_shallow(
                     && let Ok(proxies) = accessible.proxies().await
                     && let Ok(text) = proxies.text().await
                     && let Ok(count) = text.character_count().await
-                    && count > 0
-                    && let Ok(raw) = text
-                        .get_text(0, count.min(MAX_BROWSER_URL_BYTES as i32))
-                        .await
+                    && toolbar_char_count_within_limit(count)
+                    && let Ok(raw) = text.get_text(0, count).await
+                    && raw.len() <= MAX_BROWSER_URL_BYTES
                     && let Some(candidate) = candidate_from_node(
                         BrowserUrlSource::ToolbarAddressBar,
                         &raw,
@@ -440,9 +455,11 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        BrowserUrlCandidate, BrowserUrlSource, candidate_from_node, document_url_from_attributes,
+        BrowserUrlCandidate, BrowserUrlSource, MAX_BROWSER_URL_BYTES, MAX_SHALLOW_SCAN_DEPTH,
+        MAX_SHALLOW_SCAN_NODES, candidate_from_node, document_url_from_attributes,
         is_address_bar_node, is_document_role, is_known_desktop_browser, is_toolbar_role,
-        resolve_browser_url, validate_browser_url,
+        resolve_browser_url, toolbar_char_count_within_limit, toolbar_url_from_text_readback,
+        validate_browser_url,
     };
 
     #[derive(Debug, Default)]
@@ -780,5 +797,226 @@ mod tests {
                 "expected {good:?} accepted"
             );
         }
+    }
+
+    #[test]
+    fn resolve_tier_rejects_non_showing_visible_and_unflagged_background_tabs() {
+        // Non-showing `visible` background document tab must fail closed.
+        let visible_only_doc = vec![BrowserUrlCandidate {
+            source: BrowserUrlSource::DocumentAttribute,
+            url: "https://background.example.test/".into(),
+            is_active: false,
+            is_showing: false,
+            is_visible: true,
+            inside_document: false,
+        }];
+        assert_eq!(resolve_browser_url(&visible_only_doc), None);
+
+        // Unflagged document tab must fail closed.
+        let unflagged_doc = vec![BrowserUrlCandidate {
+            source: BrowserUrlSource::DocumentAttribute,
+            url: "https://unflagged.example.test/".into(),
+            is_active: false,
+            is_showing: false,
+            is_visible: false,
+            inside_document: false,
+        }];
+        assert_eq!(resolve_browser_url(&unflagged_doc), None);
+
+        // Non-showing `visible` toolbar address bar must also fail closed.
+        let visible_only_toolbar = vec![BrowserUrlCandidate {
+            source: BrowserUrlSource::ToolbarAddressBar,
+            url: "https://hidden-toolbar.example.test/".into(),
+            is_active: false,
+            is_showing: false,
+            is_visible: true,
+            inside_document: false,
+        }];
+        assert_eq!(resolve_browser_url(&visible_only_toolbar), None);
+
+        // Active (even if not showing) or showing candidate is accepted.
+        let active_doc = vec![BrowserUrlCandidate {
+            source: BrowserUrlSource::DocumentAttribute,
+            url: "https://active.example.test/".into(),
+            is_active: true,
+            is_showing: false,
+            is_visible: true,
+            inside_document: false,
+        }];
+        assert_eq!(
+            resolve_browser_url(&active_doc).as_deref(),
+            Some("https://active.example.test/")
+        );
+    }
+
+    #[test]
+    fn oversized_or_truncated_toolbar_text_is_rejected() {
+        use sky_cua_platform::model::ElementTextReadback;
+
+        assert!(toolbar_char_count_within_limit(
+            MAX_BROWSER_URL_BYTES as i32
+        ));
+        assert!(!toolbar_char_count_within_limit(
+            MAX_BROWSER_URL_BYTES as i32 + 1
+        ));
+        assert!(!toolbar_char_count_within_limit(0));
+        assert!(!toolbar_char_count_within_limit(-1));
+
+        let truncated_readback = ElementTextReadback {
+            character_count: (MAX_BROWSER_URL_BYTES + 100) as i32,
+            caret_offset: None,
+            content: Some("https://example.test/prefix".to_string()),
+            content_suppressed: false,
+            truncated: true,
+            selections: Vec::new(),
+        };
+        assert_eq!(toolbar_url_from_text_readback(&truncated_readback), None);
+
+        // Even if character_count were <= limit, truncated=true must fail closed.
+        let flagged_truncated = ElementTextReadback {
+            character_count: 27,
+            caret_offset: None,
+            content: Some("https://example.test/prefix".to_string()),
+            content_suppressed: false,
+            truncated: true,
+            selections: Vec::new(),
+        };
+        assert_eq!(toolbar_url_from_text_readback(&flagged_truncated), None);
+
+        // Suppressed readback must fail closed.
+        let suppressed = ElementTextReadback {
+            character_count: 27,
+            caret_offset: None,
+            content: Some("https://example.test/secret".to_string()),
+            content_suppressed: true,
+            truncated: false,
+            selections: Vec::new(),
+        };
+        assert_eq!(toolbar_url_from_text_readback(&suppressed), None);
+
+        // Exact within-limit non-truncated text is accepted.
+        let valid = ElementTextReadback {
+            character_count: 26,
+            caret_offset: None,
+            content: Some("https://example.test/valid".to_string()),
+            content_suppressed: false,
+            truncated: false,
+            selections: Vec::new(),
+        };
+        assert_eq!(
+            toolbar_url_from_text_readback(&valid),
+            Some("https://example.test/valid")
+        );
+    }
+
+    #[test]
+    fn shallow_scan_fails_closed_when_node_cap_reached_with_non_empty_queue() {
+        use std::collections::VecDeque;
+
+        // Mirror `scan_browser_url_shallow`'s exact BFS loop termination over synthetic nodes.
+        fn shallow_scan_synthetic(root: &SyntheticAtspiNode, max_nodes: usize) -> Option<String> {
+            let mut candidates = Vec::new();
+            let mut queue = VecDeque::new();
+            queue.push_back((root, false, false, 0usize));
+            let mut visited = 0usize;
+
+            while let Some((node, in_document, in_chrome_toolbar, depth)) = queue.pop_front() {
+                if visited >= max_nodes {
+                    return None;
+                }
+                if depth > MAX_SHALLOW_SCAN_DEPTH {
+                    continue;
+                }
+                visited += 1;
+
+                if is_document_role(&node.role) {
+                    if !in_document
+                        && let Some(url) = document_url_from_attributes(&node.doc_attributes)
+                        && let Some(candidate) = candidate_from_node(
+                            BrowserUrlSource::DocumentAttribute,
+                            &url,
+                            &node.state_flags,
+                            false,
+                        )
+                    {
+                        candidates.push(candidate);
+                    }
+                    continue;
+                }
+                if in_document {
+                    continue;
+                }
+                let next_toolbar = in_chrome_toolbar || is_toolbar_role(&node.role);
+                if in_chrome_toolbar
+                    && is_address_bar_node(
+                        &node.role,
+                        node.name.as_deref(),
+                        node.description.as_deref(),
+                    )
+                    && let Some(raw) = node.text_value.as_deref()
+                    && toolbar_char_count_within_limit(raw.chars().count() as i32)
+                    && let Some(candidate) = candidate_from_node(
+                        BrowserUrlSource::ToolbarAddressBar,
+                        raw,
+                        &node.state_flags,
+                        false,
+                    )
+                {
+                    candidates.push(candidate);
+                }
+                if depth < MAX_SHALLOW_SCAN_DEPTH {
+                    for child in &node.children {
+                        queue.push_back((child, false, next_toolbar, depth + 1));
+                    }
+                }
+            }
+            resolve_browser_url(&candidates)
+        }
+
+        // Build a browser frame with a showing document AND > MAX_SHALLOW_SCAN_NODES siblings
+        // so the BFS hits MAX_SHALLOW_SCAN_NODES while nodes remain queued.
+        let mut children = vec![SyntheticAtspiNode {
+            role: "document web".into(),
+            state_flags: vec!["showing".into(), "visible".into()],
+            doc_attributes: HashMap::from([(
+                "DocURL".into(),
+                "https://first.example.test/".into(),
+            )]),
+            ..Default::default()
+        }];
+        for _ in 0..MAX_SHALLOW_SCAN_NODES {
+            children.push(SyntheticAtspiNode {
+                role: "panel".into(),
+                ..Default::default()
+            });
+        }
+        let oversized = SyntheticAtspiNode {
+            role: "frame".into(),
+            children,
+            ..Default::default()
+        };
+        assert_eq!(
+            shallow_scan_synthetic(&oversized, MAX_SHALLOW_SCAN_NODES),
+            None
+        );
+
+        // Within node cap, the same document resolves cleanly.
+        let within_cap = SyntheticAtspiNode {
+            role: "frame".into(),
+            children: vec![SyntheticAtspiNode {
+                role: "document web".into(),
+                state_flags: vec!["showing".into(), "visible".into()],
+                doc_attributes: HashMap::from([(
+                    "DocURL".into(),
+                    "https://first.example.test/".into(),
+                )]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            shallow_scan_synthetic(&within_cap, MAX_SHALLOW_SCAN_NODES).as_deref(),
+            Some("https://first.example.test/")
+        );
     }
 }

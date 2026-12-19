@@ -196,6 +196,21 @@ impl LinuxSequence {
                 let Some(node) = snapshot.elements.get(step.element_index) else {
                     return false;
                 };
+                let Some(backend_ref) = node
+                    .backend_ref
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                else {
+                    return false;
+                };
+                let valid_bounds = node.bounds.as_ref().is_some_and(|bounds| {
+                    bounds.x.is_finite()
+                        && bounds.y.is_finite()
+                        && bounds.width.is_finite()
+                        && bounds.height.is_finite()
+                        && bounds.width > 0.0
+                        && bounds.height > 0.0
+                });
                 node.element_index == step.element_index
                     && matches!(
                         node.role.trim().to_ascii_lowercase().as_str(),
@@ -205,18 +220,24 @@ impl LinuxSequence {
                         .name
                         .as_ref()
                         .is_some_and(|name| self.reversible_presses.contains(name))
-                    && node.backend_ref.is_some()
-                    && node.bounds.is_some()
+                    && valid_bounds
+                    && !node
+                        .text
+                        .as_ref()
+                        .is_some_and(|text| text.content_suppressed)
                     && node.semantic_actions.iter().any(|action| {
                         matches!(
                             action.trim().to_ascii_lowercase().as_str(),
                             "click" | "press" | "activate"
                         )
                     })
-                    && node.state_flags.iter().any(|f| f == "enabled")
+                    && node
+                        .state_flags
+                        .iter()
+                        .any(|f| f.trim().eq_ignore_ascii_case("enabled"))
                     && !node.state_flags.iter().any(|f| {
                         matches!(
-                            f.as_str(),
+                            f.trim().to_ascii_lowercase().as_str(),
                             "offscreen" | "password" | "protection_unknown" | "protected"
                         )
                     })
@@ -224,8 +245,9 @@ impl LinuxSequence {
                         .elements
                         .iter()
                         .filter(|n| {
-                            n.backend_ref == node.backend_ref
-                                || (n.role == node.role && n.name == node.name)
+                            n.backend_ref.as_deref() == Some(backend_ref)
+                                || (n.role.trim().eq_ignore_ascii_case(node.role.trim())
+                                    && n.name == node.name)
                         })
                         .count()
                         == 1
@@ -482,4 +504,36 @@ fn linux_sequence_contract_validates_and_grounds_with_macos_strictness() {
     let mut wrong_window = snap.clone();
     wrong_window.focused_app.as_mut().unwrap().window_handle = Some("win-2".into());
     assert!(!plan.grounded(&wrong_window));
+
+    // Case-insensitive protected/offscreen flags rejected, and mixed-case enabled accepted
+    for flag in ["OFFSCREEN", "Password", "Protection_Unknown", " Protected "] {
+        let mut mixed_case_unsafe = snap.clone();
+        mixed_case_unsafe.elements[0].state_flags.push(flag.into());
+        assert!(
+            !plan.grounded(&mixed_case_unsafe),
+            "expected case-insensitive {flag:?} to fail grounding"
+        );
+    }
+    let mut mixed_case_enabled = snap.clone();
+    mixed_case_enabled.elements[0].state_flags = vec!["ENABLED".into(), "showing".into()];
+    assert!(plan.grounded(&mixed_case_enabled));
+
+    // Suppressed text readback rejected
+    let mut suppressed = snap.clone();
+    suppressed.elements[0].text = Some(super::ElementTextReadback {
+        character_count: 6,
+        caret_offset: None,
+        content: None,
+        content_suppressed: true,
+        truncated: false,
+        selections: Vec::new(),
+    });
+    assert!(!plan.grounded(&suppressed));
+
+    // Blank or whitespace-only backend_ref rejected
+    for blank in [None, Some(String::new()), Some("   ".to_string())] {
+        let mut blank_ref = snap.clone();
+        blank_ref.elements[0].backend_ref = blank;
+        assert!(!plan.grounded(&blank_ref));
+    }
 }

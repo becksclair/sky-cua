@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use sky_cua_platform::model::{
     AppShotEnvelope, AppStateSnapshot, ObservationMark, ObservationReuse,
@@ -33,6 +33,7 @@ pub(crate) enum Claim {
 pub struct SnapshotManager {
     snapshots: HashMap<String, AppStateSnapshot>,
     marks: HashMap<String, (ObservationMark, ObservationReuse)>,
+    consumed_sequences: HashSet<String>,
     order: VecDeque<String>,
     max_snapshots: usize,
     drag_callers: [Option<Caller>; 2],
@@ -47,6 +48,7 @@ impl SnapshotManager {
         Self {
             snapshots: HashMap::new(),
             marks: HashMap::new(),
+            consumed_sequences: HashSet::new(),
             drag_callers: [None; 2],
             order: VecDeque::new(),
             max_snapshots: max_snapshots.max(1),
@@ -59,6 +61,7 @@ impl SnapshotManager {
     pub fn store(&mut self, snapshot: AppStateSnapshot) {
         let snapshot_id = snapshot.snapshot_id.clone();
         self.marks.remove(&snapshot_id);
+        self.consumed_sequences.remove(&snapshot_id);
         self.snapshots.insert(snapshot_id.clone(), snapshot);
         self.order.retain(|id| id != &snapshot_id);
         self.order.push_back(snapshot_id);
@@ -68,6 +71,7 @@ impl SnapshotManager {
             if let Some(oldest) = self.order.pop_front() {
                 self.snapshots.remove(&oldest);
                 self.marks.remove(&oldest);
+                self.consumed_sequences.remove(&oldest);
             }
         }
     }
@@ -161,6 +165,23 @@ impl SnapshotManager {
         self.appshot_order.retain(|key| key != id);
         self.consume_drag_pair();
         Some(shot)
+    }
+
+    /// Returns whether `snapshot_id` has already been consumed by a single-use
+    /// sequence execution.
+    pub(crate) fn is_sequence_consumed(&self, snapshot_id: &str) -> bool {
+        self.consumed_sequences.contains(snapshot_id)
+    }
+
+    /// Mark `snapshot_id` as single-use consumed for sequence execution while
+    /// preserving snapshot ordering so no older snapshot becomes latest.
+    pub(crate) fn consume_sequence_snapshot(&mut self, snapshot_id: &str) -> bool {
+        if !self.is_latest(snapshot_id) || !self.consumed_sequences.insert(snapshot_id.to_string())
+        {
+            return false;
+        }
+        self.consume_drag_pair();
+        true
     }
 
     pub fn appshot(&self, appshot_id: &str) -> Option<&AppShotEnvelope> {
@@ -270,6 +291,23 @@ mod tests {
         assert!(manager.appshot("shot-2").is_none());
         assert_eq!(manager.appshots.len(), 8);
         assert_eq!(manager.appshot_order.len(), 8);
+    }
+
+    #[test]
+    fn sequence_snapshot_consumption_is_single_use_and_preserves_latest_order() {
+        let mut manager = SnapshotManager::new(4);
+        manager.store(snapshot("older"));
+        manager.store(snapshot("latest"));
+
+        assert!(!manager.is_sequence_consumed("latest"));
+        assert!(!manager.consume_sequence_snapshot("older"));
+        assert!(manager.consume_sequence_snapshot("latest"));
+        assert!(manager.is_sequence_consumed("latest"));
+        // Replay fails.
+        assert!(!manager.consume_sequence_snapshot("latest"));
+        // Snapshot order stays intact so "older" never becomes latest.
+        assert!(manager.is_latest("latest"));
+        assert!(!manager.is_latest("older"));
     }
 
     fn appshot(id: &str, window_id: &str, snapshot_id: &str) -> AppShotEnvelope {

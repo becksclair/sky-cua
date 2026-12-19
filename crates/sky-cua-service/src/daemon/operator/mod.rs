@@ -343,6 +343,28 @@ impl ServiceDaemon {
         slot.as_ref().and_then(Control::reserved)
     }
 
+    #[cfg(test)]
+    pub(super) fn reserve_window_for_test(&self, window_id: &str) {
+        let now = Instant::now();
+        let mut machine = Machine::begin(
+            "test-reserved-session".to_string(),
+            (1, 1),
+            MacWindowTarget {
+                pid: 999,
+                window_id: window_id.to_string(),
+            },
+            now,
+        );
+        machine.authorize(Scope::Mutation, Duration::from_secs(60), now);
+        let control = Control(Arc::new(Shared {
+            latest: watch::Sender::new(machine.seq()),
+            machine: Mutex::new(machine),
+            local_monitor: Mutex::new(None),
+        }));
+        let mut slot = self.operator.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(control);
+    }
+
     /// Call with the desktop lane held, before any write that the session did
     /// not admit itself. A write to an unknown window might reach the shared
     /// one, so it is refused too.

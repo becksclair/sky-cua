@@ -11,6 +11,7 @@ use crate::apps::discovery::DiscoveredApp;
 use crate::atspi::browser_url::{
     BrowserUrlSource, candidate_from_node, is_address_bar_node, is_document_role, is_toolbar_role,
     read_document_url, resolve_browser_url, scan_browser_url_shallow,
+    toolbar_url_from_text_readback,
 };
 use crate::atspi::normalize_action;
 
@@ -186,7 +187,7 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
                 browser_url_candidates.push(candidate);
             } else if is_chrome_address_bar
                 && !sensitive
-                && let Some(raw_url) = value.as_deref()
+                && let Some(raw_url) = text.as_ref().and_then(toolbar_url_from_text_readback)
                 && let Some(candidate) = candidate_from_node(
                     BrowserUrlSource::ToolbarAddressBar,
                     raw_url,
@@ -251,17 +252,44 @@ pub(crate) async fn walk_accessible_tree_with_browser_url(
         }
     }
 
-    let browser_url = if !collect_browser_url {
-        None
-    } else if !browser_url_candidates.is_empty() {
-        resolve_browser_url(&browser_url_candidates)
-    } else if nodes.len() >= max_nodes {
-        scan_browser_url_shallow(connection, root).await
-    } else {
-        None
+    let browser_url = match browser_url_walk_resolution(
+        collect_browser_url,
+        nodes.len(),
+        max_nodes,
+        !browser_url_candidates.is_empty(),
+    ) {
+        BrowserUrlWalkResolution::Skip => None,
+        BrowserUrlWalkResolution::ShallowScan => scan_browser_url_shallow(connection, root).await,
+        BrowserUrlWalkResolution::ResolveCandidates => resolve_browser_url(&browser_url_candidates),
     };
 
     (nodes, stats, browser_url)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowserUrlWalkResolution {
+    Skip,
+    ShallowScan,
+    ResolveCandidates,
+}
+
+fn browser_url_walk_resolution(
+    collect_browser_url: bool,
+    nodes_len: usize,
+    max_nodes: usize,
+    has_candidates: bool,
+) -> BrowserUrlWalkResolution {
+    if !collect_browser_url {
+        BrowserUrlWalkResolution::Skip
+    } else if nodes_len >= max_nodes {
+        // Always run the shallow BFS when DFS truncated, even if partial
+        // candidates were collected before hitting max_nodes.
+        BrowserUrlWalkResolution::ShallowScan
+    } else if has_candidates {
+        BrowserUrlWalkResolution::ResolveCandidates
+    } else {
+        BrowserUrlWalkResolution::Skip
+    }
 }
 
 async fn read_text_readback(
@@ -448,8 +476,9 @@ mod tests {
     use sky_cua_platform::model::{ElementNumericValueReadback, ElementTextSelection};
 
     use super::{
-        add_canonical_action_aliases, add_state_inferred_actions, is_sensitive_text_node,
-        readback_summary, shape_text_readback, should_read_numeric_value,
+        BrowserUrlWalkResolution, add_canonical_action_aliases, add_state_inferred_actions,
+        browser_url_walk_resolution, is_sensitive_text_node, readback_summary, shape_text_readback,
+        should_read_numeric_value,
     };
 
     #[test]
@@ -675,5 +704,63 @@ mod tests {
             &["sensitive".to_string()]
         ));
         assert!(!is_sensitive_text_node("text", Some("Search"), &[]));
+    }
+
+    #[test]
+    fn dfs_truncation_always_triggers_shallow_browser_url_scan() {
+        // Even when partial candidates were already collected during DFS,
+        // hitting max_nodes must run the shallow BFS scan instead of resolving
+        // partial DFS candidates.
+        assert_eq!(
+            browser_url_walk_resolution(true, 500, 500, true),
+            BrowserUrlWalkResolution::ShallowScan
+        );
+        assert_eq!(
+            browser_url_walk_resolution(true, 500, 500, false),
+            BrowserUrlWalkResolution::ShallowScan
+        );
+        // Untruncated DFS resolves candidates directly.
+        assert_eq!(
+            browser_url_walk_resolution(true, 120, 500, true),
+            BrowserUrlWalkResolution::ResolveCandidates
+        );
+        assert_eq!(
+            browser_url_walk_resolution(true, 120, 500, false),
+            BrowserUrlWalkResolution::Skip
+        );
+        // Disabled collection always skips.
+        assert_eq!(
+            browser_url_walk_resolution(false, 500, 500, true),
+            BrowserUrlWalkResolution::Skip
+        );
+    }
+
+    #[test]
+    fn truncated_text_readback_is_rejected_for_toolbar_browser_url() {
+        let truncated = shape_text_readback(
+            5000,
+            None,
+            Some("https://example.test/truncated".to_string()),
+            Vec::new(),
+            false,
+        );
+        assert!(truncated.truncated);
+        assert_eq!(
+            crate::atspi::browser_url::toolbar_url_from_text_readback(&truncated),
+            None
+        );
+
+        let complete = shape_text_readback(
+            29,
+            None,
+            Some("https://example.test/complete".to_string()),
+            Vec::new(),
+            false,
+        );
+        assert!(!complete.truncated);
+        assert_eq!(
+            crate::atspi::browser_url::toolbar_url_from_text_readback(&complete),
+            Some("https://example.test/complete")
+        );
     }
 }

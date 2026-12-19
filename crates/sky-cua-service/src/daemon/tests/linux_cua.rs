@@ -3,12 +3,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use sky_cua_platform::backend::DesktopBackend;
-use sky_cua_platform::diagnostics::BackendError;
+use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
 use sky_cua_platform::model::{
-    ActionName, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppStateSnapshot,
-    CaptureScreenMode, CoordinateSpace, CuaRequestContext, ElementNode, EnvironmentInfo,
-    FocusedApp, LinuxSequence, MacEffect, MacEffectOutcome, MacSequenceStep, MacSequenceStop,
-    RectF, ServiceRequest, ServiceResponse, WindowInfo, WindowTarget,
+    ActionName, ActionOutcome, ActionRequest, AppInfo, AppSelector, AppShotActionSnapshot,
+    AppShotCapture, AppShotConsistency, AppShotCoverage, AppShotEnvelope, AppShotTrigger,
+    AppStateSnapshot, CaptureScreenMode, ContentPersistence, ContentRef, ContentSource,
+    CoordinateSpace, CuaRequestContext, ElementNode, EnvironmentInfo, FocusedApp, LinuxSequence,
+    MacEffect, MacEffectOutcome, MacSequenceStep, MacSequenceStop, RectF, ServiceRequest,
+    ServiceResponse, WindowInfo, WindowTarget,
 };
 
 use super::{available_capabilities, daemon_with_backend, environment};
@@ -53,6 +55,11 @@ struct ScriptedLinuxState {
     action_calls: usize,
     polls_since_action: usize,
     window_state_calls: usize,
+    drag_stays_in_window: bool,
+    execute_error: Option<BackendErrorCode>,
+    dispatched_elements: Vec<Option<ElementNode>>,
+    list_windows_calls_after_action: usize,
+    confirm_list_delay_ms: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -162,6 +169,11 @@ impl ScriptedLinuxBackend {
                 action_calls: 0,
                 polls_since_action: 0,
                 window_state_calls: 0,
+                drag_stays_in_window: false,
+                execute_error: None,
+                dispatched_elements: Vec::new(),
+                list_windows_calls_after_action: 0,
+                confirm_list_delay_ms: None,
             })),
         }
     }
@@ -230,26 +242,37 @@ impl DesktopBackend for ScriptedLinuxBackend {
     }
 
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, BackendError> {
-        let mut state = self.state.lock().unwrap();
-        if state.action_calls > 0 {
-            let polls = state.polls_since_action;
-            match state.behavior.clone() {
-                PostWriteBehavior::TransitionTitle {
-                    delay_polls,
-                    next_title,
-                } if polls >= delay_polls => {
-                    state.windows[0].title = Some(next_title);
+        let (windows, delay_ms) = {
+            let mut state = self.state.lock().unwrap();
+            let mut delay_ms = None;
+            if state.action_calls > 0 {
+                state.list_windows_calls_after_action += 1;
+                if state.list_windows_calls_after_action >= 2 {
+                    delay_ms = state.confirm_list_delay_ms;
                 }
-                PostWriteBehavior::LoseFocus => {
-                    state.windows[0].focused = false;
+                let polls = state.polls_since_action;
+                match state.behavior.clone() {
+                    PostWriteBehavior::TransitionTitle {
+                        delay_polls,
+                        next_title,
+                    } if polls >= delay_polls => {
+                        state.windows[0].title = Some(next_title);
+                    }
+                    PostWriteBehavior::LoseFocus => {
+                        state.windows[0].focused = false;
+                    }
+                    PostWriteBehavior::ChangePid(pid) => {
+                        state.windows[0].pid = Some(pid);
+                    }
+                    _ => {}
                 }
-                PostWriteBehavior::ChangePid(pid) => {
-                    state.windows[0].pid = Some(pid);
-                }
-                _ => {}
             }
+            (state.windows.clone(), delay_ms)
+        };
+        if let Some(ms) = delay_ms {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
-        Ok(state.windows.clone())
+        Ok(windows)
     }
 
     async fn get_app_state(
@@ -318,11 +341,20 @@ impl DesktopBackend for ScriptedLinuxBackend {
         Ok(self.snapshot_for(&current_window))
     }
 
-    async fn execute_action(&self, _request: ActionRequest) -> Result<ActionOutcome, BackendError> {
+    fn drag_stays_in_window(&self, _request: &ActionRequest) -> bool {
+        self.state.lock().unwrap().drag_stays_in_window
+    }
+
+    async fn execute_action(&self, request: ActionRequest) -> Result<ActionOutcome, BackendError> {
         let mut state = self.state.lock().unwrap();
         let call_idx = state.action_calls;
         state.action_calls += 1;
         state.polls_since_action = 0;
+        state.list_windows_calls_after_action = 0;
+        state.dispatched_elements.push(request.resolved_element);
+        if let Some(code) = state.execute_error {
+            return Err(BackendError::new(code, "simulated backend refusal"));
+        }
         if let PostWriteBehavior::ScriptedTitles(titles) = state.behavior.clone()
             && let Some(next_title) = titles.get(call_idx)
         {
@@ -873,4 +905,825 @@ async fn linux_sequence_completes_verified_steps_and_stops_closed_on_failure() {
     assert!(
         matches!(resp3, ServiceResponse::Error { code, .. } if code == "SKY_CUA_INVALID_ARGUMENT")
     );
+}
+
+fn make_test_appshot(
+    appshot_id: &str,
+    snapshot_id: &str,
+    window_id: &str,
+    session_id: &str,
+    semantics_complete: bool,
+    projection_truncated: bool,
+) -> AppShotEnvelope {
+    AppShotEnvelope {
+        appshot_id: appshot_id.to_string(),
+        trigger: AppShotTrigger::Observe,
+        captured_at: chrono::Utc::now(),
+        consistency: AppShotConsistency::Stable,
+        capture: AppShotCapture::Desktop {
+            app_id: "org.example.App".to_string(),
+            window_id: window_id.to_string(),
+            title: Some("Start".to_string()),
+            bounds: RectF {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 600.0,
+                space: CoordinateSpace::DesktopLogical,
+            },
+            semantic_projection: json!({}),
+        },
+        image: ContentRef {
+            content_id: format!("content-{appshot_id}"),
+            device_id: None,
+            link_epoch: None,
+            mime_type: "image/webp".to_string(),
+            filename: None,
+            size_bytes: 1,
+            sha256: "00".repeat(32),
+            source: ContentSource::Screenshot,
+            expires_at_ms: None,
+            persistence: ContentPersistence::Temporary,
+        },
+        action_snapshot: AppShotActionSnapshot {
+            snapshot_id: snapshot_id.to_string(),
+            session_id: Some(session_id.to_string()),
+            subject_generation: None,
+        },
+        coverage: AppShotCoverage {
+            pixels_complete: true,
+            semantics_complete,
+            secure_regions_redacted: false,
+            projection_truncated,
+            total_semantic_nodes: Some(5),
+            projected_semantic_nodes: Some(5),
+        },
+        capability_profile_id: "desktop:linux".to_string(),
+        observation: None,
+        diagnostics: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn s1_linux_action_enforces_effect_action_element_and_reserved_window_hardening() {
+    let backend = ScriptedLinuxBackend::new(PostWriteBehavior::TransitionTitle {
+        delay_polls: 1,
+        next_title: "North".into(),
+    });
+    {
+        let mut st = backend.state.lock().unwrap();
+        let mut protected_btn = make_button(5, "Secret", ":1.42:/org/a11y/atspi/accessible/15");
+        protected_btn.state_flags.push("protected".into());
+        st.elements.push(protected_btn);
+        let mut offscreen_btn = make_button(6, "Hidden", ":1.42:/org/a11y/atspi/accessible/16");
+        offscreen_btn.state_flags.push("offscreen".into());
+        st.elements.push(offscreen_btn);
+    }
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let ServiceResponse::GetAppStateForWindow { snapshot } = daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: target_win1(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+
+    // 1. Disallowed actions with effect.is_some() are rejected.
+    for action in [
+        ActionName::TypeText,
+        ActionName::PressKey,
+        ActionName::Drag,
+        ActionName::Scroll,
+        ActionName::Move,
+        ActionName::FocusElement,
+    ] {
+        let mut req = click_req(&snapshot.snapshot_id, 0);
+        req.action = action;
+        let resp = daemon
+            .handle(ServiceRequest::LinuxAction {
+                context: None,
+                window: target_win1(),
+                snapshot_id: snapshot.snapshot_id.clone(),
+                request: req,
+                effect: Some(MacEffect::WindowTitle {
+                    expected: "North".into(),
+                }),
+                post_action_sleep_ms: None,
+            })
+            .await;
+        assert!(
+            matches!(&resp, ServiceResponse::Error { code, .. } if code == "SKY_CUA_INVALID_ARGUMENT"),
+            "expected disallowed action with effect to fail, got {resp:?}"
+        );
+    }
+
+    // 2. Allowed action with effect.is_some() but missing element_index is rejected.
+    let mut missing_idx = click_req(&snapshot.snapshot_id, 0);
+    missing_idx.element_index = None;
+    let resp = daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: None,
+            window: target_win1(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            request: missing_idx,
+            effect: Some(MacEffect::WindowTitle {
+                expected: "North".into(),
+            }),
+            post_action_sleep_ms: None,
+        })
+        .await;
+    assert!(
+        matches!(resp, ServiceResponse::Error { code, .. } if code == "SKY_CUA_INVALID_ARGUMENT")
+    );
+
+    // 3. element_identifier in request.arguments is rejected when effect.is_some().
+    let mut with_ident = click_req(&snapshot.snapshot_id, 0);
+    with_ident.arguments = json!({ "element_identifier": ":1.42:/org/a11y/atspi/accessible/10" });
+    let resp = daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: None,
+            window: target_win1(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            request: with_ident,
+            effect: Some(MacEffect::WindowTitle {
+                expected: "North".into(),
+            }),
+            post_action_sleep_ms: None,
+        })
+        .await;
+    assert!(
+        matches!(resp, ServiceResponse::Error { code, .. } if code == "SKY_CUA_INVALID_ARGUMENT")
+    );
+
+    // 4. Protected or offscreen resolved_element is rejected before dispatch when effect.is_some().
+    for idx in [5usize, 6usize] {
+        let resp = daemon
+            .handle(ServiceRequest::LinuxAction {
+                context: None,
+                window: target_win1(),
+                snapshot_id: snapshot.snapshot_id.clone(),
+                request: click_req(&snapshot.snapshot_id, idx),
+                effect: Some(MacEffect::WindowTitle {
+                    expected: "North".into(),
+                }),
+                post_action_sleep_ms: None,
+            })
+            .await;
+        assert!(
+            matches!(&resp, ServiceResponse::Error { code, .. } if code == "SnapshotStale"),
+            "expected protected/offscreen element {idx} rejected, got {resp:?}"
+        );
+    }
+
+    // 5. Window-targeting override keys in request.arguments are unconditionally rejected.
+    for key in [
+        "window_id",
+        "pid",
+        "app_id",
+        "wm_class",
+        "title",
+        "window_title",
+        "desktop_file_id",
+        "tty",
+        "terminal_pid",
+        "terminal_command",
+        "terminal_cwd",
+    ] {
+        let mut req = click_req(&snapshot.snapshot_id, 0);
+        req.arguments = json!({ key: "win-reserved" });
+        let resp = daemon
+            .handle(ServiceRequest::LinuxAction {
+                context: None,
+                window: target_win1(),
+                snapshot_id: snapshot.snapshot_id.clone(),
+                request: req,
+                effect: None,
+                post_action_sleep_ms: None,
+            })
+            .await;
+        assert!(
+            matches!(&resp, ServiceResponse::Error { code, .. } if code == "SKY_CUA_INVALID_ARGUMENT"),
+            "expected forbidden arg key {key} rejected, got {resp:?}"
+        );
+    }
+    assert_eq!(backend.state.lock().unwrap().action_calls, 0);
+
+    // 6. Drag leaving an unreserved window is blocked when another window is reserved.
+    daemon.reserve_window_for_test("win-reserved");
+    let mut drag_req = click_req(&snapshot.snapshot_id, 0);
+    drag_req.action = ActionName::Drag;
+    let blocked_drag = daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: None,
+            window: target_win1(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            request: drag_req.clone(),
+            effect: None,
+            post_action_sleep_ms: None,
+        })
+        .await;
+    assert!(
+        matches!(&blocked_drag, ServiceResponse::Error { code, .. } if code == "WindowInOperatorSession"),
+        "expected leaving drag blocked by reserved window, got {blocked_drag:?}"
+    );
+    assert_eq!(backend.state.lock().unwrap().action_calls, 0);
+
+    // When backend confirms drag stays inside win-1, it is permitted.
+    backend.state.lock().unwrap().drag_stays_in_window = true;
+    let allowed_drag = daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: None,
+            window: target_win1(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            request: drag_req,
+            effect: None,
+            post_action_sleep_ms: None,
+        })
+        .await;
+    assert!(
+        matches!(allowed_drag, ServiceResponse::LinuxAction { outcome, .. } if outcome.success)
+    );
+    assert_eq!(backend.state.lock().unwrap().action_calls, 1);
+}
+
+#[tokio::test]
+async fn s2_linux_sequence_grounds_before_consuming_checks_appshot_coverage_and_blocks_replay() {
+    let backend = ScriptedLinuxBackend::new(PostWriteBehavior::ScriptedTitles(vec![
+        "North".into(),
+        "South".into(),
+    ]));
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let ServiceResponse::GetAppStateForWindow { snapshot } = daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: target_win1(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+
+    // Store three AppShots for this snapshot: incomplete, truncated, and valid.
+    {
+        let mut snapshots = daemon.snapshots.lock().await;
+        snapshots.store_appshot(make_test_appshot(
+            "shot-incomplete",
+            &snapshot.snapshot_id,
+            "win-1",
+            "s1",
+            false,
+            false,
+        ));
+        snapshots.store_appshot(make_test_appshot(
+            "shot-truncated",
+            &snapshot.snapshot_id,
+            "win-1",
+            "s1",
+            true,
+            true,
+        ));
+        snapshots.store_appshot(make_test_appshot(
+            "shot-valid",
+            &snapshot.snapshot_id,
+            "win-1",
+            "s1",
+            true,
+            false,
+        ));
+    }
+
+    let valid_plan = LinuxSequence {
+        window: target_win1(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        deadline_unix_ms: deadline_in_ms(4_000),
+        background_only: false,
+        reversible_presses: vec!["North".into(), "South".into()],
+        steps: vec![
+            MacSequenceStep {
+                id: 1,
+                element_index: 0,
+                effect: MacEffect::WindowTitle {
+                    expected: "North".into(),
+                },
+            },
+            MacSequenceStep {
+                id: 2,
+                element_index: 1,
+                effect: MacEffect::WindowTitle {
+                    expected: "South".into(),
+                },
+            },
+        ],
+    };
+
+    // 1. Incomplete and truncated AppShots are refused without burning anything.
+    for (idx, bad_shot) in ["shot-incomplete", "shot-truncated"]
+        .into_iter()
+        .enumerate()
+    {
+        let resp = daemon
+            .handle(ServiceRequest::LinuxSequence {
+                context: Some(CuaRequestContext {
+                    session_id: "s1".into(),
+                    turn_id: format!("bad-{idx}"),
+                    appshot_id: Some(bad_shot.into()),
+                    deadline_ms: Some(4_000),
+                }),
+                plan: Box::new(valid_plan.clone()),
+            })
+            .await;
+        let ServiceResponse::LinuxSequence { receipt, .. } = resp else {
+            panic!("expected LinuxSequence response, got {resp:?}");
+        };
+        assert_eq!(receipt.stop, MacSequenceStop::Refused, "{bad_shot}");
+        assert_eq!(backend.state.lock().unwrap().action_calls, 0);
+    }
+
+    // 2. An ungrounded plan with the VALID AppShot is refused WITHOUT burning `shot-valid`.
+    let mut ungrounded_plan = valid_plan.clone();
+    ungrounded_plan.reversible_presses = vec!["DoesNotExist".into()];
+    let resp = daemon
+        .handle(ServiceRequest::LinuxSequence {
+            context: Some(CuaRequestContext {
+                session_id: "s1".into(),
+                turn_id: "ungrounded".into(),
+                appshot_id: Some("shot-valid".into()),
+                deadline_ms: Some(4_000),
+            }),
+            plan: Box::new(ungrounded_plan),
+        })
+        .await;
+    let ServiceResponse::LinuxSequence { receipt, .. } = resp else {
+        panic!("expected LinuxSequence response, got {resp:?}");
+    };
+    assert_eq!(receipt.stop, MacSequenceStop::Refused);
+    assert!(
+        daemon
+            .snapshots
+            .lock()
+            .await
+            .appshot("shot-valid")
+            .is_some(),
+        "ungrounded plan must not burn a valid AppShot"
+    );
+
+    // 3. The valid plan using `shot-valid` now succeeds.
+    let resp = daemon
+        .handle(ServiceRequest::LinuxSequence {
+            context: Some(CuaRequestContext {
+                session_id: "s1".into(),
+                turn_id: "valid".into(),
+                appshot_id: Some("shot-valid".into()),
+                deadline_ms: Some(4_000),
+            }),
+            plan: Box::new(valid_plan.clone()),
+        })
+        .await;
+    let ServiceResponse::LinuxSequence { receipt, .. } = resp else {
+        panic!("expected LinuxSequence response, got {resp:?}");
+    };
+    assert_eq!(receipt.stop, MacSequenceStop::Complete);
+    assert_eq!(backend.state.lock().unwrap().action_calls, 2);
+
+    // 4. Replaying the same snapshot_id WITHOUT context/appshot_id is unconditionally refused!
+    let replay = daemon
+        .handle(ServiceRequest::LinuxSequence {
+            context: None,
+            plan: Box::new(valid_plan),
+        })
+        .await;
+    let ServiceResponse::LinuxSequence { receipt, .. } = replay else {
+        panic!("expected LinuxSequence response, got {replay:?}");
+    };
+    assert_eq!(receipt.stop, MacSequenceStop::Refused);
+    assert_eq!(backend.state.lock().unwrap().action_calls, 2);
+}
+
+#[tokio::test]
+async fn s4_rejects_zero_pid_and_terminal_fields_and_preserves_immutable_identity_on_title_change()
+{
+    let backend = ScriptedLinuxBackend::new(PostWriteBehavior::TransitionTitle {
+        delay_polls: 1,
+        next_title: "North".into(),
+    });
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+
+    let bad_targets = [
+        WindowTarget {
+            window_id: Some("win-1".into()),
+            pid: Some(0),
+            ..Default::default()
+        },
+        WindowTarget {
+            window_id: Some("win-1".into()),
+            tty: Some("/dev/pts/1".into()),
+            ..Default::default()
+        },
+        WindowTarget {
+            window_id: Some("win-1".into()),
+            terminal_pid: Some(0),
+            ..Default::default()
+        },
+        WindowTarget {
+            window_id: Some("win-1".into()),
+            terminal_pid: Some(1234),
+            ..Default::default()
+        },
+        WindowTarget {
+            window_id: Some("win-1".into()),
+            terminal_command: Some("bash".into()),
+            ..Default::default()
+        },
+        WindowTarget {
+            window_id: Some("win-1".into()),
+            terminal_cwd: Some("/tmp".into()),
+            ..Default::default()
+        },
+    ];
+
+    for bad in &bad_targets {
+        let resp = daemon
+            .handle(ServiceRequest::GetAppStateForWindow {
+                target: bad.clone(),
+                capture_screen: CaptureScreenMode::Never,
+            })
+            .await;
+        assert!(
+            matches!(&resp, ServiceResponse::Error { code, .. } if code == "InvalidRequest"),
+            "expected GetAppStateForWindow to reject {bad:?}, got {resp:?}"
+        );
+    }
+
+    // Valid snapshot with caller-supplied title on WindowTarget.
+    let mut titled_target = target_win1();
+    titled_target.title = Some("Start".into());
+    let ServiceResponse::GetAppStateForWindow { snapshot } = daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: titled_target.clone(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+
+    for bad in &bad_targets {
+        let resp = daemon
+            .handle(ServiceRequest::LinuxAction {
+                context: None,
+                window: bad.clone(),
+                snapshot_id: snapshot.snapshot_id.clone(),
+                request: click_req(&snapshot.snapshot_id, 0),
+                effect: None,
+                post_action_sleep_ms: None,
+            })
+            .await;
+        assert!(
+            matches!(&resp, ServiceResponse::Error { code, .. } if code == "SKY_CUA_INVALID_ARGUMENT"),
+            "expected LinuxAction to reject {bad:?}, got {resp:?}"
+        );
+    }
+
+    // WindowTitle effect succeeds even when the caller supplied `window.title = Some("Start")`!
+    let resp = daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: None,
+            window: titled_target.clone(),
+            snapshot_id: snapshot.snapshot_id.clone(),
+            request: click_req(&snapshot.snapshot_id, 0),
+            effect: Some(MacEffect::WindowTitle {
+                expected: "North".into(),
+            }),
+            post_action_sleep_ms: None,
+        })
+        .await;
+    let ServiceResponse::LinuxAction {
+        effect: Some(receipt),
+        outcome,
+        ..
+    } = resp
+    else {
+        panic!("expected LinuxAction verified response, got {resp:?}");
+    };
+    assert_eq!(receipt.outcome, MacEffectOutcome::Verified);
+    assert!(outcome.success);
+
+    // LinuxSequence with caller-supplied `window.title = Some("Start")` completes across title mutations.
+    let seq_backend = ScriptedLinuxBackend::new(PostWriteBehavior::ScriptedTitles(vec![
+        "North".into(),
+        "South".into(),
+    ]));
+    let seq_daemon = daemon_with_backend(Box::new(seq_backend));
+    let ServiceResponse::GetAppStateForWindow { snapshot: seq_snap } = seq_daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: titled_target.clone(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+    let seq_plan = LinuxSequence {
+        window: titled_target,
+        snapshot_id: seq_snap.snapshot_id.clone(),
+        deadline_unix_ms: deadline_in_ms(4_000),
+        background_only: false,
+        reversible_presses: vec!["North".into(), "South".into()],
+        steps: vec![
+            MacSequenceStep {
+                id: 1,
+                element_index: 0,
+                effect: MacEffect::WindowTitle {
+                    expected: "North".into(),
+                },
+            },
+            MacSequenceStep {
+                id: 2,
+                element_index: 1,
+                effect: MacEffect::WindowTitle {
+                    expected: "South".into(),
+                },
+            },
+        ],
+    };
+    let seq_resp = seq_daemon
+        .handle(ServiceRequest::LinuxSequence {
+            context: None,
+            plan: Box::new(seq_plan),
+        })
+        .await;
+    let ServiceResponse::LinuxSequence { receipt, .. } = seq_resp else {
+        panic!("expected LinuxSequence response, got {seq_resp:?}");
+    };
+    assert_eq!(receipt.stop, MacSequenceStop::Complete);
+    assert_eq!(receipt.verified.len(), 2);
+}
+
+#[tokio::test]
+async fn s6_live_button_dispatch_bounds_guard_post_dispatch_errors_and_deadline_guard() {
+    // 1. Sequence dispatches live_button (not stale orig_node) and rejects missing/shifted bounds.
+    let backend = ScriptedLinuxBackend::new(PostWriteBehavior::ScriptedTitles(vec![
+        "North".into(),
+        "South".into(),
+    ]));
+    let daemon = daemon_with_backend(Box::new(backend.clone()));
+    let ServiceResponse::GetAppStateForWindow { snapshot } = daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: target_win1(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+
+    // Mutate live button 0 to have fresh description & focused state (within 1px bounds).
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.elements[0].description = Some("live-updated".into());
+        st.elements[0].state_flags.push("focused".into());
+        if let Some(bounds) = st.elements[0].bounds.as_mut() {
+            bounds.x += 1.0;
+        }
+    }
+    let plan = LinuxSequence {
+        window: target_win1(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        deadline_unix_ms: deadline_in_ms(4_000),
+        background_only: false,
+        reversible_presses: vec!["North".into(), "South".into()],
+        steps: vec![
+            MacSequenceStep {
+                id: 1,
+                element_index: 0,
+                effect: MacEffect::WindowTitle {
+                    expected: "North".into(),
+                },
+            },
+            MacSequenceStep {
+                id: 2,
+                element_index: 1,
+                effect: MacEffect::WindowTitle {
+                    expected: "South".into(),
+                },
+            },
+        ],
+    };
+    let resp = daemon
+        .handle(ServiceRequest::LinuxSequence {
+            context: None,
+            plan: Box::new(plan),
+        })
+        .await;
+    let ServiceResponse::LinuxSequence { receipt, .. } = resp else {
+        panic!("expected LinuxSequence response, got {resp:?}");
+    };
+    assert_eq!(receipt.stop, MacSequenceStop::Complete);
+    let dispatched = backend.state.lock().unwrap().dispatched_elements[0]
+        .clone()
+        .expect("step 0 resolved element");
+    assert_eq!(dispatched.description.as_deref(), Some("live-updated"));
+    assert_eq!(dispatched.bounds.as_ref().map(|b| b.x), Some(11.0));
+
+    // Missing or drastically shifted live bounds must refuse before dispatch.
+    for (label, mutated_bounds) in [
+        ("missing_bounds", None),
+        (
+            "shifted_bounds",
+            Some(RectF {
+                x: 500.0,
+                y: 400.0,
+                width: 80.0,
+                height: 30.0,
+                space: CoordinateSpace::DesktopLogical,
+            }),
+        ),
+        (
+            "zero_width_bounds",
+            Some(RectF {
+                x: 10.0,
+                y: 10.0,
+                width: 0.0,
+                height: 30.0,
+                space: CoordinateSpace::DesktopLogical,
+            }),
+        ),
+    ] {
+        let b = ScriptedLinuxBackend::new(PostWriteBehavior::ScriptedTitles(vec![
+            "North".into(),
+            "South".into(),
+        ]));
+        let d = daemon_with_backend(Box::new(b.clone()));
+        let ServiceResponse::GetAppStateForWindow { snapshot: snap } = d
+            .handle(ServiceRequest::GetAppStateForWindow {
+                target: target_win1(),
+                capture_screen: CaptureScreenMode::Never,
+            })
+            .await
+        else {
+            panic!("expected snapshot for {label}");
+        };
+        b.state.lock().unwrap().elements[0].bounds = mutated_bounds;
+        let p = LinuxSequence {
+            window: target_win1(),
+            snapshot_id: snap.snapshot_id.clone(),
+            deadline_unix_ms: deadline_in_ms(4_000),
+            background_only: false,
+            reversible_presses: vec!["North".into(), "South".into()],
+            steps: vec![
+                MacSequenceStep {
+                    id: 1,
+                    element_index: 0,
+                    effect: MacEffect::WindowTitle {
+                        expected: "North".into(),
+                    },
+                },
+                MacSequenceStep {
+                    id: 2,
+                    element_index: 1,
+                    effect: MacEffect::WindowTitle {
+                        expected: "South".into(),
+                    },
+                },
+            ],
+        };
+        let r = d
+            .handle(ServiceRequest::LinuxSequence {
+                context: None,
+                plan: Box::new(p),
+            })
+            .await;
+        let ServiceResponse::LinuxSequence { receipt, .. } = r else {
+            panic!("expected LinuxSequence response for {label}, got {r:?}");
+        };
+        assert_eq!(receipt.stop, MacSequenceStop::Refused, "{label}");
+        assert_eq!(b.state.lock().unwrap().action_calls, 0, "{label}");
+    }
+
+    // 2. ActionRequiresPhysicalInput and ActionUnsupportedForEnvironment are NOT pre-write refusals.
+    for err_code in [
+        BackendErrorCode::ActionRequiresPhysicalInput,
+        BackendErrorCode::ActionUnsupportedForEnvironment,
+    ] {
+        let b = ScriptedLinuxBackend::new(PostWriteBehavior::NoChange);
+        b.state.lock().unwrap().execute_error = Some(err_code);
+        let d = daemon_with_backend(Box::new(b));
+        let ServiceResponse::GetAppStateForWindow { snapshot: snap } = d
+            .handle(ServiceRequest::GetAppStateForWindow {
+                target: target_win1(),
+                capture_screen: CaptureScreenMode::Never,
+            })
+            .await
+        else {
+            panic!("expected snapshot");
+        };
+
+        let act_resp = d
+            .handle(ServiceRequest::LinuxAction {
+                context: None,
+                window: target_win1(),
+                snapshot_id: snap.snapshot_id.clone(),
+                request: click_req(&snap.snapshot_id, 0),
+                effect: Some(MacEffect::WindowTitle {
+                    expected: "North".into(),
+                }),
+                post_action_sleep_ms: None,
+            })
+            .await;
+        let ServiceResponse::LinuxAction {
+            effect: Some(receipt),
+            outcome,
+            ..
+        } = act_resp
+        else {
+            panic!("expected Unknown LinuxAction for {err_code:?}, got {act_resp:?}");
+        };
+        assert_eq!(receipt.outcome, MacEffectOutcome::Unknown);
+        assert!(receipt.possible_write);
+        assert_eq!(outcome.code, "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
+
+        // Same check on LinuxSequence -> Stop::Unknown + last_possible_write = Some(1).
+        let seq_resp = d
+            .handle(ServiceRequest::LinuxSequence {
+                context: None,
+                plan: Box::new(LinuxSequence {
+                    window: target_win1(),
+                    snapshot_id: snap.snapshot_id.clone(),
+                    deadline_unix_ms: deadline_in_ms(4_000),
+                    background_only: false,
+                    reversible_presses: vec!["North".into(), "South".into()],
+                    steps: vec![
+                        MacSequenceStep {
+                            id: 1,
+                            element_index: 0,
+                            effect: MacEffect::WindowTitle {
+                                expected: "North".into(),
+                            },
+                        },
+                        MacSequenceStep {
+                            id: 2,
+                            element_index: 1,
+                            effect: MacEffect::WindowTitle {
+                                expected: "South".into(),
+                            },
+                        },
+                    ],
+                }),
+            })
+            .await;
+        let ServiceResponse::LinuxSequence { receipt, .. } = seq_resp else {
+            panic!("expected LinuxSequence response for {err_code:?}, got {seq_resp:?}");
+        };
+        assert_eq!(receipt.stop, MacSequenceStop::Unknown);
+        assert_eq!(receipt.last_possible_write, Some(1));
+    }
+
+    // 3. Deadline expiring during post-action confirmation read fails closed (Unknown, never Verified).
+    let slow_backend = ScriptedLinuxBackend::new(PostWriteBehavior::TransitionTitle {
+        delay_polls: 1,
+        next_title: "North".into(),
+    });
+    slow_backend.state.lock().unwrap().confirm_list_delay_ms = Some(150);
+    let slow_daemon = daemon_with_backend(Box::new(slow_backend));
+    let ServiceResponse::GetAppStateForWindow {
+        snapshot: slow_snap,
+    } = slow_daemon
+        .handle(ServiceRequest::GetAppStateForWindow {
+            target: target_win1(),
+            capture_screen: CaptureScreenMode::Never,
+        })
+        .await
+    else {
+        panic!("expected snapshot");
+    };
+    let slow_resp = slow_daemon
+        .handle(ServiceRequest::LinuxAction {
+            context: Some(CuaRequestContext {
+                session_id: "s1".into(),
+                turn_id: "deadline-confirm".into(),
+                appshot_id: None,
+                deadline_ms: Some(100),
+            }),
+            window: target_win1(),
+            snapshot_id: slow_snap.snapshot_id.clone(),
+            request: click_req(&slow_snap.snapshot_id, 0),
+            effect: Some(MacEffect::WindowTitle {
+                expected: "North".into(),
+            }),
+            post_action_sleep_ms: None,
+        })
+        .await;
+    let ServiceResponse::LinuxAction {
+        effect: Some(receipt),
+        outcome,
+        ..
+    } = slow_resp
+    else {
+        panic!("expected Unknown LinuxAction on confirm deadline, got {slow_resp:?}");
+    };
+    assert_eq!(receipt.outcome, MacEffectOutcome::Unknown);
+    assert!(receipt.possible_write);
+    assert_eq!(outcome.code, "SKY_CUA_ACTION_OUTCOME_UNKNOWN");
 }

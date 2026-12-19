@@ -144,6 +144,48 @@ fn best_linux_window_match<'a>(
         .map(|(_, window)| window)
 }
 
+/// Prefer a focused, non-hidden window matching `app` over an arbitrary first
+/// match in `windows`, breaking ties by identity match score.
+pub(crate) fn preferred_matching_linux_window<'a>(
+    windows: &'a [linux_windowing::LinuxWindowInfo],
+    app: &AppInfo,
+) -> Option<&'a linux_windowing::LinuxWindowInfo> {
+    windows
+        .iter()
+        .filter_map(|window| linux_window_match_score(window, app).map(|score| (score, window)))
+        .max_by_key(|(score, window)| (window.focused, !window.hidden, *score))
+        .map(|(_, window)| window)
+}
+
+/// Select the unambiguous window for browser URL extraction on `app`.
+/// Prefers the unique focused non-hidden matching window when multiple windows
+/// match; fails closed (`None`) if multiple matching windows exist without a
+/// single focused candidate.
+pub(crate) fn browser_url_window_for_app<'a>(
+    windows: &'a [linux_windowing::LinuxWindowInfo],
+    app: &AppInfo,
+) -> Option<&'a linux_windowing::LinuxWindowInfo> {
+    let matching: Vec<&linux_windowing::LinuxWindowInfo> = windows
+        .iter()
+        .filter(|window| linux_window_matches_app(window, app))
+        .collect();
+    match matching.as_slice() {
+        [] => None,
+        [single] => Some(*single),
+        many => {
+            let focused: Vec<&linux_windowing::LinuxWindowInfo> = many
+                .iter()
+                .copied()
+                .filter(|window| window.focused && !window.hidden)
+                .collect();
+            match focused.as_slice() {
+                [single] => Some(*single),
+                _ => None,
+            }
+        }
+    }
+}
+
 pub(crate) fn linux_window_matches_app(
     window: &linux_windowing::LinuxWindowInfo,
     app: &AppInfo,
@@ -942,5 +984,54 @@ mod tests {
         let fallback = apps_matching_window_or_all(std::slice::from_ref(&unrelated), &window);
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].info.app_id, unrelated.info.app_id);
+    }
+
+    #[test]
+    fn preferred_and_browser_url_window_selection_prefers_focused_and_fails_closed_when_ambiguous()
+    {
+        let mut bg = linux_window("kwin:{ff-bg}", "org.mozilla.firefox", false);
+        bg.pid = Some(100);
+        bg.title = Some("Background Tab - Mozilla Firefox".to_string());
+
+        let mut fg = linux_window("kwin:{ff-fg}", "org.mozilla.firefox", true);
+        fg.pid = Some(100);
+        fg.title = Some("Active Tab - Mozilla Firefox".to_string());
+
+        let mut app = app_info("firefox", "Firefox");
+        app.pid = Some(100);
+        app.desktop_file_id = Some("org.mozilla.firefox.desktop".to_string());
+
+        // Background window is first in the slice, focused window is second.
+        let windows = vec![bg.clone(), fg.clone()];
+        assert_eq!(
+            super::preferred_matching_linux_window(&windows, &app).map(|w| w.window_id.as_str()),
+            Some("kwin:{ff-fg}")
+        );
+        assert_eq!(
+            super::browser_url_window_for_app(&windows, &app).map(|w| w.window_id.as_str()),
+            Some("kwin:{ff-fg}")
+        );
+
+        // Two unfocused windows -> browser URL selection fails closed (None).
+        let mut second_bg = fg.clone();
+        second_bg.focused = false;
+        assert_eq!(
+            super::browser_url_window_for_app(&[bg.clone(), second_bg], &app),
+            None
+        );
+
+        // Two focused windows (ambiguous) -> browser URL selection fails closed (None).
+        let mut second_fg = bg.clone();
+        second_fg.focused = true;
+        assert_eq!(
+            super::browser_url_window_for_app(&[second_fg, fg], &app),
+            None
+        );
+
+        // Single matching window succeeds even if unfocused.
+        assert_eq!(
+            super::browser_url_window_for_app(&[bg], &app).map(|w| w.window_id.as_str()),
+            Some("kwin:{ff-bg}")
+        );
     }
 }

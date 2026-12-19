@@ -460,9 +460,7 @@ impl DesktopBackend for LinuxDesktopBackend {
                 .await
         };
         let mut focused_app = Self::focused_from_app(&chosen_app.info);
-        let focused_window = registry_windows
-            .iter()
-            .find(|window| linux_window_matches_app(window, &chosen_app.info));
+        let focused_window = preferred_matching_linux_window(&registry_windows, &chosen_app.info);
         focused_app.display = focused_window.and_then(|window| window.display.clone());
         let focused_app = Some(focused_app);
 
@@ -473,19 +471,24 @@ impl DesktopBackend for LinuxDesktopBackend {
             diagnostics.push_code(entry.code, entry.message, entry.details);
         }
         let mut browser_url = None;
-        if let Some(window) = focused_window {
-            let current_window: sky_cua_platform::model::WindowInfo = window.clone().into();
+        if let Some(browser_window) =
+            browser_url_window_for_app(&registry_windows, &chosen_app.info)
+        {
+            let current_window: sky_cua_platform::model::WindowInfo = browser_window.clone().into();
             if browser_url::is_known_desktop_browser(
                 current_window.app_id.as_deref(),
                 current_window.wm_class.as_deref(),
                 chosen_app.info.desktop_file_id.as_deref(),
-            ) && let WindowAccessibilityMatch::Matched { top_level, .. } =
-                match_window_accessibility(&current_window, std::slice::from_ref(&chosen_app))
+            ) && let Ok((corr_connection, corr_apps)) = self
+                .discover_accessible_apps_for_window_pid(current_window.pid, true)
+                .await
+                && let WindowAccessibilityMatch::Matched { top_level, .. } =
+                    match_window_accessibility(&current_window, &corr_apps)
             {
                 browser_url = self
                     .at_spi_call_with_timeout(async {
                         Ok(browser_url::scan_browser_url_shallow(
-                            &connection,
+                            &corr_connection,
                             &top_level.object_ref,
                         )
                         .await)
@@ -494,6 +497,8 @@ impl DesktopBackend for LinuxDesktopBackend {
                     .ok()
                     .flatten();
             }
+        }
+        if let Some(window) = focused_window {
             let (omitted, scaled) =
                 normalize_correlated_atspi_bounds(&mut elements, window.bounds.as_ref());
             if omitted > 0 {

@@ -28,6 +28,20 @@ const LINUX_EFFECT_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const LINUX_EFFECT_MAX_READS: u32 = 96;
 static LINUX_EFFECT_REVISION: AtomicU64 = AtomicU64::new(1);
 
+const FORBIDDEN_ACTION_WINDOW_KEYS: &[&str] = &[
+    "window_id",
+    "pid",
+    "app_id",
+    "wm_class",
+    "title",
+    "window_title",
+    "desktop_file_id",
+    "tty",
+    "terminal_pid",
+    "terminal_command",
+    "terminal_cwd",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LinuxEffectState {
     Text(String),
@@ -53,6 +67,83 @@ enum EffectRead {
     Torn,
 }
 
+/// Validate a `WindowTarget` for strict exact-window matching before
+/// `normalize_empty_fields()` can strip `Some(0)` PIDs or blank fields.
+/// Rejects `pid == Some(0)`, any unsupported terminal targeting fields
+/// (`tty`, `terminal_pid`, `terminal_command`, `terminal_cwd`), and missing
+/// `window_id`.
+pub(super) fn validate_exact_window_target(
+    target: &WindowTarget,
+) -> Result<WindowTarget, BackendError> {
+    if target.pid == Some(0) {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidRequest,
+            "exact window targeting rejects pid=0",
+        ));
+    }
+    let has_terminal_field = target.terminal_pid.is_some()
+        || target.tty.as_deref().is_some_and(|v| !v.trim().is_empty())
+        || target
+            .terminal_command
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        || target
+            .terminal_cwd
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty());
+    if has_terminal_field {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidRequest,
+            "exact window targeting does not support terminal fields (tty, terminal_pid, terminal_command, terminal_cwd)",
+        ));
+    }
+    let mut normalized = target.clone();
+    normalized.normalize_empty_fields();
+    if normalized.window_id.is_none() {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidRequest,
+            "exact window targeting requires a non-empty window_id",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Build an immutable window identity target from an already-resolved live
+/// window, omitting `title` so subsequent `WindowTitle` effect polls and
+/// sequence steps continue matching the exact same window across title changes.
+fn immutable_window_identity(resolved: &WindowInfo) -> WindowTarget {
+    WindowTarget {
+        window_id: Some(resolved.window_id.clone()),
+        pid: resolved.pid,
+        app_id: resolved.app_id.clone(),
+        wm_class: resolved.wm_class.clone(),
+        title: None,
+        ..Default::default()
+    }
+}
+
+fn is_valid_positive_bounds(bounds: &RectF) -> bool {
+    bounds.x.is_finite()
+        && bounds.y.is_finite()
+        && bounds.width.is_finite()
+        && bounds.height.is_finite()
+        && bounds.width > 0.0
+        && bounds.height > 0.0
+}
+
+fn bounds_valid_and_unchanged(orig: Option<&RectF>, live: Option<&RectF>) -> bool {
+    let (Some(orig), Some(live)) = (orig, live) else {
+        return false;
+    };
+    is_valid_positive_bounds(orig)
+        && is_valid_positive_bounds(live)
+        && orig.space == live.space
+        && (orig.x - live.x).abs() <= 2.0
+        && (orig.y - live.y).abs() <= 2.0
+        && (orig.width - live.width).abs() <= 2.0
+        && (orig.height - live.height).abs() <= 2.0
+}
+
 /// Strictly resolve a `WindowTarget` against `windows` without ever substituting
 /// another window. Requires a non-empty exact `window_id` plus exact matches for
 /// any optional `pid`, `app_id`, `wm_class`, or `title` fields supplied.
@@ -60,14 +151,11 @@ pub(super) fn resolve_exact_window(
     windows: &[WindowInfo],
     target: &WindowTarget,
 ) -> Result<WindowInfo, BackendError> {
-    let mut normalized = target.clone();
-    normalized.normalize_empty_fields();
-    let Some(window_id) = normalized.window_id.as_deref() else {
-        return Err(BackendError::new(
-            BackendErrorCode::InvalidRequest,
-            "exact window targeting requires a non-empty window_id",
-        ));
-    };
+    let normalized = validate_exact_window_target(target)?;
+    let window_id = normalized
+        .window_id
+        .as_deref()
+        .expect("validated non-empty window_id");
 
     let matches: Vec<&WindowInfo> = windows
         .iter()
@@ -245,8 +333,11 @@ impl LinuxEffectBinding {
                 expected,
             } => {
                 let node = unique_bound_node(snapshot, *element_index)?;
-                let before =
-                    LinuxEffectState::Selected(node.state_flags.iter().any(|f| f == "selected"));
+                let before = LinuxEffectState::Selected(
+                    node.state_flags
+                        .iter()
+                        .any(|f| f.trim().eq_ignore_ascii_case("selected")),
+                );
                 let expected = LinuxEffectState::Selected(*expected);
                 if before == expected {
                     return Err(BackendError::new(
@@ -323,7 +414,10 @@ impl LinuxEffectBinding {
             }
             LinuxEffectSelector::ElementSelected { backend_ref, role } => {
                 let node = find_live_element(&live_snapshot.elements, backend_ref, role)?;
-                let selected = node.state_flags.iter().any(|flag| flag == "selected");
+                let selected = node
+                    .state_flags
+                    .iter()
+                    .any(|flag| flag.trim().eq_ignore_ascii_case("selected"));
                 Ok(EffectRead::State(LinuxEffectState::Selected(selected)))
             }
         }
@@ -401,12 +495,7 @@ fn find_live_element<'a>(
 fn is_pre_write_refusal_code(code: &str) -> bool {
     matches!(
         code,
-        "InvalidRequest"
-            | "SnapshotStale"
-            | "ActionUnsupportedForEnvironment"
-            | "ActionRequiresPhysicalInput"
-            | "NotImplemented"
-            | "PermissionRequired"
+        "InvalidRequest" | "SnapshotStale" | "NotImplemented" | "PermissionRequired"
     )
 }
 
@@ -552,6 +641,7 @@ impl ServiceDaemon {
                         && owner_pid.is_none_or(|pid| confirm_window.pid == Some(pid))
                         && title_still_matches
                         && !cancel.is_cancelled()
+                        && Instant::now() < deadline
                     {
                         receipt.outcome = MacEffectOutcome::Verified;
                     }
@@ -570,7 +660,7 @@ impl ServiceDaemon {
     ) -> ServiceResponse {
         let LinuxActionArgs {
             context,
-            mut window,
+            window,
             snapshot_id,
             mut request,
             effect,
@@ -600,14 +690,12 @@ impl ServiceDaemon {
                 context.as_ref(),
             );
         }
-        window.normalize_empty_fields();
-        if window.window_id.is_none() {
-            return linux_error(
-                "SKY_CUA_INVALID_ARGUMENT",
-                "linux_action requires an exact window_id",
-                context.as_ref(),
-            );
-        }
+        let window = match validate_exact_window_target(&window) {
+            Ok(window) => window,
+            Err(error) => {
+                return linux_error("SKY_CUA_INVALID_ARGUMENT", error.message, context.as_ref());
+            }
+        };
         if snapshot_id.trim().is_empty() || snapshot_id.len() > 128 {
             return linux_error(
                 "SKY_CUA_INVALID_ARGUMENT",
@@ -622,10 +710,43 @@ impl ServiceDaemon {
                 context.as_ref(),
             );
         }
-        if let Some(eff) = effect.as_ref()
-            && let Err(reason) = eff.validate()
+        if let Some(forbidden_key) = FORBIDDEN_ACTION_WINDOW_KEYS
+            .iter()
+            .find(|key| request.arguments.get(**key).is_some())
         {
-            return linux_error("SKY_CUA_INVALID_ARGUMENT", reason, context.as_ref());
+            return linux_error(
+                "SKY_CUA_INVALID_ARGUMENT",
+                format!(
+                    "window-targeting override argument '{forbidden_key}' is not permitted on linux_action"
+                ),
+                context.as_ref(),
+            );
+        }
+        if let Some(eff) = effect.as_ref() {
+            if !matches!(
+                request.action,
+                ActionName::Click
+                    | ActionName::ActivateElement
+                    | ActionName::PerformAction
+                    | ActionName::SetValue
+            ) || request.element_index.is_none()
+            {
+                return linux_error(
+                    "SKY_CUA_INVALID_ARGUMENT",
+                    "expected effects require an indexed control action (click, activate_element, perform_action, or set_value) with element_index",
+                    context.as_ref(),
+                );
+            }
+            if request.arguments.get("element_identifier").is_some() {
+                return linux_error(
+                    "SKY_CUA_INVALID_ARGUMENT",
+                    "element_identifier is not permitted when verifying an expected effect",
+                    context.as_ref(),
+                );
+            }
+            if let Err(reason) = eff.validate() {
+                return linux_error("SKY_CUA_INVALID_ARGUMENT", reason, context.as_ref());
+            }
         }
 
         let (_turn, desktop_lane, cancel, deadline) = if let Some(ctx) = context.as_ref() {
@@ -671,6 +792,13 @@ impl ServiceDaemon {
                     context.as_ref(),
                 );
             };
+            if snapshots.is_sequence_consumed(&snapshot_id) {
+                return linux_error(
+                    BackendErrorCode::SnapshotStale.as_str(),
+                    format!("snapshot {snapshot_id} was already consumed by a sequence"),
+                    context.as_ref(),
+                );
+            }
             if !snapshot_matches_target(&snapshot, &window) {
                 return linux_error(
                     BackendErrorCode::SnapshotStale.as_str(),
@@ -748,8 +876,10 @@ impl ServiceDaemon {
                 context.as_ref(),
             );
         }
+        let owner_pid = owner_pid.or(live_window.pid);
+        let poll_target = immutable_window_identity(&live_window);
 
-        let binding = if let Some(eff) = effect.as_ref() {
+        let (binding, pre_snapshot) = if let Some(eff) = effect.as_ref() {
             let binding = match LinuxEffectBinding::bind(&snapshot, eff, None) {
                 Ok(binding) => binding,
                 Err(error) => return linux_error(error.code, error.message, context.as_ref()),
@@ -796,9 +926,9 @@ impl ServiceDaemon {
                     );
                 }
             }
-            Some(binding)
+            (Some(binding), Some(pre_snapshot))
         } else {
-            None
+            (None, None)
         };
 
         request.snapshot_id = Some(snapshot.snapshot_id.clone());
@@ -819,6 +949,44 @@ impl ServiceDaemon {
                 Ok(element) => element,
                 Err((code, message)) => return linux_error(code, message, context.as_ref()),
             };
+
+        if binding.is_some() {
+            let Some(resolved) = request.resolved_element.as_ref() else {
+                return linux_error(
+                    "SKY_CUA_INVALID_ARGUMENT",
+                    "expected effects require a resolved snapshot element",
+                    context.as_ref(),
+                );
+            };
+            let live_protected = pre_snapshot.as_ref().is_some_and(|pre| {
+                resolved
+                    .backend_ref
+                    .as_deref()
+                    .filter(|r| !r.trim().is_empty())
+                    .is_some_and(|backend_ref| {
+                        pre.elements.iter().any(|candidate| {
+                            candidate.backend_ref.as_deref() == Some(backend_ref)
+                                && is_protected_or_offscreen(candidate)
+                        })
+                    })
+            });
+            if is_protected_or_offscreen(resolved) || live_protected {
+                return linux_error(
+                    BackendErrorCode::SnapshotStale.as_str(),
+                    "action target element is protected or offscreen",
+                    context.as_ref(),
+                );
+            }
+        }
+
+        // A drag can drop into any window on the screen; enforce the same
+        // reserved-window fence as desktop.rs when the drag may leave the window.
+        let leaves =
+            request.action == ActionName::Drag && !self.backend.drag_stays_in_window(&request);
+        let reserved_window = window.window_id.as_deref().filter(|_| !leaves);
+        if let Err(error) = self.check_reserved(reserved_window) {
+            return linux_error(error.code, error.message, context.as_ref());
+        }
 
         if cancel.is_cancelled() {
             return linux_error(
@@ -887,7 +1055,7 @@ impl ServiceDaemon {
                         fallback_reads: 0,
                     }
                 } else {
-                    self.poll_linux_effect(&window, owner_pid, &binding, deadline, &cancel)
+                    self.poll_linux_effect(&poll_target, owner_pid, &binding, deadline, &cancel)
                         .await
                 };
                 let final_outcome = if receipt.outcome == MacEffectOutcome::Verified {
@@ -972,6 +1140,12 @@ impl ServiceDaemon {
         if let Err(message) = plan.validate() {
             return linux_error("SKY_CUA_INVALID_ARGUMENT", message, context.as_ref());
         }
+        let initial_window_target = match validate_exact_window_target(&plan.window) {
+            Ok(target) => target,
+            Err(error) => {
+                return linux_error("SKY_CUA_INVALID_ARGUMENT", error.message, context.as_ref());
+            }
+        };
 
         let mut receipt = MacSequenceReceipt {
             stop: Stop::Refused,
@@ -1044,38 +1218,50 @@ impl ServiceDaemon {
             (None, lane, peer)
         };
 
-        if let Err(error) = self.check_reserved(plan.window.window_id.as_deref()) {
+        if let Err(error) = self.check_reserved(initial_window_target.window_id.as_deref()) {
             return linux_error(error.code, error.message, context.as_ref());
         }
 
+        let appshot_valid = |snapshots: &SnapshotManager| -> bool {
+            let Some(ctx) = context.as_ref() else {
+                return true;
+            };
+            let Some(appshot_id) = ctx.appshot_id.as_deref() else {
+                return true;
+            };
+            snapshots.appshot(appshot_id).is_some_and(|shot| {
+                shot.action_snapshot.snapshot_id == plan.snapshot_id
+                    && shot.coverage.semantics_complete
+                    && !shot.coverage.projection_truncated
+                    && shot
+                        .action_snapshot
+                        .session_id
+                        .as_deref()
+                        .is_none_or(|session| session == ctx.session_id)
+                    && matches!(
+                        &shot.capture,
+                        AppShotCapture::Desktop { window_id, .. }
+                            if initial_window_target.window_id.as_deref()
+                                == Some(window_id.as_str())
+                    )
+            })
+        };
+
+        // Validate latest snapshot, single-use status, AppShot coverage/ownership,
+        // and plan grounding BEFORE consuming anything.
         let snapshot = {
-            let mut snapshots = self.snapshots.lock().await;
+            let snapshots = self.snapshots.lock().await;
             let Some(source) = snapshots.get_if_latest(&plan.snapshot_id).cloned() else {
                 tracing::info!(gate = "latest", "linux sequence stopped");
                 return response(receipt);
             };
-            if let Some(ctx) = context.as_ref()
-                && let Some(appshot_id) = ctx.appshot_id.as_deref()
-            {
-                let valid_appshot = snapshots.appshot(appshot_id).is_some_and(|shot| {
-                    shot.action_snapshot.snapshot_id == plan.snapshot_id
-                        && shot
-                            .action_snapshot
-                            .session_id
-                            .as_deref()
-                            .is_none_or(|session| session == ctx.session_id)
-                        && matches!(
-                            &shot.capture,
-                            AppShotCapture::Desktop { window_id, .. }
-                                if plan.window.window_id.as_deref().map(str::trim)
-                                    == Some(window_id.as_str())
-                        )
-                });
-                if !valid_appshot {
-                    tracing::info!(gate = "appshot", "linux sequence stopped");
-                    return response(receipt);
-                }
-                let _ = snapshots.consume_appshot(appshot_id);
+            if snapshots.is_sequence_consumed(&plan.snapshot_id) {
+                tracing::info!(gate = "consumed", "linux sequence stopped");
+                return response(receipt);
+            }
+            if !appshot_valid(&snapshots) {
+                tracing::info!(gate = "appshot", "linux sequence stopped");
+                return response(receipt);
             }
             if !plan.grounded(&source) {
                 tracing::info!(gate = "grounding", "linux sequence stopped");
@@ -1084,19 +1270,24 @@ impl ServiceDaemon {
             source
         };
 
-        let owner_pid = plan
-            .window
+        let mut owner_pid = initial_window_target
             .pid
             .or_else(|| snapshot.focused_app.as_ref().and_then(|app| app.pid));
+        let mut pinned_target: Option<WindowTarget> = None;
         let mut prior_title = snapshot
             .focused_app
             .as_ref()
             .and_then(|app| app.window_title.clone());
 
-        for step in &plan.steps {
-            if !self.snapshots.lock().await.is_latest(&plan.snapshot_id) {
-                tracing::info!(gate = "current", "linux sequence stopped");
-                break;
+        for (step_idx, step) in plan.steps.iter().enumerate() {
+            {
+                let snapshots = self.snapshots.lock().await;
+                if !snapshots.is_latest(&plan.snapshot_id)
+                    || (step_idx == 0 && snapshots.is_sequence_consumed(&plan.snapshot_id))
+                {
+                    tracing::info!(gate = "current", "linux sequence stopped");
+                    break;
+                }
             }
             if Instant::now() >= deadline {
                 receipt.stop = Stop::Deadline;
@@ -1127,7 +1318,8 @@ impl ServiceDaemon {
                 };
                 break;
             };
-            let Ok(live_window) = resolve_exact_window(&windows, &plan.window) else {
+            let lookup_target = pinned_target.as_ref().unwrap_or(&initial_window_target);
+            let Ok(live_window) = resolve_exact_window(&windows, lookup_target) else {
                 tracing::info!(gate = "window", "linux sequence stopped");
                 break;
             };
@@ -1137,6 +1329,10 @@ impl ServiceDaemon {
             {
                 tracing::info!(gate = "focus", "linux sequence stopped");
                 break;
+            }
+            if pinned_target.is_none() {
+                owner_pid = owner_pid.or(live_window.pid);
+                pinned_target = Some(immutable_window_identity(&live_window));
             }
             let Ok(live_snapshot) = Self::run_until_deadline(
                 self.backend
@@ -1173,10 +1369,38 @@ impl ServiceDaemon {
                 break;
             };
             if live_button.name != orig_node.name
-                || !live_button.state_flags.iter().any(|f| f == "enabled")
+                || !live_button
+                    .state_flags
+                    .iter()
+                    .any(|f| f.trim().eq_ignore_ascii_case("enabled"))
+                || !bounds_valid_and_unchanged(
+                    orig_node.bounds.as_ref(),
+                    live_button.bounds.as_ref(),
+                )
             {
                 tracing::info!(gate = "control_state", "linux sequence stopped");
                 break;
+            }
+
+            if step_idx == 0 {
+                // Unconditionally mark/consume the sequence observation right
+                // before dispatching step 0 so it can never be replayed even
+                // when context or appshot_id is omitted.
+                let mut snapshots = self.snapshots.lock().await;
+                if !snapshots.is_latest(&plan.snapshot_id) || !appshot_valid(&snapshots) {
+                    tracing::info!(gate = "consume", "linux sequence stopped");
+                    break;
+                }
+                if let Some(appshot_id) = context.as_ref().and_then(|ctx| ctx.appshot_id.as_deref())
+                    && snapshots.consume_appshot(appshot_id).is_none()
+                {
+                    tracing::info!(gate = "consume_appshot", "linux sequence stopped");
+                    break;
+                }
+                if !snapshots.consume_sequence_snapshot(&plan.snapshot_id) {
+                    tracing::info!(gate = "consume_snapshot", "linux sequence stopped");
+                    break;
+                }
             }
 
             let started = Instant::now();
@@ -1186,7 +1410,7 @@ impl ServiceDaemon {
                 snapshot_id: Some(snapshot.snapshot_id.clone()),
                 element_index: Some(step.element_index),
                 arguments: serde_json::json!({}),
-                resolved_element: Some(orig_node.clone()),
+                resolved_element: Some(live_button.clone()),
                 resolved_target_element: None,
                 resolved_capture: snapshot.capture.clone(),
                 resolved_focused_app: snapshot.focused_app.clone(),
@@ -1223,8 +1447,11 @@ impl ServiceDaemon {
                 break;
             }
 
+            let poll_target = pinned_target
+                .as_ref()
+                .expect("pinned on step 0 before dispatch");
             let effect = self
-                .poll_linux_effect(&plan.window, owner_pid, &binding, deadline, &cancel)
+                .poll_linux_effect(poll_target, owner_pid, &binding, deadline, &cancel)
                 .await;
             let verify_outcome = ActionOutcome {
                 success: true,
