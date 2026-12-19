@@ -22,7 +22,7 @@ use atspi_connection::AccessibilityConnection;
 use sky_cua_platform::model::{DiagnosticEntry, ElementNode};
 use tracing::debug;
 
-use crate::atspi::tree::{TreeWalkStats, walk_accessible_tree};
+use crate::atspi::tree::{TreeWalkStats, walk_accessible_tree_with_browser_url};
 
 pub(crate) const TREE_ACTIVATED_CODE: &str = "AccessibilityTreeActivated";
 pub(crate) const TREE_DORMANT_CODE: &str = "AccessibilityTreeDormant";
@@ -90,19 +90,34 @@ pub(crate) async fn walk_with_activation(
     root: &atspi::ObjectRefOwned,
     max_nodes: usize,
 ) -> (Vec<ElementNode>, Vec<DiagnosticEntry>) {
-    let (elements, stats) = walk_accessible_tree(connection, root, max_nodes).await;
+    let (elements, _, diagnostics) =
+        walk_with_activation_and_browser_url(connection, root, max_nodes, false).await;
+    (elements, diagnostics)
+}
+
+/// Flatten `root` with optional verified browser URL extraction, activating a
+/// dormant Chromium tree first when the walk shows one.
+pub(crate) async fn walk_with_activation_and_browser_url(
+    connection: &AccessibilityConnection,
+    root: &atspi::ObjectRefOwned,
+    max_nodes: usize,
+    collect_browser_url: bool,
+) -> (Vec<ElementNode>, Option<String>, Vec<DiagnosticEntry>) {
+    let (elements, stats, browser_url) =
+        walk_accessible_tree_with_browser_url(connection, root, max_nodes, collect_browser_url)
+            .await;
     if stats.null_only_parents == 0 {
-        return (elements, Vec::new());
+        return (elements, browser_url, Vec::new());
     }
     let Some(bus_name) = root.name_as_str().map(str::to_string) else {
-        return (elements, Vec::new());
+        return (elements, browser_url, Vec::new());
     };
 
     match cached_outcome(&bus_name) {
         // Already woken (remaining null-only nodes are subtrees Chromium has
         // not exposed, e.g. unloaded frames), or not Chromium at all.
         Some(ActivationOutcome::Activated | ActivationOutcome::NotChromium) => {
-            return (elements, Vec::new());
+            return (elements, browser_url, Vec::new());
         }
         Some(ActivationOutcome::Dormant) => {
             // Only a delivered request is ever recorded as Dormant.
@@ -116,23 +131,23 @@ pub(crate) async fn walk_with_activation(
                 settle_attempts: 0,
                 repeated: true,
             };
-            return (elements, vec![report.diagnostic()]);
+            return (elements, browser_url, vec![report.diagnostic()]);
         }
         None => {}
     }
 
     let Some(toolkit) = toolkit_name(connection, root).await else {
-        return (elements, Vec::new());
+        return (elements, browser_url, Vec::new());
     };
     if !is_chromium_toolkit(&toolkit) {
         remember_outcome(bus_name, ActivationOutcome::NotChromium);
-        return (elements, Vec::new());
+        return (elements, browser_url, Vec::new());
     }
 
     let activation_sent = request_activation(connection, root).await;
-    let (elements_after, stats_after, settle_attempts) =
-        settle_after_activation(&SETTLE_DELAYS, || {
-            walk_accessible_tree(connection, root, max_nodes)
+    let (elements_after, stats_after, latest_browser_url, settle_attempts) =
+        settle_after_activation_with_browser_url(&SETTLE_DELAYS, || {
+            walk_accessible_tree_with_browser_url(connection, root, max_nodes, collect_browser_url)
         })
         .await;
     let report = ActivationReport {
@@ -150,7 +165,11 @@ pub(crate) async fn walk_with_activation(
         remember_outcome(bus_name, report.outcome());
     }
     debug!(?report, "dormant Chromium accessibility tree activation");
-    (elements_after, vec![report.diagnostic()])
+    (
+        elements_after,
+        latest_browser_url,
+        vec![report.diagnostic()],
+    )
 }
 
 async fn toolkit_name(
@@ -197,6 +216,7 @@ async fn request_activation(
 
 /// Re-walk after each delay until no null-only node remains or the delays
 /// run out. Returns the last walk and how many walks ran.
+#[cfg(test)]
 async fn settle_after_activation<W, Fut>(
     delays: &[Duration],
     mut walk: W,
@@ -214,6 +234,25 @@ where
         }
     }
     (last.0, last.1, delays.len())
+}
+
+async fn settle_after_activation_with_browser_url<W, Fut>(
+    delays: &[Duration],
+    mut walk: W,
+) -> (Vec<ElementNode>, TreeWalkStats, Option<String>, usize)
+where
+    W: FnMut() -> Fut,
+    Fut: Future<Output = (Vec<ElementNode>, TreeWalkStats, Option<String>)>,
+{
+    let mut last = (Vec::new(), TreeWalkStats::default(), None);
+    for (attempt, delay) in delays.iter().enumerate() {
+        tokio::time::sleep(*delay).await;
+        last = walk().await;
+        if last.1.null_only_parents == 0 {
+            return (last.0, last.1, last.2, attempt + 1);
+        }
+    }
+    (last.0, last.1, last.2, delays.len())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

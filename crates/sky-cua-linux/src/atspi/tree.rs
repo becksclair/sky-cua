@@ -8,6 +8,10 @@ use sky_cua_platform::model::{
 };
 
 use crate::apps::discovery::DiscoveredApp;
+use crate::atspi::browser_url::{
+    BrowserUrlSource, candidate_from_node, is_address_bar_node, is_document_role, is_toolbar_role,
+    read_document_url, resolve_browser_url, scan_browser_url_shallow,
+};
 use crate::atspi::normalize_action;
 
 pub async fn flatten_accessible_tree(
@@ -45,11 +49,24 @@ pub(crate) async fn walk_accessible_tree(
     root: &atspi::ObjectRefOwned,
     max_nodes: usize,
 ) -> (Vec<ElementNode>, TreeWalkStats) {
+    let (nodes, stats, _) =
+        walk_accessible_tree_with_browser_url(connection, root, max_nodes, false).await;
+    (nodes, stats)
+}
+
+pub(crate) async fn walk_accessible_tree_with_browser_url(
+    connection: &AccessibilityConnection,
+    root: &atspi::ObjectRefOwned,
+    max_nodes: usize,
+    collect_browser_url: bool,
+) -> (Vec<ElementNode>, TreeWalkStats, Option<String>) {
     let mut stats = TreeWalkStats::default();
     let mut nodes = Vec::new();
-    let mut stack = vec![(root.clone(), None, 0usize)];
+    let mut browser_url_candidates = Vec::new();
+    let mut stack = vec![(root.clone(), None, 0usize, false, false)];
 
-    while let Some((object_ref, parent_index, depth)) = stack.pop() {
+    while let Some((object_ref, parent_index, depth, in_document, in_chrome_toolbar)) = stack.pop()
+    {
         if nodes.len() >= max_nodes {
             break;
         }
@@ -134,7 +151,14 @@ pub(crate) async fn walk_accessible_tree(
         };
         let is_focused = state_flags.iter().any(|state| state == "focused");
         let has_set_value = semantic_actions.iter().any(|action| action == "set_value");
-        let should_read_text = supports_editable_text || is_focused || has_set_value;
+        let is_doc = is_document_role(&role);
+        let is_chrome_address_bar = collect_browser_url
+            && !in_document
+            && !is_doc
+            && in_chrome_toolbar
+            && is_address_bar_node(&role, name.as_deref(), description.as_deref());
+        let should_read_text =
+            supports_editable_text || is_focused || has_set_value || is_chrome_address_bar;
         let sensitive = is_sensitive_text_node(&role, name.as_deref(), &state_flags);
         let text = if should_read_text {
             read_text_readback(proxies.as_ref(), sensitive).await
@@ -147,6 +171,35 @@ pub(crate) async fn walk_accessible_tree(
             None
         };
         let value = readback_summary(text.as_ref(), numeric_value.as_ref());
+
+        if collect_browser_url {
+            if is_doc
+                && !in_document
+                && let Some(url) = read_document_url(proxies.as_ref()).await
+                && let Some(candidate) = candidate_from_node(
+                    BrowserUrlSource::DocumentAttribute,
+                    &url,
+                    &state_flags,
+                    false,
+                )
+            {
+                browser_url_candidates.push(candidate);
+            } else if is_chrome_address_bar
+                && !sensitive
+                && let Some(raw_url) = value.as_deref()
+                && let Some(candidate) = candidate_from_node(
+                    BrowserUrlSource::ToolbarAddressBar,
+                    raw_url,
+                    &state_flags,
+                    false,
+                )
+            {
+                browser_url_candidates.push(candidate);
+            }
+        }
+
+        let child_in_document = in_document || is_doc;
+        let child_in_toolbar = !child_in_document && (in_chrome_toolbar || is_toolbar_role(&role));
 
         let keep = depth == 0
             || name.is_some()
@@ -188,11 +241,27 @@ pub(crate) async fn walk_accessible_tree(
             if is_null_object_ref(&child) {
                 continue;
             }
-            stack.push((child, current_index, depth + 1));
+            stack.push((
+                child,
+                current_index,
+                depth + 1,
+                child_in_document,
+                child_in_toolbar,
+            ));
         }
     }
 
-    (nodes, stats)
+    let browser_url = if !collect_browser_url {
+        None
+    } else if !browser_url_candidates.is_empty() {
+        resolve_browser_url(&browser_url_candidates)
+    } else if nodes.len() >= max_nodes {
+        scan_browser_url_shallow(connection, root).await
+    } else {
+        None
+    };
+
+    (nodes, stats, browser_url)
 }
 
 async fn read_text_readback(

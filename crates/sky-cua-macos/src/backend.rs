@@ -601,6 +601,7 @@ impl DesktopBackend for MacosDesktopBackend {
             elements: Vec::new(),
             diagnostics: [diagnostics.finish(), raises].concat(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         })

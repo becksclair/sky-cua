@@ -309,6 +309,7 @@ impl DesktopBackend for LinuxDesktopBackend {
                     elements: Vec::new(),
                     diagnostics: diagnostics.finish(),
                     app_guidance: None,
+                    browser_url: None,
                     doctor_report: Some(doctor_report),
                     agent_cursor: None,
                 });
@@ -374,6 +375,7 @@ impl DesktopBackend for LinuxDesktopBackend {
                 elements: Vec::new(),
                 diagnostics: diagnostics.finish(),
                 app_guidance: None,
+                browser_url: None,
                 doctor_report: Some(doctor_report),
                 agent_cursor: None,
             });
@@ -470,7 +472,28 @@ impl DesktopBackend for LinuxDesktopBackend {
         for entry in snapshot_diags {
             diagnostics.push_code(entry.code, entry.message, entry.details);
         }
+        let mut browser_url = None;
         if let Some(window) = focused_window {
+            let current_window: sky_cua_platform::model::WindowInfo = window.clone().into();
+            if browser_url::is_known_desktop_browser(
+                current_window.app_id.as_deref(),
+                current_window.wm_class.as_deref(),
+                chosen_app.info.desktop_file_id.as_deref(),
+            ) && let WindowAccessibilityMatch::Matched { top_level, .. } =
+                match_window_accessibility(&current_window, std::slice::from_ref(&chosen_app))
+            {
+                browser_url = self
+                    .at_spi_call_with_timeout(async {
+                        Ok(browser_url::scan_browser_url_shallow(
+                            &connection,
+                            &top_level.object_ref,
+                        )
+                        .await)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+            }
             let (omitted, scaled) =
                 normalize_correlated_atspi_bounds(&mut elements, window.bounds.as_ref());
             if omitted > 0 {
@@ -509,6 +532,7 @@ impl DesktopBackend for LinuxDesktopBackend {
             elements,
             diagnostics: diagnostics.finish(),
             app_guidance: None,
+            browser_url,
             doctor_report: Some(doctor_report),
             agent_cursor: None,
         })
@@ -553,7 +577,12 @@ impl DesktopBackend for LinuxDesktopBackend {
             })?;
         let current_window: sky_cua_platform::model::WindowInfo = target_window.clone().into();
 
-        let mut elements = match self
+        let collect_browser_url = browser_url::is_known_desktop_browser(
+            current_window.app_id.as_deref(),
+            current_window.wm_class.as_deref(),
+            None,
+        );
+        let (mut elements, browser_url) = match self
             .discover_accessible_apps_for_window_pid(current_window.pid, true)
             .await
         {
@@ -579,13 +608,17 @@ impl DesktopBackend for LinuxDesktopBackend {
                                 .unwrap_or_else(|| "not_required".to_string())
                         )),
                     );
-                    let (elements, snapshot_diags) = self
-                        .at_spi_call_with_timeout(snapshot_for_top_level(&connection, top_level))
+                    let (elements, browser_url, snapshot_diags) = self
+                        .at_spi_call_with_timeout(snapshot_for_top_level_with_browser_url(
+                            &connection,
+                            top_level,
+                            collect_browser_url,
+                        ))
                         .await?;
                     for entry in snapshot_diags {
                         diagnostics.push_code(entry.code, entry.message, entry.details);
                     }
-                    elements
+                    (elements, browser_url)
                 }
                 WindowAccessibilityMatch::Unavailable { reason } => {
                     diagnostics.push(
@@ -604,7 +637,7 @@ impl DesktopBackend for LinuxDesktopBackend {
                             Some(details),
                         );
                     }
-                    Vec::new()
+                    (Vec::new(), None)
                 }
                 WindowAccessibilityMatch::Ambiguous {
                     reason,
@@ -615,7 +648,7 @@ impl DesktopBackend for LinuxDesktopBackend {
                         "AT-SPI window correlation was ambiguous and was rejected.",
                         Some(format!("{reason}; candidate_count={candidate_count}")),
                     );
-                    Vec::new()
+                    (Vec::new(), None)
                 }
             },
             Err(error) => {
@@ -624,7 +657,7 @@ impl DesktopBackend for LinuxDesktopBackend {
                     error.message,
                     None,
                 );
-                Vec::new()
+                (Vec::new(), None)
             }
         };
         let normalization_bounds = crate::windowing::registry::unique_cross_backend_focus_target(
@@ -680,6 +713,7 @@ impl DesktopBackend for LinuxDesktopBackend {
             elements,
             diagnostics: diagnostics.finish(),
             app_guidance: None,
+            browser_url,
             doctor_report: Some(doctor_report),
             agent_cursor: None,
         })
@@ -863,6 +897,7 @@ impl DesktopBackend for LinuxDesktopBackend {
             elements: Vec::new(),
             diagnostics: diagnostics.finish(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         })

@@ -493,10 +493,13 @@ where
                 | ServiceRequest::MacAppShot { .. }
                 | ServiceRequest::MacCompactMap { .. }
                 | ServiceRequest::MacOperatorSession { .. }
-                | ServiceRequest::MacGuidance { .. }),
+                | ServiceRequest::MacGuidance { .. }
+                | ServiceRequest::LinuxAction { .. }
+                | ServiceRequest::LinuxSequence { .. }),
             ) => {
-                // MCP drag_between, presses, operator sessions, and guidance use
-                // a dedicated socket. A half-close still expects a final outcome there.
+                // MCP drag_between, presses, operator sessions, guidance, and
+                // Linux verified actions/sequences may use a dedicated socket.
+                // A half-close still expects a final outcome there.
                 let can_read_outcome = matches!(
                     &request,
                     ServiceRequest::MacAction {
@@ -510,6 +513,8 @@ where
                         ..
                     } | ServiceRequest::MacOperatorSession { .. }
                         | ServiceRequest::MacGuidance { .. }
+                        | ServiceRequest::LinuxAction { .. }
+                        | ServiceRequest::LinuxSequence { .. }
                 );
                 // A cancelled REPL cell terminates its kernel. Watch the socket
                 // even while the turn is waiting for the desktop. Scope the

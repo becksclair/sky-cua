@@ -764,10 +764,12 @@ export type CuaJsCapability =
   | "action.held_key"
   | "action.post_action_sleep_ms"
   | "linux.activate_window"
+  | "linux.browser_url.v1"
   | "linux.click"
   | "linux.click.button"
   | "linux.click.count"
   | "linux.drag"
+  | "linux.effect.v1"
   | "linux.get_screenshot"
   | "linux.move"
   | "linux.press_key"
@@ -775,7 +777,9 @@ export type CuaJsCapability =
   | "linux.scroll.direction"
   | "linux.scroll.origin"
   | "linux.scroll.pixels"
+  | "linux.sequence.v1"
   | "linux.type_text"
+  | "linux.window_state.v1"
   | "screen.cursor_size"
   | "screenshot.webp"
   | "transport.max_frame_64_mib"
@@ -1025,10 +1029,12 @@ export const HEALTH_CAPABILITIES: readonly CuaJsCapability[] = [
   "action.post_action_sleep_ms",
   "appshot_capture.v1",
   "linux.activate_window",
+  "linux.browser_url.v1",
   "linux.click",
   "linux.click.button",
   "linux.click.count",
   "linux.drag",
+  "linux.effect.v1",
   "linux.get_screenshot",
   "linux.move",
   "linux.press_key",
@@ -1036,7 +1042,9 @@ export const HEALTH_CAPABILITIES: readonly CuaJsCapability[] = [
   "linux.scroll.direction",
   "linux.scroll.origin",
   "linux.scroll.pixels",
+  "linux.sequence.v1",
   "linux.type_text",
+  "linux.window_state.v1",
   "screen.cursor_size",
   "screenshot.webp",
   "transport.max_frame_64_mib",
@@ -1108,10 +1116,12 @@ export const SERVICE_PROTOCOL = {
               "action.post_action_sleep_ms",
               "appshot_capture.v1",
               "linux.activate_window",
+              "linux.browser_url.v1",
               "linux.click",
               "linux.click.button",
               "linux.click.count",
               "linux.drag",
+              "linux.effect.v1",
               "linux.get_screenshot",
               "linux.move",
               "linux.press_key",
@@ -1119,7 +1129,9 @@ export const SERVICE_PROTOCOL = {
               "linux.scroll.direction",
               "linux.scroll.origin",
               "linux.scroll.pixels",
+              "linux.sequence.v1",
               "linux.type_text",
+              "linux.window_state.v1",
               "screen.cursor_size",
               "screenshot.webp",
               "transport.max_frame_64_mib",
@@ -1161,10 +1173,12 @@ export const SERVICE_PROTOCOL = {
         "action.post_action_sleep_ms",
         "appshot_capture.v1",
         "linux.activate_window",
+        "linux.browser_url.v1",
         "linux.click",
         "linux.click.button",
         "linux.click.count",
         "linux.drag",
+        "linux.effect.v1",
         "linux.get_screenshot",
         "linux.move",
         "linux.press_key",
@@ -1172,7 +1186,9 @@ export const SERVICE_PROTOCOL = {
         "linux.scroll.direction",
         "linux.scroll.origin",
         "linux.scroll.pixels",
+        "linux.sequence.v1",
         "linux.type_text",
+        "linux.window_state.v1",
         "screen.cursor_size",
         "screenshot.webp",
         "transport.max_frame_64_mib",

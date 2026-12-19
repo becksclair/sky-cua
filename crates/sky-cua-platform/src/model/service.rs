@@ -13,8 +13,8 @@ use super::{
     BrowserRequest, BrowserResponse, BrowserSessionIdentity, CaptureBackendKind, CaptureScope,
     CaptureScreenMode, DiagnosticEntry, DisplayRef, DisplayTarget, DoctorReport, EnvironmentInfo,
     InputBackendKind, MacEffect, MacEffectReceipt, PhoneEnrollmentPayload, PhoneRequest,
-    PhoneResponse, PixelSize, SessionPresenceIntent, SessionPresenceStatus, WindowInfo,
-    WindowTarget, WindowTargetingSetupReport,
+    PhoneResponse, PixelSize, SemanticBackendKind, SessionPresenceIntent, SessionPresenceStatus,
+    WindowInfo, WindowTarget, WindowTargetingSetupReport,
 };
 use crate::config::BrowserControlMode;
 
@@ -28,6 +28,10 @@ pub const MAC_EFFECT_V1: &str = "mac.effect.v1";
 pub const MAC_BACKGROUND_ONLY_V1: &str = "mac.background_only.v1";
 pub const MAC_COMPACT_MAP_V1: &str = "mac.compact_map.v1";
 pub const MAC_OPERATOR_SESSION_V1: &str = "mac.operator_session.v1";
+pub const LINUX_BROWSER_URL_V1: &str = "linux.browser_url.v1";
+pub const LINUX_EFFECT_V1: &str = "linux.effect.v1";
+pub const LINUX_SEQUENCE_V1: &str = "linux.sequence.v1";
+pub const LINUX_WINDOW_STATE_V1: &str = "linux.window_state.v1";
 /// A separate set so an old or permission-denied service can never be
 /// mistaken for a Linux input backend. Grants are checked at dispatch.
 pub const MAC_CUA_CAPABILITIES: &[&str] = &[
@@ -63,10 +67,12 @@ pub const CUA_SERVICE_CAPABILITIES: &[&str] = &[
     "action.post_action_sleep_ms",
     APPSHOT_CAPTURE_CAPABILITY_V1,
     "linux.activate_window",
+    LINUX_BROWSER_URL_V1,
     "linux.click",
     "linux.click.button",
     "linux.click.count",
     "linux.drag",
+    LINUX_EFFECT_V1,
     "linux.get_screenshot",
     "linux.move",
     "linux.press_key",
@@ -74,7 +80,9 @@ pub const CUA_SERVICE_CAPABILITIES: &[&str] = &[
     "linux.scroll.direction",
     "linux.scroll.origin",
     "linux.scroll.pixels",
+    LINUX_SEQUENCE_V1,
     "linux.type_text",
+    LINUX_WINDOW_STATE_V1,
     "screen.cursor_size",
     "screenshot.webp",
     "transport.max_frame_64_mib",
@@ -164,23 +172,46 @@ pub fn cua_service_capabilities() -> Vec<String> {
 
 #[must_use]
 pub fn cua_service_capabilities_for_input_backend(backend: &InputBackendKind) -> Vec<String> {
+    let semantic = if matches!(
+        backend,
+        InputBackendKind::PortalRemoteDesktop
+            | InputBackendKind::XTest
+            | InputBackendKind::LinuxVirtualInput
+    ) {
+        SemanticBackendKind::Atspi
+    } else {
+        SemanticBackendKind::None
+    };
+    cua_service_capabilities_for_backends(backend, &semantic)
+}
+
+#[must_use]
+pub fn cua_service_capabilities_for_backends(
+    backend: &InputBackendKind,
+    semantic: &SemanticBackendKind,
+) -> Vec<String> {
     let supports_linux_input = matches!(
         backend,
         InputBackendKind::PortalRemoteDesktop
             | InputBackendKind::XTest
             | InputBackendKind::LinuxVirtualInput
     );
+    let supports_atspi = *semantic == SemanticBackendKind::Atspi;
     CUA_SERVICE_CAPABILITIES
         .iter()
         .filter(|capability| {
             (**capability != APPSHOT_CAPTURE_CAPABILITY_V1
                 || cfg!(any(target_os = "linux", target_os = "macos")))
-                && ((**capability == "linux.activate_window"
-                    || **capability == "linux.get_screenshot")
-                    || !capability.starts_with("linux.")
-                    || supports_linux_input)
-                && (**capability != "linux.scroll.pixels"
-                    || *backend == InputBackendKind::PortalRemoteDesktop)
+                && match **capability {
+                    "linux.activate_window" | "linux.get_screenshot" | LINUX_WINDOW_STATE_V1 => {
+                        true
+                    }
+                    LINUX_BROWSER_URL_V1 => supports_atspi,
+                    LINUX_EFFECT_V1 | LINUX_SEQUENCE_V1 => supports_linux_input && supports_atspi,
+                    "linux.scroll.pixels" => *backend == InputBackendKind::PortalRemoteDesktop,
+                    other if other.starts_with("linux.") => supports_linux_input,
+                    _ => true,
+                }
         })
         .map(|capability| (*capability).to_string())
         .collect()
@@ -727,6 +758,31 @@ pub enum ServiceRequest {
         #[serde(default, skip_serializing_if = "is_default_capture_screen")]
         capture_screen: CaptureScreenMode,
     },
+    GetAppStateForWindow {
+        target: WindowTarget,
+        #[serde(default, skip_serializing_if = "is_default_capture_screen")]
+        capture_screen: CaptureScreenMode,
+    },
+    LinuxAction {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<CuaRequestContext>,
+        window: WindowTarget,
+        snapshot_id: String,
+        request: Box<ActionRequest>,
+        #[serde(
+            default,
+            deserialize_with = "super::mac_effect::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        effect: Option<MacEffect>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_action_sleep_ms: Option<u64>,
+    },
+    LinuxSequence {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<CuaRequestContext>,
+        plan: Box<super::LinuxSequence>,
+    },
     Screenshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<WindowTarget>,
@@ -815,6 +871,7 @@ impl ServiceRequest {
             | Self::ListWindows
             | Self::FocusedWindow
             | Self::GetAppState { .. }
+            | Self::GetAppStateForWindow { .. }
             | Self::Screenshot { .. }
             | Self::AppShotCapture { .. }
             | Self::MacAppShot { .. }
@@ -838,6 +895,8 @@ impl ServiceRequest {
             | Self::SessionPresence { .. }
             | Self::McpAction { .. }
             | Self::ExecuteAction { .. }
+            | Self::LinuxAction { .. }
+            | Self::LinuxSequence { .. }
             | Self::MacSequence { .. }
             | Self::MacAction { .. }
             | Self::Click { .. }
@@ -997,6 +1056,19 @@ pub enum ServiceResponse {
     GetAppState {
         snapshot: Box<AppStateSnapshot>,
     },
+    GetAppStateForWindow {
+        snapshot: Box<AppStateSnapshot>,
+    },
+    LinuxAction {
+        snapshot_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<MacEffectReceipt>,
+        outcome: ActionOutcome,
+    },
+    LinuxSequence {
+        snapshot_id: String,
+        receipt: super::MacSequenceReceipt,
+    },
     Screenshot {
         snapshot: Box<AppStateSnapshot>,
     },
@@ -1127,6 +1199,13 @@ mod tests {
                 selector: None,
                 capture_screen: CaptureScreenMode::default(),
             },
+            ServiceRequest::GetAppStateForWindow {
+                target: WindowTarget {
+                    window_id: Some("w1".to_string()),
+                    ..Default::default()
+                },
+                capture_screen: CaptureScreenMode::Never,
+            },
             ServiceRequest::Screenshot {
                 target: None,
                 display_target: None,
@@ -1176,6 +1255,57 @@ mod tests {
                     resolved_capture: None,
                     resolved_focused_app: None,
                     environment: None,
+                }),
+            },
+            ServiceRequest::LinuxAction {
+                context: None,
+                window: WindowTarget {
+                    window_id: Some("w1".to_string()),
+                    ..Default::default()
+                },
+                snapshot_id: "snap-1".to_string(),
+                request: Box::new(ActionRequest {
+                    action: ActionName::Click,
+                    appshot_id: None,
+                    snapshot_id: Some("snap-1".to_string()),
+                    element_index: Some(0),
+                    arguments: json!({}),
+                    resolved_element: None,
+                    resolved_target_element: None,
+                    resolved_capture: None,
+                    resolved_focused_app: None,
+                    environment: None,
+                }),
+                effect: None,
+                post_action_sleep_ms: None,
+            },
+            ServiceRequest::LinuxSequence {
+                context: None,
+                plan: Box::new(super::super::LinuxSequence {
+                    window: WindowTarget {
+                        window_id: Some("w1".to_string()),
+                        ..Default::default()
+                    },
+                    snapshot_id: "snap-1".to_string(),
+                    deadline_unix_ms: 1_800_000_000_000,
+                    background_only: false,
+                    reversible_presses: vec!["A".to_string(), "B".to_string()],
+                    steps: vec![
+                        super::super::MacSequenceStep {
+                            id: 1,
+                            element_index: 0,
+                            effect: MacEffect::WindowTitle {
+                                expected: "A".to_string(),
+                            },
+                        },
+                        super::super::MacSequenceStep {
+                            id: 2,
+                            element_index: 1,
+                            effect: MacEffect::WindowTitle {
+                                expected: "B".to_string(),
+                            },
+                        },
+                    ],
                 }),
             },
             ServiceRequest::Browser {
@@ -2375,6 +2505,82 @@ mod tests {
             unavailable
                 .iter()
                 .any(|value| value == "linux.get_screenshot")
+        );
+        assert!(
+            unavailable
+                .iter()
+                .any(|value| value == LINUX_WINDOW_STATE_V1)
+        );
+        assert!(
+            !unavailable
+                .iter()
+                .any(|value| value == LINUX_BROWSER_URL_V1)
+        );
+        assert!(!unavailable.iter().any(|value| value == LINUX_EFFECT_V1));
+        assert!(!unavailable.iter().any(|value| value == LINUX_SEQUENCE_V1));
+
+        // AT-SPI without input exposes browser URL + window state, not verified writes.
+        let atspi_only = cua_service_capabilities_for_backends(
+            &InputBackendKind::None,
+            &SemanticBackendKind::Atspi,
+        );
+        assert!(atspi_only.iter().any(|v| v == LINUX_WINDOW_STATE_V1));
+        assert!(atspi_only.iter().any(|v| v == LINUX_BROWSER_URL_V1));
+        assert!(!atspi_only.iter().any(|v| v == LINUX_EFFECT_V1));
+        assert!(!atspi_only.iter().any(|v| v == LINUX_SEQUENCE_V1));
+
+        // Input without AT-SPI does not advertise AT-SPI-dependent capabilities.
+        let input_only = cua_service_capabilities_for_backends(
+            &InputBackendKind::PortalRemoteDesktop,
+            &SemanticBackendKind::None,
+        );
+        assert!(input_only.iter().any(|v| v == LINUX_WINDOW_STATE_V1));
+        assert!(!input_only.iter().any(|v| v == LINUX_BROWSER_URL_V1));
+        assert!(!input_only.iter().any(|v| v == LINUX_EFFECT_V1));
+        assert!(!input_only.iter().any(|v| v == LINUX_SEQUENCE_V1));
+
+        // Full Linux readiness advertises all four capabilities.
+        let full_linux = cua_service_capabilities_for_backends(
+            &InputBackendKind::PortalRemoteDesktop,
+            &SemanticBackendKind::Atspi,
+        );
+        for cap in [
+            LINUX_WINDOW_STATE_V1,
+            LINUX_BROWSER_URL_V1,
+            LINUX_EFFECT_V1,
+            LINUX_SEQUENCE_V1,
+        ] {
+            assert!(full_linux.iter().any(|v| v == cap), "missing {cap}");
+        }
+    }
+
+    #[test]
+    fn linux_action_rejects_explicit_null_effect_and_browser_url_omits_none() {
+        let bad_null = json!({
+            "type": "linux_action",
+            "window": { "window_id": "w1" },
+            "snapshot_id": "snap-1",
+            "request": {
+                "action": "click",
+                "snapshot_id": "snap-1",
+                "element_index": 0,
+                "arguments": {}
+            },
+            "effect": null
+        });
+        assert!(serde_json::from_value::<ServiceRequest>(bad_null).is_err());
+
+        let mut snap = app_state_snapshot();
+        let without_url = serde_json::to_value(&snap).unwrap();
+        assert!(without_url.get("browser_url").is_none());
+
+        snap.browser_url = Some("https://example.test/docs".to_string());
+        let with_url = serde_json::to_value(&snap).unwrap();
+        assert_eq!(with_url["browser_url"], "https://example.test/docs");
+        let decoded: AppStateSnapshot = serde_json::from_value(with_url).unwrap();
+        assert_eq!(
+            decoded.browser_url.as_deref(),
+            Some("https://example.test/docs")
         );
     }
 

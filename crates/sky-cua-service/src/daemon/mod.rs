@@ -68,12 +68,14 @@ const HEALTH_CAPABILITY_DEGRADED_REFRESH_MAX: Duration = Duration::from_secs(5 *
 #[derive(Debug, Clone)]
 struct HealthCapabilitySnapshot {
     input_backend: InputBackendKind,
+    semantic_backend: sky_cua_platform::model::SemanticBackendKind,
 }
 
 impl Default for HealthCapabilitySnapshot {
     fn default() -> Self {
         Self {
             input_backend: InputBackendKind::None,
+            semantic_backend: sky_cua_platform::model::SemanticBackendKind::None,
         }
     }
 }
@@ -174,6 +176,7 @@ mod browser;
 mod capture_reuse;
 mod cua_turn;
 mod desktop;
+mod linux_cua;
 mod mac_cua;
 mod sequence;
 use mac_cua::PendingAction;
@@ -366,25 +369,38 @@ impl ServiceDaemon {
             self.backend.probe_environment(),
         )
         .await;
-        let (input_backend, healthy) = match refreshed {
-            Ok(Ok(environment)) => (
-                environment.input_backend,
-                environment.semantic_backend != sky_cua_platform::model::SemanticBackendKind::None,
-            ),
+        let (input_backend, semantic_backend, healthy) = match refreshed {
+            Ok(Ok(environment)) => {
+                let healthy = environment.semantic_backend
+                    != sky_cua_platform::model::SemanticBackendKind::None;
+                (
+                    environment.input_backend,
+                    environment.semantic_backend,
+                    healthy,
+                )
+            }
             Ok(Err(error)) => {
                 debug!(
                     code = error.code,
                     message = error.message,
                     "health capability refresh failed"
                 );
-                (InputBackendKind::None, false)
+                (
+                    InputBackendKind::None,
+                    sky_cua_platform::model::SemanticBackendKind::None,
+                    false,
+                )
             }
             Err(_) => {
                 debug!(
                     timeout_ms = HEALTH_CAPABILITY_REFRESH_TIMEOUT.as_millis(),
                     "health capability refresh exceeded its deadline"
                 );
-                (InputBackendKind::None, false)
+                (
+                    InputBackendKind::None,
+                    sky_cua_platform::model::SemanticBackendKind::None,
+                    false,
+                )
             }
         };
         let mut snapshot = self
@@ -392,15 +408,24 @@ impl ServiceDaemon {
             .write()
             .expect("health capability snapshot poisoned");
         snapshot.input_backend = input_backend;
+        snapshot.semantic_backend = semantic_backend;
         healthy
     }
 
-    fn health_input_backend(&self) -> InputBackendKind {
-        self.health_capability_snapshot
+    fn health_backends(
+        &self,
+    ) -> (
+        InputBackendKind,
+        sky_cua_platform::model::SemanticBackendKind,
+    ) {
+        let snapshot = self
+            .health_capability_snapshot
             .read()
-            .expect("health capability snapshot poisoned")
-            .input_backend
-            .clone()
+            .expect("health capability snapshot poisoned");
+        (
+            snapshot.input_backend.clone(),
+            snapshot.semantic_backend.clone(),
+        )
     }
 
     /// Spawn a background task that releases session-presence inhibitors once
@@ -523,8 +548,10 @@ impl ServiceDaemon {
                         .map(|s| (*s).to_string())
                         .collect()
                 } else {
-                    sky_cua_platform::model::cua_service_capabilities_for_input_backend(
-                        &self.health_input_backend(),
+                    let (input_backend, semantic_backend) = self.health_backends();
+                    sky_cua_platform::model::cua_service_capabilities_for_backends(
+                        &input_backend,
+                        &semantic_backend,
                     )
                 };
                 // Independent of every input grant: a guide-only caller
@@ -559,6 +586,30 @@ impl ServiceDaemon {
             }
             ServiceRequest::MacSequence { context, plan } => {
                 Box::pin(self.run_sequence(context, &plan, peer.unwrap_or_default(), None)).await
+            }
+            ServiceRequest::LinuxAction {
+                context,
+                window,
+                snapshot_id,
+                request,
+                effect,
+                post_action_sleep_ms,
+            } => {
+                Box::pin(self.handle_linux_action(
+                    linux_cua::LinuxActionArgs {
+                        context,
+                        window,
+                        snapshot_id,
+                        request: *request,
+                        effect,
+                        post_action_sleep_ms,
+                    },
+                    peer.unwrap_or_default(),
+                ))
+                .await
+            }
+            ServiceRequest::LinuxSequence { context, plan } => {
+                Box::pin(self.handle_linux_sequence(context, &plan, peer.unwrap_or_default())).await
             }
             ServiceRequest::MacAppShot {
                 context,

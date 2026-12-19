@@ -31,8 +31,8 @@ use crate::apps::window_correlation::{
     NO_ROOT_FOR_PID_REASON, WindowAccessibilityMatch, match_window_accessibility,
 };
 use crate::atspi::{
-    RepairCoordinator, actions as atspi_actions, connect_attempt, connect_with_repair,
-    snapshot::{snapshot_for_app, snapshot_for_top_level},
+    RepairCoordinator, actions as atspi_actions, browser_url, connect_attempt, connect_with_repair,
+    snapshot::{snapshot_for_app, snapshot_for_top_level_with_browser_url},
 };
 use crate::env_probe::{probe_environment, require_supported_environment};
 use crate::focus::pick_focused_app_with_fallback;

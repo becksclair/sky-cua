@@ -401,6 +401,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             elements,
             diagnostics: diagnostics.finish(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         })
@@ -480,6 +481,7 @@ impl DesktopBackend for WindowsDesktopBackend {
             elements: Vec::new(),
             diagnostics: diagnostics.finish(),
             app_guidance: None,
+            browser_url: None,
             doctor_report: None,
             agent_cursor: None,
         })

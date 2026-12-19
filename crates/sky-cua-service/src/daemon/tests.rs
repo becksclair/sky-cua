@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 mod app_launch;
 mod appshot_fence;
 mod guidance;
+mod linux_cua;
 mod mac_cua;
 #[cfg(target_os = "macos")]
 mod macos_observe;
@@ -1722,6 +1723,17 @@ async fn health_capability_refresh_updates_downgrades_and_recovers() {
             .iter()
             .any(|value| value == "linux.scroll.pixels")
     );
+    for cap in [
+        sky_cua_platform::model::LINUX_WINDOW_STATE_V1,
+        sky_cua_platform::model::LINUX_BROWSER_URL_V1,
+        sky_cua_platform::model::LINUX_EFFECT_V1,
+        sky_cua_platform::model::LINUX_SEQUENCE_V1,
+    ] {
+        assert!(
+            capabilities.iter().any(|value| value == cap),
+            "expected healthy Linux daemon to advertise {cap}"
+        );
+    }
 
     backend_control.set_response(HealthProbeResponse::Error);
     assert!(!daemon.refresh_health_capability_snapshot().await);
@@ -1773,6 +1785,21 @@ async fn health_capability_refresh_updates_downgrades_and_recovers() {
             .iter()
             .any(|value| value == "linux.scroll.pixels")
     );
+    assert!(
+        capabilities
+            .iter()
+            .any(|value| value == sky_cua_platform::model::LINUX_WINDOW_STATE_V1)
+    );
+    for cap in [
+        sky_cua_platform::model::LINUX_BROWSER_URL_V1,
+        sky_cua_platform::model::LINUX_EFFECT_V1,
+        sky_cua_platform::model::LINUX_SEQUENCE_V1,
+    ] {
+        assert!(
+            !capabilities.iter().any(|value| value == cap),
+            "expected degraded AT-SPI daemon not to advertise {cap}"
+        );
+    }
 
     backend_control.set_response(HealthProbeResponse::Environment(environment()));
     assert!(daemon.refresh_health_capability_snapshot().await);
@@ -2854,6 +2881,7 @@ fn snapshot(capture: Option<CaptureInfo>, elements: Vec<ElementNode>) -> AppStat
         elements,
         diagnostics: Vec::new(),
         app_guidance: None,
+        browser_url: None,
         doctor_report: None,
         agent_cursor: None,
     }

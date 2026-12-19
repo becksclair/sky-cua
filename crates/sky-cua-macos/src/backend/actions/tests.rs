@@ -960,6 +960,7 @@ fn mac_cua_coordinates_use_the_returned_image_and_element_indices_are_snapshot_l
         elements: vec![text_field(0., 0., 40., 18.)],
         diagnostics: vec![],
         app_guidance: None,
+        browser_url: None,
         doctor_report: None,
         agent_cursor: None,
     };
