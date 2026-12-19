@@ -290,7 +290,7 @@ impl ServiceClient {
         let timeout = remaining.min(STARTUP_HEALTH_READ_TIMEOUT);
         // Lifecycle decisions must never use a stream cached from an earlier
         // daemon generation.
-        let (response, owner) = self.call_fresh_with_timeouts_with_peer(
+        let (response, owner, stream) = self.call_fresh_with_timeouts_with_peer(
             &ServiceRequest::Health,
             timeout,
             remaining.min(STARTUP_HEALTH_WRITE_TIMEOUT),
@@ -349,6 +349,7 @@ impl ServiceClient {
         {
             return Err(anyhow!(StaleStartupService { detail, owner }));
         }
+        self.store_cached_stream(stream);
         Ok(response)
     }
 
@@ -718,25 +719,29 @@ impl ServiceClient {
         use sky_cua_platform::process::darwin;
 
         let service = service_path(&self.env);
-        if !service.ends_with(MACOS_SERVICE) {
+        let Some(app_bundle) = darwin::installed_bundle_root(&service) else {
             return Ok(());
-        }
+        };
         let owner = stream.peer_process();
         let path = owner.and_then(|peer| darwin::process_executable_path(peer.pid));
-        if path
-            .as_deref()
-            .is_some_and(|path| installed_peer_matches(path, &service))
+        if let (Some(peer), Some(exe_path)) = (owner, path.as_deref())
+            && installed_peer_matches(exe_path, &service)
+            && darwin::verify_peer_code_signature(peer.pid, &app_bundle).is_ok()
         {
             return Ok(());
         }
-        // An upgrade can unlink the old executable. Only the lifecycle
+        // An upgrade can unlink or replace the old executable. Only the lifecycle
         // probe may contact that generation to verify and replace it.
         if startup
-            && path.as_ref().is_none_or(|path| !path.is_file())
-            && owner
-                .and_then(|peer| peer.generation)
+            && let Some(peer) = owner
+            && path
+                .as_deref()
+                .is_none_or(|exe| !exe.is_file() || installed_peer_matches(exe, &service))
+            && peer
+                .generation
                 .and_then(|generation| service_binary_rebuilt_detail(&service, &generation))
                 .is_some()
+            && darwin::verify_stale_upgrade_peer_signature(peer.pid, &app_bundle).is_ok()
         {
             return Ok(());
         }
@@ -754,7 +759,7 @@ impl ServiceClient {
         read_timeout: Duration,
         write_timeout: Duration,
         deadline: Instant,
-    ) -> Result<(ServiceResponse, Option<PeerProcess>)> {
+    ) -> Result<(ServiceResponse, Option<PeerProcess>, EitherStream)> {
         self.clear_cached_stream();
         let stream = self
             .endpoint
@@ -764,8 +769,7 @@ impl ServiceClient {
         self.check_installed_peer(&stream, true)?;
         let (response, stream, owner) =
             self.perform_call_on_stream(stream, request, read_timeout, write_timeout)?;
-        self.store_cached_stream(stream);
-        Ok((response, owner))
+        Ok((response, owner, stream))
     }
 
     fn perform_call_on_stream(
@@ -915,7 +919,17 @@ impl ServiceClient {
 
         // Launch Services owns the app. Reap only the short-lived opener here.
         #[cfg(target_os = "macos")]
-        if service_path.ends_with(MACOS_SERVICE) {
+        if let Some(app_bundle) =
+            sky_cua_platform::process::darwin::installed_bundle_root(&service_path)
+        {
+            if let Err(reason) =
+                sky_cua_platform::process::darwin::verify_installed_bundle_signature(&app_bundle)
+            {
+                anyhow::bail!(
+                    "could not verify {} before Launch Services open ({reason}). Check the daemon log and reinstall Sky CUA Service.",
+                    service_path.display(),
+                );
+            }
             let output =
                 sky_cua_platform::process::run_with_timeout(&mut command, Duration::from_secs(5))?;
             if !output.status.success() {

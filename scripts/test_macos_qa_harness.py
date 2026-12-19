@@ -467,6 +467,7 @@ def test_two_tests_cannot_answer_to_one_probe(binary: Callable[..., None]) -> No
         (["appshot-fence", "--repetitions", "5"], ["appshot-fence"]),
         (["operator-soak"], ["operator-soak"]),
         (["operator-soak", "--duration-seconds", "60"], ["operator-soak"]),
+        (["upgrade-continuity", "--continuity-phase", "pre-consent"], ["upgrade-continuity"]),
     ],
 )
 def test_suites_are_selected_in_order(argv: list[str], suites: list[str]) -> None:
@@ -485,6 +486,8 @@ def test_suites_are_selected_in_order(argv: list[str], suites: list[str]) -> Non
         (["dialogs", "effects", "--block", "-1"], "nonnegative block"),
         (["dialogs", "--duration-seconds", "60"], "requires operator-soak"),
         (["operator-soak", "--duration-seconds", "5"], "at least 10"),
+        (["upgrade-continuity"], "requires --continuity-phase"),
+        (["dialogs", "--continuity-phase", "verify-a"], "requires upgrade-continuity"),
     ],
 )
 def test_bad_selections_stop_before_any_suite(

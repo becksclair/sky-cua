@@ -231,11 +231,18 @@ Generated licenses and the SBOM are checked against the Node manifest and
 the installed copies, with no independent Git pin.
 
 The desktop checks include the arm64 binaries and the service app's identity
-and signature. The ad hoc `.local` identity is valid. Darwin producers mark
-builds with dirty Rust or Node inputs ineligible for release. Local builds
-remain usable. The native binaries carry no producer revision. Their link to
-Git relies on the producer's clean-tree check, which older builds applied
-only to Node inputs. Verification does not rebuild the native binaries.
+and signature. Both Apple-anchored persistent signatures (Developer ID
+Application and Apple Development, using
+`com.github.becksclair.sky-cua.service` with a non-`cdhash` designated
+requirement) and the ad hoc `.local` identity are valid; ad hoc builds
+cannot claim the persistent identifier, and in-place upgrades refuse to
+replace a signed installation with a different signing identity or ad hoc
+build unless `SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE=1` is set. Darwin
+producers mark builds with dirty Rust or Node inputs ineligible for release.
+Local builds remain usable. The native binaries carry no producer revision.
+Their link to Git relies on the producer's clean-tree check, which older
+builds applied only to Node inputs. Verification does not rebuild the native
+binaries.
 
 Use the **same archive** in the guest and for installation. Set `guest` to
 the guest's `evidence/archive.json`. Repeat `--receipt` for additional runs.

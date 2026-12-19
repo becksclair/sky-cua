@@ -25,6 +25,7 @@ stage = [
     "scripts/macos_qa/preview_regions.py",
     "scripts/macos_qa/packaging.py",
     "scripts/macos_qa/upgrade.py",
+    "scripts/macos_qa/upgrade_continuity.py",
     "scripts/macos_qa/presence.py",
     "scripts/macos_qa/appshot.py",
     "scripts/macos_qa/fence.py",

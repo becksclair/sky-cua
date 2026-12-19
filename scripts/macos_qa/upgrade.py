@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import plistlib
 import subprocess
 import sys
 import tarfile
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from _codex_app_server import CodexAppServerClient
-from _plugin_bundle import DARWIN_ARM64, DARWIN_ID, validate_darwin_runtime
+from _plugin_bundle import DARWIN_APP_METADATA, DARWIN_ARM64, DARWIN_ID, validate_darwin_runtime
 from live_desktop_smoke import appshot_action_fences, grouped_structured_result
 from macos_qa.app_launch import (
     INSTALL,
@@ -119,7 +120,11 @@ def exercise(client: Host, denied: bool) -> None:
     peer = service_pid()
     assert executable(peer) == SERVICE
     if denied:
-        verify_denied(doctor, DARWIN_ID + ".local")
+        identifier = plistlib.loads(
+            (INSTALL / "bin/runtimes" / DARWIN_ARM64 / DARWIN_APP_METADATA[0]).read_bytes()
+        )["CFBundleIdentifier"]
+        assert identifier in (DARWIN_ID, DARWIN_ID + ".local"), identifier
+        verify_denied(doctor, identifier)
     else:
         for key in ("can_build_accessibility_tree", "can_capture_screen", "can_send_input"):
             assert doctor["readiness"][key], key

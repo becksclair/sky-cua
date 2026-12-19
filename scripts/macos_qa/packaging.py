@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import json
 import os
+import plistlib
 import re
 import select
 import signal
@@ -371,7 +372,10 @@ def verify_package() -> None:
         launcher = home / ".local/bin/sky-cua-client"
         manifest = json.loads((payload / "RELEASE.json").read_text())
         assert not endpoint.exists() and manifest["target"] == DARWIN_ARM64
-        identifier = DARWIN_ID + ".local"
+        identifier = plistlib.loads(
+            (payload / "bin/runtimes" / DARWIN_ARM64 / DARWIN_APP_METADATA[0]).read_bytes()
+        )["CFBundleIdentifier"]
+        assert identifier in (DARWIN_ID, DARWIN_ID + ".local"), identifier
         missing = subprocess.run(
             [payload / "bin/sky-cua-client", "doctor"],
             cwd=root,

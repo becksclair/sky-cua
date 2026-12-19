@@ -188,7 +188,9 @@ SUITES = {
     "appshot-fence": Suite(REPL, source=True),
     "dialogs-installed": Suite(REPL, source=True),
     # The package as a whole.
-    **dict.fromkeys(("browse", "packaging", "upgrade", "upgrade-denied"), Suite(WHOLE)),
+    **dict.fromkeys(
+        ("browse", "packaging", "upgrade", "upgrade-denied", "upgrade-continuity"), Suite(WHOLE)
+    ),
 }
 # They bind the archive's identity, its installation and its receipts.
 ALWAYS_FRESH = ("packaging", "upgrade", "upgrade-denied")
@@ -228,6 +230,7 @@ HARNESS_OWNERS = {
         (("preview.py",), ("preview",)),
         (("takeover.py",), ("takeover",)),
         (("upgrade.py",), ("browse", "upgrade", "upgrade-denied")),
+        (("upgrade_continuity.py",), ("upgrade-continuity",)),
         (("WebKitProbe.swift",), ("webkit_foreground",)),
     )
     for name in names

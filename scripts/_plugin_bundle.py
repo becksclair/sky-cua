@@ -13,9 +13,11 @@ import struct
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 PLUGIN_NAME = "sky-cua"
 PLUGIN_CHANNEL = "local"
@@ -48,6 +50,19 @@ DARWIN_APP_METADATA = (
     DARWIN_APP / "Contents/_CodeSignature/CodeResources",
 )
 DARWIN_ID = "com.github.becksclair.sky-cua.service"
+DARWIN_LOCAL_ID = f"{DARWIN_ID}.local"
+DARWIN_DEV_ID_OID = "1.2.840.113635.100.6.1.13"
+DARWIN_DEV_ID_CA_OID = "1.2.840.113635.100.6.2.6"
+DARWIN_APPLE_DEV_OID = "1.2.840.113635.100.6.1.12"
+DARWIN_WWDR_CA_OID = "1.2.840.113635.100.6.2.1"
+DARWIN_SIGNING_IDENTITY_ENV = "SKY_CUA_MACOS_SIGNING_IDENTITY"
+DARWIN_SIGNING_KEYCHAIN_ENV = "SKY_CUA_MACOS_SIGNING_KEYCHAIN"
+DARWIN_SIGNING_TEAM_ENV = "SKY_CUA_MACOS_SIGNING_TEAM"
+DARWIN_ALLOW_IDENTITY_CHANGE_ENV = "SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE"
+DARWIN_IDENTITY_LINE_RE = re.compile(
+    r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"((Developer ID Application|Apple Development): [^"]+)"\s*$'
+)
+DARWIN_TEAM_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
 DARWIN_METADATA = tuple(Path("bin/runtimes") / DARWIN_ARM64 / path for path in DARWIN_APP_METADATA)
 REQUIRED_RUNTIME_PLATFORMS = (LINUX_X64, LINUX_ARM64, WINDOWS_X64)
 SUPPORTED_RUNTIME_PLATFORMS = (*REQUIRED_RUNTIME_PLATFORMS, DARWIN_ARM64)
@@ -99,12 +114,171 @@ def _codesign(*args: str | Path) -> None:
     subprocess.run(["/usr/bin/codesign", *args], check=True)
 
 
-def sign_darwin_service(directory: Path) -> None:
+def _codesign_capture(*args: str | Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["/usr/bin/codesign", *args], check=True, capture_output=True, text=True)
+
+
+def _find_darwin_signing_identities(keychain: str | None = None) -> str:
+    command = ["/usr/bin/security", "find-identity", "-v", "-p", "codesigning"]
+    if keychain is not None:
+        command.append(keychain)
+    result = subprocess.run(command, check=True, capture_output=True, text=True)
+    return result.stdout
+
+
+def choose_darwin_signing_identity(identities_output: str) -> tuple[str, str]:
+    """Select an unambiguous persistent Apple-anchored signing identity, or ad-hoc '-'.
+
+    Prefers Developer ID Application over Apple Development. Fails closed when a
+    tier has multiple distinct certificates so builds never guess which team or
+    identity to pin into macOS TCC grants.
+    """
+    tiers: dict[str, dict[str, str]] = {
+        "Developer ID Application": {},
+        "Apple Development": {},
+    }
+    for line in identities_output.splitlines():
+        match = DARWIN_IDENTITY_LINE_RE.match(line)
+        if not match:
+            continue
+        fingerprint, label, kind = match.group(1).upper(), match.group(2), match.group(3)
+        tiers[kind].setdefault(fingerprint, label)
+
+    for kind in ("Developer ID Application", "Apple Development"):
+        found = tiers[kind]
+        if len(found) == 1:
+            fingerprint, label = next(iter(found.items()))
+            return fingerprint, label
+        if len(found) > 1:
+            raise ValueError(
+                f"multiple {kind} signing identities are available; set "
+                f"{DARWIN_SIGNING_IDENTITY_ENV} to the 40-character SHA-1 fingerprint "
+                "(or '-' for ad-hoc)"
+            )
+    return "-", "ad-hoc"
+
+
+def resolve_darwin_signing_identity(
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str | None]:
+    """Resolve the (identity, keychain) pair used to sign Sky CUA Service.app."""
+    active_env = os.environ if env is None else env
+    keychain = active_env.get(DARWIN_SIGNING_KEYCHAIN_ENV)
+    if keychain is not None:
+        keychain = keychain.strip()
+        if not keychain:
+            raise ValueError(f"{DARWIN_SIGNING_KEYCHAIN_ENV} must not be empty when set")
+
+    if DARWIN_SIGNING_IDENTITY_ENV in active_env:
+        identity = active_env[DARWIN_SIGNING_IDENTITY_ENV]
+        if identity == "-":
+            return "-", None
+        if not re.fullmatch(r"[a-fA-F0-9]{40}", identity):
+            raise ValueError(
+                f"{DARWIN_SIGNING_IDENTITY_ENV} must be '-' or a 40-character certificate SHA-1 fingerprint"
+            )
+        return identity.upper(), keychain
+
+    if sys.platform != "darwin":
+        return "-", None
+
+    identity, _label = choose_darwin_signing_identity(_find_darwin_signing_identities(keychain))
+    if identity == "-" and keychain is not None:
+        raise ValueError(
+            f"no valid Developer ID Application or Apple Development signing identity found in "
+            f"{DARWIN_SIGNING_KEYCHAIN_ENV}={keychain!r}"
+        )
+    return identity, (keychain if identity != "-" else None)
+
+
+def darwin_service_requirement(
+    identifier: str,
+    *,
+    team_id: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Return the codesign verification requirement for Sky CUA Service.app."""
+    active_env = os.environ if env is None else env
+    resolved_team = active_env.get(DARWIN_SIGNING_TEAM_ENV) if team_id is None else team_id
+    if resolved_team is not None and not DARWIN_TEAM_ID_RE.fullmatch(resolved_team):
+        raise ValueError(
+            f"{DARWIN_SIGNING_TEAM_ENV} must be a 10-character Apple Team ID (e.g. AB12CD34EF)"
+        )
+    if identifier == DARWIN_LOCAL_ID:
+        if resolved_team is not None:
+            raise ValueError(
+                f"refusing ad-hoc local bundle ({DARWIN_LOCAL_ID}) when "
+                f"{DARWIN_SIGNING_TEAM_ENV} is pinned"
+            )
+        return f'identifier "{identifier}"'
+    if identifier != DARWIN_ID:
+        raise ValueError("unexpected sky-cua service app identity")
+
+    requirement = (
+        f'identifier "{identifier}" and anchor apple generic and ('
+        f"(certificate 1[field.{DARWIN_DEV_ID_CA_OID}] exists and "
+        f"certificate leaf[field.{DARWIN_DEV_ID_OID}] exists) or "
+        f"(certificate 1[field.{DARWIN_WWDR_CA_OID}] exists and "
+        f"certificate leaf[field.{DARWIN_APPLE_DEV_OID}] exists)"
+        ") and certificate leaf[subject.OU] exists"
+    )
+    if resolved_team is not None:
+        requirement += f' and certificate leaf[subject.OU] = "{resolved_team}"'
+    return requirement
+
+
+def darwin_designated_requirement(app: Path) -> str:
+    """Read the embedded designated requirement string from a signed app bundle."""
+    result = _codesign_capture("-dr-", app)
+    for stream in (result.stdout, result.stderr):
+        for line in stream.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("designated => "):
+                requirement = stripped.removeprefix("designated => ").strip()
+                if requirement:
+                    return requirement
+    raise ValueError(f"missing designated requirement on {app}")
+
+
+def darwin_signing_details(app: Path) -> dict[str, Any]:
+    """Read bundle ID, designated requirement, team ID, CDHash, and authority chain."""
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    details: dict[str, Any] = {
+        "bundle_id": info.get("CFBundleIdentifier"),
+        "designated_requirement": None,
+        "team_id": None,
+        "cdhash": None,
+        "authorities": [],
+        "signing_class": "ad-hoc" if info.get("CFBundleIdentifier") == DARWIN_LOCAL_ID else "other",
+    }
+    if sys.platform != "darwin":
+        return details
+
+    details["designated_requirement"] = darwin_designated_requirement(app)
+    result = _codesign_capture("-dv", "--verbose=4", app)
+    authorities: list[str] = []
+    for line in f"{result.stdout}\n{result.stderr}".splitlines():
+        if line.startswith("Authority="):
+            authorities.append(line.removeprefix("Authority="))
+        elif line.startswith("TeamIdentifier="):
+            team = line.removeprefix("TeamIdentifier=").strip()
+            details["team_id"] = None if team in ("", "not set") else team
+        elif line.startswith("CDHash="):
+            details["cdhash"] = line.removeprefix("CDHash=").strip()
+    details["authorities"] = authorities
+    if authorities and authorities[0].startswith("Developer ID Application:"):
+        details["signing_class"] = "developer-id"
+    elif authorities and authorities[0].startswith("Apple Development:"):
+        details["signing_class"] = "apple-development"
+    elif not authorities:
+        details["signing_class"] = "ad-hoc"
+    return details
+
+
+def sign_darwin_service(directory: Path, *, env: Mapping[str, str] | None = None) -> None:
     """Sign the staged native app once. Installers must preserve that signature."""
-    identity = os.environ.get("SKY_CUA_MACOS_SIGNING_IDENTITY", "-")
-    if identity != "-" and not re.fullmatch(r"[a-fA-F0-9]{40}", identity):
-        raise ValueError("SKY_CUA_MACOS_SIGNING_IDENTITY must be a certificate SHA-1 fingerprint")
-    identifier = DARWIN_ID + (".local" if identity == "-" else "")
+    identity, keychain = resolve_darwin_signing_identity(env)
+    identifier = DARWIN_LOCAL_ID if identity == "-" else DARWIN_ID
     info = {
         "CFBundleIdentifier": identifier,
         "CFBundleExecutable": DARWIN_SERVICE.name,
@@ -115,26 +289,95 @@ def sign_darwin_service(directory: Path) -> None:
     }
     (directory / DARWIN_APP_METADATA[0]).write_bytes(plistlib.dumps(info))
     timestamp = "--timestamp=none" if identity == "-" else "--timestamp"
-    _codesign(
-        "--force", "--sign", identity, "--options", "runtime", timestamp, directory / DARWIN_APP
-    )
-    verify_darwin_service(directory)
+    command: list[str | Path] = ["--force", "--sign", identity]
+    if keychain is not None:
+        command.extend(["--keychain", keychain])
+    command.extend(["--options", "runtime", timestamp, directory / DARWIN_APP])
+    _codesign(*command)
+    verify_darwin_service(directory, env=env)
 
 
-def verify_darwin_service(directory: Path) -> None:
+def verify_darwin_service(directory: Path, *, env: Mapping[str, str] | None = None) -> None:
     info = plistlib.loads((directory / DARWIN_APP_METADATA[0]).read_bytes())
     identifier = info.get("CFBundleIdentifier")
     if (
-        identifier not in (DARWIN_ID, DARWIN_ID + ".local")
+        identifier not in (DARWIN_ID, DARWIN_LOCAL_ID)
         or info.get("CFBundleExecutable") != DARWIN_SERVICE.name
         or info.get("CFBundleName") != DARWIN_APP.stem
     ):
         raise ValueError("unexpected sky-cua service app identity")
     if sys.platform == "darwin":
-        requirement = f'identifier "{identifier}"'
+        requirement = darwin_service_requirement(identifier, env=env)
+        app = directory / DARWIN_APP
+        _codesign("--verify", "--strict", "-R=" + requirement, app)
         if identifier == DARWIN_ID:
-            requirement += " and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-        _codesign("--verify", "--strict", "-R=" + requirement, directory / DARWIN_APP)
+            designated = darwin_designated_requirement(app)
+            if "cdhash" in designated.lower():
+                raise ValueError(
+                    "signed sky-cua service app must not use a cdhash designated requirement"
+                )
+
+
+def verify_darwin_upgrade_compatibility(
+    existing_runtime: Path,
+    incoming_runtime: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Prevent an in-place upgrade from silently changing a signed service's TCC identity.
+
+    Upgrading ad-hoc `.local` to ad-hoc `.local` or migrating ad-hoc `.local` to a
+    persistent signed `DARWIN_ID` app is always allowed. Replacing an existing
+    persistent signed `DARWIN_ID` app requires an identical designated requirement
+    (and passing `-R=<existing_dr>`) unless SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE=1.
+    """
+    active_env = os.environ if env is None else env
+    if active_env.get(DARWIN_ALLOW_IDENTITY_CHANGE_ENV) == "1":
+        return
+
+    existing_plist = existing_runtime / DARWIN_APP_METADATA[0]
+    if not existing_plist.is_file():
+        return
+    existing_id = plistlib.loads(existing_plist.read_bytes()).get("CFBundleIdentifier")
+    if existing_id != DARWIN_ID:
+        return
+
+    incoming_id = plistlib.loads((incoming_runtime / DARWIN_APP_METADATA[0]).read_bytes()).get(
+        "CFBundleIdentifier"
+    )
+    if incoming_id != DARWIN_ID:
+        raise ValueError(
+            "refusing to replace signed sky-cua service "
+            f"({DARWIN_ID}) with {incoming_id!r}; set "
+            f"{DARWIN_ALLOW_IDENTITY_CHANGE_ENV}=1 to allow changing signing identity"
+        )
+
+    if sys.platform != "darwin":
+        return
+
+    existing_app = existing_runtime / DARWIN_APP
+    incoming_app = incoming_runtime / DARWIN_APP
+    try:
+        existing_dr = darwin_designated_requirement(existing_app)
+        incoming_dr = darwin_designated_requirement(incoming_app)
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        raise ValueError(
+            "refusing to replace signed sky-cua service without matching designated requirements; "
+            f"set {DARWIN_ALLOW_IDENTITY_CHANGE_ENV}=1 to override"
+        ) from exc
+
+    if "cdhash" in existing_dr.lower() or existing_dr != incoming_dr:
+        raise ValueError(
+            "refusing to replace sky-cua service with a different signing identity; "
+            f"set {DARWIN_ALLOW_IDENTITY_CHANGE_ENV}=1 to override"
+        )
+    try:
+        _codesign("--verify", "--strict", "-R=" + existing_dr, incoming_app)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(
+            "incoming sky-cua service does not satisfy the installed service's signing requirement; "
+            f"set {DARWIN_ALLOW_IDENTITY_CHANGE_ENV}=1 to override"
+        ) from exc
 
 
 def validate_darwin_runtime(directory: Path, *, raw: bool = False) -> None:

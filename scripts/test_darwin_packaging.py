@@ -130,8 +130,30 @@ def configure_darwin(monkeypatch: pytest.MonkeyPatch) -> None:
         else:
             assert "--verify" in args and "--strict" in args
 
+    def fake_codesign_capture(*args: str | Path) -> subprocess.CompletedProcess[str]:
+        app = Path(args[-1])
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        identifier = info["CFBundleIdentifier"]
+        if "-dr-" in args:
+            if identifier == bundle.DARWIN_ID:
+                dr = (
+                    f'designated => identifier "{identifier}" and anchor apple generic and '
+                    'certificate leaf[subject.OU] = "TEAM123456"'
+                )
+            else:
+                dr = f'designated => identifier "{identifier}" and cdhash H"deadbeef"'
+            return subprocess.CompletedProcess(
+                ["/usr/bin/codesign", *args], 0, stdout=dr + "\n", stderr=""
+            )
+        return subprocess.CompletedProcess(["/usr/bin/codesign", *args], 0, stdout="", stderr="")
+
     monkeypatch.delenv("SKY_CUA_MACOS_SIGNING_IDENTITY", raising=False)
+    monkeypatch.delenv("SKY_CUA_MACOS_SIGNING_KEYCHAIN", raising=False)
+    monkeypatch.delenv("SKY_CUA_MACOS_SIGNING_TEAM", raising=False)
+    monkeypatch.delenv("SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE", raising=False)
     monkeypatch.setattr(bundle, "_codesign", fake_codesign)
+    monkeypatch.setattr(bundle, "_codesign_capture", fake_codesign_capture)
+    monkeypatch.setattr(bundle, "_find_darwin_signing_identities", lambda _keychain=None: "")
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(bundle.platform, "machine", lambda: "arm64")
 
@@ -390,14 +412,177 @@ def test_release_signing_is_explicit_and_never_falls_back(
         bundle.sign_darwin_service(runtime)
     assert not calls
     monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_IDENTITY", "a" * 40)
+    monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_KEYCHAIN", "/tmp/signing.keychain-db")
+    monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_TEAM", "AB12CD34EF")
     bundle.sign_darwin_service(runtime)
     sign, verify = calls
-    assert "a" * 40 in sign and "--timestamp" in sign
-    assert "and anchor apple generic" in str(verify) and "100.6.1.13" in str(verify)
+    assert "A" * 40 in sign and "--timestamp" in sign
+    assert "--keychain" in sign and "/tmp/signing.keychain-db" in sign
+    assert "and anchor apple generic" in str(verify)
+    assert "100.6.1.13" in str(verify) and "100.6.1.12" in str(verify)
+    assert 'subject.OU] = "AB12CD34EF"' in str(verify)
     assert (
         plistlib.loads((runtime / bundle.DARWIN_APP_METADATA[0]).read_bytes())["CFBundleIdentifier"]
         == bundle.DARWIN_ID
     )
+
+    # A cdhash designated requirement on the persistent bundle ID must be rejected.
+    monkeypatch.setattr(
+        bundle,
+        "_codesign_capture",
+        lambda *args: subprocess.CompletedProcess(
+            ["/usr/bin/codesign", *args],
+            0,
+            stdout=f'designated => identifier "{bundle.DARWIN_ID}" and cdhash H"00"\n',
+            stderr="",
+        ),
+    )
+    with pytest.raises(ValueError, match="cdhash"):
+        bundle.verify_darwin_service(runtime)
+
+
+def test_signing_auto_discovery_prefers_developer_id_and_refuses_ambiguity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure_darwin(monkeypatch)
+    dev_id = "1" * 40
+    apple_dev = "2" * 40
+    other_apple_dev = "3" * 40
+
+    monkeypatch.setattr(
+        bundle,
+        "_find_darwin_signing_identities",
+        lambda _kc=None: (
+            f'  1) {apple_dev} "Apple Development: user@example.com (TEAM1)"\n'
+            f'  2) {dev_id} "Developer ID Application: Example Corp (TEAM1)"\n'
+            "     2 valid identities found\n"
+        ),
+    )
+    assert bundle.resolve_darwin_signing_identity({}) == (dev_id, None)
+
+    monkeypatch.setattr(
+        bundle,
+        "_find_darwin_signing_identities",
+        lambda _kc=None: (
+            f'  1) {apple_dev} "Apple Development: user@example.com (TEAM1)"\n'
+            f'  2) {apple_dev} "Apple Development: user@example.com (TEAM1)"\n'
+        ),
+    )
+    assert bundle.resolve_darwin_signing_identity({}) == (apple_dev, None)
+    assert bundle.resolve_darwin_signing_identity({"SKY_CUA_MACOS_SIGNING_IDENTITY": "-"}) == (
+        "-",
+        None,
+    )
+
+    monkeypatch.setattr(
+        bundle,
+        "_find_darwin_signing_identities",
+        lambda _kc=None: (
+            f'  1) {apple_dev} "Apple Development: user@example.com (TEAM1)"\n'
+            f'  2) {other_apple_dev} "Apple Development: other@example.com (TEAM2)"\n'
+        ),
+    )
+    with pytest.raises(ValueError, match="multiple Apple Development"):
+        bundle.resolve_darwin_signing_identity({})
+
+    # Explicit keychain with no valid identity must fail closed rather than falling back to '-'.
+    monkeypatch.setattr(bundle, "_find_darwin_signing_identities", lambda _kc=None: "")
+    with pytest.raises(ValueError, match="SKY_CUA_MACOS_SIGNING_KEYCHAIN"):
+        bundle.resolve_darwin_signing_identity(
+            {"SKY_CUA_MACOS_SIGNING_KEYCHAIN": "/tmp/empty.keychain-db"}
+        )
+
+    # Pinning SKY_CUA_MACOS_SIGNING_TEAM must reject ad-hoc .local bundles and invalid team IDs.
+    with pytest.raises(ValueError, match="refusing ad-hoc local bundle"):
+        bundle.darwin_service_requirement(
+            bundle.DARWIN_LOCAL_ID, env={"SKY_CUA_MACOS_SIGNING_TEAM": "AB12CD34EF"}
+        )
+    with pytest.raises(ValueError, match="10-character Apple Team ID"):
+        bundle.darwin_service_requirement(
+            bundle.DARWIN_LOCAL_ID, env={"SKY_CUA_MACOS_SIGNING_TEAM": "bad"}
+        )
+
+
+def test_signed_install_rejects_downgrade_or_different_signing_identity(
+    desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signed_a = tmp_path / "payload-a"
+    signed_b = tmp_path / "payload-b"
+    signed_other = tmp_path / "payload-other"
+    adhoc_local = tmp_path / "payload-local"
+
+    def make_payload(dest: Path, *, signing_id: str, binary_tag: bytes) -> Path:
+        core = tmp_path / f"core-{dest.name}"
+        shutil.copytree(desktop_core, core)
+        runtime = core / "bin/runtimes" / DARWIN
+        svc = runtime / bundle.DARWIN_SERVICE
+        svc.write_bytes(svc.read_bytes() + binary_tag)
+        monkeypatch.setenv("SKY_CUA_MACOS_SIGNING_IDENTITY", signing_id)
+        bundle.sign_darwin_service(runtime)
+        standalone.assemble_payload(
+            dest,
+            core_root=core,
+            cua_node_root=write_cua_node(tmp_path / f"node-{dest.name}", DARWIN),
+        )
+        return dest
+
+    make_payload(signed_a, signing_id="a" * 40, binary_tag=b"-build-a")
+    make_payload(signed_b, signing_id="a" * 40, binary_tag=b"-build-b")
+    make_payload(signed_other, signing_id="b" * 40, binary_tag=b"-build-other")
+    make_payload(adhoc_local, signing_id="-", binary_tag=b"-build-local")
+
+    def fake_capture(*args: str | Path) -> subprocess.CompletedProcess[str]:
+        app = Path(args[-1])
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        identifier = info["CFBundleIdentifier"]
+        svc_bytes = (app / "Contents/MacOS/sky-cua-service").read_bytes()
+        if identifier == bundle.DARWIN_LOCAL_ID:
+            dr = f'designated => identifier "{identifier}" and cdhash H"local"'
+        elif b"-build-other" in svc_bytes:
+            dr = f'designated => identifier "{identifier}" and certificate leaf[subject.OU] = "OTHER99999"'
+        else:
+            dr = f'designated => identifier "{identifier}" and certificate leaf[subject.OU] = "TEAM123456"'
+        return subprocess.CompletedProcess(
+            ["/usr/bin/codesign", *args], 0, stdout=dr + "\n", stderr=""
+        )
+
+    monkeypatch.setattr(bundle, "_codesign_capture", fake_capture)
+    home = tmp_path / "home"
+    service_rel = bundle.runtime_binary_path(DARWIN, "sky-cua-service")
+
+    # Ad-hoc local -> signed A migration is allowed.
+    standalone.install_payload(adhoc_local, home=home, env={})
+    standalone.install_payload(signed_a, home=home, env={})
+    assert (home / ".local/share/sky-cua" / service_rel).read_bytes().endswith(b"-build-a")
+
+    # Signed A -> signed B (same designated requirement) succeeds.
+    standalone.install_payload(signed_b, home=home, env={})
+    assert (home / ".local/share/sky-cua" / service_rel).read_bytes().endswith(b"-build-b")
+
+    # Signed B -> ad-hoc local is refused and preserves installed B.
+    with pytest.raises(ValueError, match="refusing to replace signed sky-cua service"):
+        standalone.install_payload(adhoc_local, home=home, env={})
+    assert (home / ".local/share/sky-cua" / service_rel).read_bytes().endswith(b"-build-b")
+
+    # Signed B -> different team/signer is refused and preserves installed B.
+    with pytest.raises(ValueError, match="different signing identity"):
+        standalone.install_payload(signed_other, home=home, env={})
+    assert (home / ".local/share/sky-cua" / service_rel).read_bytes().endswith(b"-build-b")
+
+    # Explicit override permits intentional identity migration, even if existing Info.plist is corrupt.
+    standalone.install_payload(
+        signed_other, home=home, env={"SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE": "1"}
+    )
+    assert (home / ".local/share/sky-cua" / service_rel).read_bytes().endswith(b"-build-other")
+
+    corrupt_plist = (
+        home / ".local/share/sky-cua/bin/runtimes" / DARWIN / bundle.DARWIN_APP_METADATA[0]
+    )
+    corrupt_plist.write_bytes(b"not a valid plist")
+    standalone.install_payload(
+        signed_a, home=home, env={"SKY_CUA_ALLOW_SIGNING_IDENTITY_CHANGE": "1"}
+    )
+    assert (home / ".local/share/sky-cua" / service_rel).read_bytes().endswith(b"-build-a")
 
 
 def test_raw_mcp_signs_before_replacing_the_installation(
