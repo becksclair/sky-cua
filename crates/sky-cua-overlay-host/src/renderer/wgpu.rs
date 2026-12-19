@@ -138,6 +138,7 @@ impl WgpuOverlayRenderer {
                 power_preference: ::wgpu::PowerPreference::LowPower,
                 force_fallback_adapter: false,
                 compatible_surface: Some(first_surface),
+                apply_limit_buckets: false,
             },
         ))
         .context("failed to find a GPU adapter compatible with the overlay surfaces")?;
@@ -391,7 +392,7 @@ impl WgpuOverlayRenderer {
             }
         }
         self.queue.submit(Some(encoder.finish()));
-        texture.present();
+        self.queue.present(texture);
     }
 
     fn ensure_pipeline(&mut self, format: ::wgpu::TextureFormat) {

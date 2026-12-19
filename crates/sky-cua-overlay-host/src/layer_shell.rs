@@ -12,8 +12,7 @@ use std::ptr::NonNull;
 use anyhow::{Context, Result, bail};
 use sky_cua_platform::{Env, model::AgentCursorBackendKind};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_layer, delegate_output,
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     output::{OutputHandler, OutputState},
     shell::{
         WaylandSurface,
@@ -255,7 +254,7 @@ impl SurfacePlatform for LayerShellPlatform {
         let buffer_w = (width as f32 * render_scale).round() as i32;
         let buffer_h = (height as f32 * render_scale).round() as i32;
         surface.damage_buffer(0, 0, buffer_w, buffer_h);
-        surface.frame(&qh, surface.clone());
+        surface.frame(&qh, FrameCallbackData(surface.clone()));
     }
 
     fn finish_frame(&mut self, _presented: bool) -> Result<()> {

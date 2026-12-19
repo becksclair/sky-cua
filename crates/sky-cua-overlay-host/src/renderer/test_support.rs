@@ -24,6 +24,7 @@ pub(crate) fn test_device() -> Option<(::wgpu::Device, ::wgpu::Queue)> {
         power_preference: ::wgpu::PowerPreference::LowPower,
         force_fallback_adapter: false,
         compatible_surface: None,
+        apply_limit_buckets: false,
     }))
     .ok()?;
     pollster::block_on(adapter.request_device(&::wgpu::DeviceDescriptor {
@@ -275,7 +276,10 @@ pub(crate) fn read_bytes(
     rx.recv()
         .expect("receive map result")
         .expect("map buffer for read");
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice
+        .get_mapped_range()
+        .expect("map buffer range for read")
+        .to_vec();
     buffer.unmap();
     data
 }
