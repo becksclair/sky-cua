@@ -41,14 +41,15 @@ phone smoke's `FAIL` line and sends no prompt.
 
 | Host | Offline result | Live result |
 | --- | --- | --- |
-| OpenCode 2.5.1 | Command, configuration and evidence verified | Not run |
-| Pi 1.7.0 | Command, configuration and evidence verified | Not run |
+| OpenCode 2.5.1 | Command, configuration and evidence verified | Not run; live acceptance is out of scope and not tracked |
+| Pi 1.7.0 | Command, configuration and evidence verified | Not run; live acceptance stays open in [#167](https://github.com/becksclair/sky-cua/issues/167) |
 | Claude Code | Blocked, no approved route | None |
 
 Offline means fake executables in `test_agent_route.py`, plus the real CLIs
 against a local mock provider with dummy credentials. Live acceptance needs a
-disposable guest and stays open in
-[#167](https://github.com/becksclair/sky-cua/issues/167).
+disposable guest. Pi's live acceptance is tracked in
+[#167](https://github.com/becksclair/sky-cua/issues/167); OpenCode's remains
+unverified and is not tracked.
 
 A route needs all of the following:
 
