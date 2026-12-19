@@ -31,8 +31,7 @@ use sky_cua_platform::{
     overlay_spec,
 };
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_seat,
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     output::{OutputHandler, OutputState},
     seat::{
         Capability, SeatHandler, SeatState,
@@ -481,7 +480,7 @@ impl PlaygroundApp {
             surface
                 .layer
                 .wl_surface()
-                .frame(qh, surface.layer.wl_surface().clone());
+                .frame(qh, FrameCallbackData(surface.layer.wl_surface().clone()));
 
             let is_pointer_surface = pointer_index == Some(index);
             let cursor = if is_pointer_surface {
@@ -754,11 +753,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for PlaygroundApp {
     }
 }
 
-delegate_compositor!(PlaygroundApp);
-delegate_layer!(PlaygroundApp);
-delegate_output!(PlaygroundApp);
-delegate_seat!(PlaygroundApp);
-delegate_pointer!(PlaygroundApp);
+smithay_client_toolkit::delegate_dispatch2!(PlaygroundApp);
 
 #[cfg(test)]
 mod tests {

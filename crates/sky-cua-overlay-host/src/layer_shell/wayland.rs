@@ -116,7 +116,7 @@ impl CompositorHandler for LayerShellState {
             entry.capture_barrier_frames_remaining =
                 entry.capture_barrier_frames_remaining.saturating_sub(1);
             if entry.capture_barrier_frames_remaining > 0 {
-                surface.frame(qh, surface.clone());
+                surface.frame(qh, FrameCallbackData(surface.clone()));
                 surface.commit();
             }
         }
@@ -240,6 +240,4 @@ impl Dispatch<wl_region::WlRegion, ()> for LayerShellState {
     ) {
     }
 }
-delegate_compositor!(LayerShellState);
-delegate_layer!(LayerShellState);
-delegate_output!(LayerShellState);
+smithay_client_toolkit::delegate_dispatch2!(LayerShellState);

@@ -70,7 +70,7 @@ jobs:
         run: echo "APT_CACHE_VERSION=${ImageOS}-${ImageVersion}" >> "$GITHUB_ENV"
 
       - name: Install cached build libraries
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.0
+        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
         with:
           version: ${{ env.APT_CACHE_VERSION }}
           execute_install_scripts: true
@@ -122,7 +122,7 @@ jobs:
         run: echo "APT_CACHE_VERSION=${ImageOS}-${ImageVersion}" >> "$GITHUB_ENV"
 
       - name: Install cached system packages
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.0
+        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
         with:
           version: ${{ env.APT_CACHE_VERSION }}
           execute_install_scripts: true

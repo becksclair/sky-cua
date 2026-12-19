@@ -301,9 +301,8 @@ def _validate_value(
     elif expected_type == "bool":
         if not isinstance(value, bool):
             _die(f"{key_path} must be a boolean, got {type(value).__name__}")
-    elif expected_type == "string":
-        if not isinstance(value, str):
-            _die(f"{key_path} must be a string, got {type(value).__name__}")
+    elif expected_type == "string" and not isinstance(value, str):
+        _die(f"{key_path} must be a string, got {type(value).__name__}")
 
 
 def _validate_node(
