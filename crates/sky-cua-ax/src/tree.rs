@@ -13,7 +13,7 @@ use super::element::{
 use super::identity::{RowMember, Stamp};
 use super::refs::AxRef;
 use super::vocab::{self, RawAttrs, RawValue};
-use super::{AxTree, TreeBudget};
+use super::{AxTree, MacWindow, TreeBudget};
 use crate::permissions::{self, Permission};
 
 /// Same per-node child cap as the Windows UIA walker.
@@ -97,6 +97,7 @@ pub(crate) struct Names {
     pub value: CFRetained<CFString>,
     pub focused: CFRetained<CFString>,
     pub selected: CFRetained<CFString>,
+    terminal: bool,
 }
 
 impl Names {
@@ -111,6 +112,17 @@ impl Names {
             value: cf_string("AXValue"),
             focused: cf_string("AXFocused"),
             selected: cf_string("AXSelected"),
+            terminal: false,
+        }
+    }
+
+    pub(crate) fn for_window(window: &MacWindow) -> Self {
+        Self {
+            terminal: window.bundle_id.as_deref().is_some_and(|id| {
+                id.eq_ignore_ascii_case("com.apple.Terminal")
+                    || id.eq_ignore_ascii_case("com.googlecode.iterm2")
+            }),
+            ..Self::new()
         }
     }
 }
@@ -661,6 +673,22 @@ pub(super) fn read_element(
     if vocab::wants_selected_settable(&attrs) {
         stats.round_trips += 1;
         attrs.selected_settable = settable(element, &names.selected, deadline)?;
+    }
+    attrs.terminal_output =
+        names.terminal && role == "AXTextArea" && attrs.value_settable == Some(false);
+    if attrs.terminal_output
+        && attrs.protection.is_unprotected()
+        && matches!(attrs.value, Some(RawValue::Text(_)))
+        && within(deadline).is_ok()
+    {
+        stats.round_trips += 1;
+        // Viewport information is optional. Keep the text already read if the
+        // application cannot supply a range within the observation budget.
+        attrs.terminal_visible_range = element
+            .copy_attribute(&cf_string("AXVisibleCharacterRange"))
+            .ok()
+            .as_deref()
+            .and_then(as_range);
     }
     Ok((attrs, children, children_capped))
 }

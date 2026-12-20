@@ -153,6 +153,7 @@ impl AxRuntime {
                         .map(|(_, _, tree)| tree);
                     let dirty = pending.scope(previous.as_ref());
                     let mut stats = WalkStats::default();
+                    let names = Names::for_window(&window);
                     let targeted = previous.as_ref().and_then(|tree| {
                         if tree.handles.len() > budget.max_elements
                             || tree.stamps.iter().any(|s| !s.reusable())
@@ -163,7 +164,7 @@ impl AxRuntime {
                         {
                             return None;
                         }
-                        tree.refresh(&dirty, target, deadline, &mut stats)
+                        tree.refresh(&dirty, target, deadline, &mut stats, &names)
                     });
                     let (walk, refreshed) = if let Some((output, ids)) = targeted {
                         (output, Some(ids))
@@ -178,14 +179,8 @@ impl AxRuntime {
                             deadline,
                             output: tree::Output::Structure,
                         };
-                        let mut walk = walk_root(
-                            context,
-                            guard,
-                            &request,
-                            &inner,
-                            &Names::new(),
-                            &scope.root,
-                        )?;
+                        let mut walk =
+                            walk_root(context, guard, &request, &inner, &names, &scope.root)?;
                         if hosts_chromium_engine(&window) {
                             walk.tree.web_gap = chromium::web_gap(&walk);
                         }
@@ -295,13 +290,13 @@ impl Baseline {
         target: Option<Identity>,
         deadline: Instant,
         stats: &mut WalkStats,
+        names: &Names,
     ) -> Option<(WalkOutput, Vec<Identity>)> {
-        let names = Names::new();
         self.refresh_with_reader(scope, target, stats, |handle, stats| {
             if Instant::now() >= deadline {
                 return None;
             }
-            tree::read_element(&names, handle, deadline, stats).ok()
+            tree::read_element(names, handle, deadline, stats).ok()
         })
     }
 
