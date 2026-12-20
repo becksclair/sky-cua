@@ -35,6 +35,8 @@ pub(crate) struct RawAttrs {
     pub expanded: Option<bool>,
     pub disclosing: Option<bool>,
     pub number_of_characters: Option<i64>,
+    pub terminal_output: bool,
+    pub terminal_visible_range: Option<(isize, isize)>,
     pub protection: crate::ProtectionState,
     pub selection_settable: bool,
     pub selected_text_range: Option<(isize, isize)>,
@@ -387,7 +389,39 @@ fn cap_chars(value: &str) -> (String, bool) {
     }
 }
 
-/// Text readback for editable text roles, shaped like the other backends'.
+fn utf16_boundary(value: &str, mut offset: usize) -> Option<usize> {
+    for (byte, ch) in value.char_indices() {
+        if offset == 0 {
+            return Some(byte);
+        }
+        offset = offset.checked_sub(ch.len_utf16())?;
+    }
+    (offset == 0).then_some(value.len())
+}
+
+fn terminal_excerpt(value: &str, range: Option<(isize, isize)>, full_len: i64) -> (String, bool) {
+    // The AX range uses UTF-16 offsets into the full value. Only use it when
+    // the value covers those offsets and both ends land on character boundaries.
+    let available_len = value.encode_utf16().count() as i64;
+    let visible = range
+        .filter(|&(_, length)| length > 0 && available_len == full_len)
+        .and_then(|(start, length)| {
+            let start = utf16_boundary(value, usize::try_from(start).ok()?)?;
+            let end = utf16_boundary(&value[start..], usize::try_from(length).ok()?)?;
+            Some(&value[start..start + end])
+        })
+        .unwrap_or(value);
+    let excerpt = match visible.char_indices().rev().nth(MAX_TEXT_READBACK_CHARS) {
+        Some((byte, ch)) => &visible[byte + ch.len_utf8()..],
+        None => visible,
+    };
+    (
+        excerpt.to_string(),
+        excerpt.len() < value.len() || available_len < full_len,
+    )
+}
+
+/// Text readback for text controls, shaped like the other backends'.
 pub(crate) fn text_readback(attrs: &RawAttrs) -> Option<ElementTextReadback> {
     let role = attrs.role.as_deref()?;
     if value_kind(role, attrs.subrole.as_deref()) != ValueKind::Text {
@@ -403,14 +437,20 @@ pub(crate) fn text_readback(attrs: &RawAttrs) -> Option<ElementTextReadback> {
         .or_else(|| text.map(|text| text.encode_utf16().count() as i64))
         .unwrap_or(0)
         .max(0);
-    let (content, truncated) = match text {
-        Some(text) if !sensitive => {
-            let (content, capped) = cap_chars(text);
-            (Some(content), capped)
+    let over_legacy_cap = full_len > MAX_TEXT_READBACK_CHARS as i64;
+    let (content, truncated) = match text.filter(|_| !sensitive) {
+        Some(text) if attrs.terminal_output => {
+            let (content, truncated) =
+                terminal_excerpt(text, attrs.terminal_visible_range, full_len);
+            (Some(content), truncated)
         }
-        _ => (None, false),
+        Some(text) => {
+            let (content, capped) = cap_chars(text);
+            (Some(content), capped || over_legacy_cap)
+        }
+        None if attrs.terminal_output && !sensitive => (None, full_len > 0),
+        None => (None, over_legacy_cap),
     };
-    let truncated = truncated || full_len > MAX_TEXT_READBACK_CHARS as i64;
     let (caret_offset, selections) = match attrs.selected_text_range {
         Some((location, length)) if location >= 0 && length >= 0 => {
             let start = i32::try_from(location).unwrap_or(i32::MAX);

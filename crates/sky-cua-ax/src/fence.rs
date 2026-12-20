@@ -98,7 +98,7 @@ impl AxRuntime {
                         .map(|child| child.element.clone())
                         .collect();
                     let again = tree::walk(
-                        &Names::new(),
+                        &Names::for_window(&observed.window),
                         &observed.scope.root,
                         context.pid,
                         tree::Output::Snapshot(0),

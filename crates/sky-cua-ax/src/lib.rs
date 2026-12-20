@@ -594,7 +594,7 @@ fn read_on_lane(
         worker = std::thread::current().name(),
         "reading macOS Accessibility window on lane"
     );
-    let names = Names::new();
+    let names = Names::for_window(&request.window);
     let root = window::find_window(
         context,
         guard,

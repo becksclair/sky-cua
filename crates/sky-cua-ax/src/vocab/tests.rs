@@ -173,6 +173,64 @@ fn long_text_is_capped_at_the_shared_limit() {
 }
 
 #[test]
+fn terminal_readback_prefers_the_utf16_viewport_then_falls_back_to_the_tail() {
+    let mut area = attrs("AXTextArea");
+    let history = "a".repeat(MAX_TEXT_READBACK_CHARS + 10);
+    let value = format!("{history}🦀 visible\nnewest prompt$ ");
+    let full_len = value.encode_utf16().count() as isize;
+    area.value = Some(RawValue::Text(value.clone()));
+    area.number_of_characters = Some(full_len as i64);
+    area.selected_text_range = Some((full_len - 2, 2));
+    area.value_settable = Some(false);
+    area.terminal_output = true;
+    area.terminal_visible_range = Some((history.len() as isize, 10));
+
+    let node = draft(&area, None);
+    let text = node.text.unwrap();
+    assert_eq!(text.content.as_deref(), Some("🦀 visible"));
+    assert_eq!(node.value, text.content);
+    assert_eq!(text.character_count, full_len as i32);
+    assert_eq!(text.caret_offset, Some(full_len as i32));
+    assert_eq!(text.selections[0].start_offset, full_len as i32 - 2);
+    assert!(text.truncated);
+    assert!(selectable_text(&text).is_none());
+
+    // A range starting inside a surrogate pair cannot describe the viewport.
+    area.terminal_visible_range = Some((history.len() as isize + 1, 4));
+    let text = text_readback(&area).unwrap();
+    let tail: String = value
+        .chars()
+        .skip(value.chars().count() - MAX_TEXT_READBACK_CHARS)
+        .collect();
+    assert_eq!(text.content.as_deref(), Some(tail.as_str()));
+    assert!(text.truncated);
+
+    area.protection = crate::ProtectionState::Unknown;
+    let node = draft(&area, None);
+    assert!(node.value.is_none());
+    let text = node.text.unwrap();
+    assert!(text.content_suppressed && text.content.is_none());
+}
+
+#[test]
+fn a_short_terminal_value_can_already_be_truncated_upstream() {
+    let mut area = attrs("AXTextArea");
+    area.terminal_output = true;
+    area.value = Some(RawValue::Text("🦀\nprompt$ ".to_string()));
+    area.number_of_characters = Some(12);
+    // A full-length viewport reported in source coordinates cannot be applied
+    // to the short value. The short value is still a usable excerpt.
+    area.terminal_visible_range = Some((0, 4));
+    let text = text_readback(&area).unwrap();
+    assert_eq!(text.content.as_deref(), Some("🦀\nprompt$ "));
+    assert!(text.truncated);
+
+    area.number_of_characters = Some(11);
+    area.terminal_visible_range = Some((0, 11));
+    assert!(!text_readback(&area).unwrap().truncated);
+}
+
+#[test]
 fn secure_fields_suppress_content_and_never_advertise_set_value() {
     let mut secure = attrs("AXTextField");
     secure.subrole = Some("AXSecureTextField".to_string());
