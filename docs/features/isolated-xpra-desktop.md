@@ -321,8 +321,8 @@ systemd AT-SPI repair path, whose authority guard remains unchanged.
   `crates/sky-cua-client/src/launch_environment.rs`.
 - `crates/sky-cua-linux/tests/isolated_x11_probe.rs` — gated env-recipe
   regression test: spins a throwaway xpra (or Xvfb) display, applies the env
-  recipe, drives the backend probe, and asserts the X11/XTest lane. Joins the
-  `serial-integration` nextest group. Run with
+  recipe, drives the backend probe, and asserts the X11/XTest lane. It and the leak
+  guard use separate display-number ranges, so they run side by side. Run with
   `cargo nextest run -p sky-cua-linux isolated_x11`; skips cleanly when no
   headless X provider is installed. (Note: the workspace `default-members`
   excludes `sky-cua-linux`, so a bare `cargo nextest run` does not exercise this

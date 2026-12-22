@@ -31,24 +31,12 @@ filter = 'package(sky-cua-service) & test(/overlay::host::/)'
 test-group = 'serial-integration'
 
 [[profile.default.overrides]]
-# The isolated-xpra env-recipe regression test mutates process-global
-# DISPLAY/XDG_SESSION_TYPE/WAYLAND_DISPLAY and spawns a throwaway X server, so
-# it must not race other display/socket tests.
-filter = 'package(sky-cua-linux) & test(/isolated_x11/)'
-test-group = 'serial-integration'
-
-[[profile.default.overrides]]
-# The isolated-desktop host-leak guard mutates process-global display/session
-# env (DISPLAY/XDG_SESSION_TYPE/WAYLAND_DISPLAY/QT_QPA_PLATFORM/GDK_BACKEND),
-# spawns a throwaway X server, and launches a GUI app into it, so it must run
-# serially with the other display/socket tests.
-filter = 'package(sky-cua-linux) & test(/isolated_app_launch_leak/)'
-test-group = 'serial-integration'
-
-[[profile.default.overrides]]
 # These take seconds each. Starting them first keeps them from running alone at the end.
+# The two isolated-display tests each start an X server on their own range of display
+# numbers and change only their own process's environment, so they can run side by side.
 filter = '''
-(package(sky-cua-capture) & test(/^regions::/))
+(package(sky-cua-linux) & test(/^isolated_/) & kind(test))
+  | (package(sky-cua-capture) & test(/^regions::/))
   | (package(sky-cua-service) & test(/random_/))
 '''
 priority = 100

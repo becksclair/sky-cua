@@ -1,12 +1,13 @@
 //! Transport tests for the serve loops, pinned to the no-op backend.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use anyhow::Result;
 use sky_cua_overlay_host::{
     OVERLAY_HOST_PROTOCOL_VERSION, OverlayHostMessage, OverlayHostMessageKind, OverlayHostReply,
 };
@@ -38,25 +39,9 @@ fn noop_backend() -> Env {
 
 #[test]
 fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
-    let dir = unique_temp_dir("socket-no-idle-hide");
-    let socket_path = dir.join("agent-cursor.sock");
-    let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket_with(server_path, &noop_backend()));
-    wait_for_socket(&socket_path);
+    let server = SocketServer::start("socket-no-idle-hide", serve_unix_socket_with);
 
-    let set = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::SetCursor,
-            state: Some(cursor_state()),
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let set = server.send(set_cursor());
     assert!(set.state.as_ref().expect("state").visible);
 
     // The overlay host is no longer an independent lifecycle owner. It
@@ -64,81 +49,27 @@ fn unix_socket_serve_keeps_overlay_visible_until_service_hides_it() {
     // sends an explicit hide.
     thread::sleep(Duration::from_millis(200));
 
-    let probe = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Capabilities,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let probe = server.send(request(OverlayHostMessageKind::Capabilities));
     assert!(
         probe.state.as_ref().expect("state").visible,
         "overlay host should not auto-hide without a service hide request"
     );
 
-    let shutdown = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
-    server
-        .join()
-        .expect("server thread join")
-        .expect("server result");
+    server.stop();
 }
 
 #[test]
 fn unix_socket_serve_round_trips_json_lines() {
-    let dir = unique_temp_dir("socket-serve");
-    let socket_path = dir.join("agent-cursor.sock");
-    let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
-    wait_for_socket(&socket_path);
+    let server = SocketServer::start("socket-serve", serve_unix_socket);
 
-    let set = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::SetCursor,
-            state: Some(cursor_state()),
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let set = server.send(set_cursor());
     assert!(set.ok);
     assert!(set.state.as_ref().expect("state").visible);
 
-    let hidden = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Hide,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: Some("capture".to_string()),
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let hidden = server.send(OverlayHostMessage {
+        reason: Some("capture".to_string()),
+        ..request(OverlayHostMessageKind::Hide)
+    });
     assert!(!hidden.state.as_ref().expect("state").visible);
     assert!(
         hidden
@@ -147,70 +78,20 @@ fn unix_socket_serve_round_trips_json_lines() {
             .any(|entry| entry.code == "OverlayCursorHidden")
     );
 
-    let shutdown = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
-    server
-        .join()
-        .expect("join overlay host socket server")
-        .expect("server should exit cleanly");
-    assert!(!socket_path.exists());
+    let path = server.path.clone();
+    server.stop();
+    assert!(!path.exists());
 }
 
 #[test]
 fn tcp_serve_round_trips_json_lines() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve tcp port");
-    let addr = listener.local_addr().expect("read tcp addr").to_string();
-    drop(listener);
-    let server_addr = addr.clone();
-    let server = thread::spawn(move || serve_tcp(server_addr, &noop_backend()));
-    wait_for_tcp(&addr);
+    let server = TcpServer::start();
 
-    let set = send_tcp(
-        &addr,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::SetCursor,
-            state: Some(cursor_state()),
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let set = server.send(set_cursor());
     assert!(set.ok);
     assert!(set.state.as_ref().expect("state").visible);
 
-    let shutdown = send_tcp(
-        &addr,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
-    server
-        .join()
-        .expect("join overlay host TCP server")
-        .expect("server should exit cleanly");
+    server.stop();
 }
 
 /// The service's readiness probe connects and disconnects at once. Darwin
@@ -218,129 +99,41 @@ fn tcp_serve_round_trips_json_lines() {
 /// which must cost that one connection, never the host.
 #[test]
 fn unix_socket_serve_survives_a_client_that_disconnects_before_setup() {
-    let dir = unique_temp_dir("socket-probe");
-    let socket_path = dir.join("agent-cursor.sock");
-    let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
-    wait_for_socket(&socket_path);
+    let server = SocketServer::start("socket-probe", serve_unix_socket);
 
-    drop(UnixStream::connect(&socket_path).expect("connect readiness probe"));
+    drop(UnixStream::connect(&server.path).expect("connect readiness probe"));
     // Let the host accept the already-closed connection.
     thread::sleep(Duration::from_millis(80));
 
-    let shutdown = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
-    server
-        .join()
-        .expect("join overlay host socket server")
-        .expect("server should exit cleanly");
+    server.stop();
 }
 
 #[test]
 fn unix_socket_serve_drops_idle_client_and_serves_next_request() {
-    let dir = unique_temp_dir("socket-idle-client");
-    let socket_path = dir.join("agent-cursor.sock");
-    let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
-    wait_for_socket(&socket_path);
+    let server = SocketServer::start("socket-idle-client", serve_unix_socket);
 
-    let idle = UnixStream::connect(&socket_path).expect("connect idle socket client");
+    let idle = UnixStream::connect(&server.path).expect("connect idle socket client");
     thread::sleep(CLIENT_IO_TIMEOUT + Duration::from_millis(50));
 
-    let set = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::SetCursor,
-            state: Some(cursor_state()),
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let set = server.send(set_cursor());
     assert!(set.ok);
     drop(idle);
 
-    let shutdown = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
-    server
-        .join()
-        .expect("join overlay host socket server")
-        .expect("server should exit cleanly");
+    server.stop();
 }
 
 #[test]
 fn tcp_serve_drops_idle_client_and_serves_next_request() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("reserve tcp port");
-    let addr = listener.local_addr().expect("read tcp addr").to_string();
-    drop(listener);
-    let server_addr = addr.clone();
-    let server = thread::spawn(move || serve_tcp(server_addr, &noop_backend()));
-    wait_for_tcp(&addr);
+    let server = TcpServer::start();
 
-    let idle = TcpStream::connect(&addr).expect("connect idle client");
+    let idle = TcpStream::connect(&server.addr).expect("connect idle client");
     thread::sleep(CLIENT_IO_TIMEOUT + Duration::from_millis(50));
 
-    let set = send_tcp(
-        &addr,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::SetCursor,
-            state: Some(cursor_state()),
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
+    let set = server.send(set_cursor());
     assert!(set.ok);
     drop(idle);
 
-    let shutdown = send_tcp(
-        &addr,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
-    server
-        .join()
-        .expect("join overlay host TCP server")
-        .expect("server should exit cleanly");
+    server.stop();
 }
 
 #[test]
@@ -351,11 +144,7 @@ fn unix_socket_serve_round_trips_guidance_marks_and_isolation() {
         Point2,
     };
 
-    let dir = unique_temp_dir("socket-guidance");
-    let socket_path = dir.join("agent-cursor.sock");
-    let server_path = socket_path.clone();
-    let server = thread::spawn(move || serve_unix_socket(server_path, &noop_backend()));
-    wait_for_socket(&socket_path);
+    let server = SocketServer::start("socket-guidance", serve_unix_socket);
 
     let mark = GuidanceMarkSpec {
         id: "sock-mark-1".to_string(),
@@ -377,27 +166,25 @@ fn unix_socket_serve_round_trips_guidance_marks_and_isolation() {
         authority: GuidanceAuthority::GuideOnly,
     };
 
-    let created = send(
-        &socket_path,
-        OverlayHostMessage::guidance_command(GuidanceCommand::UpsertMark {
+    let created = server.send(OverlayHostMessage::guidance_command(
+        GuidanceCommand::UpsertMark {
             mark: Box::new(mark),
-        }),
-    );
+        },
+    ));
     assert!(created.ok);
     assert_eq!(
         created.guidance_status.as_ref().unwrap().active_mark_count,
         1
     );
 
-    let foreign_remove = send(
-        &socket_path,
-        OverlayHostMessage::guidance_command(GuidanceCommand::RemoveMark {
+    let foreign_remove = server.send(OverlayHostMessage::guidance_command(
+        GuidanceCommand::RemoveMark {
             session_id: "sess-foreign".to_string(),
             generation: 1,
             mark_id: "sock-mark-1".to_string(),
             reason: GuidanceClearReason::ExplicitClear,
-        }),
-    );
+        },
+    ));
     assert!(!foreign_remove.ok);
     assert_eq!(
         foreign_remove
@@ -408,140 +195,144 @@ fn unix_socket_serve_round_trips_guidance_marks_and_isolation() {
         1
     );
 
-    let cleared = send(
-        &socket_path,
-        OverlayHostMessage::guidance_command(GuidanceCommand::ClearSession {
+    let cleared = server.send(OverlayHostMessage::guidance_command(
+        GuidanceCommand::ClearSession {
             session_id: "sess-owner".to_string(),
             generation: Some(1),
             reason: GuidanceClearReason::ExplicitClear,
-        }),
-    );
+        },
+    ));
     assert!(cleared.ok);
     assert_eq!(
         cleared.guidance_status.as_ref().unwrap().active_mark_count,
         0
     );
 
-    let shutdown = send(
-        &socket_path,
-        OverlayHostMessage {
-            version: OVERLAY_HOST_PROTOCOL_VERSION,
-            kind: OverlayHostMessageKind::Shutdown,
-            state: None,
-            gesture: None,
-            sequence: None,
-            reason: None,
-            arrival_wait: None,
-            guidance: None,
-        },
-    );
-    assert!(shutdown.ok);
+    server.stop();
+}
+
+type ServerThread = thread::JoinHandle<Result<()>>;
+
+/// A server on its own thread. `stop` checks that a shutdown request ends it cleanly.
+struct SocketServer {
+    path: PathBuf,
+    thread: ServerThread,
+}
+
+impl SocketServer {
+    fn start(name: &str, serve: fn(PathBuf, &Env) -> Result<()>) -> Self {
+        let path = unique_temp_dir(name).join("agent-cursor.sock");
+        let server_path = path.clone();
+        let thread = thread::spawn(move || serve(server_path, &noop_backend()));
+        wait_for_socket(&path);
+        Self { path, thread }
+    }
+
+    fn send(&self, message: OverlayHostMessage) -> OverlayHostReply {
+        send(message, || {
+            let stream = UnixStream::connect(&self.path)?;
+            stream.set_write_timeout(Some(REPLY_TIMEOUT)).ok();
+            stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok();
+            Ok(stream)
+        })
+    }
+
+    fn stop(self) {
+        assert!(self.send(request(OverlayHostMessageKind::Shutdown)).ok);
+        join(self.thread);
+    }
+}
+
+struct TcpServer {
+    addr: String,
+    thread: ServerThread,
+}
+
+impl TcpServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("reserve tcp port");
+        let addr = listener.local_addr().expect("read tcp addr").to_string();
+        drop(listener);
+        let server_addr = addr.clone();
+        let thread = thread::spawn(move || serve_tcp(server_addr, &noop_backend()));
+        wait_for_tcp(&addr);
+        Self { addr, thread }
+    }
+
+    fn send(&self, message: OverlayHostMessage) -> OverlayHostReply {
+        send(message, || {
+            let stream = TcpStream::connect(&self.addr)?;
+            stream.set_write_timeout(Some(REPLY_TIMEOUT)).ok();
+            stream.set_read_timeout(Some(REPLY_TIMEOUT)).ok();
+            Ok(stream)
+        })
+    }
+
+    fn stop(self) {
+        assert!(self.send(request(OverlayHostMessageKind::Shutdown)).ok);
+        join(self.thread);
+    }
+}
+
+fn join(server: ServerThread) {
     server
         .join()
-        .expect("join guidance socket server")
+        .expect("join overlay host server")
         .expect("server should exit cleanly");
 }
 
-fn send(path: &Path, message: OverlayHostMessage) -> OverlayHostReply {
-    let payload = serde_json::to_vec(&message).expect("serialize request");
-    let mut last_err = None;
-    for attempt in 0..8 {
-        match UnixStream::connect(path) {
-            Ok(mut stream) => {
-                stream
-                    .set_write_timeout(Some(CLIENT_IO_TIMEOUT + Duration::from_millis(200)))
-                    .ok();
-                stream
-                    .set_read_timeout(Some(CLIENT_IO_TIMEOUT + Duration::from_millis(200)))
-                    .ok();
-                if stream.write_all(&payload).is_err()
-                    || stream.write_all(b"\n").is_err()
-                    || stream.flush().is_err()
-                {
-                    thread::sleep(Duration::from_millis(10));
-                    continue;
-                }
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => {
-                        last_err = Some("empty reply".to_string());
-                    }
-                    Ok(_) => {
-                        if let Ok(reply) = serde_json::from_str::<OverlayHostReply>(line.trim_end())
-                        {
-                            return reply;
-                        }
-                        last_err = Some(format!("bad json: {line}"));
-                    }
-                    Err(e) => {
-                        last_err = Some(format!("read reply: {e}"));
-                    }
-                }
-            }
-            Err(e) => {
-                last_err = Some(format!("connect: {e}"));
-            }
-        }
-        if attempt < 7 {
-            thread::sleep(Duration::from_millis(20));
-        }
+fn request(kind: OverlayHostMessageKind) -> OverlayHostMessage {
+    OverlayHostMessage {
+        version: OVERLAY_HOST_PROTOCOL_VERSION,
+        kind,
+        state: None,
+        gesture: None,
+        sequence: None,
+        reason: None,
+        arrival_wait: None,
+        guidance: None,
     }
-    panic!(
-        "connect/read overlay host socket failed after retries: {}",
-        last_err.unwrap_or_default()
-    );
 }
 
-fn send_tcp(addr: &str, message: OverlayHostMessage) -> OverlayHostReply {
-    let payload = serde_json::to_vec(&message).expect("serialize request");
-    let mut last_err = None;
-    for attempt in 0..8 {
-        match TcpStream::connect(addr) {
-            Ok(mut stream) => {
-                stream
-                    .set_write_timeout(Some(CLIENT_IO_TIMEOUT + Duration::from_millis(200)))
-                    .ok();
-                stream
-                    .set_read_timeout(Some(CLIENT_IO_TIMEOUT + Duration::from_millis(200)))
-                    .ok();
-                if stream.write_all(&payload).is_err()
-                    || stream.write_all(b"\n").is_err()
-                    || stream.flush().is_err()
-                {
-                    thread::sleep(Duration::from_millis(10));
-                    continue;
-                }
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => {
-                        last_err = Some("empty reply".to_string());
-                    }
-                    Ok(_) => {
-                        if let Ok(reply) = serde_json::from_str::<OverlayHostReply>(line.trim_end())
-                        {
-                            return reply;
-                        }
-                        last_err = Some(format!("bad json: {line}"));
-                    }
-                    Err(e) => {
-                        last_err = Some(format!("read reply: {e}"));
-                    }
-                }
-            }
-            Err(e) => {
-                last_err = Some(format!("connect: {e}"));
-            }
+fn set_cursor() -> OverlayHostMessage {
+    OverlayHostMessage {
+        state: Some(cursor_state()),
+        ..request(OverlayHostMessageKind::SetCursor)
+    }
+}
+
+const REPLY_TIMEOUT: Duration = CLIENT_IO_TIMEOUT.saturating_add(Duration::from_millis(200));
+
+fn send<S: Read + Write>(
+    message: OverlayHostMessage,
+    connect: impl Fn() -> io::Result<S>,
+) -> OverlayHostReply {
+    let mut payload = serde_json::to_vec(&message).expect("serialize request");
+    payload.push(b'\n');
+    let exchange = || -> Result<OverlayHostReply, String> {
+        let mut stream = connect().map_err(|e| format!("connect: {e}"))?;
+        stream
+            .write_all(&payload)
+            .and_then(|()| stream.flush())
+            .map_err(|e| format!("write request: {e}"))?;
+        let mut line = String::new();
+        match BufReader::new(stream).read_line(&mut line) {
+            Ok(0) => Err("empty reply".to_string()),
+            Ok(_) => serde_json::from_str(line.trim_end()).map_err(|_| format!("bad json: {line}")),
+            Err(e) => Err(format!("read reply: {e}")),
         }
-        if attempt < 7 {
+    };
+    let mut last_err = String::new();
+    for attempt in 0..8 {
+        if attempt > 0 {
             thread::sleep(Duration::from_millis(20));
         }
+        match exchange() {
+            Ok(reply) => return reply,
+            Err(error) => last_err = error,
+        }
     }
-    panic!(
-        "connect/read overlay host TCP failed after retries: {}",
-        last_err.unwrap_or_default()
-    );
+    panic!("overlay host request failed after retries: {last_err}");
 }
 
 fn wait_for_socket(path: &Path) {

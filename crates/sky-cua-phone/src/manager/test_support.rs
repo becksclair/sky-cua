@@ -2,8 +2,9 @@
 //! `manager/mod.rs` to keep it under the god-file threshold).
 
 use sky_cua_platform::model::{
-    PhoneBackendKind, PhoneCapabilityProfile, PhoneCapabilityRefreshState, PhoneConnectionIdentity,
-    PhoneConnectionKind, PhoneSession,
+    PhoneBackendKind, PhoneCapabilityProfile, PhoneCapabilityRefreshState,
+    PhoneCompanionCapabilities, PhoneConnectionIdentity, PhoneConnectionKind,
+    PhoneScrcpyCapabilities, PhoneSession, PhoneTargetDeviceKind,
 };
 
 use super::*;
@@ -42,18 +43,29 @@ impl PhoneManager {
     /// `backend_capabilities`. Mirrors the absent-profile shape used elsewhere in
     /// the test fixtures.
     pub(crate) fn detached_profile_for_tests(&self) -> PhoneCapabilityProfile {
+        self.absent_profile("detached", "detached", now_ms())
+    }
+
+    /// A profile for a USB device that has reported nothing beyond its serial:
+    /// no companion, no scrcpy, no display facts. Fixtures set only what they add.
+    fn absent_profile(
+        &self,
+        session_id: &str,
+        serial: &str,
+        detected_at_ms: u64,
+    ) -> PhoneCapabilityProfile {
         PhoneCapabilityProfile {
-            profile_id: "detached-profile".to_string(),
-            session_id: "detached".to_string(),
-            serial: "detached".to_string(),
-            detected_at_ms: now_ms(),
+            profile_id: format!("{session_id}-profile"),
+            session_id: session_id.to_string(),
+            serial: serial.to_string(),
+            detected_at_ms,
             stale: false,
             refresh_state: PhoneCapabilityRefreshState::Detected,
             manufacturer: None,
             brand: None,
             model: None,
             device: None,
-            target_device_kind: sky_cua_platform::model::PhoneTargetDeviceKind::UnknownAndroid,
+            target_device_kind: PhoneTargetDeviceKind::UnknownAndroid,
             hyperos_version: None,
             android_sdk: None,
             android_release: None,
@@ -62,10 +74,8 @@ impl PhoneManager {
             orientation: None,
             display_rotation_degrees: None,
             connection_kind: PhoneConnectionKind::Usb,
-            companion: sky_cua_platform::model::PhoneCompanionCapabilities::absent(
-                self.selection.companion_package.clone(),
-            ),
-            scrcpy: sky_cua_platform::model::PhoneScrcpyCapabilities::absent(),
+            companion: PhoneCompanionCapabilities::absent(self.selection.companion_package.clone()),
+            scrcpy: PhoneScrcpyCapabilities::absent(),
             root_available: false,
             shizuku_available: false,
             device_owner: false,
@@ -73,6 +83,70 @@ impl PhoneManager {
             unavailable_actions: Vec::new(),
             routes: Vec::new(),
         }
+    }
+
+    /// Registers a session for `profile`, deriving its capabilities and actions
+    /// the way a connect does. The backend follows from which runtime is given.
+    fn register_session(
+        &mut self,
+        mut profile: PhoneCapabilityProfile,
+        companion: Option<CompanionRuntime>,
+        scrcpy: Option<ScrcpyRuntime>,
+    ) {
+        let capabilities = self.backend_capabilities(&profile);
+        super::routing::populate_actions(&mut profile, &capabilities);
+
+        let session_id = profile.session_id.clone();
+        let serial = profile.serial.clone();
+        let detected_at_ms = profile.detected_at_ms;
+        let session = PhoneSession {
+            session_id: session_id.clone(),
+            serial: serial.clone(),
+            connection: Some(PhoneConnectionIdentity::Adb {
+                serial: serial.clone(),
+                name: profile.model.clone(),
+            }),
+            connection_kind: PhoneConnectionKind::Usb,
+            backend: if scrcpy.is_some() {
+                PhoneBackendKind::Scrcpy
+            } else {
+                PhoneBackendKind::Companion
+            },
+            capabilities,
+            capability_profile: profile.clone(),
+            companion: Some(profile.companion.clone()),
+            managed_process: scrcpy
+                .as_ref()
+                .is_some_and(|runtime| runtime.child.is_some()),
+            window_title: scrcpy
+                .as_ref()
+                .map(|runtime| runtime.process.window_title.clone()),
+            created_at_ms: detected_at_ms,
+        };
+
+        self.profiles.insert(
+            session_id.clone(),
+            CachedProfile {
+                profile,
+                detected_at_ms,
+            },
+        );
+        self.sessions.insert(
+            session_id.clone(),
+            SessionEntry {
+                session,
+                snapshots: PhoneSnapshotRegistry::new(
+                    DEFAULT_SNAPSHOT_CAPACITY,
+                    self.selection.capability_cache_ttl_ms,
+                ),
+                cursor: PhoneCursorTracker::new(session_id, serial),
+                overlay_active: companion.is_some() && self.selection.visible_overlay,
+                companion,
+                companion_diagnostics: Vec::new(),
+                last_overlay_activity_ms: detected_at_ms,
+                scrcpy,
+            },
+        );
     }
 
     /// Test-only cache lookup exposed to the sibling `tests` module.
@@ -149,90 +223,20 @@ impl PhoneManager {
         token: &str,
         detected_at_ms: u64,
     ) {
-        let mut companion = sky_cua_platform::model::PhoneCompanionCapabilities::absent(
-            self.selection.companion_package.clone(),
-        );
-        companion.installed = true;
-        companion.rpc_reachable = true;
-        companion.gesture_dispatch = true;
-        companion.screenshot = true;
-        companion.accessibility_tree = true;
-        companion.notifications = true;
-        companion.native_overlay = true;
-        companion.native_overlay_pass_through = true;
-        let mut profile = PhoneCapabilityProfile {
-            profile_id: format!("{session_id}-profile"),
-            session_id: session_id.to_string(),
-            serial: serial.to_string(),
-            detected_at_ms,
-            stale: false,
-            refresh_state: PhoneCapabilityRefreshState::Detected,
-            manufacturer: None,
-            brand: None,
-            model: None,
-            device: None,
-            target_device_kind: sky_cua_platform::model::PhoneTargetDeviceKind::UnknownAndroid,
-            hyperos_version: None,
-            android_sdk: None,
-            android_release: None,
-            display_size: None,
-            density_dpi: None,
-            orientation: None,
-            display_rotation_degrees: None,
-            connection_kind: PhoneConnectionKind::Usb,
-            companion,
-            scrcpy: sky_cua_platform::model::PhoneScrcpyCapabilities::absent(),
-            root_available: false,
-            shizuku_available: false,
-            device_owner: false,
-            available_actions: Vec::new(),
-            unavailable_actions: Vec::new(),
-            routes: Vec::new(),
-        };
-        let capabilities = self.backend_capabilities(&profile);
-        super::routing::populate_actions(&mut profile, &capabilities);
+        let mut profile = self.absent_profile(session_id, serial, detected_at_ms);
+        profile.companion.installed = true;
+        profile.companion.rpc_reachable = true;
+        profile.companion.gesture_dispatch = true;
+        profile.companion.screenshot = true;
+        profile.companion.accessibility_tree = true;
+        profile.companion.notifications = true;
+        profile.companion.native_overlay = true;
+        profile.companion.native_overlay_pass_through = true;
 
-        let session = PhoneSession {
-            session_id: session_id.to_string(),
-            serial: serial.to_string(),
-            connection: Some(PhoneConnectionIdentity::Adb {
-                serial: serial.to_string(),
-                name: profile.model.clone(),
-            }),
-            connection_kind: PhoneConnectionKind::Usb,
-            backend: PhoneBackendKind::Companion,
-            capabilities,
-            capability_profile: profile.clone(),
-            companion: Some(profile.companion.clone()),
-            managed_process: false,
-            window_title: None,
-            created_at_ms: detected_at_ms,
+        let runtime = CompanionRuntime {
+            client: CompanionClient::new(companion_port, token),
         };
-        self.profiles.insert(
-            session_id.to_string(),
-            CachedProfile {
-                profile,
-                detected_at_ms,
-            },
-        );
-        self.sessions.insert(
-            session_id.to_string(),
-            SessionEntry {
-                session,
-                snapshots: PhoneSnapshotRegistry::new(
-                    DEFAULT_SNAPSHOT_CAPACITY,
-                    self.selection.capability_cache_ttl_ms,
-                ),
-                cursor: PhoneCursorTracker::new(session_id.to_string(), serial.to_string()),
-                companion: Some(CompanionRuntime {
-                    client: CompanionClient::new(companion_port, token),
-                }),
-                companion_diagnostics: Vec::new(),
-                last_overlay_activity_ms: detected_at_ms,
-                overlay_active: self.selection.visible_overlay,
-                scrcpy: None,
-            },
-        );
+        self.register_session(profile, Some(runtime), None);
     }
 
     /// Test-only: register a minimal session that owns a managed scrcpy runtime.
@@ -252,85 +256,16 @@ impl PhoneManager {
             .spawn()
             .expect("spawn stand-in child process for scrcpy test");
 
-        let mut profile = PhoneCapabilityProfile {
-            profile_id: format!("{session_id}-profile"),
-            session_id: session_id.clone(),
-            serial: serial.to_string(),
-            detected_at_ms: now_ms(),
-            stale: false,
-            refresh_state: PhoneCapabilityRefreshState::Detected,
-            manufacturer: None,
-            brand: None,
-            model: None,
-            device: None,
-            target_device_kind: sky_cua_platform::model::PhoneTargetDeviceKind::UnknownAndroid,
-            hyperos_version: None,
-            android_sdk: None,
-            android_release: None,
-            display_size: None,
-            density_dpi: None,
-            orientation: None,
-            display_rotation_degrees: None,
-            connection_kind: PhoneConnectionKind::Usb,
-            companion: sky_cua_platform::model::PhoneCompanionCapabilities::absent(
-                self.selection.companion_package.clone(),
-            ),
-            scrcpy: scrcpy::active_capabilities(Some("4.0".to_string()), &process, false),
-            root_available: false,
-            shizuku_available: false,
-            device_owner: false,
-            available_actions: Vec::new(),
-            unavailable_actions: Vec::new(),
-            routes: Vec::new(),
-        };
-        let capabilities = self.backend_capabilities(&profile);
-        super::routing::populate_actions(&mut profile, &capabilities);
+        let mut profile = self.absent_profile(&session_id, serial, now_ms());
+        profile.scrcpy = scrcpy::active_capabilities(Some("4.0".to_string()), &process, false);
 
-        let session = PhoneSession {
-            session_id: session_id.clone(),
-            serial: serial.to_string(),
-            connection: Some(PhoneConnectionIdentity::Adb {
-                serial: serial.to_string(),
-                name: profile.model.clone(),
-            }),
-            connection_kind: PhoneConnectionKind::Usb,
-            backend: PhoneBackendKind::Scrcpy,
-            capabilities,
-            capability_profile: profile.clone(),
-            companion: Some(profile.companion.clone()),
-            managed_process: true,
-            window_title: Some(process.window_title.clone()),
-            created_at_ms: now_ms(),
+        let runtime = ScrcpyRuntime {
+            process,
+            child: Some(child),
+            mapping: None,
+            mapping_attempts_exhausted: false,
         };
-        let detected_at_ms = now_ms();
-        self.profiles.insert(
-            session_id.clone(),
-            CachedProfile {
-                profile,
-                detected_at_ms,
-            },
-        );
-        self.sessions.insert(
-            session_id.clone(),
-            SessionEntry {
-                session,
-                snapshots: PhoneSnapshotRegistry::new(
-                    DEFAULT_SNAPSHOT_CAPACITY,
-                    self.selection.capability_cache_ttl_ms,
-                ),
-                cursor: PhoneCursorTracker::new(session_id.clone(), serial.to_string()),
-                companion: None,
-                companion_diagnostics: Vec::new(),
-                last_overlay_activity_ms: detected_at_ms,
-                overlay_active: false,
-                scrcpy: Some(ScrcpyRuntime {
-                    process,
-                    child: Some(child),
-                    mapping: None,
-                    mapping_attempts_exhausted: false,
-                }),
-            },
-        );
+        self.register_session(profile, None, Some(runtime));
         session_id
     }
 
@@ -372,85 +307,18 @@ impl PhoneManager {
         let window_title = scrcpy::scrcpy_window_title(serial);
         let process = scrcpy::ScrcpyProcess::adopted(Some(99), &window_title, serial);
 
-        let mut profile = PhoneCapabilityProfile {
-            profile_id: format!("{session_id}-profile"),
-            session_id: session_id.clone(),
-            serial: serial.to_string(),
-            detected_at_ms: now_ms(),
-            stale: false,
-            refresh_state: PhoneCapabilityRefreshState::Detected,
-            manufacturer: None,
-            brand: None,
-            model: None,
-            device: None,
-            target_device_kind: sky_cua_platform::model::PhoneTargetDeviceKind::UnknownAndroid,
-            hyperos_version: None,
-            android_sdk: None,
-            android_release: None,
-            display_size: Some(device_size.clone()),
-            density_dpi: None,
-            orientation: Some(orientation.to_string()),
-            display_rotation_degrees: None,
-            connection_kind: PhoneConnectionKind::Usb,
-            companion: sky_cua_platform::model::PhoneCompanionCapabilities::absent(
-                self.selection.companion_package.clone(),
-            ),
-            scrcpy: scrcpy::active_capabilities(None, &process, false),
-            root_available: false,
-            shizuku_available: false,
-            device_owner: false,
-            available_actions: Vec::new(),
-            unavailable_actions: Vec::new(),
-            routes: Vec::new(),
-        };
-        let capabilities = self.backend_capabilities(&profile);
-        super::routing::populate_actions(&mut profile, &capabilities);
+        let mut profile = self.absent_profile(&session_id, serial, now_ms());
+        profile.display_size = Some(device_size);
+        profile.orientation = Some(orientation.to_string());
+        profile.scrcpy = scrcpy::active_capabilities(None, &process, false);
 
-        let session = PhoneSession {
-            session_id: session_id.clone(),
-            serial: serial.to_string(),
-            connection: Some(PhoneConnectionIdentity::Adb {
-                serial: serial.to_string(),
-                name: profile.model.clone(),
-            }),
-            connection_kind: PhoneConnectionKind::Usb,
-            backend: PhoneBackendKind::Scrcpy,
-            capabilities,
-            capability_profile: profile.clone(),
-            companion: Some(profile.companion.clone()),
-            managed_process: false,
-            window_title: Some(window_title),
-            created_at_ms: now_ms(),
+        let runtime = ScrcpyRuntime {
+            process,
+            child: None,
+            mapping: None,
+            mapping_attempts_exhausted: false,
         };
-        let detected_at_ms = now_ms();
-        self.profiles.insert(
-            session_id.clone(),
-            CachedProfile {
-                profile,
-                detected_at_ms,
-            },
-        );
-        self.sessions.insert(
-            session_id.clone(),
-            SessionEntry {
-                session,
-                snapshots: PhoneSnapshotRegistry::new(
-                    DEFAULT_SNAPSHOT_CAPACITY,
-                    self.selection.capability_cache_ttl_ms,
-                ),
-                cursor: PhoneCursorTracker::new(session_id.clone(), serial.to_string()),
-                companion: None,
-                companion_diagnostics: Vec::new(),
-                last_overlay_activity_ms: detected_at_ms,
-                overlay_active: false,
-                scrcpy: Some(ScrcpyRuntime {
-                    process,
-                    child: None,
-                    mapping: None,
-                    mapping_attempts_exhausted: false,
-                }),
-            },
-        );
+        self.register_session(profile, None, Some(runtime));
         session_id
     }
 

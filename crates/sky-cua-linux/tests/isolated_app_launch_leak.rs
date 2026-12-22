@@ -45,16 +45,15 @@
 //! It is `#[cfg(unix)]` gated, spins a throwaway headless X server (xpra
 //! preferred, Xvfb fallback) and a throwaway `dbus-daemon` session bus, and
 //! skips cleanly when xpra/Xvfb, xdpyinfo, xdotool, dbus-daemon, or a launchable
-//! GUI app (kcalc, then xmessage) is missing. It joins the `serial-integration`
-//! nextest group because it mutates process-global
-//! `DISPLAY`/`XDG_SESSION_TYPE`/`WAYLAND_DISPLAY`/`QT_QPA_PLATFORM`/`GDK_BACKEND`
-//! and spawns a child X server.
+//! GUI app (kcalc, then xmessage) is missing. It changes process-global
+//! `DISPLAY`/`XDG_SESSION_TYPE`/`WAYLAND_DISPLAY`/`QT_QPA_PLATFORM`/`GDK_BACKEND`,
+//! so it needs nextest, which runs each test in its own process.
 
 #![cfg(unix)]
 
+mod common;
+
 use std::env;
-use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -62,12 +61,10 @@ use sky_cua_linux::backend::LinuxDesktopBackend;
 use sky_cua_platform::backend::DesktopBackend;
 use sky_cua_platform::{CLIENT_CLEARED_SESSION_ENV_KEYS_ENV, GRAPHICAL_SESSION_ENV_KEYS};
 
-/// Which headless X server provider the host offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DisplayProvider {
-    Xpra,
-    Xvfb,
-}
+use common::{
+    DisplayProvider, EnvRestore, HeadlessDisplay, command_available, remove_var, set_var,
+    xdpyinfo_reachable,
+};
 
 /// A GUI application to launch into the sandbox. `kcalc` is the spike's Qt
 /// repro (the toolkit app that escaped); `xmessage` is the pure-Xlib fallback
@@ -134,50 +131,6 @@ fn xmessage_title() -> String {
     format!("sky-cua-leak-guard-{}", std::process::id())
 }
 
-/// Restores, on drop, every environment variable the test mutates or the
-/// backend's `hydrate_session_env` can set, so the test cannot leak its sandbox
-/// env into the rest of the process even on a panic. It covers the full
-/// `GRAPHICAL_SESSION_ENV_KEYS` set (what hydration touches — including
-/// `XDG_RUNTIME_DIR`/`XDG_CURRENT_DESKTOP`/`DESKTOP_SESSION`), `XAUTHORITY`, the
-/// launch-only toolkit vars, and the cleared-keys signal the test sets. Captures
-/// the ORIGINAL `DISPLAY` so the host-absence assertion can query the user's real
-/// display.
-struct EnvRestore {
-    saved: Vec<(&'static str, Option<OsString>)>,
-    display_at_capture: Option<OsString>,
-}
-
-impl EnvRestore {
-    fn capture() -> Self {
-        Self {
-            saved: restorable_env_keys()
-                .into_iter()
-                .map(|key| (key, env::var_os(key)))
-                .collect(),
-            display_at_capture: env::var_os("DISPLAY"),
-        }
-    }
-
-    /// The user's real display string captured before the sandbox env was
-    /// applied, e.g. `":0"`. `None` when the host had no `DISPLAY` (a
-    /// Wayland-only host with no queryable X root).
-    fn original_display(&self) -> Option<String> {
-        self.display_at_capture
-            .as_ref()
-            .and_then(|value| value.to_str())
-            .map(str::to_string)
-            .filter(|display| !display.is_empty())
-    }
-}
-
-impl Drop for EnvRestore {
-    fn drop(&mut self) {
-        for (key, value) in std::mem::take(&mut self.saved) {
-            restore_var(key, value);
-        }
-    }
-}
-
 /// Every key the test mutates or the backend's `hydrate_session_env` can set: the
 /// full graphical-session set plus `XAUTHORITY`, the launch-only toolkit vars,
 /// and the cleared-keys signal. `GRAPHICAL_SESSION_ENV_KEYS` already includes
@@ -192,27 +145,11 @@ fn restorable_env_keys() -> Vec<&'static str> {
     keys
 }
 
-fn restore_var(name: &str, value: Option<OsString>) {
-    match value {
-        // SAFETY: this test is in the `serial-integration` nextest group
-        // (max-threads = 1) and nextest runs each test in its own process, so
-        // no other thread is reading or writing the environment concurrently.
-        Some(value) => unsafe { env::set_var(name, value) },
-        None => unsafe { env::remove_var(name) },
-    }
-}
-
 /// Kills the launched application and tears down the throwaway display when
-/// dropped, so a panic mid-test still reaps both. Teardown filters strictly by
-/// the display number `:N` and the launched pid; it never uses a broad
-/// `pkill -f` pattern (the spike's footgun that killed the running shell).
+/// dropped, so a panic mid-test still reaps both. The application is killed by
+/// pid, never by a broad `pkill -f` pattern.
 struct LeakGuard {
-    provider: DisplayProvider,
-    display: String,
-    number: u32,
-    server_child: Option<std::process::Child>,
-    /// Stopping a display that is already gone makes xpra wait 20 seconds.
-    stopped: bool,
+    server: HeadlessDisplay,
     app_pid: Option<u32>,
     /// The throwaway private session `dbus-daemon` (the sandbox bus), reaped by
     /// handle so no broker outlives the test.
@@ -221,9 +158,6 @@ struct LeakGuard {
 
 impl LeakGuard {
     fn teardown(&mut self) {
-        if std::mem::replace(&mut self.stopped, true) {
-            return;
-        }
         // Kill the launched app first (by pid, never by pattern) so it cannot
         // outlive the display.
         if let Some(pid) = self.app_pid.take() {
@@ -238,20 +172,7 @@ impl LeakGuard {
             let _ = bus.kill();
             let _ = bus.wait();
         }
-        match self.provider {
-            DisplayProvider::Xpra => {
-                // `xpra stop :N` targets exactly the one display.
-                let _ = Command::new("xpra").arg("stop").arg(&self.display).status();
-            }
-            DisplayProvider::Xvfb => {
-                // Kill only the child we spawned (by handle, never by pattern).
-                if let Some(mut child) = self.server_child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
-        }
-        remove_stale_lock(self.number);
+        self.server.teardown();
     }
 }
 
@@ -263,7 +184,7 @@ impl Drop for LeakGuard {
 
 #[test]
 fn isolated_app_launch_leak_guard_keeps_app_off_host() {
-    let Some(provider) = detect_display_provider() else {
+    let Some(provider) = DisplayProvider::detect() else {
         eprintln!(
             "skip: isolated_app_launch_leak_guard_keeps_app_off_host requires a headless X server \
              (xpra or Xvfb); neither is installed"
@@ -305,24 +226,21 @@ fn isolated_app_launch_leak_guard_keeps_app_off_host() {
         return;
     };
 
-    let number = pick_free_display_number()
-        .expect("a free X display number should exist for the throwaway server");
-    let display = format!(":{number}");
-
     // Capture the original env (including the host DISPLAY) before any mutation
     // so the EnvRestore guard undoes everything on every exit path and the
-    // host-absence assertion can target the user's real display.
-    let env_restore = EnvRestore::capture();
-    let host_display = env_restore.original_display();
+    // host-absence assertion can target the user's real display. A Wayland-only
+    // host has no DISPLAY and so no queryable X root.
+    let env_restore = EnvRestore::capture(restorable_env_keys());
+    let host_display = env::var("DISPLAY")
+        .ok()
+        .filter(|display| !display.is_empty());
 
-    let mut guard = start_display(provider, &display, number).unwrap_or_else(|error| {
-        panic!("failed to start throwaway {provider:?} display {display}: {error}")
-    });
-
-    wait_for_display_ready(&display, Duration::from_secs(10)).unwrap_or_else(|error| {
-        guard.teardown();
-        panic!("throwaway display {display} never became ready: {error}");
-    });
+    let mut guard = LeakGuard {
+        server: HeadlessDisplay::start(provider, 145..=199),
+        app_pid: None,
+        bus_child: None,
+    };
+    let display = guard.server.name.clone();
     let sandbox_xauthority = match provider {
         DisplayProvider::Xpra => Some(xpra_xauthority(&display).unwrap_or_else(|error| {
             guard.teardown();
@@ -552,17 +470,6 @@ fn isolated_app_launch_leak_guard_keeps_app_off_host() {
     drop(env_restore);
 }
 
-/// Prefer xpra (the production isolated-desktop provider); fall back to Xvfb.
-fn detect_display_provider() -> Option<DisplayProvider> {
-    if command_available("xpra") {
-        Some(DisplayProvider::Xpra)
-    } else if command_available("Xvfb") {
-        Some(DisplayProvider::Xvfb)
-    } else {
-        None
-    }
-}
-
 /// Prefer the Qt repro `kcalc`; fall back to pure-Xlib `xmessage`.
 fn detect_launch_app() -> Option<LaunchApp> {
     if command_on_path("kcalc") {
@@ -572,15 +479,6 @@ fn detect_launch_app() -> Option<LaunchApp> {
     } else {
         None
     }
-}
-
-fn command_available(name: &str) -> bool {
-    Command::new(name)
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok()
 }
 
 /// Whether `name` resolves on `PATH`. Unlike [`command_available`], this does
@@ -647,119 +545,6 @@ fn start_sandbox_session_bus() -> std::io::Result<(String, std::process::Child)>
         ));
     }
     Ok((address, child))
-}
-
-/// Picks a display number not currently claimed by a `/tmp/.X<N>-lock`, so the
-/// throwaway server never collides with the user's real session or a concurrent
-/// test run. Searches the conventional headless range.
-fn pick_free_display_number() -> Option<u32> {
-    (90u32..=199).find(|number| !lock_path(*number).exists())
-}
-
-fn lock_path(number: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/.X{number}-lock"))
-}
-
-fn remove_stale_lock(number: u32) {
-    let lock = lock_path(number);
-    if lock.exists() {
-        let _ = std::fs::remove_file(&lock);
-    }
-}
-
-fn start_display(
-    provider: DisplayProvider,
-    display: &str,
-    number: u32,
-) -> std::io::Result<LeakGuard> {
-    match provider {
-        DisplayProvider::Xpra => {
-            // The flag set proven during the spike: a daemonized desktop server
-            // running Openbox, with the noisy peripherals disabled.
-            let status = Command::new("xpra")
-                .arg("start-desktop")
-                .arg(display)
-                .args([
-                    "--start=openbox",
-                    "--daemon=yes",
-                    "--notifications=no",
-                    "--bell=no",
-                    "--webcam=no",
-                    "--pulseaudio=no",
-                    "--mdns=no",
-                    "--start-new-commands=no",
-                    "--systemd-run=no",
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()?;
-            if !status.success() {
-                return Err(std::io::Error::other(format!(
-                    "xpra start-desktop {display} exited with {status}"
-                )));
-            }
-            Ok(LeakGuard {
-                provider,
-                display: display.to_string(),
-                number,
-                server_child: None,
-                stopped: false,
-                app_pid: None,
-                bus_child: None,
-            })
-        }
-        DisplayProvider::Xvfb => {
-            // Xvfb stays in the foreground; keep the child handle so teardown
-            // kills exactly this process and nothing else.
-            // `-fp built-ins` gives the server its compiled-in core fonts, so
-            // the xmessage fallback does not depend on font packages.
-            let child = Command::new("Xvfb")
-                .arg(display)
-                .args(["-screen", "0", "1920x1080x24", "-fp", "built-ins"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()?;
-            Ok(LeakGuard {
-                provider,
-                display: display.to_string(),
-                number,
-                server_child: Some(child),
-                stopped: false,
-                app_pid: None,
-                bus_child: None,
-            })
-        }
-    }
-}
-
-/// Bounded poll on `xdpyinfo -display :N` until the server answers or the
-/// deadline passes. No fixed sleep; the display is considered ready the instant
-/// xdpyinfo succeeds.
-fn wait_for_display_ready(display: &str, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if xdpyinfo_reachable(display) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "xdpyinfo -display {display} did not succeed within {timeout:?}"
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// Whether `xdpyinfo -display <display>` succeeds (the X server is reachable).
-fn xdpyinfo_reachable(display: &str) -> bool {
-    Command::new("xdpyinfo")
-        .arg("-display")
-        .arg(display)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
 }
 
 /// Read the Xauthority path used by Xpra's Xorg server. This mirrors the
@@ -838,15 +623,4 @@ fn read_proc_environ(pid: u32) -> Result<Vec<String>, String> {
         .filter(|chunk| !chunk.is_empty())
         .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
         .collect())
-}
-
-fn set_var(name: &str, value: impl AsRef<std::ffi::OsStr>) {
-    // SAFETY: serial-integration group + per-process nextest isolation; no
-    // concurrent env access.
-    unsafe { env::set_var(name, value.as_ref()) }
-}
-
-fn remove_var(name: &str) {
-    // SAFETY: see `set_var`.
-    unsafe { env::remove_var(name) }
 }
