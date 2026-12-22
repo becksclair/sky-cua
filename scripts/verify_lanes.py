@@ -13,6 +13,7 @@ import concurrent.futures
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -27,10 +28,15 @@ ROOT = Path(__file__).resolve().parents[1]
 # A trailing "/" covers a folder and a leading "*" an ending. Any other entry is one file.
 # These decide what each lane runs.
 SHARED = ("justfile", "scripts/verify_lanes.py", ".github/workflows/ci.yml")
-# The tests that read each package. The runtime tests also read the build of Browser Use.
+# The tests that read each path. The runtime tests also read the build of Browser Use,
+# and a Browser Use test runs the plugin that these scripts stage.
 JS_READERS = {
     "packages/sky-cua-js/": ("packages/sky-cua-js",),
     "runtime/cua-node/": ("packages/browser-use", "runtime/cua-node"),
+    "scripts/build_plugin.py": ("packages/browser-use",),
+    "scripts/_plugin_bundle.py": ("packages/browser-use",),
+    "scripts/_portable_elf.py": ("packages/browser-use",),
+    "scripts/deploy_freshness.py": ("packages/browser-use",),
 }
 LANES = {
     # A change outside crates/ runs the whole workspace.
@@ -78,6 +84,7 @@ LANES = {
         ".config/",
         ".github/workflows/",
         ".mcp.json",
+        ".sky-box.toml",
         ".codex-plugin/",
         ".claude-plugin/",
         "Cargo.toml",
@@ -89,11 +96,12 @@ LANES = {
     ),
     "js": (
         *SHARED,
+        *JS_READERS,
         "packages/",
-        "runtime/cua-node/",
         "resources/",
         "crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json",
         ".github/workflows/js.yml",
+        "mise.toml",
     ),
     # GitHub runs no Kotlin lane. `just verify` and `just verify-changed` do.
     "kotlin": (
@@ -101,6 +109,7 @@ LANES = {
         "android/",
         "docs/runtime/fixtures/",
         "resources/overlay/",
+        "mise.toml",
     ),
 }
 CI_LANES = ("rust", "python", "js")
@@ -111,7 +120,6 @@ UNREAD = (
     ".codex/",
     ".github/dependabot.yml",
     ".gitignore",
-    ".sky-box.toml",
     "docker/",
     "opencode.jsonc",
     "opencode/",
@@ -237,11 +245,16 @@ def rust_task(paths: set[str], system: str) -> Task | None:
 
 
 def python_task(paths: set[str]) -> Task | None:
-    """Only the changed test files, or None if another file changed."""
+    """Only the changed test files, or None if other tests may read the change."""
     if not all(
         path.startswith("scripts/") and Path(path).match("test_*.py") and (ROOT / path).exists()
         for path in paths
     ):
+        return None
+    # Some test files provide fixtures to others.
+    names = "|".join(Path(path).stem for path in paths)
+    imports = re.compile(rf"^\s*(?:from|import) (?:{names})\b", re.MULTILINE)
+    if any(imports.search(file.read_text()) for file in (ROOT / "scripts").rglob("*.py")):
         return None
     tests = shlex.join(sorted(paths))
     # This one needs a desktop. `just verify-python-full` runs it.

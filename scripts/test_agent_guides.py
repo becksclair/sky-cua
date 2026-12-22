@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from verify_lanes import lanes_for
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # A backticked token is treated as a repository path when it starts with one
@@ -113,6 +115,11 @@ def test_local_document_links() -> None:
         text=True,
     )
     assert ignored.returncode == 1, ignored.stdout or ignored.stderr
+
+    # Without this, a change that deletes a linked file would not run this test.
+    files = [target for target in targets if (REPO_ROOT / target).is_file()]
+    missed = [target for target in files if "python" not in lanes_for([target])]
+    assert not missed, f"add these to the Python lane in scripts/verify_lanes.py: {missed}"
 
 
 def test_agent_guide_paths_exist() -> None:

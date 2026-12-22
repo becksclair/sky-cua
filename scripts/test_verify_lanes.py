@@ -35,7 +35,13 @@ def commands(*paths: str, system: str = "linux") -> dict[str, str]:
         ("crates/sky-cua-ax/src/lib.rs", {"rust", "python"}),
         ("Cargo.lock", {"rust", "python"}),
         ("scripts/ci_workspace_build.py", {"rust", "python"}),
-        ("scripts/build_plugin.py", {"python"}),
+        ("scripts/live_desktop_smoke.py", {"python"}),
+        # A Browser Use test stages the plugin with these.
+        ("scripts/build_plugin.py", {"python", "js"}),
+        ("scripts/_plugin_bundle.py", {"python", "js"}),
+        # It pins the tools that the Gradle and Bun recipes run.
+        ("mise.toml", ALL - {"rust"}),
+        (".sky-box.toml", {"python"}),
         ("docs/features/phone-use.md", {"python"}),
         ("crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json", ALL - {"kotlin"}),
         ("docs/runtime/fixtures/phone-control-v2/hello.json", ALL - {"js"}),
@@ -81,7 +87,12 @@ def test_shared_rust_inputs_run_the_workspace(also: str) -> None:
 def test_only_changed_test_files_narrow_the_python_lane() -> None:
     this = "scripts/test_verify_lanes.py"
     assert commands(this)["python"].endswith(f"--dist worksteal {this}")
-    for also in ("scripts/build_plugin.py", "scripts/test_deleted.py"):
+    # Other test files import the last one.
+    for also in (
+        "scripts/build_plugin.py",
+        "scripts/test_deleted.py",
+        "scripts/test_plugin_bundle.py",
+    ):
         assert commands(this, also)["python"] == "just verify-python"
 
 
@@ -90,6 +101,7 @@ def test_js_packages_run_with_the_tests_that_read_them() -> None:
     assert commands(sdk)["js"] == "just verify-js packages/sky-cua-js"
     # The Browser Use tests import the runtime's host.
     assert commands(runtime)["js"] == "just verify-js packages/browser-use runtime/cua-node"
+    assert commands("scripts/build_plugin.py")["js"] == "just verify-js packages/browser-use"
     for also in ("packages/browser-use/src/build.ts", "packages/new/index.ts", "resources/x"):
         assert commands(sdk, also)["js"] == "just verify-js"
 
