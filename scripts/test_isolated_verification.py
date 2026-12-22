@@ -112,6 +112,18 @@ def test_drivable_needs_positive_evidence(
     assert (tmp_path / "calls").exists() == probe
 
 
+def test_isolated_commands_disable_the_shared_cursor_overlay(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        source "$1"
+        export SKY_CUA_OVERLAY_BACKEND=auto
+        isolated printenv SKY_CUA_OVERLAY_BACKEND
+        """,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == "none"
+
+
 def test_host_defaults_to_local(tmp_path: Path) -> None:
     result = run_harness(tmp_path, 'unset VERIFY_HOST; source "$1"; echo "$VERIFY_HOST"')
     assert result.stdout.strip() == "local"

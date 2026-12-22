@@ -152,10 +152,12 @@ isolated() {
     [[ "$key" == SKY_CUA_* ]] && strip+=(-u "$key")
   done < <(env)
   mkdir -p "$ROOT/state" "$ROOT/config"
+  # The cursor host unlinks agent-cursor.sock in the shared socket directory.
   env "${strip[@]}" -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS \
     VERIFY_RUN_ID="${VERIFY_RUN_ID:-$(cat "$ROOT/current-run")}" \
     XDG_STATE_HOME="$ROOT/state" \
     XDG_CONFIG_HOME="$ROOT/config" \
+    SKY_CUA_OVERLAY_BACKEND=none \
     XPRA_PRINTERS_GENERIC=0 \
     SKY_CUA_ISOLATED_DESKTOP=1 \
     SKY_CUA_ISOLATED_DESKTOP_DISPLAY="$VERIFY_DISPLAY" \
