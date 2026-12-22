@@ -161,8 +161,12 @@ class Job:
         if baseline:
             command += ["--reuse-from", baseline]
         self.result["wave"] = str(output / "wave.json")
-        self.step("wave", command, env=env)
-        write(LAST_WAVE, {"path": self.result["wave"]})
+        try:
+            self.step("wave", command, env=env)
+        finally:
+            # Each suite has its own result, so the next commit reuses what a failed wave passed.
+            if Path(self.result["wave"]).is_file():
+                write(LAST_WAVE, {"path": self.result["wave"]})
 
     def finish(self, error: BaseException | None) -> None:
         minutes = sum(self.result["seconds"].values()) / 60
