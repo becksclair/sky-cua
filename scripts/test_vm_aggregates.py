@@ -127,6 +127,7 @@ def test_profiles_refuse_to_run_without_a_real_session(tmp_path: Path) -> None:
                     "PATH": f"{tmp_path}:/usr/bin",
                     "XDG_RUNTIME_DIR": str(tmp_path),
                     "SKY_CUA_COSMIC_HELPER": "/bin/true",
+                    "XDG_SESSION_TYPE": "wayland",  # The runner always sets it.
                     **display,
                 },
                 capture_output=True,
@@ -136,6 +137,25 @@ def test_profiles_refuse_to_run_without_a_real_session(tmp_path: Path) -> None:
             assert result.returncode == 67, (path.name, display, result.stderr)
             assert "requires a re" in result.stderr
     assert not (tmp_path / "started").exists()
+
+
+def test_profiles_that_overlap_keep_their_own_x11_cookie(tmp_path: Path) -> None:
+    (tmp_path / "server-auth").touch()
+    stubs = {
+        "ps": f"echo '/usr/lib/Xorg -nolisten tcp :7 vt1 -auth {tmp_path}/server-auth'",
+        "xauth": "echo 'host/unix:7  MIT-MAGIC-COOKIE-1  00'",
+        "xdpyinfo": 'test -n "$XAUTHORITY"',
+        "python": 'echo "$DISPLAY $XAUTHORITY" >>"$HOME/used"',
+    }
+    for name, body in stubs.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin", "XDG_RUNTIME_DIR": str(tmp_path)}
+    for profile in ("i3", "targeted-screenshot", "display-screenshot"):
+        subprocess.run(["bash", str(PROFILES / f"{profile}.sh")], env=env, check=True)
+    used = [line.split() for line in (tmp_path / "used").read_text().splitlines()]
+    assert [display for display, _ in used] == [":7"] * 3
+    assert len({cookie for _, cookie in used}) == 3
 
 
 def test_profile_listing_in_clean_process(tmp_path: Path) -> None:

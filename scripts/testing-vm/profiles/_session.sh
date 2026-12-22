@@ -25,7 +25,8 @@ find_x11_display() {
     printf 'cannot read the Xorg access cookie: %s\n' "$server_auth" >&2
     exit 1
   }
-  export DISPLAY XAUTHORITY="$XDG_RUNTIME_DIR/sky-cua-x11.Xauthority"
+  # One file for each profile, so that profiles that overlap keep their access.
+  export DISPLAY XAUTHORITY="$XDG_RUNTIME_DIR/sky-cua-$(basename "$0" .sh).Xauthority"
   rm -f "$XAUTHORITY"
   touch "$XAUTHORITY"
   host_name="$(cat /proc/sys/kernel/hostname 2>/dev/null || printf localhost)"
@@ -47,9 +48,7 @@ require_graphical_session() {
   elif x11_display_works || find_x11_display; then
     export XDG_SESSION_TYPE=x11
     unset WAYLAND_DISPLAY
-  fi
-
-  if [[ "${XDG_SESSION_TYPE:-}" != "wayland" && "${XDG_SESSION_TYPE:-}" != "x11" ]]; then
+  else
     printf '%s profile requires a real Wayland or X11 session; WAYLAND_DISPLAY=%s DISPLAY=%s XAUTHORITY=%s\n' \
       "$1" "${WAYLAND_DISPLAY:-}" "${DISPLAY:-}" "${XAUTHORITY:-}" >&2
     exit 67
