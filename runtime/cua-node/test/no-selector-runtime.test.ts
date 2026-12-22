@@ -136,9 +136,9 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
     });
-    // Attached now, because the child can exit before the last reply is read.
+    // `close` follows the last output, so a reply always wins over a normal exit.
     const exited = new Promise<number | null>((resolvePromise) =>
-      child.once("exit", resolvePromise),
+      child.once("close", resolvePromise),
     );
     const reader = createInterface({
       input: child.stdout,
