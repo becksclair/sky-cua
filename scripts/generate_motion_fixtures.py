@@ -8,10 +8,8 @@ Usage:
 The generator splices four generated fixture families (`mover_trajectory`,
 `approach_angle`, `wrap_radians`, `trail_resample`) into the hand-maintained
 `resources/overlay/agent_overlay_motion_fixtures.json`, preserving the existing
-families, key order, and formatting byte-for-byte, and writes the result to both
-the canonical file and the Android test-classpath copy
-(`android/phone-companion/app/src/test/resources/overlay/...`), which
-`scripts/test_overlay_spec_codegen.py` guards for byte equality.
+families, key order, and formatting byte-for-byte. The Rust and Kotlin tests
+both read that file.
 
 Motion constants come from `resources/overlay/agent_overlay_spec.toml`
 (`[shared.motion]`, `[shared.effects].trail_samples`); nothing numeric is
@@ -84,25 +82,15 @@ import math
 import re
 import struct
 import sys
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from generate_overlay_spec import load_spec, write_if_changed
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = REPO_ROOT / "resources" / "overlay" / "agent_overlay_spec.toml"
 CANONICAL_OUT = REPO_ROOT / "resources" / "overlay" / "agent_overlay_motion_fixtures.json"
-ANDROID_OUT = (
-    REPO_ROOT
-    / "android"
-    / "phone-companion"
-    / "app"
-    / "src"
-    / "test"
-    / "resources"
-    / "overlay"
-    / "agent_overlay_motion_fixtures.json"
-)
 
 GENERATED_FAMILIES = ("mover_trajectory", "approach_angle", "wrap_radians", "trail_resample")
 
@@ -858,25 +846,9 @@ def build_canonical_text(existing_text: str, spec: dict[str, Any]) -> str:
     return content
 
 
-def load_spec(path: Path) -> dict[str, Any]:
-    with path.open("rb") as f:
-        return tomllib.load(f)
-
-
-def write_if_changed(path: Path, content: str) -> bool:
-    """Write content and return whether the file changed."""
-    if path.exists() and path.read_text(encoding="utf-8") == content:
-        return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return True
-
-
 def check_files(content: str) -> bool:
-    """Return True if both fixture copies match the supplied content."""
-    canonical_ok = CANONICAL_OUT.exists() and CANONICAL_OUT.read_text(encoding="utf-8") == content
-    android_ok = ANDROID_OUT.exists() and ANDROID_OUT.read_text(encoding="utf-8") == content
-    return canonical_ok and android_ok
+    """Return True if the fixtures match the supplied content."""
+    return CANONICAL_OUT.exists() and CANONICAL_OUT.read_text(encoding="utf-8") == content
 
 
 def main() -> int:
@@ -886,7 +858,7 @@ def main() -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify both fixture copies are up to date without writing them.",
+        help="Verify the fixtures are up to date without writing them.",
     )
     parser.add_argument(
         "--spec",
@@ -916,14 +888,9 @@ def main() -> int:
         print("error: motion fixtures are stale or missing", file=sys.stderr)
         return 1
 
-    canonical_changed = write_if_changed(CANONICAL_OUT, content)
-    android_changed = write_if_changed(ANDROID_OUT, content)
-
-    if canonical_changed:
+    if write_if_changed(CANONICAL_OUT, content):
         print(f"updated {CANONICAL_OUT.relative_to(REPO_ROOT)}")
-    if android_changed:
-        print(f"updated {ANDROID_OUT.relative_to(REPO_ROOT)}")
-    if not canonical_changed and not android_changed:
+    else:
         print("motion fixtures already up to date")
     return 0
 

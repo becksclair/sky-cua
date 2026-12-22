@@ -71,7 +71,6 @@ LANES = {
         "assets/",
         "bin/",
         "android/phone-companion/app/src/main/java/com/skycua/phonecompanion/",
-        "android/phone-companion/app/src/test/resources/overlay/",
         "*.kts",
         "docs/",
         "plans/",
@@ -100,7 +99,7 @@ LANES = {
     "kotlin": (
         *SHARED,
         "android/",
-        "docs/runtime/fixtures/phone-control-v2/",
+        "docs/runtime/fixtures/",
         "resources/overlay/",
     ),
 }

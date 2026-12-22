@@ -210,8 +210,16 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
-        // Robolectric's API 37 sandbox reaches jdk.internal.access on JDK 17+.
-        unitTests.all { it.jvmArgs("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED") }
+        unitTests.all {
+            // Robolectric's API 37 sandbox reaches jdk.internal.access on JDK 17+.
+            it.jvmArgs("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED")
+            // The tests read fixtures that other languages also read. Without this,
+            // Gradle would skip the tests when only a fixture changed.
+            it.inputs.files(
+                "../../../resources/overlay/agent_overlay_motion_fixtures.json",
+                "../../../docs/runtime/fixtures/phone-control-v2-content-chunks.json",
+            )
+        }
     }
 }
 

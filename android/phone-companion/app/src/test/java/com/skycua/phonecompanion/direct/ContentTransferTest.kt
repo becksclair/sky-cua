@@ -11,8 +11,8 @@ class ContentTransferTest {
         val bytes = DirectContentChunkCodec.encode("t1", LinkEpoch.of(1), 0, 0, byteArrayOf(1, 2, 3))
         val encoded = bytes.joinToString("") { "%02x".format(it) }
         assertEquals("02743100000000000000010000000000000000000000000000000000000003010203", encoded)
-        val fixture = File("../../docs/runtime/fixtures/phone-control-v2-content-chunks.json")
-        if (fixture.isFile) assertTrue(fixture.readText().contains(encoded))
+        val fixture = File("../../../docs/runtime/fixtures/phone-control-v2-content-chunks.json")
+        assertTrue(fixture.readText().contains(encoded))
     }
 
     @Test fun unsignedMaxEpochUsesAllOneBitsInBinaryChunkHeader() {

@@ -4,6 +4,7 @@ import com.skycua.phonecompanion.json.JsonParser
 import com.skycua.phonecompanion.json.JsonValue
 import com.skycua.phonecompanion.json.doubleValue
 import com.skycua.phonecompanion.json.intValueExact
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,17 +12,13 @@ import org.junit.Test
 /**
  * Validates the pure overlay math in [OverlayMath] against the shared canonical
  * fixtures in `resources/overlay/agent_overlay_motion_fixtures.json`. This proves
- * Android consumes the same reference samples as the desktop/WGSL side. The
- * canonical fixture is copied into `src/test/resources/overlay/` so it is on the
- * JVM test classpath and loads reliably regardless of Gradle's working directory.
+ * Android consumes the same reference samples as the desktop/WGSL side.
  */
 class OverlaySpecFixtureTest {
     private val eps = 1e-4f
 
     private val rootFixture: JsonValue.Obj by lazy {
-        val resource = javaClass.classLoader!!.getResource("overlay/agent_overlay_motion_fixtures.json")
-        require(resource != null) { "fixture not found on classpath: overlay/agent_overlay_motion_fixtures.json" }
-        JsonParser.parseObject(resource.readText())
+        JsonParser.parseObject(File("../../../resources/overlay/agent_overlay_motion_fixtures.json").readText())
     }
 
     private fun fixtureArray(name: String): List<JsonValue.Obj> {

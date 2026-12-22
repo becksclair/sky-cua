@@ -39,6 +39,7 @@ def commands(*paths: str, system: str = "linux") -> dict[str, str]:
         ("docs/features/phone-use.md", {"python"}),
         ("crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json", ALL - {"kotlin"}),
         ("docs/runtime/fixtures/phone-control-v2/hello.json", ALL - {"js"}),
+        ("docs/runtime/fixtures/phone-control-v2-content-chunks.json", {"python", "kotlin"}),
         ("resources/overlay/agent_overlay_spec.toml", ALL),
         ("packages/browser-use/fixtures/browse.json", ALL - {"kotlin"}),
         ("runtime/cua-node/src/cli.ts", {"python", "js"}),
