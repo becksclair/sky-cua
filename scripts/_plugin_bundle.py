@@ -285,6 +285,17 @@ def sign_darwin_service(
     gives different bytes. `signed` is a folder that keeps every signed app. A later build
     of the same app gets the signature that was tested.
     """
+
+    def digest(tree: Path) -> str:
+        found = hashlib.sha256()
+        for path in sorted(tree.rglob("*")):
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ValueError(f"unexpected file type in the service app: {path}")
+            content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+            mode = oct(path.stat().st_mode & 0o777)
+            found.update(json.dumps([str(path.relative_to(tree)), mode, content]).encode())
+        return found.hexdigest()
+
     identity, keychain = resolve_darwin_signing_identity(env)
     identifier = DARWIN_LOCAL_ID if identity == "-" else DARWIN_ID
     info = {
@@ -297,31 +308,31 @@ def sign_darwin_service(
     }
     (directory / DARWIN_APP_METADATA[0]).write_bytes(plistlib.dumps(info))
     app = directory / DARWIN_APP
+    timestamp = "--timestamp=none" if identity == "-" else "--timestamp"
+    options = ["--force", "--sign", identity, "--options", "runtime", timestamp]
     kept = None
     if signed is not None and identity != "-":
-        unsigned = hashlib.sha256(identity.encode())
-        for path in sorted(path for path in app.rglob("*") if path.is_file()):
-            unsigned.update(f"\0{path.relative_to(app)}\0".encode())
-            unsigned.update(hashlib.sha256(path.read_bytes()).digest())
-        kept = signed / unsigned.hexdigest()
-        if kept.is_dir():
+        unsigned = hashlib.sha256(json.dumps([options, digest(app)]).encode()).hexdigest()
+        kept = signed / unsigned
+        # An entry holds one app, whose folder is named after its content.
+        for earlier in kept.glob("*"):
+            if digest(earlier) != earlier.name:
+                raise ValueError(f"the kept service app changed. Delete it: {earlier}")
             remove_path(app)
-            shutil.copytree(kept, app)
+            shutil.copytree(earlier, app)
             verify_darwin_service(directory, env=env)
             return
 
-    timestamp = "--timestamp=none" if identity == "-" else "--timestamp"
-    command: list[str | Path] = ["--force", "--sign", identity]
     if keychain is not None:
-        command.extend(["--keychain", keychain])
-    command.extend(["--options", "runtime", timestamp, app])
-    _codesign(*command)
+        options += ["--keychain", str(keychain)]
+    _codesign(*options, app)
     verify_darwin_service(directory, env=env)
 
     if kept is not None:
         partial = kept.with_suffix(".partial")
         remove_path(partial)
-        shutil.copytree(app, partial)
+        shutil.copytree(app, partial / digest(app))
+        remove_path(kept)
         partial.rename(kept)
 
 

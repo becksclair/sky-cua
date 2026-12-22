@@ -535,6 +535,13 @@ def test_the_same_app_keeps_its_first_certificate_signature(
     assert build("renewed", "b" * 40) == "signed at 3"
     assert build("ad-hoc", "-") == "signed at 4" and build("ad-hoc-2", "-") == "signed at 5"
 
+    entries = sorted((tmp_path / "signed").glob("*/*"), key=lambda path: path.stat().st_ctime)
+    assert len(entries) == 3
+    shutil.rmtree(entries[0])
+    shutil.copytree(entries[1], entries[0])
+    with pytest.raises(ValueError, match="kept service app changed"):
+        build("substituted", "a" * 40)
+
 
 def test_signed_install_rejects_downgrade_or_different_signing_identity(
     desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
