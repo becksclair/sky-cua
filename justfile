@@ -133,8 +133,9 @@ verify-changed base="origin/main":
         "docs/runtime/fixtures/phone-control-v2/",
         "justfile",
         ".github/workflows/rust.yml",
+        ".github/workflows/ci.yml",
     )
-    # Mirror .github/workflows/python.yml so contract tests always run when
+    # Mirror .github/workflows/ci.yml so contract tests always run when
     # their inputs change.
     python_watched_prefixes = (
         "scripts/",
@@ -214,7 +215,7 @@ verify-changed base="origin/main":
 
     run_full_js = any(
         p.startswith(("packages/browser-use/", "resources/"))
-        or p in ("justfile", ".github/workflows/js.yml", "crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json")
+        or p in ("justfile", ".github/workflows/js.yml", ".github/workflows/ci.yml", "crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json")
         for p in changed
     )
     js_sdk_changed = any(p.startswith("packages/sky-cua-js/") for p in changed)

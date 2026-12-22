@@ -330,53 +330,62 @@ fn one_pixel_at_any_tile_or_frame_edge_is_found_and_rebuilt() {
 }
 
 #[test]
-fn decoded_updates_match_a_fresh_full_image_through_a_whole_session() {
+fn decoded_updates_match_a_fresh_full_image_on_a_scaled_screen() {
+    decoded_updates_match_a_fresh_full_image(1);
+}
+
+#[test]
+fn decoded_updates_match_a_fresh_full_image_on_an_odd_sized_screen() {
+    decoded_updates_match_a_fresh_full_image(2);
+}
+
+/// Runs a whole session. Each screen is a test of its own so that they run in parallel.
+fn decoded_updates_match_a_fresh_full_image(screen: usize) {
     let (screens, limits) = small();
-    for (size, scale) in [screens[1], screens[2]] {
-        let mut regions = Regions::new(limits);
-        let mut canvas = Canvas::default();
-        let mut scene = Scene::new(size, scale);
-        let mut kinds = [0; 3];
-        for sequence in 1..=18_u64 {
-            scene.tick = scene.tick.wrapping_add(263);
-            scene = scene.changes()[sequence as usize % 9].1;
-            scene.tick ^= sequence as u16;
-            let frame = scene.draw();
-            let update = step(
-                &mut regions,
+    let (size, scale) = screens[screen];
+    let mut regions = Regions::new(limits);
+    let mut canvas = Canvas::default();
+    let mut scene = Scene::new(size, scale);
+    let mut kinds = [0; 3];
+    for sequence in 1..=18_u64 {
+        scene.tick = scene.tick.wrapping_add(263);
+        scene = scene.changes()[sequence as usize % 9].1;
+        scene.tick ^= sequence as u16;
+        let frame = scene.draw();
+        let update = step(
+            &mut regions,
+            frame.source(sequence, scale),
+            &frame,
+            Request::Composite(canvas.held()),
+        );
+        kinds[match update.body {
+            Body::Full(_) => 0,
+            Body::Patches { .. } => 1,
+            _ => 2,
+        }] += 1;
+        canvas.apply(&update).unwrap();
+        assert_eq!(canvas.held(), Some(update.source.revision));
+        assert_eq!(canvas_mark(&canvas, size), Some(scene.tick));
+
+        let mut fresh = Canvas::default();
+        fresh
+            .apply(&step(
+                &mut Regions::new(limits),
                 frame.source(sequence, scale),
                 &frame,
-                Request::Composite(canvas.held()),
-            );
-            kinds[match update.body {
-                Body::Full(_) => 0,
-                Body::Patches { .. } => 1,
-                _ => 2,
-            }] += 1;
-            canvas.apply(&update).unwrap();
-            assert_eq!(canvas.held(), Some(update.source.revision));
-            assert_eq!(canvas_mark(&canvas, size), Some(scene.tick));
-
-            let mut fresh = Canvas::default();
-            fresh
-                .apply(&step(
-                    &mut Regions::new(limits),
-                    frame.source(sequence, scale),
-                    &frame,
-                    Request::Composite(None),
-                ))
-                .unwrap();
-            // Every pixel was encoded once from the source, so loss cannot build up.
-            let pixels = canvas.pixels().unwrap();
-            let truth = reference(&frame, pixels.dimensions());
-            let (patched, full) = (psnr(pixels, &truth), psnr(fresh.pixels().unwrap(), &truth));
-            assert!(
-                patched > full - 1.0,
-                "step {sequence}: {patched:.2} dB against {full:.2} dB"
-            );
-        }
-        assert!(kinds[0] >= 1 && kinds[1] >= 8, "{kinds:?}");
+                Request::Composite(None),
+            ))
+            .unwrap();
+        // Every pixel was encoded once from the source, so loss cannot build up.
+        let pixels = canvas.pixels().unwrap();
+        let truth = reference(&frame, pixels.dimensions());
+        let (patched, full) = (psnr(pixels, &truth), psnr(fresh.pixels().unwrap(), &truth));
+        assert!(
+            patched > full - 1.0,
+            "step {sequence}: {patched:.2} dB against {full:.2} dB"
+        );
     }
+    assert!(kinds[0] >= 1 && kinds[1] >= 8, "{kinds:?}");
 }
 
 #[test]
@@ -790,53 +799,66 @@ fn read_alone(frames: &[Frame; 3]) -> (Regions, Canvas, Revision) {
 }
 
 #[test]
-fn a_crop_extends_standalone_reading_but_never_a_composite() {
+fn a_crop_extends_standalone_reading_of_the_same_frame() {
+    a_crop_extends_standalone_reading_but_never_a_composite(2, 1);
+}
+
+#[test]
+fn a_crop_extends_standalone_reading_of_an_unchanged_later_frame() {
+    a_crop_extends_standalone_reading_but_never_a_composite(3, 1);
+}
+
+#[test]
+fn a_crop_extends_standalone_reading_of_a_changed_later_frame() {
+    a_crop_extends_standalone_reading_but_never_a_composite(3, 2);
+}
+
+/// Each later frame is a test of its own so that they run in parallel.
+fn a_crop_extends_standalone_reading_but_never_a_composite(sequence: u64, frame: usize) {
     let scene = Scene::new((1440, 900), 1);
     let frames = [1, 2, 3].map(|tick| Scene { tick, ..scene }.draw());
-    for (sequence, frame) in [(2, 1), (3, 1), (3, 2)] {
-        let source = frames[frame].source(sequence, 1);
+    let source = frames[frame].source(sequence, 1);
 
-        // The canvas never held the crop's revision, so only a reset helps.
-        let (mut regions, mut canvas, crop) = read_alone(&frames);
-        let request = Request::Composite(Some(crop));
-        let reset = step(&mut regions, source.clone(), &frames[frame], request);
-        assert!(matches!(reset.body, Body::Full(_)), "{reset:?}");
-        canvas.apply(&reset).unwrap();
-        assert_eq!(canvas_mark(&canvas, scene.size), Some(frame as u16 + 1));
-        // From there patches work again.
-        let update = step(
-            &mut regions,
-            frames[0].source(9, 1),
-            &frames[0],
-            Request::Composite(canvas.held()),
-        );
-        assert!(matches!(update.body, Body::Patches { .. }), "{update:?}");
-        canvas.apply(&update).unwrap();
-        assert_eq!(canvas_mark(&canvas, scene.size), Some(1));
+    // The canvas never held the crop's revision, so only a reset helps.
+    let (mut regions, mut canvas, crop) = read_alone(&frames);
+    let request = Request::Composite(Some(crop));
+    let reset = step(&mut regions, source.clone(), &frames[frame], request);
+    assert!(matches!(reset.body, Body::Full(_)), "{reset:?}");
+    canvas.apply(&reset).unwrap();
+    assert_eq!(canvas_mark(&canvas, scene.size), Some(frame as u16 + 1));
+    // From there patches work again.
+    let update = step(
+        &mut regions,
+        frames[0].source(9, 1),
+        &frames[0],
+        Request::Composite(canvas.held()),
+    );
+    assert!(matches!(update.body, Body::Patches { .. }), "{update:?}");
+    canvas.apply(&update).unwrap();
+    assert_eq!(canvas_mark(&canvas, scene.size), Some(1));
 
-        // Naming what the canvas really holds needs no reset.
-        let (mut regions, mut canvas, _) = read_alone(&frames);
-        let request = Request::Composite(canvas.held());
+    // Naming what the canvas really holds needs no reset.
+    let (mut regions, mut canvas, _) = read_alone(&frames);
+    let request = Request::Composite(canvas.held());
+    let update = step(&mut regions, source.clone(), &frames[frame], request);
+    assert!(matches!(update.body, Body::Patches { .. }), "{update:?}");
+    canvas.apply(&update).unwrap();
+    assert_eq!(canvas_mark(&canvas, scene.size), Some(frame as u16 + 1));
+
+    // The reader that saw the crop continues from it.
+    for request in [
+        Request::Standalone(Some(crop)),
+        Request::Thumbnail(Some(crop)),
+    ] {
+        let (mut regions, ..) = read_alone(&frames);
         let update = step(&mut regions, source.clone(), &frames[frame], request);
-        assert!(matches!(update.body, Body::Patches { .. }), "{update:?}");
-        canvas.apply(&update).unwrap();
-        assert_eq!(canvas_mark(&canvas, scene.size), Some(frame as u16 + 1));
-
-        // The reader that saw the crop continues from it.
-        for request in [
-            Request::Standalone(Some(crop)),
-            Request::Thumbnail(Some(crop)),
-        ] {
-            let (mut regions, ..) = read_alone(&frames);
-            let update = step(&mut regions, source.clone(), &frames[frame], request);
-            match (&update.body, frame, request) {
-                (Body::Unchanged { parent }, 1, _)
-                | (Body::Crop { parent, .. }, 2, Request::Standalone(_)) => {
-                    assert_eq!(*parent, crop);
-                }
-                (Body::Thumbnail(_), 2, Request::Thumbnail(_)) => {}
-                _ => panic!("{update:?}"),
+        match (&update.body, frame, request) {
+            (Body::Unchanged { parent }, 1, _)
+            | (Body::Crop { parent, .. }, 2, Request::Standalone(_)) => {
+                assert_eq!(*parent, crop);
             }
+            (Body::Thumbnail(_), 2, Request::Thumbnail(_)) => {}
+            _ => panic!("{update:?}"),
         }
     }
 }

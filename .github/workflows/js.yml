@@ -4,22 +4,9 @@ name: js
 # in rust.yml and python.yml.
 
 on:
-  push:
-    branches: [main]
-    paths: &paths
-      - 'packages/**'
-      - 'runtime/cua-node/**'
-      - 'resources/**'
-      - 'crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json'
-      - 'justfile'
-      - '.github/workflows/js.yml'
-  pull_request:
-    paths: *paths
+  # ci.yml decides which changes need this gate.
+  workflow_call:
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
