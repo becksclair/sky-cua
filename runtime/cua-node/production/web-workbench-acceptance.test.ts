@@ -209,12 +209,13 @@ test("marked process cleanup terminates a leaked browser stand-in", async () => 
   const marker = `cua-node-cleanup-test-${process.pid}-${Date.now()}`;
   const child = spawn(
     process.execPath,
-    ["-e", "setInterval(() => undefined, 1000)", marker],
-    { stdio: "ignore" },
+    ["-e", "console.log(); setInterval(() => undefined, 1000)", marker],
+    { stdio: ["ignore", "pipe", "ignore"] },
   );
   try {
     await new Promise<void>((resolvePromise, rejectPromise) => {
-      child.once("spawn", resolvePromise);
+      // The process list can miss a child that has only been spawned.
+      child.stdout.once("data", () => resolvePromise());
       child.once("error", rejectPromise);
     });
     assert.deepEqual(processPidsContaining(marker), [child.pid!]);
