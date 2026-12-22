@@ -15,12 +15,16 @@ The machine authorities are:
 
 - `crates/sky-cua-mcp/tests/fixtures/mcp_tool_surface_matrix.json` for exact
   public `tools/list` output across image capability and browser eval
-  combinations.
+  combinations. It holds each distinct tool once, and every combination lists
+  the names of its tools in order. `capture_desktop#2` is a
+  second version of `capture_desktop`.
 - `crates/sky-cua-mcp/tests/fixtures/mcp_surface_policy_matrix.json` for all
   eight desktop/browser/phone surface combinations and their shared-tool schema
   projection.
 - `crates/sky-cua-mcp/tests/fixtures/tool_contract.json` for
-  grouped branch mappings, annotations, schemas, and response policy.
+  grouped branch mappings, response policy, and the root schema keywords that
+  only runtime validation has (`validation_only`). The surface matrix holds the
+  annotations and all other schema content.
 - `crates/sky-cua-mcp/tests/fixtures/call_cases.json` for minimal
   valid and invalid grouped branch calls.
 
