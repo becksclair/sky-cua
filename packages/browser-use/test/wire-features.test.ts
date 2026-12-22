@@ -4,29 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "bun:test";
 import { executeBrowserCommand } from "../src/wire-runtime.ts";
-
-type Params = Record<string, unknown>;
-type NotificationListener = (params: unknown) => void;
+import { RecordingBackend, type Params } from "./recording-backend.ts";
 
 const WEBP_BASE64 = "UklGRkoAAABXRUJQVlA4ID4AAADQAQCdASoBAAEAAUAmJaQAA3AA/v3AgAA=";
 
-class FeatureBackend {
-  readonly calls: Array<{ method: string; params: Params }> = [];
-  private readonly listeners = new Map<string, Set<NotificationListener>>();
-
-  onNotification(method: string, listener: NotificationListener): () => void {
-    const listeners = this.listeners.get(method) ?? new Set<NotificationListener>();
-    listeners.add(listener);
-    this.listeners.set(method, listeners);
-    return () => listeners.delete(listener);
-  }
-
-  emit(method: string, params: unknown): void {
-    for (const listener of this.listeners.get(method) ?? []) listener(params);
-  }
-
-  async raw(method: string, params: Params = {}): Promise<unknown> {
-    this.calls.push({ method, params });
+class FeatureBackend extends RecordingBackend {
+  protected reply(method: string, params: Params): unknown {
     if (method === "getTabs") {
       return { tabs: [{ id: "tab-1", active: true, title: "Fixture Page", url: "https://example.test/page" }] };
     }

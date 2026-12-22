@@ -1,51 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { SkyCuaError } from "../src/errors";
 import {
   SERVICE_PROTOCOL,
   type OperatorSessionResult,
   type ServiceResponse
 } from "../src/protocol/generated";
-import { createMacClient } from "../src/targets/mac";
-import { FakeDaemon, type FakeDaemonOptions } from "./fake-daemon/fake-daemon";
+import { MacService, rejectsForGood as rejects } from "./mac-service";
 
-const path = `/tmp/sky-mac-op-${process.pid}.sock`;
 const target = { window_id: "34", pid: 77 };
 const context = { session_id: "s-op", turn_id: "t-op" };
-const previous = process.env.SKY_CUA_SERVICE_SOCKET_PATH;
-let daemon: FakeDaemon;
-
-async function start(onRequest?: FakeDaemonOptions["onRequest"]) {
-  process.env.SKY_CUA_SERVICE_SOCKET_PATH = path;
-  globalThis.nodeRepl = { requestMeta: context };
-  daemon = new FakeDaemon(path, {
-    defaultHealth: { capabilities: [...SERVICE_PROTOCOL.mac.capabilities] },
-    onRequest
-  });
-  await daemon.start();
-  return createMacClient({ target: "mac", post_action_sleep_ms: 0, mouse_size_px: 12 });
-}
-
-async function disconnectPeer(index: number) {
-  const socket = daemon.connectionIds[index]!;
-  const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
-  socket.destroy();
-  await closed;
-  await new Promise(resolve => setTimeout(resolve, 10));
-}
-
-afterEach(async () => {
-  globalThis.nodeRepl = undefined;
-  if (previous === undefined) delete process.env.SKY_CUA_SERVICE_SOCKET_PATH;
-  else process.env.SKY_CUA_SERVICE_SOCKET_PATH = previous;
-  await daemon.close();
-});
-
-async function rejects(call: Promise<unknown>, code: string): Promise<void> {
-  const err = await call.catch((e: unknown) => e);
-  if (!(err instanceof SkyCuaError)) throw new Error("expected SkyCuaError, got " + String(err));
-  expect(err.code).toBe(code);
-  expect(err.retry).toBe("never");
-}
+const macService = new MacService("op", context);
 
 function opResult(overrides: Partial<OperatorSessionResult> = {}): OperatorSessionResult {
   return {
@@ -86,7 +50,7 @@ function opResponse(result: OperatorSessionResult): ServiceResponse {
 }
 
 test("openOperatorSession full lifecycle: poll, propose, revise, cancel, pause, resume, close", async () => {
-  const client = await start(({ request }) => {
+  const client = await macService.start(({ request }) => {
     if (request.type !== "mac_operator_session") return undefined;
     switch (request.action.op) {
       case "open":
@@ -163,7 +127,7 @@ test("openOperatorSession full lifecycle: poll, propose, revise, cancel, pause, 
   const closed = await session.close();
   expect(closed.phase).toBe("closed");
 
-  const ops = daemon.requests
+  const ops = macService.daemon.requests
     .filter(r => r.type === "mac_operator_session")
     .map(r => (r.type === "mac_operator_session" ? r.action.op : ""));
   expect(ops).toEqual(["open", "poll", "propose", "revise", "cancel", "pause", "resume", "close"]);
@@ -171,12 +135,12 @@ test("openOperatorSession full lifecycle: poll, propose, revise, cancel, pause, 
 
 test("negotiates mac.operator_session.v1 and mac.compact_map.v1 including after reconnect to older daemon", async () => {
   let supported = true;
-  const client = await start(({ request }) => {
+  const client = await macService.start(({ request }) => {
     if (request.type === "health" && !supported) {
       return {
         type: "health",
         ok: true,
-        service_socket: path,
+        service_socket: macService.path,
         service_version: "0.1.0",
         protocol_version: 1,
         capabilities: SERVICE_PROTOCOL.mac.capabilities.filter(
@@ -207,7 +171,7 @@ test("negotiates mac.operator_session.v1 and mac.compact_map.v1 including after 
 
   // Simulate daemon downgrade across reconnect.
   supported = false;
-  await disconnectPeer(0);
+  await macService.disconnectPeer(0);
   await rejects(session.poll(), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.openOperatorSession({ frontmost: true }), "SKY_CUA_CAPABILITY_MISSING");
   await rejects(client.compactMap({ frontmost: true }), "SKY_CUA_CAPABILITY_MISSING");
@@ -215,7 +179,7 @@ test("negotiates mac.operator_session.v1 and mac.compact_map.v1 including after 
 
 test("surfaces foreign error, stale refusal, read_only refusal, and verified prefix on partial failure without splitting", async () => {
   let proposeCalls = 0;
-  const client = await start(({ request }) => {
+  const client = await macService.start(({ request }) => {
     if (request.type !== "mac_operator_session") return undefined;
     if (request.action.op === "open") {
       return opResponse(opResult({ caller_token: "tok-1", mode: request.action.mode ?? "full" }));
@@ -350,7 +314,7 @@ test("surfaces foreign error, stale refusal, read_only refusal, and verified pre
 test("cancellation aborts cleanly without leaking into the next cell, and local validation sends nothing", async () => {
   let releaseDelayed: (() => void) | undefined;
   let cellTurn = 0;
-  const client = await start(async ({ request }) => {
+  const client = await macService.start(async ({ request }) => {
     if (request.type === "cancel_turn") {
       return {
         type: "cancel_turn",
@@ -391,7 +355,7 @@ test("cancellation aborts cleanly without leaking into the next cell, and local 
   const aborted = new AbortController();
   aborted.abort();
   await rejects(client.openOperatorSession({ target }, { signal: aborted.signal }), "SKY_CUA_TURN_CANCELLED");
-  expect(daemon.requests).toEqual([]);
+  expect(macService.daemon.requests).toEqual([]);
 
   // Open, start a slow poll, abort it, then run a fresh cell poll; delayed reply must not leak.
   const session = await client.openOperatorSession({ target });
@@ -410,7 +374,7 @@ test("cancellation aborts cleanly without leaking into the next cell, and local 
 
 test("post-write propose abort and deadline report SKY_CUA_ACTION_OUTCOME_UNKNOWN", async () => {
   let releasePropose: (() => void) | undefined;
-  const client = await start(async ({ request }) => {
+  const client = await macService.start(async ({ request }) => {
     if (request.type === "cancel_turn") {
       return {
         type: "cancel_turn",

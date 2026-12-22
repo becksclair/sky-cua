@@ -1,5 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
-import { SkyCuaError } from "../src/errors";
+import { expect, test } from "bun:test";
 import {
   MAC_GUIDANCE_V1,
   SERVICE_PROTOCOL,
@@ -9,44 +8,23 @@ import {
   type MacGuidanceResult,
   type ServiceResponse
 } from "../src/protocol/generated";
-import { createMacClient } from "../src/targets/mac";
-import { FakeDaemon, type FakeDaemonOptions } from "./fake-daemon/fake-daemon";
+import type { FakeDaemonOptions } from "./fake-daemon/fake-daemon";
+import { MacService, rejects } from "./mac-service";
 
-const path = `/tmp/sky-mac-guidance-${process.pid}.sock`;
 const context = { session_id: "s-gd", turn_id: "t-gd" };
-const previous = process.env.SKY_CUA_SERVICE_SOCKET_PATH;
 const SESSION = "0123456789abcdef0123456789abcdef";
 const TOKEN = "gd-secret-token";
-let daemon: FakeDaemon | undefined;
+const macService = new MacService("guidance", context);
 
-async function start(
+function start(
   onRequest?: FakeDaemonOptions["onRequest"],
   capabilities: CuaJsCapability[] = [...SERVICE_PROTOCOL.mac.capabilities, MAC_GUIDANCE_V1]
 ) {
-  process.env.SKY_CUA_SERVICE_SOCKET_PATH = path;
-  globalThis.nodeRepl = { requestMeta: context };
-  daemon = new FakeDaemon(path, { defaultHealth: { capabilities }, onRequest });
-  await daemon.start();
-  return createMacClient({ target: "mac", post_action_sleep_ms: 0, mouse_size_px: 12 });
-}
-
-afterEach(async () => {
-  globalThis.nodeRepl = undefined;
-  if (previous === undefined) delete process.env.SKY_CUA_SERVICE_SOCKET_PATH;
-  else process.env.SKY_CUA_SERVICE_SOCKET_PATH = previous;
-  await daemon?.close();
-  daemon = undefined;
-});
-
-async function rejects(call: Promise<unknown>, code: string): Promise<SkyCuaError> {
-  const err = await call.catch((e: unknown) => e);
-  if (!(err instanceof SkyCuaError)) throw new Error("expected SkyCuaError, got " + String(err));
-  expect(err.code).toBe(code);
-  return err;
+  return macService.start(onRequest, capabilities);
 }
 
 function guidanceRequests(): MacGuidanceAction[] {
-  return (daemon?.requests ?? []).flatMap(r => (r.type === "mac_guidance" ? [r.action] : []));
+  return macService.daemon.requests.flatMap(r => (r.type === "mac_guidance" ? [r.action] : []));
 }
 
 function result(op: MacGuidanceResult["op"], marks: MacGuidanceMark[], extra: Partial<MacGuidanceResult> = {}): MacGuidanceResult {
@@ -213,7 +191,7 @@ test("an older daemon without mac.guidance.v1 refuses before the request is sent
   const client = await start(undefined, [...SERVICE_PROTOCOL.mac.capabilities]);
   const err = await rejects(client.openGuidance(), "SKY_CUA_CAPABILITY_MISSING");
   expect(err.message.includes(MAC_GUIDANCE_V1)).toBe(true);
-  expect(daemon!.requests.map(r => r.type)).toEqual(["health"]);
+  expect(macService.daemon.requests.map(r => r.type)).toEqual(["health"]);
 });
 
 test("a daemon downgrade across reconnect refuses later guidance calls", async () => {
@@ -224,7 +202,7 @@ test("a daemon downgrade across reconnect refuses later guidance calls", async (
       return {
         type: "health",
         ok: true,
-        service_socket: path,
+        service_socket: macService.path,
         service_version: "0.1.0",
         protocol_version: 1,
         capabilities: [...SERVICE_PROTOCOL.mac.capabilities]
@@ -234,11 +212,7 @@ test("a daemon downgrade across reconnect refuses later guidance calls", async (
   });
   const guide = await client.openGuidance();
   supported = false;
-  const socket = daemon!.connectionIds[0]!;
-  const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
-  socket.destroy();
-  await closed;
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await macService.disconnectPeer(0);
   await rejects(guide.status(), "SKY_CUA_CAPABILITY_MISSING");
   expect(guidanceRequests().map(a => a.op)).toEqual(["open"]);
 });
@@ -248,10 +222,10 @@ test("client-side validation rejects out-of-contract input before any write", as
   await rejects(client.openGuidance({ idle_ttl_ms: 10 }), "SKY_CUA_INVALID_ARGUMENT");
   await rejects(client.openGuidance({ idle_ttl_ms: 3_600_001 }), "SKY_CUA_INVALID_ARGUMENT");
   await rejects(client.openGuidance({ bogus: 1 } as never), "SKY_CUA_INVALID_ARGUMENT");
-  expect(daemon!.requests).toEqual([]);
+  expect(macService.daemon.requests).toEqual([]);
 
   const guide = await client.openGuidance();
-  const sent = daemon!.requests.length;
+  const sent = macService.daemon.requests.length;
   const point = { kind: "point", position: { x: 1, y: 1 } } as const;
   const invalid: Array<Promise<unknown>> = [
     guide.upsert({ mark: { id: "x".repeat(64), geometry: point } }),
@@ -274,7 +248,7 @@ test("client-side validation rejects out-of-contract input before any write", as
     guide.close({ wait_ms: -1 })
   ];
   for (const call of invalid) await rejects(call, "SKY_CUA_INVALID_ARGUMENT");
-  expect(daemon!.requests.length).toBe(sent);
+  expect(macService.daemon.requests.length).toBe(sent);
 
   // The 63-byte boundary is accepted, measured in UTF-8 bytes.
   await guide.upsert({ mark: { id: "x".repeat(63), geometry: point }, wait_ms: 2_000 });
@@ -310,7 +284,7 @@ test("a guide-only client works with only mac.guidance.v1 advertised and aborts 
   controller.abort();
   await rejects(pendingStatus, "SKY_CUA_TURN_CANCELLED");
   releasePending?.();
-  expect(daemon!.requests.some(r => r.type === "cancel_turn")).toBe(false);
+  expect(macService.daemon.requests.some(r => r.type === "cancel_turn")).toBe(false);
 
   // Subsequent calls reconnect cleanly.
   await guide.close();
@@ -320,7 +294,7 @@ test("a guide-only client works with only mac.guidance.v1 advertised and aborts 
     client.click({ observation: { window_id: "34", pid: 77, appshot_id: "a", snapshot_id: "s" }, x: 1, y: 1 }),
     "SKY_CUA_CAPABILITY_MISSING"
   );
-  expect(daemon!.requests.some(r => r.type === "mac_action")).toBe(false);
+  expect(macService.daemon.requests.some(r => r.type === "mac_action")).toBe(false);
 });
 
 test("aborting guidance sends cancel_turn and preserves the shared socket when turn.cancel is advertised", async () => {
@@ -356,7 +330,7 @@ test("aborting guidance sends cancel_turn and preserves the shared socket when t
   }, [MAC_GUIDANCE_V1, "turn.cancel"]);
 
   const guide = await client.openGuidance();
-  const initialActionSocket = daemon!.connectionIds[0]!;
+  const initialActionSocket = macService.daemon.connectionIds[0]!;
   let actionSocketClosed = false;
   initialActionSocket.once("close", () => { actionSocketClosed = true; });
   const controller = new AbortController();
@@ -364,12 +338,12 @@ test("aborting guidance sends cancel_turn and preserves the shared socket when t
   await arrived;
   controller.abort();
   await rejects(inFlight, "SKY_CUA_TURN_CANCELLED");
-  expect(daemon!.requests.some(r => r.type === "cancel_turn")).toBe(true);
+  expect(macService.daemon.requests.some(r => r.type === "cancel_turn")).toBe(true);
 
   // The original action socket remained open and reusable after CancelTurn.
   await guide.close();
   expect(actionSocketClosed).toBe(false);
-  expect(daemon!.requests.filter(r => r.type === "health").length).toBe(1);
+  expect(macService.daemon.requests.filter(r => r.type === "health").length).toBe(1);
 });
 
 test("service ownership errors surface with their code and never retry", async () => {

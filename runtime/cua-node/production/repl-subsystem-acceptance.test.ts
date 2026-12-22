@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -14,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "bun:test";
 import { runtimeRoot, skipRuntime } from "../test/packaged-runtime.ts";
+import { runAcceptanceCli } from "./run-acceptance-cli.ts";
 
 type Report = {
   schema: string;
@@ -86,28 +86,8 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function run(
-  arguments_: string[],
-  timeout = 10_000,
-): {
-  status: number | null;
-  report: Report;
-  stderr: string;
-} {
-  const result = spawnSync(process.execPath, [script, ...arguments_], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-  const stdout = (result.stdout ?? "").trim();
-  assert.notEqual(stdout, "", result.stderr);
-  return {
-    status: result.status,
-    report: JSON.parse(stdout) as Report,
-    stderr: result.stderr ?? "",
-  };
-}
+const run = (arguments_: string[], timeout?: number) =>
+  runAcceptanceCli<Report>(script, arguments_, timeout);
 
 test("CLI rejects unknown arguments before spawning node_repl", () => {
   const result = run(["--surprise"]);
