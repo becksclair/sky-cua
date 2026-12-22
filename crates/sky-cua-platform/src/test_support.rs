@@ -49,6 +49,20 @@ pub fn after_close<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Wait until a child writes to its piped stdout. Copies of a test binary do that
+/// at the start.
+///
+/// The kernel knows a new program by name while macOS still reads its file to
+/// approve the launch. Deleting the file at that time can crash `syspolicyd`, and
+/// then every launch that it was approving hangs, in any program on the Mac.
+#[cfg(unix)]
+pub fn wait_until_running(child: &mut std::process::Child) {
+    use std::io::Read;
+
+    let stdout = child.stdout.as_mut().expect("the child's stdout is piped");
+    stdout.read_exact(&mut [0]).expect("the child runs");
+}
+
 /// Write an executable script that this process never holds open for writing.
 ///
 /// A child forked by another test thread briefly inherits every open

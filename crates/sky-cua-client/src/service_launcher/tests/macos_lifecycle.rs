@@ -24,37 +24,22 @@ fn identity_sleeper_helper_process() {
 }
 
 /// Run a copy of this test binary named `name` in sleeper mode and return it
-/// with its exact generation once the kernel reports the expected name.
+/// with its exact generation once it runs.
 fn spawn_named_sleeper(dir: &Path, name: &str) -> (Child, darwin::ProcessGeneration) {
     let copy = dir.join(name);
     fs::copy(std::env::current_exe().expect("current test exe"), &copy).expect("copy test binary");
-    let child = Command::new(&copy)
+    let mut child = Command::new(&copy)
         .args(["--exact", SLEEPER_TEST])
         .env(SLEEPER_ENV, "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn named sleeper");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let generation = loop {
-        if let Some(info) = darwin::process_info(child.id())
-            && name.starts_with(&info.comm)
-        {
-            break Some(info.generation);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    match generation {
-        Some(generation) => (child, generation),
-        None => {
-            stop(child);
-            panic!("sleeper never exec'd as {name}");
-        }
-    }
+    sky_cua_platform::test_support::wait_until_running(&mut child);
+    let info = darwin::process_info(child.id()).expect("the sleeper runs");
+    assert!(name.starts_with(&info.comm), "{} is not {name}", info.comm);
+    (child, info.generation)
 }
 
 fn write_lock_owner(socket_path: &Path, pid: u32) {
