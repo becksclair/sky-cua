@@ -30,7 +30,14 @@ from macos_qa.app_launch import (
 )
 from macos_qa.cua import readback
 from macos_qa.packaging import executable, reject_damaged_upgrade, verify_denied
-from macos_qa.probes import BUILD, CONTROL, EVIDENCE, bring_forward, fixture
+from macos_qa.probes import (
+    BUILD,
+    CONTROL,
+    EVIDENCE,
+    bring_forward,
+    fixture,
+    let_sharing_notice_pass,
+)
 
 Payload = dict[str, Any]
 
@@ -141,6 +148,10 @@ def exercise(client: Host, denied: bool) -> None:
         assert set(windows.values()) == {w["id"] for w in window_rows(pid)}
         window = str(windows["Repl"])
         readback(0)
+        if not denied:
+            client.call("observe", surface="desktop", window_id=window)
+            let_sharing_notice_pass()
+            bring_forward("Repl", pid)
         observed = client.call("observe", surface="desktop", window_id=window)
         if denied:
             assert observed.get("isError") and "PermissionRequired" in json.dumps(observed)
