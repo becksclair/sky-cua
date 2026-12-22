@@ -32,3 +32,4 @@ sky-cua-ax = { path = "../sky-cua-ax" }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 sky-cua-ax = { path = "../sky-cua-ax", features = ["test-support"] }
 sky-cua-macos-core = { path = "../sky-cua-macos-core", features = ["test-support"] }
+sky-cua-platform = { path = "../sky-cua-platform", features = ["test-support"] }

@@ -562,7 +562,8 @@ pub fn verify_stale_upgrade_peer_signature(pid: u32, app_bundle: &Path) -> Resul
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::process::{Command, Stdio};
+    use std::io::Write;
+    use std::process::{Child, Command, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
@@ -613,6 +614,20 @@ mod tests {
         app
     }
 
+    /// Start a bundle made from `cat`, which answers when it runs.
+    fn start_peer(app: &Path) -> Child {
+        let mut peer = Command::new(app.join("Contents/MacOS/sky-cua-service"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the test peer");
+        let input = peer.stdin.as_mut().expect("peer stdin");
+        input.write_all(b"!").expect("write to the peer");
+        crate::test_support::wait_until_running(&mut peer);
+        peer
+    }
+
     #[test]
     fn installed_bundle_root_extracts_app_bundle_only_for_macos_service() {
         let path = Path::new("/tmp/root/Sky CUA Service.app/Contents/MacOS/sky-cua-service");
@@ -629,23 +644,14 @@ mod tests {
     #[test]
     fn adhoc_local_bundle_verifies_static_and_live_peer_and_rejects_foreign_peer() {
         let dir = temp_bundle_dir("codesign-local");
-        let app = write_signed_test_bundle(
-            &dir,
-            DARWIN_LOCAL_SERVICE_BUNDLE_ID,
-            Path::new("/bin/sleep"),
-        );
+        let app =
+            write_signed_test_bundle(&dir, DARWIN_LOCAL_SERVICE_BUNDLE_ID, Path::new("/bin/cat"));
         assert_eq!(
             verify_installed_bundle_signature(&app).expect("valid local bundle"),
             DARWIN_LOCAL_SERVICE_BUNDLE_ID
         );
 
-        let mut peer = Command::new(app.join("Contents/MacOS/sky-cua-service"))
-            .arg("10")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn signed sleep");
+        let mut peer = start_peer(&app);
         let verify_own = verify_peer_code_signature(peer.id(), &app);
         let _ = peer.kill();
         let _ = peer.wait();
@@ -659,9 +665,16 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // Tampering with Info.plist invalidates the bundle.
-        fs::write(app.join("Contents/Info.plist"), "tampered").expect("tamper plist");
-        assert!(verify_installed_bundle_signature(&app).is_err());
+        // Tampering with Info.plist invalidates the bundle. macOS may refuse to
+        // change an app that has run, so this one never did.
+        let tampered = write_signed_test_bundle(
+            &dir.join("tampered"),
+            DARWIN_LOCAL_SERVICE_BUNDLE_ID,
+            Path::new("/bin/cat"),
+        );
+        verify_installed_bundle_signature(&tampered).expect("valid before tampering");
+        fs::write(tampered.join("Contents/Info.plist"), "tampered").expect("tamper plist");
+        assert!(verify_installed_bundle_signature(&tampered).is_err());
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -669,7 +682,7 @@ mod tests {
     #[test]
     fn adhoc_signature_claiming_persistent_bundle_id_is_rejected() {
         let dir = temp_bundle_dir("codesign-spoof");
-        let app = write_signed_test_bundle(&dir, DARWIN_SERVICE_BUNDLE_ID, Path::new("/bin/sleep"));
+        let app = write_signed_test_bundle(&dir, DARWIN_SERVICE_BUNDLE_ID, Path::new("/bin/cat"));
         let err = verify_installed_bundle_signature(&app)
             .expect_err("ad-hoc bundle claiming persistent bundle ID must be rejected");
         assert!(
@@ -687,21 +700,15 @@ mod tests {
         let old_app = write_signed_test_bundle(
             &old_root,
             DARWIN_LOCAL_SERVICE_BUNDLE_ID,
-            Path::new("/bin/sleep"),
+            Path::new("/bin/cat"),
         );
         let new_app = write_signed_test_bundle(
             &new_root,
             DARWIN_LOCAL_SERVICE_BUNDLE_ID,
-            Path::new("/bin/sleep"),
+            Path::new("/bin/cat"),
         );
 
-        let mut peer = Command::new(old_app.join("Contents/MacOS/sky-cua-service"))
-            .arg("10")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn old service");
+        let mut peer = start_peer(&old_app);
         // Simulate `_install_darwin` removing the previous bundle while the old daemon runs.
         fs::remove_dir_all(&old_root).expect("unlink old bundle");
 
@@ -719,19 +726,10 @@ mod tests {
     #[test]
     fn stale_upgrade_peer_verifies_when_bundle_is_replaced_at_same_path() {
         let dir = temp_bundle_dir("codesign-same-path");
-        let app = write_signed_test_bundle(
-            &dir,
-            DARWIN_LOCAL_SERVICE_BUNDLE_ID,
-            Path::new("/bin/sleep"),
-        );
+        let app =
+            write_signed_test_bundle(&dir, DARWIN_LOCAL_SERVICE_BUNDLE_ID, Path::new("/bin/cat"));
 
-        let mut peer = Command::new(app.join("Contents/MacOS/sky-cua-service"))
-            .arg("10")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn old service");
+        let mut peer = start_peer(&app);
         // Replace the bundle in-place at the exact same path with a distinct binary.
         fs::remove_dir_all(&app).expect("remove old app");
         let replaced = write_signed_test_bundle(
@@ -762,7 +760,7 @@ mod tests {
             LEGACY_LOCAL_SERVICE_BUNDLE_ID,
         ] {
             let dir = temp_bundle_dir("codesign-other-id");
-            let app = write_signed_test_bundle(&dir, invalid, Path::new("/bin/sleep"));
+            let app = write_signed_test_bundle(&dir, invalid, Path::new("/bin/cat"));
             let err = verify_installed_bundle_signature(&app)
                 .expect_err("foreign or legacy bundle identifier must be rejected");
             assert!(
@@ -781,21 +779,15 @@ mod tests {
         let old_app = write_signed_test_bundle(
             &old_root,
             LEGACY_LOCAL_SERVICE_BUNDLE_ID,
-            Path::new("/bin/sleep"),
+            Path::new("/bin/cat"),
         );
         let new_app = write_signed_test_bundle(
             &new_root,
             DARWIN_LOCAL_SERVICE_BUNDLE_ID,
-            Path::new("/bin/sleep"),
+            Path::new("/bin/cat"),
         );
 
-        let mut peer = Command::new(old_app.join("Contents/MacOS/sky-cua-service"))
-            .arg("10")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn legacy local service");
+        let mut peer = start_peer(&old_app);
 
         // Steady-state calls must never accept a legacy-ID peer.
         assert!(verify_peer_code_signature(peer.id(), &new_app).is_err());

@@ -192,6 +192,20 @@ def test_a_failed_release_can_be_finished_after_main_moved(world: World) -> None
     assert world.state(pipeline.RELEASES / "standalone-v0.1.1") == "passed"
 
 
+def test_status_shows_why_a_release_was_refused(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pipeline.status()  # Before the first job there is no log.
+    world.commit("second")
+    world.release = world.make_release
+    world.fail = {"release"}
+    ask()
+    world.work()
+    pipeline.LOG.write_text(capsys.readouterr().out)
+    pipeline.status()
+    assert "release refused" in capsys.readouterr().out.splitlines()[-1]
+
+
 def test_a_release_that_was_not_pushed_leaves_nothing_behind(world: World) -> None:
     commit = world.commit("second")
     world.release = world.make_release

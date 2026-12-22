@@ -372,26 +372,17 @@ mod tests {
     struct Running(Child);
 
     impl Running {
-        /// Spawns `executable` and waits until the kernel reports it, so no
-        /// assertion runs against a process that has not finished `exec`.
+        /// Spawns `executable` and waits until it runs.
         fn start(executable: &Path) -> Self {
-            let running = Self(
+            let mut running = Self(
                 Command::new(executable)
                     .args(["--exact", "app_launch::tests::idle_child", "--ignored"])
-                    .stdout(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
                     .spawn()
                     .unwrap(),
             );
-            let expected = executable.canonicalize().unwrap();
-            for _ in 0..200 {
-                if process_executable_path(running.pid()).and_then(|path| path.canonicalize().ok())
-                    == Some(expected.clone())
-                {
-                    return running;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("{} never reported its executable", executable.display());
+            sky_cua_platform::test_support::wait_until_running(&mut running.0);
+            running
         }
 
         fn pid(&self) -> u32 {

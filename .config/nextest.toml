@@ -13,6 +13,11 @@
 # `isolated_app_launch_leak`. They change the process's display environment on
 # purpose and still need nextest.
 
+[profile.default]
+# No test needs a minute. One that takes two is stuck: when macOS's syspolicyd
+# crashes, for example, every program that it was approving waits forever.
+slow-timeout = { period = "60s", terminate-after = 2 }
+
 [test-groups]
 # Resource-heavy integration tests that bind Unix/TCP sockets and spawn child
 # processes. Even with per-test process isolation, fanning 32 of these out at

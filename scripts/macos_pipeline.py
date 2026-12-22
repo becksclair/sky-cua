@@ -34,6 +34,7 @@ REQUEST = STATE / "request.json"
 CLAIMED = STATE / "claimed-request.json"
 PUBLISHING = STATE / "publishing.json"
 LAST_WAVE = STATE / "last-wave.json"
+LOG = STATE / "pipeline.log"
 
 LABEL = "dev.bex.sky-cua.pipeline"
 AGENT = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
@@ -420,7 +421,7 @@ def work_once() -> bool:
 def ask(action: str, **details: Any) -> None:
     write(REQUEST, {"action": action, "at": time.time(), **details})
     subprocess.run(["launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}"], check=True)
-    print(f"Requested. Follow {STATE / 'pipeline.log'}")
+    print(f"Requested. Follow {LOG}")
 
 
 def setup(inputs: list[str], previous: tuple[str, Path] | None) -> None:
@@ -453,8 +454,8 @@ def setup(inputs: list[str], previous: tuple[str, Path] | None) -> None:
                 "ProcessType": "Interactive",
                 # A stopped wave first releases its guests.
                 "ExitTimeOut": 180,
-                "StandardOutPath": str(STATE / "pipeline.log"),
-                "StandardErrorPath": str(STATE / "pipeline.log"),
+                "StandardOutPath": str(LOG),
+                "StandardErrorPath": str(LOG),
             }
         )
     )
@@ -470,6 +471,9 @@ def status() -> None:
         minutes = sum(result.get("seconds", {}).values()) / 60
         detail = result.get("error") or (result["state"] == "running" and result["step"]) or ""
         print(f"{path.parent.name[:24]:24} {result['state']:8} {minutes:5.1f} min  {detail}")
+    # A refused release publishes nothing, so only the log knows about it.
+    if LOG.exists() and (lines := LOG.read_text().splitlines()):
+        print(f"\nLast event: {lines[-1]}")
 
 
 def main(argv: Sequence[str] | None = None) -> None:

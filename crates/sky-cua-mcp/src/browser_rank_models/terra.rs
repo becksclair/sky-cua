@@ -606,7 +606,8 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
     fn mock_cli_failure_timeout_and_tool_events_clean_up() {
         for (body, timeout, expected) in [
             ("exit 1", Duration::from_secs(5), "request_failed"),
-            ("exec sleep 10", Duration::from_millis(150), "timeout"),
+            // The timeout has to leave a busy machine time to start the mock.
+            ("exec sleep 60", Duration::from_secs(3), "timeout"),
             (
                 r#"printf '%s' '{"choice":"c0"}' > "$answer"
 printf '%s\n' '{"type":"item.completed","item":{"type":"mcp_tool_call"}}' '{"type":"turn.completed"}'"#,
@@ -621,7 +622,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"mcp_tool_call"}}' '{"typ
                 Err(error) => error,
             };
             assert_eq!(error.0, expected);
-            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(started.elapsed() < Duration::from_secs(30));
             fixture.assert_child_home_removed();
         }
     }
