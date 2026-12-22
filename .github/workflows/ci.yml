@@ -57,7 +57,8 @@ jobs:
           lane rust \
             crates docs/runtime/fixtures/phone-control-v2 packages/browser-use/fixtures \
             resources bin/sky-cua-client Cargo.toml Cargo.lock .cargo rust-toolchain.toml \
-            .config/nextest.toml justfile .github/workflows/rust.yml .github/workflows/ci.yml
+            .config/nextest.toml justfile scripts/ci_workspace_build.py \
+            .github/workflows/rust.yml .github/workflows/ci.yml
 
           # Contract tests read most of the tree: model docs, plugin and standalone
           # packaging, env-key parity, workspace dependencies, overlay fixtures and
