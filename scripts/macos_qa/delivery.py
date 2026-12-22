@@ -100,6 +100,20 @@ class Desktop:
         assert int(shot["window_id"]) == window and shot["surface"] == "desktop"
         return shot
 
+    def activate(self, window: int) -> None:
+        """Raise a window that was just created. CoreGraphics can list it first."""
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                self.call("activate_window", window_id=str(window))
+                return
+            except ToolFailure as error:
+                outcome = error.result.get("outcome") or {}
+                missing = outcome.get("code") == "AccessibilityCoverageLimited"
+                if not missing or time.monotonic() > deadline:
+                    raise
+            time.sleep(0.1)
+
     def point(
         self, shot: Payload, element: Payload, *, offset: tuple[float, float] = (0.5, 0.5)
     ) -> tuple[tuple[float, float], dict[str, float]]:

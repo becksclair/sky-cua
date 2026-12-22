@@ -13,6 +13,8 @@ and one release pipeline; there is no marketplace publish step:
   safety and identity, then install it into an isolated temporary home.
 - `scripts/verify_darwin_release.py` — compare an Apple Silicon archive with
   the producer revision, guest receipts and an optional installed tree.
+- `scripts/macos_pipeline.py` — test each commit on `main` in the background and
+  release a tested one for Apple Silicon.
 
 ## Core invariant
 
@@ -290,9 +292,13 @@ not qualify.
 
 For repeatable builds, keep the toolchain, signing settings and absolute
 build paths stable. Use a clean staging directory at the same path for each
-build and retain its outputs separately. A different linker UUID or signing
-timestamp changes the signed bytes. Never strip or replace these to make
-the comparison pass.
+build and retain its outputs separately. A different linker UUID changes the
+signed bytes. Never strip or replace it to make the comparison pass.
+
+A certificate signature also contains the time it was made. The producer
+therefore signs each service app once and keeps it in `target/signed`. A
+release built in the candidate's checkout gets the signature that was tested,
+as long as the unsigned app and the certificate are the same.
 
 **Always run fresh on the release.** Keep all required release gates. Verify
 the published tag, package provenance, checksums and signatures. Test clean
@@ -388,17 +394,25 @@ python3 scripts/macos_qa/run_wave.py --dry-run --json \
   --archive "$archive" --expected "$expected" --reuse-from "$earlier/wave.json"
 ```
 
-Then repeat the command without `--dry-run`. The wave has two phases:
+Then repeat the command without `--dry-run`. The wave has three phases:
 
-1. **Functional suites** use up to two guests, each leased by its own worktree.
-   `--max-functional-guests 1` uses one. The second worktree is temporary
-   unless `--lane` names one.
-2. **Timed suites** start after both guests are released and no functional
-   suite has failed. `sequence`, `checked-effects`, `effects`,
-   `fast-actions`, `operator`, `appshot-fence`, `preview-regions` and
-   `native-timing` each run alone in a new guest. The runner waits for a host without other
-   virtual machines and with a load below 75% of its cores. It rejects a result
-   if another one ran beside it.
+1. **Shared guests.** Most suites use up to two guests, each leased by its own
+   worktree. `--max-functional-guests 1` uses one. The second worktree is
+   temporary unless `--lane` names one.
+2. **Time limits.** `sequence`, `fast-actions` and `native-timing` fail when
+   something takes too long, so no other suite of the wave runs beside them.
+   Other work on the Mac can only make a limit harder to meet, so a pass
+   stands and the wave does not wait for an idle host.
+3. **Second try.** Every suite that failed runs once more on a new guest.
+   `wave.json` keeps the first result under `retried`. Read it: a suite that
+   needs a second try has a bug, in the suite or in the product.
+
+`--benchmark` also measures `sequence`, `checked-effects`, `effects`,
+`fast-actions`, `operator`, `appshot-fence`, `preview-regions` and
+`native-timing` one at a time, each in a new guest. It waits for a host without
+other virtual machines and with a load below 75% of its cores, and rejects a
+result if another one ran beside it. Publish latency only from such a wave. A
+default wave proves pass or fail, and its timings are not comparable.
 
 Start from a clean commit and leave both worktrees alone until the wave ends.
 The wave runs its own copy of the archive. It rejects a result if the worktree
@@ -411,8 +425,10 @@ Run them with `just verify-macos-smokes` when a change affects them.
 
 It also leaves out `exclusion`, which only measures captures in the guest. Its
 verdict needs a recording of the guest's display from the host, and Sky Box does
-not serve that display. When the component comparison requires `exclusion`,
-[record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host).
+not serve that display. When the component comparison requires `exclusion`, run
+`python3.14 scripts/macos_qa/record_exclusion.py "$archive" "$output"`. It
+starts its own guest and exits zero only for a
+[passing verdict](../features/agent-cursor-overlay.md#macos-panel-host).
 It also leaves out `operator-soak`, an opt-in standalone soak harness documented
 below. The plan and `wave.json` list every suite that the wave leaves out as
 `not_in_wave`.
@@ -422,12 +438,12 @@ below. The plan and `wave.json` list every suite that the wave leaves out as
 | Default (`run_wave.py`) | Pull requests, candidates, and release waves | Every suite in `WAVE` (including `native-timing` and `preview-regions`) | 5 warm repetitions + every fault case |
 | `--benchmark` | Published latency tails and statistical benchmarks | Every suite in `WAVE` | 100 warm repetitions + every fault case |
 
-There is no deferred-suite mode: the default wave runs every functional suite,
-every timed solo suite, and every fault case. Pass `--benchmark` only when you
+There is no deferred-suite mode: the default wave runs every suite and every
+fault case. Pass `--benchmark` only when you
 need 100-repetition statistical tails for `sequence`, `checked-effects`, and
 `appshot-fence`. A passing `--benchmark` (100-rep) result satisfies a default
 (5-rep) wave on reuse, whereas a 5-rep result reruns when `--benchmark` is
-requested. The total time depends on what can be reused, which
+requested, as does every timed suite that a default wave ran. The total time depends on what can be reused, which
 `estimated_guest_seconds` in the plan shows before you start.
 
 **Inputs.** Set these to the same files that earlier runs used. The runner
@@ -440,11 +456,13 @@ passes each suite only the ones it declares.
 | `MACOS_QA_FENCE_BASE` | `appshot-fence` |
 | `MACOS_QA_NODE_ONLY`, `MACOS_QA_CODEX_BINARY` | `upgrade-denied`, `upgrade` |
 
-**Permissions.** `cua-screen-only`, `upgrade`, `cua` and `launch` need a
-person or a guest specialist to approve the app in the guest.
-`--consent-command` names a program that gets `screen-recording` or
-`accessibility` as its argument and exits zero once that is approved. Without
-it, those suites end as `needs-consent` and the wave stays incomplete.
+**Permissions.** `cua-screen-only`, `upgrade`, `cua` and `launch` need the app
+approved in the guest. `scripts/macos_qa/approve_in_guest.py` writes the entry
+that the switch in System Settings writes, bound to the app's code signature.
+It refuses to run outside a Sky Box guest. The suites then check with the
+service which permissions it has. `--consent-command` names another program
+that gets `screen-recording` or `accessibility` as its argument and exits zero
+once that is approved. If it fails, those suites end as `needs-consent`.
 
 **Reuse.** A result carries over only if the component comparison allows it and
 the repetitions, external inputs, guest image and evidence digest match. Timed
@@ -461,7 +479,7 @@ pass its own `wave.json` with the same archive.
 | 0 | Every suite passed or was reused |
 | 1 | A suite failed, a guest could not be released or the archive changed |
 | 2 | Refused before any guest started |
-| 3 | Incomplete: an approval is missing, the host was never quiet or `--only` was used |
+| 3 | Incomplete: an approval is missing, a benchmark never got a quiet host or `--only` was used |
 
 #### Opt-in standalone operator soak (`operator-soak`)
 
@@ -486,6 +504,61 @@ interruption with stale-basis refusal and bounded `settle_ms` resume, `revise`
 mid-soak `sky-cua-service` restarts, followed by an idle cooldown window. It
 writes per-cycle and idle telemetry to `evidence/soak-samples.jsonl` and the
 aggregate leak/idle verdict to `evidence/soak-summary.json`.
+
+### Background candidates and Apple Silicon releases
+
+`scripts/macos_pipeline.py` runs the steps above without anyone waiting for
+them. A LaunchAgent on the release Mac looks for a new commit on `main` every
+two minutes, builds it and runs the wave, one commit at a time. If several
+commits land during a wave, only the newest is tested next. A wave uses up to
+two guests while the Mac is in use. GitHub shows the outcome beside the commit
+as `macos-qa`.
+
+```bash
+python3.14 scripts/macos_pipeline.py status
+python3.14 scripts/macos_pipeline.py release --patch
+python3.14 scripts/macos_pipeline.py retry
+```
+
+`release` works on the newest commit of `main`. It waits for a running
+candidate and publishes nothing unless that candidate passed. Then it:
+
+1. runs `install.py release`, which verifies again, commits the version and
+   pushes the tag
+2. builds the tag and requires a matching `candidate_comparison`
+3. installs, rolls back, restores and reinstalls in a throwaway home, checks
+   every installed file and runs the installed transcript
+4. runs the wave on the tagged archive, where every suite with unchanged inputs
+   reuses the candidate's result
+5. installs the release on this Mac, waits until the running service has been
+   quiet for longer than any request may take, restarts it and runs `doctor`
+
+If `main` moves before the tag is pushed, the release follows the newest
+commit. After a crash the agent asks the remote whether its tag arrived, and
+then finishes or undoes the release.
+
+A failed candidate or release stays failed until `retry` or `release` asks for
+it again. It then continues from its own last wave. If the comparison with the
+previous release requires `exclusion`, the candidate runs it too, after its
+wave.
+
+**Set up.** Give every input from the table above once. The previous release is
+the starting point for the upgrade and rollback checks. Add a release that was
+made elsewhere the same way before the next candidate.
+
+```bash
+python3.14 scripts/macos_pipeline.py setup \
+  --previous standalone-v0.12.22 "$archive" \
+  --input MACOS_QA_CHROMIUM_APP="/Applications/Brave Browser.app" \
+  --input MACOS_QA_ELECTRON_ZIP="$inputs/electron.zip"
+```
+
+Everything is under `~/.local/state/sky-cua/pipeline`: the checkout, each
+result with its logs, `pipeline.log` and the settings. Do not work in that
+checkout. The agent resets it. Commands run in the LaunchAgent because a shell
+from SSH cannot use the signing key. To stop it, run
+`launchctl bootout gui/$(id -u)/dev.bex.sky-cua.pipeline`. A running wave then
+releases its guests first.
 
 ### Consumer contract and local evidence
 

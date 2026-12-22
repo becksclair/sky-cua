@@ -221,8 +221,10 @@ def test_the_build_refuses_unknown_and_incompatible_suites(stage) -> None:
     missing = stage("chromium", code=1, MACOS_QA_CHROMIUM_APP="/missing.app")[1]
     assert "MACOS_QA_CHROMIUM_APP is not an application: /missing.app" in missing
     assert "Unknown macOS QA suite: compact" in stage("ax-revisions compact", code=2)[1]
-    assert any("Run it alone" in line for line in stage("preview-regions probes", code=2)[1])
-    assert any("Run it alone" in line for line in stage("operator probes", code=2)[1])
+    assert any(
+        "Run them without probes" in line for line in stage("preview-regions probes", code=2)[1]
+    )
+    assert any("Run them without probes" in line for line in stage("operator probes", code=2)[1])
     for suite, fixtures in {
         "operator": {"tests/sky-cua-service", "Fixture", "Operator"},
         "preview-regions": {"RegionStage", "RegionTransfer"},

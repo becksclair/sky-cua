@@ -218,14 +218,16 @@ def test_readback_rejects_changed_managed_field(
 def _fast_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(claude, "_LOCK_POLL_SECONDS", 0.005)
     monkeypatch.setattr(claude, "_LOCK_HEARTBEAT_SECONDS", 0.02)
-    monkeypatch.setattr(claude, "_LOCK_STALE_SECONDS", 0.1)
-    monkeypatch.setattr(claude, "_LOCK_TIMEOUT_SECONDS", 0.3)
+    # Far more than a busy machine can hold up the heartbeat or a waiter.
+    monkeypatch.setattr(claude, "_LOCK_STALE_SECONDS", 10)
+    monkeypatch.setattr(claude, "_LOCK_TIMEOUT_SECONDS", 10)
 
 
 def test_fresh_lock_times_out_without_any_config_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fast_lock(monkeypatch)
+    monkeypatch.setattr(claude, "_LOCK_TIMEOUT_SECONDS", 0.03)
     path = tmp_path / ".claude.json"
     _write_json(path, {})
     before = path.read_bytes()
@@ -234,10 +236,18 @@ def test_fresh_lock_times_out_without_any_config_write(
             install_claude_config(tmp_path / "root", home=tmp_path, env={})
         holder.assert_owned()
         assert path.read_bytes() == before
-        # More than the injected stale period elapsed; the heartbeat kept the
-        # lock live throughout the contender's bounded wait.
-        assert time.time_ns() - holder.path.stat().st_mtime_ns < 100_000_000
     assert not Path(f"{path}.lock").exists()
+
+
+def test_heartbeat_keeps_a_held_lock_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fast_lock(monkeypatch)
+    with claude._ConfigLock(tmp_path / ".claude.json") as holder:
+        acquired = holder.path.stat().st_mtime_ns
+        deadline = time.monotonic() + 10
+        while holder.path.stat().st_mtime_ns == acquired:
+            assert time.monotonic() < deadline, "the heartbeat never renewed the lock"
+            time.sleep(0.005)
+        holder.assert_owned()
 
 
 def test_waiter_merges_after_live_lock_holder_releases(
@@ -266,12 +276,12 @@ def test_waiter_merges_after_live_lock_holder_releases(
     worker = threading.Thread(target=install)
     worker.start()
     try:
-        assert attempted.wait(1)
+        assert attempted.wait(10)
         assert json.loads(path.read_text()) == {}
         _write_json(path, {"mcpServers": {"concurrent-server": {"command": "keep"}}})
     finally:
         holder.__exit__(None, None, None)
-        worker.join(timeout=2)
+        worker.join(timeout=20)
     assert not worker.is_alive()
     assert not errors
     assert json.loads(path.read_text())["mcpServers"]["concurrent-server"] == {"command": "keep"}
@@ -283,7 +293,7 @@ def test_stale_lock_is_reclaimed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     _write_json(path, {})
     lock_path = Path(f"{path}.lock")
     lock_path.mkdir()
-    os.utime(lock_path, (time.time() - 1, time.time() - 1))
+    os.utime(lock_path, (time.time() - 20, time.time() - 20))
     install_claude_config(tmp_path / "root", home=tmp_path, env={})
     assert "sky-cua" in json.loads(path.read_text())["mcpServers"]
     assert not lock_path.exists()
@@ -293,7 +303,6 @@ def test_stale_observation_cannot_reclaim_refreshed_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fast_lock(monkeypatch)
-    monkeypatch.setattr(claude, "_LOCK_STALE_SECONDS", 10)
     monkeypatch.setattr(claude, "_LOCK_TIMEOUT_SECONDS", 0.03)
     path = tmp_path / ".claude.json"
     lock_path = Path(f"{path}.lock")

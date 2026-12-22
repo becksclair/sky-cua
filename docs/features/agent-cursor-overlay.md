@@ -525,7 +525,8 @@ It neither changes permissions nor tests app auto-launch.
 A capture cannot show that an excluded cursor was on screen, so the
 presented frames are read from outside the guest, from the framebuffer that
 `tart run --vnc-experimental` serves on loopback. Sky Box does not start its
-guests that way by itself. While the suite runs, run on the host:
+guests that way by itself. `scripts/macos_qa/record_exclusion.py` starts one
+that does and runs all of this. By hand, while the suite runs, run on the host:
 
 ```
 python3 scripts/macos_qa/scanout.py record <file holding the vnc:// URL> scanout.jsonl

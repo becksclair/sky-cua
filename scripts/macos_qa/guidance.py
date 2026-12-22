@@ -147,6 +147,34 @@ def _region_diff(
     }
 
 
+def _matching_clean_window(
+    endpoint: Path, pid: int, window: int, active: Path, attempts: int = 12
+) -> dict[str, Any]:
+    """Compare the active capture with clean ones until one has the same caret phase.
+
+    Target's text field has a blinking caret, so a single clean capture differs from the
+    active one half of the time. The panel is gone here, so a mark that leaked into the
+    active capture differs from every clean one.
+    """
+    best: dict[str, Any] = {}
+    for attempt in range(1, attempts + 1):
+        clean = rpc(
+            endpoint,
+            "appshot_capture",
+            request_id=f"guidance-win-clean-{attempt}",
+            target={"pid": pid, "window_id": str(window)},
+            flags={"include_ax_text": False},
+        )
+        assert clean["type"] == "appshot_capture", clean
+        diff = _region_diff(active, Path(clean["result"]["image"]["path"]), "guidance-window")
+        if not best or diff["diff_pixels"] < best["diff_pixels"]:
+            best = {**diff, "clean_captures": attempt}
+        if not best["diff_pixels"]:
+            break
+        time.sleep(0.1)
+    return best
+
+
 def _panel_above_target(target_wid: int) -> bool:
     """Independent CGWindowList check: overlay host panel stacked above Target."""
     windows = sample()["windows"]
@@ -179,7 +207,7 @@ def run_guidance() -> None:
 
         desktop = stack.enter_context(daemon())
         endpoint = Path(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"])
-        desktop.call("activate_window", window_id=str(target_wid))
+        desktop.activate(target_wid)
         wait_for(lambda: sample()["front"] == target_pid, "Target window foreground")
 
         # Trigger one warm-up ScreenCaptureKit capture and let macOS's
@@ -193,7 +221,7 @@ def run_guidance() -> None:
         )
         assert warmup["type"] == "appshot_capture", warmup
         let_sharing_notice_pass()
-        desktop.call("activate_window", window_id=str(target_wid))
+        desktop.activate(target_wid)
         wait_for(lambda: sample()["front"] == target_pid, "Target window foreground after notice")
 
         snap = sample()
@@ -477,15 +505,7 @@ def run_guidance() -> None:
         assert cleared_for_baseline["marks"] == [], cleared_for_baseline
         wait_for(_panel_absent, "overlay panel absent before clean baseline captures")
 
-        win_clean = rpc(
-            endpoint,
-            "appshot_capture",
-            request_id="guidance-win-clean",
-            target={"pid": target_pid, "window_id": str(target_wid)},
-            flags={"include_ax_text": False},
-        )
-        assert win_clean["type"] == "appshot_capture", win_clean
-        win_clean_path = Path(win_clean["result"]["image"]["path"])
+        win_diff = _matching_clean_window(endpoint, target_pid, target_wid, win_active_path)
 
         disp_clean = rpc(endpoint, "screenshot")
         assert disp_clean["type"] == "screenshot", disp_clean
@@ -586,7 +606,6 @@ def run_guidance() -> None:
             and after_close["code"] == "SKY_CUA_GUIDANCE_UNKNOWN_SESSION"
         ), after_close
 
-        win_diff = _region_diff(win_active_path, win_clean_path, "guidance-window")
         # Crop the exact marked region in normalized display coordinates.
         dw = float(disp_rect["width"])
         dh = float(disp_rect["height"])

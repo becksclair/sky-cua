@@ -8,6 +8,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -59,6 +60,7 @@ class FakeBox(SkyBox):
         super().__init__(queue_wait=0)
         self.folder = folder
         self.broken = broken
+        self.flaky: set[str] = set()  # These fail once.
         self.approves = consent
         self.archive = "a" * 64
         self.lock = threading.Lock()
@@ -88,8 +90,11 @@ class FakeBox(SkyBox):
         for suite in job.suites:
             self.environments[suite] = env
             self.arguments[suite] = args
-        if self.meet and first not in run_wave.TIMED_SOLO_SUITES:
+        if self.meet and first not in run_wave.TIMED_SUITES:
             self.meet.wait(timeout=10)
+        with self.lock:
+            broken = {suite for suite in job.suites if suite in self.broken or suite in self.flaky}
+            self.flaky -= broken
         take = self.folder / run_id
         results = {}
         for suite in job.suites:
@@ -101,18 +106,17 @@ class FakeBox(SkyBox):
                     json.dumps({**receipt, "sha256": self.archive})
                 )
             (evidence / "results.json").write_text(run_id)
-            status = "FAIL broken" if suite in self.broken else "PASS"
+            status = "FAIL broken" if suite in broken else "PASS"
             results[suite] = {"status": status, "seconds": 1.0}
         if len(job.suites) > 1:
             (take / "evidence/suites.json").write_text(json.dumps(results))
-        failed = any(suite in self.broken for suite in job.suites)
         with self.lock:
             self.active.discard(first)
         return {
             "revision": REVISION,
             "run_id": run_id,
-            "state": "failed" if failed else "passed",
-            "exit_code": int(failed),
+            "state": "failed" if broken else "passed",
+            "exit_code": int(bool(broken)),
             "evidence": str(take),
             "seconds": {"guest": 2.0},
         }
@@ -276,16 +280,23 @@ def test_plan_runs_each_suite_once_and_keeps_the_consent_order(guests: int) -> N
     plan = _plan(guests=guests)
     assert len(plan.lanes) == guests
     planned = [suite for lane in plan.lanes for job in lane for suite in job.suites]
-    assert sorted(planned) == sorted(run_wave.FUNCTIONAL_SUITES)
-    assert [job.suites for job in plan.timed] == [(s,) for s in run_wave.TIMED_SOLO_SUITES]
+    alone = run_wave.TIME_LIMITED_SUITES
+    assert sorted(planned) == sorted(set(run_wave.WAVE) - set(alone))
+    assert [job.suites for job in plan.timed] == [(suite,) for suite in alone]
+    benchmark = _plan(guests=guests, benchmark=True)
+    assert [job.suites for job in benchmark.timed] == [(s,) for s in run_wave.TIMED_SUITES]
 
     chain = plan.lanes[-1][: len(run_wave.CONSENT_CHAIN)]
     assert [job.suites for job in chain] == [(suite,) for suite in run_wave.CONSENT_CHAIN]
     jobs = [job.suites for lane in plan.lanes for job in lane if not job.chained]
     # Browse stages another Chrome under the same variable.
-    assert ("browse",) in jobs and len(jobs) == guests + 1
+    assert ("browse",) in jobs
+    # build.sh compiles these for release, and a batch has one number of repetitions.
+    assert run_wave.RELEASE_TEST_SUITES in jobs
+    for suites in jobs:
+        assert set(suites) <= set(run_wave.REPEATED) or not set(suites) & set(run_wave.REPEATED)
     if guests == 2:
-        compiled = {s for s in run_wave.FUNCTIONAL_SUITES if verify.SUITES[s].source}
+        compiled = {s for s in run_wave.WAVE if verify.SUITES[s].source} - set(alone)
         assert compiled <= {suite for job in plan.lanes[0] for suite in job.suites}
         loads = [sum(job.seconds for job in lane) for lane in plan.lanes]
         assert max(loads) < 1.2 * min(loads)
@@ -297,16 +308,32 @@ def test_one_lane_needs_no_second_worktree() -> None:
     assert _plan(only=("sequence",)).lanes == []
 
 
-def test_two_guests_overlap_then_timed_suites_run_alone(tmp_path: Path) -> None:
+def test_two_guests_overlap_then_time_limits_run_alone(tmp_path: Path) -> None:
     box = FakeBox(tmp_path)
-    plan = _plan(only=("packaging", "dialogs", "appshot", *run_wave.TIMED_SOLO_SUITES))
+    box.foreign, box.busy = 1, 0.9  # Someone else is using this Mac.
+    alone = run_wave.TIME_LIMITED_SUITES
+    plan = _plan(only=("packaging", "dialogs", "appshot", *alone))
     assert plan.lanes[0][0].suites == ("appshot", "dialogs")
     box.meet = threading.Barrier(2)  # Breaks unless both guests really run at once.
     code, summary = _wave(plan, box, tmp_path)
     assert code == 3 and summary["state"] == "incomplete"  # --only never proves a whole wave.
     assert max(map(len, box.overlaps)) == 2
+    assert all(len(active) == 1 for active in box.overlaps if active & set(alone))
+    assert [job for kind, job in box.events if kind == "test"][-3:] == [(s,) for s in alone]
+    assert {summary["suites"][suite]["status"] for suite in alone} == {"passed"}
+    assert not any(kind == "sleep" for kind, _ in box.events)
 
-    timed = set(run_wave.TIMED_SOLO_SUITES)
+
+def test_a_benchmark_measures_each_timed_suite_on_a_new_guest(tmp_path: Path) -> None:
+    box = FakeBox(tmp_path)
+    timed_suites = run_wave.TIMED_SUITES
+    plan = _plan(only=("packaging", "dialogs", "appshot", *timed_suites), benchmark=True)
+    box.meet = threading.Barrier(2)
+    code, summary = _wave(plan, box, tmp_path)
+    assert code == 3 and summary["state"] == "incomplete"  # --only never proves a whole wave.
+    assert max(map(len, box.overlaps)) == 2
+
+    timed = set(timed_suites)
     assert all(len(active) == 1 for active in box.overlaps if active & timed)
     first = next(
         i for i, (kind, job) in enumerate(box.events) if kind == "test" and job[0] in timed
@@ -316,7 +343,7 @@ def test_two_guests_overlap_then_timed_suites_run_alone(tmp_path: Path) -> None:
     # Each measurement gets a new guest and is over before the next one starts.
     order = [(kind, job) for kind, job in after if kind in ("test", "release")]
     assert [kind for kind, _ in order] == ["test", "release"] * len(timed)
-    assert [job[0] for kind, job in order if kind == "test"] == [*run_wave.TIMED_SOLO_SUITES]
+    assert [job[0] for kind, job in order if kind == "test"] == [*timed_suites]
     assert all(box.environments[suite]["SKY_BOX_MAX_GUESTS"] == "1" for suite in timed)
 
 
@@ -336,8 +363,10 @@ def test_full_wave_passes_and_records_every_result(tmp_path: Path) -> None:
         "conditions",
         "plan",
         "suites",
+        "retried",
         "errors",
     }
+    assert summary["retried"] == {}
     assert sorted(box.ran()) == sorted(run_wave.WAVE)
     for suite, row in summary["suites"].items():
         assert row["status"] == "passed", suite
@@ -380,14 +409,33 @@ def test_default_and_benchmark_waves_run_every_suite_and_differ_only_in_repetiti
         assert "deferred" not in summary["plan"]
 
 
-def test_functional_failure_runs_the_rest_and_blocks_every_measurement(tmp_path: Path) -> None:
+def test_a_failure_stops_nothing_else(tmp_path: Path) -> None:
     box = FakeBox(tmp_path, broken=("presence",))
     code, summary = _wave(_plan(), box, tmp_path)
     assert code == 1 and summary["state"] == "failed"
     rows = summary["suites"]
     assert rows["presence"]["status"] == "failed"
-    assert {rows[s]["status"] for s in run_wave.FUNCTIONAL_SUITES if s != "presence"} == {"passed"}
-    assert {rows[s]["status"] for s in run_wave.TIMED_SOLO_SUITES} == {"blocked"}
+    assert {row["status"] for suite, row in rows.items() if suite != "presence"} == {"passed"}
+    assert box.ran().count("presence") == 2 and len(box.ran()) == len(run_wave.WAVE) + 1
+
+
+def test_a_failed_suite_gets_one_more_try_and_keeps_its_first_result(tmp_path: Path) -> None:
+    box = FakeBox(tmp_path)
+    box.flaky = {"dialogs", "cua", "sequence"}
+    code, summary = _wave(_plan(), box, tmp_path)
+    assert code == 0 and summary["state"] == "passed"
+    # An approval needs the app that upgrade-denied installs in the same guest.
+    again = {"dialogs", "upgrade-denied", "cua", "launch", "sequence"}
+    assert summary["retried"].keys() == again
+    ran = box.ran()
+    assert {suite for suite in ran if ran.count(suite) == 2} == again - {"launch"}
+    assert ran[-1] == "sequence" and ran.index("cua") < ran.index("launch")
+    for suite in ("dialogs", "cua", "sequence"):
+        first, row = summary["retried"][suite], summary["suites"][suite]
+        assert first["status"] == "failed" and first["evidence"] != row["evidence"]
+        assert Path(first["evidence"]).is_dir() and first["log"] != row["log"]
+        assert row["reasons"] == ["passed on the second try"]
+    assert summary["suites"]["upgrade-denied"]["reasons"] == ["ran"]
 
 
 def test_broken_chain_stops_on_that_guest_only(tmp_path: Path) -> None:
@@ -471,8 +519,9 @@ def test_sky_box_failure_or_stuck_guest_blocks_measurements(
     monkeypatch.setattr(box, "test", refuse)
     plan = _plan(only=("dialogs", "sequence"))
     code, summary = _wave(plan, box, tmp_path, "refused")
-    assert code == 1 and summary["suites"]["dialogs"]["status"] == "failed"
-    assert summary["suites"]["sequence"]["status"] == "blocked"
+    assert code == 1 and summary["state"] == "failed"
+    for suite in ("dialogs", "sequence"):
+        assert summary["suites"][suite]["status"] == "failed"
 
     for name, only, ran, error in (
         ("stuck", ("dialogs", "sequence"), ["dialogs"], "lane 1"),
@@ -481,14 +530,14 @@ def test_sky_box_failure_or_stuck_guest_blocks_measurements(
         box = FakeBox(tmp_path)
         monkeypatch.setattr(box, "release", refuse)
         with pytest.raises(AssertionError, match="left running"):
-            _wave(_plan(only=only), box, tmp_path, name)
+            _wave(_plan(only=only, benchmark="timed" in name), box, tmp_path, name)
         summary = json.loads((tmp_path / name / "wave.json").read_bytes())
         assert summary["state"] == "failed" and error in summary["errors"][0]
         assert box.ran() == ran
 
 
 def test_measurements_need_a_quiet_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    plan = partial(_plan, only=("sequence", "effects"))
+    plan = partial(_plan, only=("sequence", "effects"), benchmark=True)
     for name, attribute, value in (("guest", "foreign", 1), ("load", "busy", 0.9)):
         box = FakeBox(tmp_path)
         setattr(box, attribute, value)
@@ -497,7 +546,7 @@ def test_measurements_need_a_quiet_host(tmp_path: Path, monkeypatch: pytest.Monk
         for suite in ("sequence", "effects"):
             assert "never became quiet" in summary["suites"][suite]["reasons"][0]
         # One wait decides for every remaining measurement.
-        assert box.events.count(("sleep", 20)) == 2
+        assert box.events.count(("sleep", run_wave.QUIET_INTERVAL)) == 40 / run_wave.QUIET_INTERVAL
 
     box = FakeBox(tmp_path)
     monkeypatch.setattr(box, "guests", lambda: json.loads("not JSON"))
@@ -538,16 +587,18 @@ def test_a_disturbed_measurement_is_never_recorded_as_passed(
     monkeypatch.setattr(box, "test", test)
     monkeypatch.setattr(box, "guests", guests)
     monkeypatch.setattr(run_wave, "wait", lambda runs, **_: real_wait(runs, timeout=0.05))
-    code, summary = _wave(_plan(only=("sequence", "effects")), box, tmp_path)
-    assert code == 1 and summary["state"] == "failed"
+    code, summary = _wave(_plan(only=("sequence", "effects"), benchmark=True), box, tmp_path)
     assert box.ran()[0] == "sequence"  # It ended because the runner looked, not on a timeout.
     row = summary["suites"]["sequence"]
     if "interrupt" in view:
+        assert code == 1 and summary["state"] == "failed"
         assert summary["errors"] == ["interrupted"] and row["status"] == "planned"
         assert summary["suites"]["effects"]["status"] == "planned"
     else:
         reason = "ran beside" if view == "brief" else "not JSON"
-        assert row["status"] == "failed" and reason in row["reasons"][0]
+        first = summary["retried"]["sequence"]
+        assert first["status"] == "failed" and reason in first["reasons"][0]
+        assert row["status"] == "passed" and box.ran() == ["sequence", "effects", "sequence"]
         # The next measurement starts on a new guest, so it stands on its own.
         assert summary["suites"]["effects"]["status"] == "passed"
 
@@ -592,7 +643,7 @@ def test_stop_during_a_release_still_releases_every_guest(
             raise WaveError("cannot release the guest")
 
     monkeypatch.setattr(box, "release", cut_short)
-    code, summary = _wave(_plan(only=("sequence", "effects")), box, tmp_path)
+    code, summary = _wave(_plan(only=("sequence", "effects"), benchmark=True), box, tmp_path)
     assert code == 1 and box.ran() == ["sequence"] and len(calls) == 2
     assert summary["errors"] == ["interrupted", *["cannot release the guest"] * stuck]
     # A second request cannot cut the cleanup short.
@@ -677,7 +728,7 @@ def test_unchanged_release_reuses_the_earlier_evidence(tmp_path: Path) -> None:
 def test_reuse_fails_closed(tmp_path: Path) -> None:
     always = set(verify.ALWAYS_FRESH)
     everything = set(run_wave.WAVE)
-    timed = set(run_wave.TIMED_SOLO_SUITES)
+    timed = set(run_wave.TIMED_SUITES)
     baseline = _baseline(tmp_path)
 
     changed = {**REPORT["components"], "skills": "2"}
@@ -711,6 +762,9 @@ def test_reuse_fails_closed(tmp_path: Path) -> None:
     earlier["suites"]["appshot-fence"]["repetitions"] = 5
     assert _fresh(earlier, benchmark=True) == always | {"sequence", "appshot-fence"}
     assert _fresh(earlier, benchmark=False) == always
+    default = _baseline(tmp_path, benchmark=False)
+    assert _fresh(default, benchmark=False) == always
+    assert _fresh(default, benchmark=True) == always | timed
     del earlier["suites"]["menu"]
     assert _fresh(earlier, benchmark=False) == always | {"menu"}
 
@@ -729,7 +783,7 @@ def test_failed_wave_resumes_on_the_same_archive(tmp_path: Path) -> None:
     rows = run_wave.decide(baseline["archive"], INPUTS, CONDITIONS, baseline, benchmark=False)
     fresh = {suite for suite, row in rows.items() if row["status"] == "planned"}
     # An approval needs the app that upgrade-denied installs in the same guest.
-    assert fresh == {"presence", "cua", "launch", "upgrade-denied", *run_wave.TIMED_SOLO_SUITES}
+    assert fresh == {"presence", "cua", "launch", "upgrade-denied"}
     assert "installs the app for cua, launch" in rows["upgrade-denied"]["reasons"]
 
     plan = run_wave.make_plan(rows, INPUTS, 2, benchmark=False)
@@ -752,7 +806,7 @@ def test_result_is_rejected_if_its_inputs_changed_during_the_run(
 
     monkeypatch.setattr(box, "changed", changed)
     code, summary = _wave(_plan(only=("gestures",)), box, tmp_path)
-    assert code == 1 and checked == [set(run_wave.ENGINES)]
+    assert code == 1 and checked == [set(run_wave.ENGINES)] * 2
     assert "changed during the run" in summary["suites"]["gestures"]["reasons"][0]
 
 
@@ -810,7 +864,7 @@ def test_dry_run_prints_the_plan_without_a_guest(
     assert result["state"] == "planned" and result["archive"] is None
     assert plan["benchmark"] is False
     assert len(plan["functional_lanes"]) == 2
-    assert plan["timed_solo"] == list(run_wave.TIMED_SOLO_SUITES)
+    assert plan["alone"] == list(run_wave.TIME_LIMITED_SUITES)
     assert "deferred" not in plan
     assert plan["reused"] == [] and len(plan["fresh"]) == len(run_wave.WAVE)
     assert result["suites"]["sequence"]["repetitions"] == 5
@@ -1116,3 +1170,60 @@ def test_tree_digest_covers_names_modes_links_and_contents(tmp_path: Path) -> No
     assert len(digests) == 5
     with pytest.raises(WaveError):
         run_wave.tree_digest(folder / "missing")
+
+
+def test_only_a_standalone_arm64_program_can_go_into_a_guest(tmp_path: Path) -> None:
+    thin, fat = 0xFEEDFACF, 0xCAFEBABE
+    arm64, x86_64 = 0x0100000C, 0x01000007
+    program = tmp_path / "program"
+
+    def usable(header: bytes, mode: int = 0o755) -> bool:
+        program.write_bytes(header.ljust(5000, b"\0"))
+        program.chmod(mode)
+        return run_wave.runs_on_arm64(program)
+
+    assert usable(struct.pack("<II", thin, arm64))
+    assert not usable(struct.pack("<II", thin, arm64), 0o644)
+    assert not usable(struct.pack("<II", thin, x86_64))
+    slices = [struct.pack(">IIIII", kind, 0, 0, 0, 0) for kind in (x86_64, arm64)]
+    assert usable(struct.pack(">II", fat, 2) + b"".join(slices))
+    assert not usable(struct.pack(">II", fat, 1) + slices[0])
+    assert not usable(b"#!/bin/sh\nexec node cli.js\n")
+    program.write_text("#!/bin/sh\n")
+    assert not run_wave.runs_on_arm64(program)
+
+
+def test_unusable_inputs_are_found_before_any_guest_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, extension = tmp_path / "Chrome.app", tmp_path / "Browse"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents/Info.plist").touch()
+    extension.mkdir()
+    (extension / "manifest.json").write_text('{"version": "0.4.0"}')
+    binary = tmp_path / "browse"
+    binary.write_text("#!/bin/sh\necho browse 0.4.0\n")
+    binary.chmod(0o755)
+    broken = tmp_path / "broken.zip"
+    broken.write_text("<html>Not found</html>")
+    inputs = {
+        name: {"path": str(path), "sha256": name}
+        for name, path in {
+            run_wave.BROWSE_CHROMIUM: app,
+            "MACOS_QA_BROWSE_EXTENSION": extension,
+            "MACOS_QA_BROWSE_BINARY": binary,
+            "MACOS_QA_CHROMIUM_APP": app,
+            "MACOS_QA_ELECTRON_ZIP": broken,
+        }.items()
+    }
+    assert run_wave.unusable_inputs(inputs, ["browse", "dialogs"]) == [
+        f"MACOS_QA_BROWSE_BINARY is not a standalone arm64 program: {binary}"
+    ]
+    monkeypatch.setattr(run_wave, "runs_on_arm64", lambda _: True)
+    assert run_wave.unusable_inputs(inputs, ["browse", "dialogs"]) == []
+    assert run_wave.unusable_inputs(inputs, ["scroll"]) == [
+        f"MACOS_QA_ELECTRON_ZIP is not a zip archive: {broken}"
+    ]
+    (extension / "manifest.json").write_text('{"version": "0.5.1"}')
+    (problem,) = run_wave.unusable_inputs(inputs, ["browse"])
+    assert problem == "Browse browse 0.4.0 does not match its extension 0.5.1"

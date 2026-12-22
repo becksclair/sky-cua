@@ -213,6 +213,12 @@ def editor_keys(desktop: Desktop, cell: Cell, report: Results) -> None:
         bring_forward("Shortcuts", pid)
         configure("web")
         check_web_caret()
+        # WebKit builds its Accessibility tree only after the first read.
+        wait_for(
+            lambda: any(e.get("name") == "Web editor" for e in desktop.observe(target)["elements"]),
+            "WebKit Accessibility tree",
+        )
+        desktop.call("session_presence", operation="release")
         bring_forward("Shield", shield)
         time.sleep(0.5)
         for caller in ("mcp", "js"):

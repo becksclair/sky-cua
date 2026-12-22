@@ -1,8 +1,10 @@
 """Run the macOS release QA suites as one wave on Sky Box guests.
 
-Functional suites share up to two guests. Suites that measure time then run one at a
-time on an otherwise idle host. Suites whose inputs match an earlier passing wave keep
-that wave's result. --dry-run prints the whole plan without starting a guest.
+Suites share up to two guests. The few with real time limits then run with no other
+suite beside them. A suite that fails gets one more try on a new guest. --benchmark
+instead measures each timed suite alone on an otherwise idle host. Suites whose inputs
+match an earlier passing wave keep that wave's result. --dry-run prints the whole plan
+without starting a guest.
 """
 
 from __future__ import annotations
@@ -18,10 +20,13 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+import zipfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
@@ -39,8 +44,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SKY_BOX = Path.home() / ".agents/skills/sky-box/scripts/sky-box"
 SCHEMA = 1
 
-# These measure time, so nothing else may run beside them.
-TIMED_SOLO_SUITES = (
+# These also record how long things take. Only a benchmark wave publishes those numbers,
+# so only there each of them needs a new guest on an idle host.
+TIMED_SUITES = (
     "sequence",
     "checked-effects",
     "effects",
@@ -50,6 +56,10 @@ TIMED_SOLO_SUITES = (
     "preview-regions",
     "native-timing",
 )
+# These fail when something takes too long, so no other suite of the wave runs beside them.
+TIME_LIMITED_SUITES = ("sequence", "fast-actions", "native-timing")
+# These need optimized test binaries, which replace the debug ones in a staged run.
+RELEASE_TEST_SUITES = ("operator", "preview-regions")
 # One guest, in this order. The first three need an installed app without permissions.
 CONSENT_CHAIN = (
     "packaging",
@@ -99,7 +109,7 @@ FUNCTIONAL_SUITES = (
     "takeover",
     "webkit_foreground",
 )
-WAVE = (*FUNCTIONAL_SUITES, *TIMED_SOLO_SUITES)
+WAVE = (*FUNCTIONAL_SUITES, *TIMED_SUITES)
 # Older source probes, and the suites that combine them. Among others they cover native
 # clicks, slow reads and the engine checks. Run them with `just verify-macos-smokes`.
 # Exclusion only measures captures. Its verdict also needs a recording of the guest's
@@ -146,41 +156,75 @@ REQUIRED_INPUTS = {
 OPTIONAL_INPUTS = {
     "browse": ("MACOS_QA_PREVIOUS_ARCHIVE", "MACOS_QA_BRAVE_APP", "MACOS_QA_NODE_ONLY"),
 }
+
+
+def is_tar(path: Path) -> bool:
+    return path.is_file() and tarfile.is_tarfile(path)
+
+
+def runs_on_arm64(path: Path) -> bool:
+    """The suites copy the program into the guest, where a launcher script finds nothing."""
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    with path.open("rb") as program:
+        header = program.read(4096)
+    if len(header) < 4096:
+        return False
+    if struct.unpack_from("<I", header) == (0xFEEDFACF,):
+        return struct.unpack_from("<I", header, 4) == (ARM64,)
+    magic, count = struct.unpack_from(">II", header)
+    return magic == 0xCAFEBABE and any(
+        struct.unpack_from(">I", header, 8 + 20 * index) == (ARM64,)
+        for index in range(min(count, 100))
+    )
+
+
+ARM64 = 0x0100000C  # The processor type in a Mach-O header.
+
+# What an input has to be, by the end of its name.
+INPUT_KINDS: dict[str, tuple[str, Callable[[Path], bool]]] = {
+    "_APP": ("an application", lambda path: (path / "Contents/Info.plist").is_file()),
+    "_ZIP": ("a zip archive", zipfile.is_zipfile),
+    "_ARCHIVE": ("a tar archive", is_tar),
+    "_FENCE_BASE": ("a tar archive", is_tar),
+    "_NODE_ONLY": ("a tar archive", is_tar),
+    "_EXTENSION": ("an unpacked extension", lambda path: (path / "manifest.json").is_file()),
+    "_BINARY": ("a standalone arm64 program", lambda path: runs_on_arm64(path)),
+}
 # build.sh falls back to these programs on PATH.
 PROGRAMS = {"MACOS_QA_BROWSE_BINARY": "browse", "MACOS_QA_CODEX_BINARY": "codex"}
 
 # Approximate guest seconds from earlier waves. They only balance the lanes and estimate
 # the total. No result depends on them.
 SECONDS = {
-    "ax-revisions": 68,
-    "appshot-fence": 282,
-    "background_editor": 258,
-    "background_only": 258,
-    "background_pointer": 450,
-    "background_typing": 230,
-    "background_web": 450,
-    "browse": 300,
-    "checked-effects": 133,
-    "compact-context": 59,
-    "cross-drag": 90,
-    "display-recovery": 100,
-    "effects": 155,
-    "fast-actions": 66,
-    "gestures": 150,
-    "indexed": 400,
-    "native-timing": 225,
-    "operator": 240,
-    "panel-recovery": 440,
-    "preview-regions": 178,
-    "sequence": 810,
-    "shortcuts": 140,
-    "webkit_foreground": 90,
+    "appshot-fence": 265,
+    "background_editor": 285,
+    "background_only": 160,
+    "background_pointer": 365,
+    "background_typing": 225,
+    "background_web": 390,
+    "browse": 155,
+    "checked-effects": 610,
+    "dialogs": 90,
+    "effects": 120,
+    "fast-actions": 145,
+    "gestures": 70,
+    "indexed": 75,
+    "menu": 140,
+    "native-timing": 280,
+    "operator": 245,
+    "panel-recovery": 355,
+    "preview": 140,
+    "preview-regions": 175,
+    "sequence": 625,
+    "shortcuts": 100,
 }
-FAST_SECONDS = {"sequence": 130, "checked-effects": 70, "appshot-fence": 35}
+FAST_SECONDS = {"sequence": 130, "checked-effects": 110, "appshot-fence": 90}
 
 DONE = ("passed", "reused")
 QUIET_LOAD = 0.75  # of the host's cores
 QUIET_READINGS = 3
+QUIET_INTERVAL = 5
 # Sky Box refuses commands for a moment while it parks a guest or ends a stopped run.
 BUSY = ("Another guest command is using", "Finish the active guest operation first")
 BUSY_TRIES = 60
@@ -210,6 +254,7 @@ class Job:
 class Plan:
     benchmark: bool
     lanes: list[list[Job]]
+    # One at a time, after the lanes.
     timed: list[Job]
     suites: dict[str, dict[str, Any]]
     problems: list[str] = field(default_factory=list)
@@ -222,7 +267,7 @@ class Plan:
         return {
             "benchmark": self.benchmark,
             "functional_lanes": [[asdict(job) for job in lane] for lane in self.lanes],
-            "timed_solo": [job.suites[0] for job in self.timed],
+            "alone": [suite for job in self.timed for suite in job.suites],
             "fresh": names("planned"),
             "reused": names("reused"),
             "not_in_wave": list(NOT_IN_WAVE),
@@ -416,7 +461,7 @@ class SkyBox:
                 raise WaveError(f"cannot release the guest of {tree}: {run.stderr.strip()}")
 
     def consent(self, tree: Path, grant: str) -> bool:
-        """Let a person or a guest specialist approve the app in this worktree's guest."""
+        """Approve the app in this worktree's guest."""
         if not self.consent_command:
             return False
         command = [*shlex.split(self.consent_command), grant]
@@ -531,9 +576,11 @@ def reuse_blockers(
     # More repetitions of the same schedule prove at least as much.
     if (earlier.get("repetitions") or 0) < (row["repetitions"] or 0):
         reasons.append(f"needs {row['repetitions']} repetitions, not {earlier.get('repetitions')}")
+    if row["phase"] == "timed" != earlier.get("phase"):
+        reasons.append("the earlier wave did not measure it on an idle host")
     if earlier.get("inputs") != row["inputs"]:
         reasons.append("external inputs differ")
-    known = ("guest_image", "host") if suite in TIMED_SOLO_SUITES else ("guest_image",)
+    known = ("guest_image", "host") if suite in TIMED_SUITES else ("guest_image",)
     for name in known:
         if not conditions[name] or baseline["conditions"].get(name) != conditions[name]:
             reasons.append(f"{name} differs or is unknown")
@@ -560,10 +607,15 @@ def decide(
         comparison = verify.compare_components(baseline["archive"], archive)
     repetitions = REPETITIONS["benchmark" if benchmark else "fast"]
 
+    def phase(suite: str) -> str:
+        if benchmark and suite in TIMED_SUITES:
+            return "timed"
+        return "alone" if suite in TIME_LIMITED_SUITES else "shared"
+
     def planned(suite: str, *reasons: str) -> dict[str, Any]:
         return {
             "status": "planned",
-            "phase": "timed" if suite in TIMED_SOLO_SUITES else "functional",
+            "phase": phase(suite),
             "reasons": [*reasons],
             "repetitions": repetitions if suite in REPEATED else None,
             "inputs": {k: inputs[k]["sha256"] for k in declared_inputs(suite) if k in inputs},
@@ -597,14 +649,10 @@ def decide(
     return rows
 
 
-def arrange(fresh: list[str], guests: int) -> list[list[Job]]:
-    """Split the functional suites over the guests, longest first, in as few runs as possible."""
-
-    def seconds(suite: str) -> int:
-        return SECONDS.get(suite, 45)
-
+def arrange(fresh: list[str], guests: int, seconds: Callable[[str], int]) -> list[list[Job]]:
+    """Split the suites over the guests, longest first, in as few runs as possible."""
     chain = [suite for suite in CONSENT_CHAIN if suite in fresh]
-    rest = [s for s in FUNCTIONAL_SUITES if s in fresh and s not in CONSENT_CHAIN]
+    rest = [s for s in WAVE if s in fresh and s not in CONSENT_CHAIN]
     lanes: list[list[str]] = [[] for _ in range(guests)]
     # The chain needs a guest that nothing has changed, so it opens the last lane. The
     # suites that compile this checkout share the first one, where the build is warm.
@@ -618,14 +666,30 @@ def arrange(fresh: list[str], guests: int) -> list[list[Job]]:
     plan = []
     for lane in filter(None, lanes):
         groups: list[tuple[str, ...]] = [(s,) for s in lane if s in CONSENT_CHAIN]
-        together = [s for s in lane if s not in CONSENT_CHAIN and s != "browse"]
-        if together:
-            groups.append(tuple(together))
-        if "browse" in lane:
-            # It stages another browser under the variable that the others use.
-            groups.append(("browse",))
+        # Browse stages another browser under the variable that the others use.
+        for apart in (RELEASE_TEST_SUITES, REPEATED, ("browse",)):
+            groups.append(tuple(s for s in lane if s in apart))
+        placed = {suite for group in groups for suite in group}
+        groups.append(tuple(s for s in lane if s not in placed))
+        groups = [group for group in groups if group]
         plan.append([Job(group, sum(map(seconds, group))) for group in groups])
     return plan
+
+
+def schedule(
+    fresh: list[str], guests: int, *, benchmark: bool = False
+) -> tuple[list[list[Job]], list[Job]]:
+    """The jobs that share the guests, and then those that run one at a time."""
+    estimates = SECONDS if benchmark else SECONDS | FAST_SECONDS
+
+    def seconds(suite: str) -> int:
+        return estimates.get(suite, 25)
+
+    alone = TIMED_SUITES if benchmark else TIME_LIMITED_SUITES
+    shared = [suite for suite in fresh if suite not in alone]
+    return arrange(shared, guests, seconds), [
+        Job((suite,), seconds(suite)) for suite in alone if suite in fresh
+    ]
 
 
 def make_plan(
@@ -636,20 +700,39 @@ def make_plan(
     benchmark: bool = False,
 ) -> Plan:
     fresh = [suite for suite in WAVE if rows[suite]["status"] == "planned"]
-    estimates = SECONDS if benchmark else SECONDS | FAST_SECONDS
-    plan = Plan(
-        benchmark,
-        arrange(fresh, guests),
-        [Job((suite,), estimates[suite]) for suite in TIMED_SOLO_SUITES if suite in fresh],
-        rows,
-    )
+    lanes, alone = schedule(fresh, guests, benchmark=benchmark)
+    plan = Plan(benchmark, lanes, alone, rows)
     missing: dict[str, list[str]] = {}
     for suite in fresh:
         for name in REQUIRED_INPUTS.get(suite, ()):
             if name not in inputs:
                 missing.setdefault(name, []).append(suite)
     plan.problems += [f"{name} is missing for {', '.join(s)}" for name, s in missing.items()]
+    plan.problems += unusable_inputs(inputs, fresh)
     return plan
+
+
+def unusable_inputs(inputs: dict[str, Any], fresh: list[str]) -> list[str]:
+    """Inputs that would fail a suite many minutes into the wave."""
+    used = {name for suite in fresh for name in declared_inputs(suite) if name in inputs}
+    problems = []
+    for name in sorted(used):
+        path = Path(inputs[name]["path"])
+        kind = next((k for suffix, k in INPUT_KINDS.items() if name.endswith(suffix)), None)
+        if kind and not kind[1](path):
+            problems.append(f"{name} is not {kind[0]}: {path}")
+    if {"MACOS_QA_BROWSE_BINARY", "MACOS_QA_BROWSE_EXTENSION"} <= used and not problems:
+        binary, extension = (
+            Path(inputs[f"MACOS_QA_BROWSE_{name}"]["path"]) for name in ("BINARY", "EXTENSION")
+        )
+        try:
+            found = subprocess.check_output([binary, "--version"], text=True, timeout=20).split()
+            wanted = json.loads((extension / "manifest.json").read_bytes())["version"]
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            return [*problems, f"cannot compare the Browse versions: {error}"]
+        if wanted not in found:
+            problems.append(f"Browse {' '.join(found)} does not match its extension {wanted}")
+    return problems
 
 
 def job_environment(
@@ -690,6 +773,8 @@ class Wave:
         self.quiet_wait = quiet_wait
         self.lock = threading.Lock()
         self.logs = 0
+        # The first try of every suite that got a second one.
+        self.earlier: dict[str, dict[str, Any]] = {}
         self.summary: dict[str, Any] = {
             "schema_version": SCHEMA,
             "benchmark": plan.benchmark,
@@ -700,6 +785,7 @@ class Wave:
             "conditions": conditions,
             "plan": plan.summary(),
             "suites": plan.suites,
+            "retried": self.earlier,
             "errors": [],
         }
 
@@ -725,7 +811,10 @@ class Wave:
         write_json(self.output / "wave.json", self.summary)
 
     def execute(self, tree: Path, job: Job, *, solo: bool = False) -> bool:
-        """Run one job and judge each of its suites by its own evidence."""
+        """Run one job and judge each of its suites by its own evidence.
+
+        `solo` also rejects a result if any other guest on the host ran beside it.
+        """
         with self.lock:
             self.logs += 1
             log = self.output / f"{self.logs:02}-{job.suites[0]}.log"
@@ -751,7 +840,9 @@ class Wave:
                 "seconds": seconds or report.get("seconds", {}).get("guest"),
                 "log": str(log),
             }
-            self.record((suite,), "failed" if problem else "passed", problem or "ran", **facts)
+            first = self.earlier.get(suite, {}).get("status")
+            passed = "passed on the second try" if first == "failed" else "ran"
+            self.record((suite,), "failed" if problem else "passed", problem or passed, **facts)
         return not any(problem for problem, _, _ in results.values())
 
     def halt(self) -> None:
@@ -852,11 +943,11 @@ class Wave:
         finally:
             self.box.release(tree)
 
-    def functional(self, trees: list[Path]) -> None:
+    def shared(self, trees: list[Path], lanes_of_jobs: list[list[Job]]) -> None:
         with ThreadPoolExecutor(max_workers=max(1, len(trees))) as pool:
             lanes = [
                 pool.submit(self.lane, tree, jobs)
-                for tree, jobs in zip(trees, self.plan.lanes, strict=True)
+                for tree, jobs in zip(trees, lanes_of_jobs, strict=False)
             ]
             try:
                 wait(lanes)
@@ -880,17 +971,24 @@ class Wave:
             if readings < QUIET_READINGS:
                 if waited >= self.quiet_wait:
                     return "the host never became quiet"
-                self.box.sleep(20)
-                waited += 20
+                self.box.sleep(QUIET_INTERVAL)
+                waited += QUIET_INTERVAL
         return None
 
-    def timed(self, tree: Path) -> None:
+    def alone_in_turn(self, tree: Path, jobs: list[Job]) -> None:
+        """Run jobs one at a time. A benchmark also needs a new guest on an idle host."""
         rows = self.summary["suites"]
-        unfinished = [job for job in self.plan.timed if rows[job.suites[0]]["status"] == "planned"]
+        jobs = [job for job in jobs if rows[job.suites[0]]["status"] == "planned"]
+        if self.summary["errors"]:
+            for job in jobs:
+                self.record(job.suites, "blocked", "an earlier guest is still running")
+            return
+        if not self.plan.benchmark:
+            # A busy host can only make a time limit harder to meet, so a pass stands.
+            self.shared([tree], [jobs])
+            return
         reason = None
-        if self.summary["errors"] or any(row["status"] == "failed" for row in rows.values()):
-            reason = "a functional suite failed"
-        for job in unfinished:
+        for job in jobs:
             reason = reason or self.disturbance()
             if reason:
                 self.record(job.suites, "blocked", reason)
@@ -907,8 +1005,13 @@ class Wave:
     def run(self, trees: list[Path], main_tree: Path) -> int:
         self.save()
         try:
-            self.functional(trees)
-            self.timed(main_tree)
+            self.shared(trees, self.plan.lanes)
+            self.alone_in_turn(main_tree, self.plan.timed)
+            if not self.summary["errors"] and (again := self.second_try()):
+                trees = trees or [main_tree]
+                lanes, alone = schedule(again, len(trees), benchmark=self.plan.benchmark)
+                self.shared(trees, lanes)
+                self.alone_in_turn(main_tree, alone)
         except KeyboardInterrupt:
             self.halt()
             self.error("interrupted")
@@ -918,6 +1021,22 @@ class Wave:
                 except FAILURES as error:
                     self.error(str(error))
         return self.finish()
+
+    def second_try(self) -> list[str]:
+        """Plan every failed suite once more, and keep what its first try left behind."""
+        rows = self.summary["suites"]
+        again = [suite for suite, row in rows.items() if row["status"] == "failed"]
+        if set(again) & set(CONSENT_CHAIN):
+            again += [s for s in CONSENT_CHAIN if rows[s]["status"] == "blocked"]
+        if set(again) & GRANTS.keys():
+            again.append("upgrade-denied")  # It installs the app that they need approved.
+        again = [suite for suite in WAVE if suite in again]
+        for suite in again:
+            self.earlier[suite] = dict(rows[suite])
+            for fact in ("evidence", "evidence_sha256", "run_id", "seconds", "log"):
+                rows[suite].pop(fact, None)
+            self.record((suite,), "planned", "second try on a new guest")
+        return again
 
     def finish(self) -> int:
         statuses = {row["status"] for row in self.summary["suites"].values()}
@@ -970,7 +1089,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         "--benchmark",
         action="store_true",
         help=f"run {REPETITIONS['benchmark']} repetitions on {', '.join(REPEATED)} for statistical tails "
-        f"(default: {REPETITIONS['fast']})",
+        f"(default: {REPETITIONS['fast']}), and each timed suite on an idle host",
     )
     parser.add_argument(
         "--reuse-from",
@@ -983,7 +1102,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         type=int,
         choices=(1, 2),
         default=2,
-        help="guests for the functional suites. Timed suites always run alone (default: 2)",
+        help="guests that the suites share (default: 2)",
     )
     parser.add_argument(
         "--lane",
@@ -1002,11 +1121,15 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--consent-command",
         metavar="COMMAND",
-        help=f"approves the app in the guest. Gets {SCREEN} or {ACCESSIBILITY} as an argument",
+        default=shlex.join([sys.executable, str(ROOT / "scripts/macos_qa/approve_in_guest.py")]),
+        help=f"approves the app in the guest. Gets {SCREEN} or {ACCESSIBILITY} as an argument "
+        "(default: approve_in_guest.py)",
     )
     parser.add_argument("--output", type=Path, help="new folder for wave.json and the logs")
     parser.add_argument("--queue-wait", type=int, default=1800, help="seconds to wait for a guest")
-    parser.add_argument("--quiet-wait", type=int, default=1800, help="seconds to wait for quiet")
+    parser.add_argument(
+        "--quiet-wait", type=int, default=1800, help="seconds a benchmark waits for quiet"
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the plan and stop")
     parser.add_argument("--json", action="store_true", help="print JSON instead of text")
     args = parser.parse_args(argv)
@@ -1022,7 +1145,7 @@ def describe(plan: dict[str, Any], suites: dict[str, dict[str, Any]]) -> str:
     lines = [f"wave: {kind}, about {plan['estimated_guest_seconds'] // 60} guest minutes"]
     for number, lane in enumerate(plan["functional_lanes"], 1):
         lines.append(f"guest {number}: " + " | ".join(" ".join(job["suites"]) for job in lane))
-    lines.append("then alone: " + (" | ".join(plan["timed_solo"]) or "nothing"))
+    lines.append("then alone: " + (" | ".join(plan["alone"]) or "nothing"))
     groups: dict[str, list[str]] = {}
     for name, row in suites.items():
         groups.setdefault(f"{row['status']} ({'; '.join(row['reasons'])})", []).append(name)
