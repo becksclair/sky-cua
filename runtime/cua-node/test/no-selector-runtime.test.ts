@@ -67,6 +67,7 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
     });
     const nodePath = join(runtimeRoot, "bin", "node");
     // Node is over 100 MB, and copying it can take seconds on a busy CI disk.
+    await rm(nodePath);
     await link(TEST_NODE_PATH, nodePath).catch(() => copyFile(TEST_NODE_PATH, nodePath));
     await mkdir(join(runtimeRoot, "lib", "node_repl"), { recursive: true });
     const built = await Bun.build({
