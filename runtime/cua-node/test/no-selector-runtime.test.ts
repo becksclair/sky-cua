@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
-  chmod,
   copyFile,
   cp,
+  link,
   mkdir,
   mkdtemp,
   realpath,
@@ -66,8 +66,9 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
       recursive: true,
     });
     const nodePath = join(runtimeRoot, "bin", "node");
-    await copyFile(TEST_NODE_PATH, nodePath);
-    await chmod(nodePath, 0o755);
+    // Node is over 100 MB, and copying it can take seconds on a busy CI disk.
+    await rm(nodePath);
+    await link(TEST_NODE_PATH, nodePath).catch(() => copyFile(TEST_NODE_PATH, nodePath));
     await mkdir(join(runtimeRoot, "lib", "node_repl"), { recursive: true });
     const built = await Bun.build({
       entrypoints: [join(import.meta.dir, "..", "src", "cli.ts")],
@@ -135,6 +136,10 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
     });
+    // `close` follows the last output, so a reply always wins over a normal exit.
+    const exited = new Promise<number | null>((resolvePromise) =>
+      child.once("close", resolvePromise),
+    );
     const reader = createInterface({
       input: child.stdout,
       crlfDelay: Infinity,
@@ -153,7 +158,9 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
     };
     const request = async (value: object): Promise<Record<string, unknown>> => {
       child.stdin.write(`${JSON.stringify(value)}\n`);
-      return JSON.parse(await nextLine()) as Record<string, unknown>;
+      const line = await Promise.race([nextLine(), exited]);
+      assert.equal(typeof line, "string", `node_repl exited early: ${stderr}`);
+      return JSON.parse(line as string) as Record<string, unknown>;
     };
     await request({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
     const toolResponse = await request({
@@ -175,10 +182,7 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
     });
     assert.equal(shutdown.result, null);
     child.stdin.end();
-    const exitCode = await new Promise<number | null>((resolvePromise) =>
-      child.once("exit", resolvePromise),
-    );
-    assert.equal(exitCode, 0, stderr);
+    assert.equal(await exited, 0, stderr);
     const result = toolResponse.result as {
       content: Array<{ text: string }>;
     };
@@ -193,4 +197,4 @@ test("installed node_repl self-discovers Node, modules, and fixed Browser code",
   } finally {
     await rm(runtimeRoot, { recursive: true, force: true });
   }
-});
+}, 30_000);

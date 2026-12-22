@@ -862,6 +862,7 @@ mod tests {
         // MCP host forwarding the path explicitly.
         let env = sky_cua_platform::Env::process()
             .without(CODEX_BROWSER_SOCKET_PATH_ENV)
+            .without("SKY_CUA_BROWSER")
             .with(
                 sky_cua_platform::config::MACHINE_CONFIG_PATH_ENV,
                 root.join("missing-machine-config.toml"),
