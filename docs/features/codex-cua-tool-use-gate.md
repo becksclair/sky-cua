@@ -73,8 +73,7 @@ stage_bundle(vm.REPO_ROOT / "target/codex-cua-plugin")
 vm.sync_checkout(*target)
 vm.verify_checkout(*target)
 raise SystemExit(vm.run_codex_cua_judge_profile(
-    *target, headed=False, wayland_display="wayland-0",
-    desktop_env="KDE", sync_codex_settings=False,
+    *target, wayland_display="wayland-0", desktop_env="KDE",
 ))
 PY
 ```

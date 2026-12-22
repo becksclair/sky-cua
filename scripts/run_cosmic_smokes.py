@@ -72,7 +72,6 @@ EXCLUDED: tuple[tuple[str, str], ...] = (
     ("codex_exec_session_env", "needs the Codex CLI"),
     ("codex_exec_text_readback", "needs the Codex CLI"),
     ("fallback_anchor", "fixture for the agentic-loop smoke"),
-    ("kdialog", "compat wrapper — identical to live_desktop_smoke"),
     ("phone_companion_setup", "needs an attached Android device"),
     ("phone_use", "needs an attached Android device"),
     ("phone_workflow", "needs an attached Android device"),

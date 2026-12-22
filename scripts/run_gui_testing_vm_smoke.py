@@ -95,7 +95,6 @@ VM_PROFILE_DESCRIPTORS: dict[str, VmProfileDescriptor] = {
             dispatch="kwin-system-install",
             remote_profile="agent-cursor-kde",
         ),
-        VmProfileDescriptor("kde-plasma"),
         VmProfileDescriptor("i3"),
         VmProfileDescriptor("isolated-xpra"),
         VmProfileDescriptor(
@@ -160,9 +159,6 @@ VM_PROFILE_DESCRIPTORS: dict[str, VmProfileDescriptor] = {
             preauthorize_gnome_remote_desktop=True,
             preauthorize_kde_remote_desktop=True,
         ),
-        VmProfileDescriptor("gnome"),
-        VmProfileDescriptor("cosmic"),
-        VmProfileDescriptor("hyprland"),
         VmProfileDescriptor("opencode-mcp", preauthorize_screenshot_portal=True),
         VmProfileDescriptor("pi-mcp", preauthorize_screenshot_portal=True),
         # Heavy single-run codex tool-use profile. The deterministic coverage gate
@@ -431,11 +427,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="Update Pi in the VM first. Copies no host config or credentials.",
     )
     parser.add_argument(
-        "--headed",
-        action="store_true",
-        help="Pass --headed to legacy nested visual-debug profiles.",
-    )
-    parser.add_argument(
         "--wayland-display",
         default="wayland-0",
         help="Wayland socket to use for real VM desktop-session smokes.",
@@ -532,7 +523,6 @@ def main() -> int:
         skip_gnome_remote_desktop_preauth=args.skip_gnome_remote_desktop_preauth,
         skip_kde_remote_desktop_preauth=args.skip_kde_remote_desktop_preauth,
     )
-    sync_codex = args.sync_codex_settings and not args.skip_codex_settings
     if curated_mode:
         return run_curated_profiles(
             profiles_to_run,
@@ -540,10 +530,8 @@ def main() -> int:
             args.port,
             args.ssh_option,
             remote_root,
-            headed=args.headed,
             wayland_display=args.wayland_display,
             desktop_env=args.desktop_env,
-            sync_codex_settings=sync_codex,
             vm_name=args.vm_name,
             libvirt_uri=args.libvirt_uri,
         )
@@ -553,10 +541,8 @@ def main() -> int:
         args.port,
         args.ssh_option,
         remote_root,
-        headed=args.headed,
         wayland_display=args.wayland_display,
         desktop_env=args.desktop_env,
-        sync_codex_settings=sync_codex,
         vm_name=args.vm_name,
         libvirt_uri=args.libvirt_uri,
     )
@@ -619,10 +605,8 @@ def execute_profile(
     ssh_options: list[str],
     remote_root: Path,
     *,
-    headed: bool,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
@@ -632,10 +616,8 @@ def execute_profile(
             port,
             ssh_options,
             remote_root,
-            headed=headed,
             wayland_display=wayland_display,
             desktop_env=desktop_env,
-            sync_codex_settings=sync_codex_settings,
         )
     if profile.host_framebuffer_proof:
         return run_host_framebuffer_proof_profile(
@@ -646,7 +628,6 @@ def execute_profile(
             remote_root,
             wayland_display=wayland_display,
             desktop_env=desktop_env,
-            sync_codex_settings=sync_codex_settings,
             vm_name=vm_name,
             libvirt_uri=libvirt_uri,
         )
@@ -656,10 +637,8 @@ def execute_profile(
         ssh_options,
         remote_root,
         profile.runner_profile(),
-        headed=headed,
         wayland_display=wayland_display,
         desktop_env=desktop_env,
-        sync_codex_settings=sync_codex_settings,
     )
 
 
@@ -670,10 +649,8 @@ def run_curated_profiles(
     ssh_options: list[str],
     remote_root: Path,
     *,
-    headed: bool,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
@@ -695,10 +672,8 @@ def run_curated_profiles(
             port,
             ssh_options,
             remote_root,
-            headed=headed,
             wayland_display=wayland_display,
             desktop_env=desktop_env,
-            sync_codex_settings=sync_codex_settings,
             vm_name=vm_name,
             libvirt_uri=libvirt_uri,
         )
@@ -720,7 +695,6 @@ class HostFramebufferProofRunner(Protocol):
         *,
         wayland_display: str,
         desktop_env: str,
-        sync_codex_settings: bool,
         vm_name: str,
         libvirt_uri: str,
     ) -> int: ...
@@ -734,7 +708,6 @@ def _kwin_system_install_host_proof(
     *,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
@@ -745,7 +718,6 @@ def _kwin_system_install_host_proof(
         remote_root,
         wayland_display=wayland_display,
         desktop_env=desktop_env,
-        sync_codex_settings=sync_codex_settings,
         vm_name=vm_name,
         libvirt_uri=libvirt_uri,
     )
@@ -759,13 +731,9 @@ def _cosmic_patched_host_proof(
     *,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
-    # The COSMIC host-proof runners default the desktop env and do not sync
-    # Codex settings; they run an unauthenticated cursor proof.
-    del sync_codex_settings
     return run_remote_cosmic_patched_cursor_host_proof_profile(
         ssh_target,
         port,
@@ -786,11 +754,9 @@ def _cosmic_transparent_xcursor_host_proof(
     *,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
-    del sync_codex_settings
     return run_remote_cosmic_transparent_xcursor_host_proof_profile(
         ssh_target,
         port,
@@ -823,7 +789,6 @@ def run_host_framebuffer_proof_profile(
     *,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
@@ -835,7 +800,6 @@ def run_host_framebuffer_proof_profile(
         remote_root,
         wayland_display=wayland_display,
         desktop_env=desktop_env,
-        sync_codex_settings=sync_codex_settings,
         vm_name=vm_name,
         libvirt_uri=libvirt_uri,
     )
@@ -871,10 +835,8 @@ def run_codex_cua_judge_profile(
     ssh_options: list[str],
     remote_root: Path,
     *,
-    headed: bool,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
 ) -> int:
     """Run the codex CUA smoke in the VM, then judge its tool use on the host.
 
@@ -900,10 +862,8 @@ def run_codex_cua_judge_profile(
         ssh_options,
         remote_root,
         "codex-cua",
-        headed=headed,
         wayland_display=wayland_display,
         desktop_env=desktop_env,
-        sync_codex_settings=sync_codex_settings,
         codex_cua_run_id=run_id,
     )
 
@@ -1469,10 +1429,8 @@ def run_remote_profile(
     remote_root: Path,
     profile: str,
     *,
-    headed: bool = False,
     wayland_display: str = "wayland-0",
     desktop_env: str = "",
-    sync_codex_settings: bool = False,
     codex_cua_run_id: str | None = None,
 ) -> int:
     runner = RemoteRunner(
@@ -1486,7 +1444,6 @@ def run_remote_profile(
     profile_command = [
         "env",
         "SKY_CUA_USE_PREBUILT_RUNTIMES=1",
-        f"SKY_CUA_COPY_CODEX_SETTINGS={int(sync_codex_settings)}",
         "SKY_CUA_INPUT_HELPER_SOCKET=/run/sky-cua/input-helper.sock",
         f"SKY_CUA_OVERLAY_HOST_PATH={remote_root}/target/release/sky-cua-overlay-host",
         f"SKY_CUA_DEBUG_OVERLAY_HOST_PATH={remote_root}/target/debug/sky-cua-overlay-host",
@@ -1508,8 +1465,6 @@ def run_remote_profile(
     )
     if codex_cua_run_id is not None:
         profile_command.extend(["--run-id", codex_cua_run_id])
-    if headed:
-        profile_command.append("--headed")
     completed = runner.run(runner.runtime_script(profile_command), check=False)
     return completed.returncode
 
@@ -2014,7 +1969,6 @@ def run_remote_kwin_effect_system_install_profile(
     *,
     wayland_display: str,
     desktop_env: str,
-    sync_codex_settings: bool,
     vm_name: str,
     libvirt_uri: str,
 ) -> int:
@@ -2026,7 +1980,6 @@ def run_remote_kwin_effect_system_install_profile(
     profile_command = [
         "env",
         "SKY_CUA_USE_PREBUILT_RUNTIMES=1",
-        f"SKY_CUA_COPY_CODEX_SETTINGS={int(sync_codex_settings)}",
         f"SKY_CUA_OVERLAY_HOST_PATH={remote_root}/target/release/sky-cua-overlay-host",
         f"SKY_CUA_DEBUG_OVERLAY_HOST_PATH={remote_root}/target/debug/sky-cua-overlay-host",
         f"SKY_CUA_KWIN_SYSTEM_INSTALL_ARTIFACT_DIR={paths.remote_artifact_dir}",
