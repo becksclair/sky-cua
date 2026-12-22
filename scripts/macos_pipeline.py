@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import plistlib
@@ -30,6 +31,8 @@ CANDIDATES = STATE / "candidates"
 RELEASES = STATE / "releases"
 CONFIG = STATE / "config.json"
 REQUEST = STATE / "request.json"
+CLAIMED = STATE / "claimed-request.json"
+PUBLISHING = STATE / "publishing.json"
 LAST_WAVE = STATE / "last-wave.json"
 
 LABEL = "dev.bex.sky-cua.pipeline"
@@ -38,7 +41,9 @@ PYTHON = (sys.executable, "-B")
 PACKAGE = "sky-cua-darwin-arm64"
 ARCHIVE = f"{PACKAGE}.tar.gz"
 KEPT = 5
-IDLE_WAIT = 600
+# The service answers within 30 s, so a longer silence means that no request is running.
+QUIET = 35
+IDLE_WAIT = 900
 
 
 class StepFailed(RuntimeError):
@@ -72,12 +77,18 @@ def release_tag(commit: str) -> str | None:
 
 
 def previous_release(commit: str) -> str:
-    """The newest release before this commit whose archive is here."""
+    """The newest release before this commit, whose verified archive has to be here."""
     tags = git("tag", "--merged", commit, "--sort=-v:refname", "standalone-v*").splitlines()
-    for tag in tags:
-        if (RELEASES / tag / ARCHIVE).is_file():
-            return tag
-    raise StepFailed("no earlier release archive. Add one with `setup --previous`")
+    if not tags:
+        raise StepFailed("there is no earlier release")
+    folder = RELEASES / tags[0]
+    report = read(folder / "archive.json")
+    if report.get("release_eligible") is not True or "first_mismatch" in report:
+        raise StepFailed(f"no verified archive of {tags[0]}. Add it with `setup --previous`")
+    with (folder / ARCHIVE).open("rb") as archive:
+        if hashlib.file_digest(archive, "sha256").hexdigest() != report["sha256"]:
+            raise StepFailed(f"the archive of {tags[0]} changed after its verification")
+    return tags[0]
 
 
 class Job:
@@ -214,19 +225,34 @@ def publish(commit: str, request: Mapping[str, Any]) -> None:
     """Commit the version and push it with its tag. A failed check publishes nothing."""
     tested = CANDIDATES / commit
     check_exclusion(tested, request.get("exclusion"))
-    job = Job(tested / "publish", commit)
+    write(PUBLISHING, {"commit": commit, "requested_at": request["at"]})
+    error = None
     try:
-        job.step("release", (*PYTHON, "install.py", "release", *request["version"]))
-    except StepFailed:
-        tag = release_tag("HEAD")
-        if not (tag and git("ls-remote", "--tags", "origin", tag)):
-            if tag:
-                git("tag", "--delete", tag)
-            git("reset", "--quiet", "--hard", commit)
-            raise
-    tag = release_tag("HEAD")
-    assert tag, "the release command left no tag"
-    write(RELEASES / tag / "result.json", {"state": "tagged", "requested_at": request["at"]})
+        command = (*PYTHON, "install.py", "release", *request["version"])
+        Job(tested / "publish", commit).step("release", command)
+    except StepFailed as failure:
+        error = failure
+    if not settle_publication():
+        raise error or StepFailed("the release command published nothing")
+
+
+def settle_publication() -> bool:
+    """Find out whether our tag reached the remote, also after a crash. If not, undo it."""
+    started = read(PUBLISHING)
+    if tag := release_tag("HEAD"):
+        # A tag object holds its author and time, so another producer's is never equal.
+        ours = git("rev-parse", f"refs/tags/{tag}")
+        theirs = git("ls-remote", "origin", f"refs/tags/{tag}").split()[:1]
+        if theirs == [ours] and git("rev-parse", "HEAD^") == started["commit"]:
+            result = {"state": "tagged", "requested_at": started["requested_at"]}
+            write(RELEASES / tag / "result.json", result)
+            PUBLISHING.unlink()
+            return True
+        if git("rev-parse", "HEAD") != started["commit"]:
+            git("tag", "--delete", tag)
+    git("reset", "--quiet", "--hard", started["commit"])
+    PUBLISHING.unlink()
+    return False
 
 
 def finish_release(tag: str) -> None:
@@ -289,15 +315,15 @@ def traffic(pid: int) -> list[list[str]]:
 
 
 def wait_until_idle(pid: int) -> None:
-    """Do not replace the service while an agent uses it."""
-    deadline = time.monotonic() + IDLE_WAIT
-    quiet, last = 0, traffic(pid)
-    while quiet < 3:
-        if time.monotonic() > deadline:
+    """Do not stop the service while it works for an agent."""
+    started = since = time.monotonic()
+    last = traffic(pid)
+    while time.monotonic() - since < QUIET:
+        if time.monotonic() - started > IDLE_WAIT:
             raise StepFailed("an agent kept using the installed service")
-        time.sleep(2)
-        now = traffic(pid)
-        quiet, last = (quiet + 1 if now == last else 0), now
+        time.sleep(1)
+        if (now := traffic(pid)) != last:
+            since, last = time.monotonic(), now
 
 
 def install_here(job: Job, archive: Path, tag: str) -> None:
@@ -314,13 +340,12 @@ def install_here(job: Job, archive: Path, tag: str) -> None:
         return None
 
     before = service()
-    if before:
-        wait_until_idle(before)
-        running = packaging.executable(before)
+    running = packaging.executable(before) if before else root
     command = (*PYTHON, "install.py", "install")
     job.step("install", command, cwd=job.folder / "lifecycle/new" / PACKAGE)
     job.verify("installed", archive, tag, "--installed-root", root)
     if before and service() == before:
+        wait_until_idle(before)
         packaging.quit_service(endpoint, running, before)
     job.step("doctor", (root / "bin/sky-cua-client", "doctor"))
     after = service()
@@ -341,17 +366,26 @@ def newest() -> str:
     return commit
 
 
+def claim() -> dict[str, Any]:
+    """The newest request. It stays claimed until it is done, also after a restart."""
+    if REQUEST.exists():
+        REQUEST.replace(CLAIMED)
+    return read(CLAIMED)
+
+
 def work_once() -> bool:
     """Do the next job. False means that there is nothing to do."""
+    if PUBLISHING.exists():
+        settle_publication()
     for path in RELEASES.glob("*/result.json"):
         if read(path)["state"] in {"tagged", "running"}:
             finish_release(path.parent.name)
             return True
 
     commit = newest()
-    request = read(REQUEST)
+    request = claim()
     if tag := release_tag(commit):
-        REQUEST.unlink(missing_ok=True)
+        CLAIMED.unlink(missing_ok=True)
         if request and read(RELEASES / tag / "result.json").get("state") == "failed":
             finish_release(tag)
             return True
@@ -365,14 +399,16 @@ def work_once() -> bool:
     ran = state() not in {"passed", "failed"} or bool(request and state() == "failed")
     if ran:
         test_candidate(commit)
-        request = read(REQUEST)
+        request = claim()
     if request.get("action") == "release" and state() == "passed":
         try:
             publish(commit, request)
         except FAILURES as error:
+            if newest() != commit:
+                log("main moved. The release waits for the newest commit")
+                return True
             log(f"release refused: {error}")
-    # A request that came during the job counts for that job.
-    REQUEST.unlink(missing_ok=True)
+    CLAIMED.unlink(missing_ok=True)
     return ran or bool(request)
 
 

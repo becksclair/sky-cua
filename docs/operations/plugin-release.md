@@ -528,8 +528,12 @@ candidate and publishes nothing unless that candidate passed. Then it:
    every installed file and runs the installed transcript
 4. runs the wave on the tagged archive, where every suite with unchanged inputs
    reuses the candidate's result
-5. waits until no agent uses the installed service, installs the release on
-   this Mac, restarts the service and runs `doctor`
+5. installs the release on this Mac, waits until the running service has been
+   quiet for longer than any request may take, restarts it and runs `doctor`
+
+If `main` moves before the tag is pushed, the release follows the newest
+commit. After a crash the agent asks the remote whether its tag arrived, and
+then finishes or undoes the release.
 
 A failed candidate or release stays failed until `retry` or `release` asks for
 it again. It then continues from its own last wave. If the comparison with the
@@ -537,7 +541,8 @@ previous release requires `exclusion`, record it on the candidate's archive and
 pass its verdict with `--exclusion`.
 
 **Set up.** Give every input from the table above once. The previous release is
-the starting point for the upgrade and rollback checks.
+the starting point for the upgrade and rollback checks. Add a release that was
+made elsewhere the same way before the next candidate.
 
 ```bash
 python3.14 scripts/macos_pipeline.py setup \

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -41,7 +42,13 @@ class World:
         old = pipeline.RELEASES / "standalone-v0.1.0"
         pipeline.write(old / "result.json", {"state": "passed"})
         (old / pipeline.ARCHIVE).write_text("old")
+        pipeline.write(old / "archive.json", self.report("old"))
         pipeline.write(pipeline.CONFIG, {"inputs": {}})
+
+    @staticmethod
+    def report(content: str) -> dict[str, Any]:
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        return {"sha256": digest, "release_eligible": True}
 
     @staticmethod
     def run(*command: str | Path) -> str:
@@ -75,7 +82,7 @@ class World:
         if name == "archive":
             due = {"exclusion": ["changed rust_service"]} if self.exclusion_due else {}
             comparison = {"component_comparison": {"required_suites": due}}
-            pipeline.write(job.folder / "archive.json", {"sha256": "new", **comparison})
+            pipeline.write(job.folder / "archive.json", {**self.report("archive"), **comparison})
         if name == "wave":
             command = [str(part) for part in command]
             self.waves.append(command)
@@ -101,16 +108,10 @@ class World:
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     state = tmp_path / "state"
-    for name, path in {
-        "STATE": state,
-        "CHECKOUT": state / "checkout",
-        "CANDIDATES": state / "candidates",
-        "RELEASES": state / "releases",
-        "CONFIG": state / "config.json",
-        "REQUEST": state / "request.json",
-        "LAST_WAVE": state / "last-wave.json",
-    }.items():
-        monkeypatch.setattr(pipeline, name, path)
+    real = pipeline.STATE
+    for name, value in list(vars(pipeline).items()):
+        if isinstance(value, Path) and value.is_relative_to(real):
+            monkeypatch.setattr(pipeline, name, state / value.relative_to(real))
     state.mkdir()
     made = World(tmp_path)
     monkeypatch.setattr(pipeline.Job, "step", lambda *args, **kw: made.step(*args, **kw))
@@ -173,7 +174,7 @@ def test_a_release_needs_the_display_recording_when_the_overlay_changed(
     assert "release" not in world.work()
 
     verdict = tmp_path / "verdict.json"
-    for sha256, published in (("another", False), ("new", True)):
+    for sha256, published in (("another", False), (world.report("archive")["sha256"], True)):
         pipeline.write(verdict, {"pass": True, "complete": True, "archive": {"sha256": sha256}})
         ask(exclusion=str(verdict))
         assert ("release" in world.work()) is published
@@ -191,6 +192,83 @@ def test_a_release_that_was_not_pushed_leaves_nothing_behind(world: World) -> No
     world.fail, world.release = set(), world.push_release
     ask()
     assert world.work()[-1] == "install"
+
+
+def test_a_release_continues_when_the_agent_stopped_right_after_the_push(world: World) -> None:
+    world.commit("second")
+
+    def push_and_stop() -> None:
+        world.push_release()
+        raise SystemExit(143)
+
+    world.release = push_and_stop
+    ask()
+    with pytest.raises(SystemExit):
+        world.work()
+    world.commit("third")  # Main moves on before the agent starts again.
+    steps = world.work()
+    assert steps[:2] == ["build", "archive"] and "install" in steps
+    assert world.state(pipeline.RELEASES / "standalone-v0.1.1") == "passed"
+
+
+def test_a_tag_that_another_producer_pushed_first_is_not_ours(world: World) -> None:
+    world.commit("second")
+
+    def lose_the_race() -> None:
+        world.git(world.writer, "tag", "-a", "standalone-v0.1.1", "-m", "theirs")
+        world.git(world.writer, "push", "-q", "origin", "standalone-v0.1.1")
+        world.make_release()
+
+    world.release = lose_the_race
+    world.fail = {"release"}
+    ask()
+    world.work()
+    assert not (pipeline.RELEASES / "standalone-v0.1.1").exists()
+
+
+def test_a_release_follows_main_when_it_moves_during_the_candidate(world: World) -> None:
+    world.commit("second")
+
+    def main_moved() -> None:
+        world.release = world.push_release
+        world.commit("third")
+        raise pipeline.StepFailed("local HEAD must exactly equal remote main")
+
+    world.release = main_moved
+    ask()
+    assert world.work()[-1] == "install"
+    third = world.git(world.writer, "rev-parse", "HEAD")
+    assert world.git(pipeline.CHECKOUT, "rev-parse", "standalone-v0.1.1^") == third
+
+
+def test_a_request_during_a_job_is_kept(world: World) -> None:
+    world.commit("second")
+
+    def ask_again() -> None:
+        ask("retry")
+        world.push_release()
+
+    world.release = ask_again
+    ask()
+    assert pipeline.work_once()
+    assert pipeline.read(pipeline.REQUEST)["action"] == "retry"
+
+
+def test_the_previous_release_needs_its_verified_archive(world: World) -> None:
+    commit = world.commit("second")
+    folder = pipeline.RELEASES / "standalone-v0.1.0"
+    pipeline.newest()
+    assert pipeline.previous_release(commit) == "standalone-v0.1.0"
+    (folder / pipeline.ARCHIVE).write_text("changed")
+    with pytest.raises(pipeline.StepFailed, match="changed after"):
+        pipeline.previous_release(commit)
+
+    world.git(world.writer, "tag", "-a", "standalone-v0.2.0", "-m", "made elsewhere")
+    world.git(world.writer, "push", "-q", "origin", "standalone-v0.2.0")
+    newer = world.commit("third")
+    pipeline.newest()
+    with pytest.raises(pipeline.StepFailed, match=r"no verified archive of standalone-v0\.2\.0"):
+        pipeline.previous_release(newer)
 
 
 def test_a_stopped_or_failed_release_continues(world: World) -> None:
@@ -248,7 +326,7 @@ def test_the_service_is_not_replaced_while_an_agent_uses_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = [0.0]
-    readings = iter([1, 2, 3, 3, 3, 4, 4, 4, 4])
+    readings = iter([1, *range(2, 20), *[20] * 30, *[21] * 36])
     monkeypatch.setattr(pipeline.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(pipeline.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(pipeline, "traffic", lambda _: next(readings))
