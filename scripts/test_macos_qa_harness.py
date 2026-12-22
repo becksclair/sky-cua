@@ -92,7 +92,7 @@ def stage(tmp_path: Path) -> Callable[..., tuple[set[str], list[str]]]:
             cwd=tmp_path,
             env={
                 "HOME": str(tmp_path),
-                "PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin",
+                "PATH": f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/usr/bin/core_perl",
                 "MACOS_QA_SUITE": suite,
                 **env,
             },
