@@ -112,6 +112,11 @@ def test_drivable_needs_positive_evidence(
     assert (tmp_path / "calls").exists() == probe
 
 
+def test_host_defaults_to_local(tmp_path: Path) -> None:
+    result = run_harness(tmp_path, 'unset VERIFY_HOST; source "$1"; echo "$VERIFY_HOST"')
+    assert result.stdout.strip() == "local"
+
+
 def test_remote_cli_preserves_argv(tmp_path: Path) -> None:
     command = 'ssh() { echo "$4"; }; VERIFY_HOST=fixture; main cli get-app-state --name "A & B"'
     result = run_harness(tmp_path, command)
