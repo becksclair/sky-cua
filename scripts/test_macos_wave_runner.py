@@ -89,7 +89,7 @@ class FakeBox(SkyBox):
         for suite in job.suites:
             self.environments[suite] = env
             self.arguments[suite] = args
-        if self.meet and first not in run_wave.TIME_LIMITED_SUITES:
+        if self.meet and first not in run_wave.TIMED_SUITES:
             self.meet.wait(timeout=10)
         with self.lock:
             broken = {suite for suite in job.suites if suite in self.broken or suite in self.flaky}
@@ -327,6 +327,7 @@ def test_a_benchmark_measures_each_timed_suite_on_a_new_guest(tmp_path: Path) ->
     box = FakeBox(tmp_path)
     timed_suites = run_wave.TIMED_SUITES
     plan = _plan(only=("packaging", "dialogs", "appshot", *timed_suites), benchmark=True)
+    box.meet = threading.Barrier(2)
     code, summary = _wave(plan, box, tmp_path)
     assert code == 3 and summary["state"] == "incomplete"  # --only never proves a whole wave.
     assert max(map(len, box.overlaps)) == 2
