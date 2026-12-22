@@ -1,0 +1,22 @@
+[
+  {"query": "Verify the Linux MCP keyboard change against a real dialog.", "should_trigger": true},
+  {"query": "Does the isolated desktop still launch applications on its private display?", "should_trigger": true},
+  {"query": "Check the desktop tool list and doctor after my surface policy edit.", "should_trigger": true},
+  {"query": "Prove the new X11 drag path selects the whole entry.", "should_trigger": true},
+  {"query": "Exercise the changed AT-SPI set_value and activate handlers end to end.", "should_trigger": true},
+  {"query": "Can this checkout still crop an X11 screenshot to the requested window?", "should_trigger": true},
+  {"query": "Run a live regression check for Linux window enumeration.", "should_trigger": true},
+  {"query": "Verify Enter submits the edited field on the private Sky desktop.", "should_trigger": true},
+  {"query": "Test this branch's xpra teardown without disturbing my session.", "should_trigger": true},
+  {"query": "Check observe and pointer clicks together on the Linux desktop build.", "should_trigger": true},
+  {"query": "Run the headless harness unit tests only.", "should_trigger": false},
+  {"query": "Update the README example for desktop_keyboard.", "should_trigger": false},
+  {"query": "Check the browser extension's tab discovery.", "should_trigger": false},
+  {"query": "Verify Android phone typing in the emulator.", "should_trigger": false},
+  {"query": "Run the macOS accessibility permission suite.", "should_trigger": false},
+  {"query": "Review the isolated launch code without running anything.", "should_trigger": false},
+  {"query": "What does this saved doctor report mean?", "should_trigger": false},
+  {"query": "Measure compile time for the Rust workspace.", "should_trigger": false},
+  {"query": "Test the native Wayland portal approval flow.", "should_trigger": false},
+  {"query": "Use the installed desktop tools to open my calendar.", "should_trigger": false}
+]

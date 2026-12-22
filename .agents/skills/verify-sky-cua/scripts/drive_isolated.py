@@ -52,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--display", required=True)
     parser.add_argument("--repo-scripts", required=True, type=Path)
-    parser.add_argument("--journey", default="all", choices=["all", *JOURNEYS])
+    parser.add_argument("--journey", action="append", choices=["all", *JOURNEYS])
     parser.add_argument("--timeout", type=float, default=30.0)
     return parser.parse_args()
 
@@ -223,6 +223,8 @@ class Recorder:
             "images": saved,
             "response": slim,
         }
+        if name in {"observe", "capture_desktop"} and not saved:
+            self.check(f"{name} saved image evidence", False)
         with self.steps_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
@@ -255,7 +257,13 @@ class Driver:
         response = self.call(
             "list_resources", {"surface": "desktop", "resource": "windows"}, log=False
         )
-        return marker in json.dumps(result_of(response)), response
+        windows = result_of(response).get("windows")
+        if response.get("isError") or not isinstance(windows, list):
+            self.rec.log_call(
+                "list_resources", {"surface": "desktop", "resource": "windows"}, response
+            )
+            raise RuntimeError("list_resources did not return a window list")
+        return any(window.get("title") == marker for window in windows), response
 
     # ---------------------------------------------------------------- journeys
 
@@ -269,6 +277,9 @@ class Driver:
             "tools/list advertises the desktop tools",
             {
                 "desktop_launch_app",
+                "list_resources",
+                "capture_desktop",
+                "desktop_pointer",
                 "observe",
                 "desktop_keyboard",
                 "desktop_set_value",
@@ -284,8 +295,10 @@ class Driver:
         )
         doctor = self.call("doctor", {})
         self.rec.check("doctor returned without isError", not doctor.get("isError"))
+        env = result_of(doctor).get("environment", {})
+        self.rec.check("doctor reports session_kind x11", env.get("session_kind") == "x11")
         self.rec.check(
-            "doctor reports session_kind x11", first(result_of(doctor), "session_kind") == "x11"
+            "doctor reports the private display", env.get("display") == self.args.display
         )
 
     def open_dialog(self) -> tuple[str, dict[str, Any], Path, Path] | None:
@@ -322,7 +335,7 @@ class Driver:
         if self.rec.check("zenity process found under the launched shell", bool(zenity), zenity):
             self.live_pids.extend(zenity)
             env = environ_of(zenity[0])
-            user_bus = f"unix:path={os.environ.get('XDG_RUNTIME_DIR', '/run/user/1000')}/bus"
+            user_bus = f"unix:path={os.environ['XDG_RUNTIME_DIR']}/bus"
             self.rec.check(
                 "app DISPLAY is the private display",
                 env.get("DISPLAY") == self.args.display,
@@ -335,7 +348,8 @@ class Driver:
             )
             self.rec.check(
                 "app session bus is private, not the user's",
-                env.get("DBUS_SESSION_BUS_ADDRESS") not in (None, user_bus),
+                bool(env.get("DBUS_SESSION_BUS_ADDRESS"))
+                and not env["DBUS_SESSION_BUS_ADDRESS"].startswith(user_bus),
                 env.get("DBUS_SESSION_BUS_ADDRESS"),
             )
         hosts = host_display_report(marker, self.args.display)
@@ -348,9 +362,10 @@ class Driver:
         observation = self.call("observe", {"surface": "desktop", "window_title": marker})
         entry = find_element(observation, is_entry)
         self.rec.check(
-            "observe returned an appshot_id, snapshot_id, and the entry element",
+            "observe matched the dialog with appshot_id, snapshot_id and entry",
             bool(
-                first(result_of(observation), "appshot_id")
+                result_of(observation).get("title") == marker
+                and result_of(observation).get("appshot_id")
                 and first(result_of(observation), "snapshot_id")
                 and entry
             ),
@@ -365,7 +380,7 @@ class Driver:
         deadline = time.monotonic() + self.args.timeout
         while time.monotonic() < deadline and not rc_file.exists():
             time.sleep(0.25)
-        written = out_file.read_text().strip() if out_file.exists() else None
+        written = out_file.read_text().removesuffix("\n") if out_file.exists() else None
         exit_code = rc_file.read_text().strip() if rc_file.exists() else None
         self.rec.check("side effect: zenity printed exactly the token", written == token, written)
         self.rec.check("side effect: zenity exited 0 (OK accepted)", exit_code == "0", exit_code)
@@ -499,7 +514,9 @@ class Driver:
         self.rec.check(
             "window capture is cropped to the dialog's bounds",
             window["role"] == "target_window_crop"
-            and all(rect.get(k) == bounds.get(k) for k in ("x", "y", "width", "height")),
+            and all(
+                k in bounds and rect.get(k) == bounds[k] for k in ("x", "y", "width", "height")
+            ),
             {"capture": rect, "observed_bounds": bounds},
         )
         observation = self.call("observe", {"surface": "desktop", "window_title": marker})
@@ -635,7 +652,11 @@ def main() -> int:
         gate_deploy=False,
     )
     driver = Driver(args, client, rec)
-    selected = JOURNEYS if args.journey == "all" else (args.journey,)
+    selected = (
+        JOURNEYS
+        if not args.journey or "all" in args.journey
+        else tuple(dict.fromkeys(args.journey))
+    )
     try:
         client.initialize()
         for journey in selected:
