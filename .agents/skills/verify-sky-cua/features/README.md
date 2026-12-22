@@ -15,5 +15,6 @@ Every app journey needs changed text in a fresh observation, exact token output,
 exit 0 and a successful window list showing the dialog gone. The pointer fixture
 uses measured fractions of a fixed Zenity layout. Inspect its saved crop on a
 miss. Report unqueryable displays and unexercised operations separately.
-These journeys do not establish Wayland, other platforms, secondary clicks,
+The harness disables the cursor overlay to protect the regular service’s socket.
+These journeys do not cover the overlay, Wayland, other platforms, secondary clicks,
 scrolling or cross-window drags.
