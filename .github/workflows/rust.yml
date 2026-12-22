@@ -126,8 +126,40 @@ jobs:
         with:
           tool: nextest,just
 
+      # `main` compiles these crates from scratch and keeps them. Other runs compile only
+      # what depends on a file that differs. See scripts/ci_workspace_build.py.
+      - &find-build
+        id: build
+        name: Find the build of main
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/workspace-build.tar
+          key: workspace-build-${{ runner.os }}-${{ github.sha }}
+          restore-keys: workspace-build-${{ runner.os }}-
+
+      - &reuse-build
+        name: Reuse the build of main
+        if: steps.build.outputs.cache-matched-key
+        shell: bash
+        run: python3 scripts/ci_workspace_build.py restore "$RUNNER_TEMP/workspace-build.tar"
+
       - name: Run Rust tests (Linux)
         run: just verify-rust-test-linux
+
+      - &pack-build
+        name: Pack the build of main
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: python3 scripts/ci_workspace_build.py save "$RUNNER_TEMP/workspace-build.tar"
+
+      - &keep-build
+        name: Keep the build of main
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/workspace-build.tar
+          key: workspace-build-${{ runner.os }}-${{ github.sha }}
 
   macos-clippy:
     runs-on: macos-latest
@@ -181,8 +213,16 @@ jobs:
         with:
           tool: nextest,just
 
+      - *find-build
+
+      - *reuse-build
+
       - name: Run Rust tests (macOS)
         run: just verify-rust-test-macos
+
+      - *pack-build
+
+      - *keep-build
 
   windows-clippy:
     runs-on: windows-latest
@@ -242,6 +282,14 @@ jobs:
         with:
           tool: nextest,just
 
+      - *find-build
+
+      - *reuse-build
+
       - name: Run Rust tests (Windows)
         run: just verify-rust-test-windows
+
+      - *pack-build
+
+      - *keep-build
 
