@@ -1,0 +1,261 @@
+"""The background pipeline against a real Git remote, with every slow step replaced."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import macos_pipeline as pipeline
+
+GIT = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+
+
+class World:
+    """A remote, the pipeline's own checkout and a log of the steps that ran."""
+
+    def __init__(self, folder: Path):
+        self.origin, self.writer = folder / "origin.git", folder / "writer"
+        self.steps: list[str] = []
+        self.waves: list[list[str]] = []
+        self.fail: set[str] = set()
+        self.exclusion_due = False
+        self.release: Callable[[], None] = self.push_release
+        self.run("git", "init", "-q", "--bare", "-b", "main", self.origin)
+        self.run("git", "clone", "-q", self.origin, self.writer)
+        self.commit("first")
+        self.git(self.writer, "tag", "-a", "standalone-v0.1.0", "-m", "old")
+        self.git(self.writer, "push", "-q", "origin", "standalone-v0.1.0")
+        self.git(self.writer, "clone", "-q", str(self.origin), str(pipeline.CHECKOUT))
+        (pipeline.CHECKOUT / "dist").mkdir()
+        (pipeline.CHECKOUT / ".git/info/exclude").write_text("dist\n")
+        (pipeline.CHECKOUT / "dist" / pipeline.ARCHIVE).write_text("archive")
+        old = pipeline.RELEASES / "standalone-v0.1.0"
+        pipeline.write(old / "result.json", {"state": "passed"})
+        (old / pipeline.ARCHIVE).write_text("old")
+        pipeline.write(pipeline.CONFIG, {"inputs": {}})
+
+    @staticmethod
+    def run(*command: str | Path) -> str:
+        return subprocess.check_output(command, text=True).strip()
+
+    def git(self, folder: Path, *args: str) -> str:
+        return self.run(*GIT, "-C", str(folder), *args)
+
+    def commit(self, name: str) -> str:
+        if name != "first":
+            self.git(self.writer, "pull", "-q", "--ff-only", "origin", "main")
+        (self.writer / "file").write_text(name)
+        self.git(self.writer, "add", "file")
+        self.git(self.writer, "commit", "-q", "-m", name)
+        self.git(self.writer, "push", "-q", "origin", "main")
+        return self.git(self.writer, "rev-parse", "HEAD")
+
+    def make_release(self) -> None:
+        self.git(pipeline.CHECKOUT, "commit", "-q", "--allow-empty", "-m", "Release")
+        self.git(pipeline.CHECKOUT, "tag", "-a", "standalone-v0.1.1", "-m", "new")
+
+    def push_release(self) -> None:
+        self.make_release()
+        self.git(pipeline.CHECKOUT, "push", "-q", "origin", "main", "standalone-v0.1.1")
+
+    def step(self, job: pipeline.Job, name: str, command: Sequence[Any], **_: Any) -> Path:
+        self.steps.append(name)
+        job.result["seconds"][name] = 1.0
+        if name == "release":
+            self.release()
+        if name == "archive":
+            due = {"exclusion": ["changed rust_service"]} if self.exclusion_due else {}
+            comparison = {"component_comparison": {"required_suites": due}}
+            pipeline.write(job.folder / "archive.json", {"sha256": "new", **comparison})
+        if name == "wave":
+            command = [str(part) for part in command]
+            self.waves.append(command)
+            pipeline.write(Path(command[command.index("--output") + 1]) / "wave.json", {})
+        if name in self.fail:
+            raise pipeline.StepFailed(f"{name} exited 1")
+        return job.folder / f"{name}.json"
+
+    def lifecycle(self, job: pipeline.Job) -> None:
+        self.steps.append("lifecycle")
+        (job.folder / "lifecycle").mkdir(exist_ok=True)
+
+    def work(self) -> list[str]:
+        self.steps.clear()
+        while pipeline.work_once():
+            pass
+        return list(self.steps)
+
+    def state(self, folder: Path) -> str:
+        return json.loads((folder / "result.json").read_text())["state"]
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    state = tmp_path / "state"
+    for name, path in {
+        "STATE": state,
+        "CHECKOUT": state / "checkout",
+        "CANDIDATES": state / "candidates",
+        "RELEASES": state / "releases",
+        "CONFIG": state / "config.json",
+        "REQUEST": state / "request.json",
+        "LAST_WAVE": state / "last-wave.json",
+    }.items():
+        monkeypatch.setattr(pipeline, name, path)
+    state.mkdir()
+    made = World(tmp_path)
+    monkeypatch.setattr(pipeline.Job, "step", lambda *args, **kw: made.step(*args, **kw))
+    monkeypatch.setattr(pipeline, "report", lambda *_: None)
+    monkeypatch.setattr(pipeline, "check_lifecycle", lambda job, *_: made.lifecycle(job))
+    monkeypatch.setattr(pipeline, "install_here", lambda *_: made.steps.append("install"))
+    monkeypatch.setattr(os, "execv", lambda *_: None)
+    return made
+
+
+def ask(action: str = "release", **details: Any) -> None:
+    pipeline.write(pipeline.REQUEST, {"action": action, "at": 1, "version": ["--patch"], **details})
+
+
+def test_every_new_commit_is_tested_once_and_its_release_reuses_the_wave(world: World) -> None:
+    assert world.work() == [], "the released commit needs no candidate"
+    commit = world.commit("second")
+    assert world.work() == ["build", "archive", "wave"]
+    assert world.work() == []
+
+    ask()
+    fresh = ["release", "build", "archive", "lifecycle", "wave", "install"]
+    assert world.work() == fresh
+    assert world.state(pipeline.RELEASES / "standalone-v0.1.1") == "passed"
+    wave = world.waves[-1]
+    tested = pipeline.CANDIDATES / commit / "wave-01/wave.json"
+    assert wave[wave.index("--reuse-from") + 1] == str(tested)
+    assert wave[wave.index("--expected") + 1] == "standalone-v0.1.1"
+    assert not (pipeline.RELEASES / "standalone-v0.1.1/lifecycle").exists()
+    assert world.work() == [], "the release commit itself is no new candidate"
+
+
+def test_a_failed_candidate_waits_for_a_request_and_continues_from_its_own_wave(
+    world: World,
+) -> None:
+    commit = world.commit("second")
+    world.fail = {"wave"}
+    world.work()
+    assert world.state(pipeline.CANDIDATES / commit) == "failed"
+    assert world.work() == []
+
+    ask()
+    assert "release" not in world.work(), "a failed candidate was published"
+    assert not pipeline.REQUEST.exists()
+
+    world.fail = set()
+    ask("retry")
+    assert world.work() == ["build", "archive", "wave"]
+    wave = world.waves[-1]
+    assert wave[wave.index("--reuse-from") + 1].endswith("wave-02/wave.json")
+    assert world.state(pipeline.CANDIDATES / commit) == "passed"
+
+
+def test_a_release_needs_the_display_recording_when_the_overlay_changed(
+    world: World, tmp_path: Path
+) -> None:
+    world.exclusion_due = True
+    world.commit("second")
+    ask()
+    assert "release" not in world.work()
+
+    verdict = tmp_path / "verdict.json"
+    for sha256, published in (("another", False), ("new", True)):
+        pipeline.write(verdict, {"pass": True, "complete": True, "archive": {"sha256": sha256}})
+        ask(exclusion=str(verdict))
+        assert ("release" in world.work()) is published
+
+
+def test_a_release_that_was_not_pushed_leaves_nothing_behind(world: World) -> None:
+    commit = world.commit("second")
+    world.release = world.make_release
+    world.fail = {"release"}
+    ask()
+    assert world.work()[-1] == "release"
+    assert pipeline.git("rev-parse", "HEAD") == commit
+    assert pipeline.git("tag", "--list", "standalone-v0.1.1") == ""
+
+    world.fail, world.release = set(), world.push_release
+    ask()
+    assert world.work()[-1] == "install"
+
+
+def test_a_stopped_or_failed_release_continues(world: World) -> None:
+    world.commit("second")
+    world.fail = {"archive"}
+    world.work()
+    world.fail = set()
+    ask("retry")
+    world.work()
+    ask()
+    world.fail = {"wave"}
+    world.work()
+    folder = pipeline.RELEASES / "standalone-v0.1.1"
+    assert world.state(folder) == "failed"
+    world.fail = set()
+    ask()
+    assert world.work()[-1] == "install"
+
+    pipeline.write(folder / "result.json", {"state": "running"})
+    world.commit("third")
+    steps = world.work()
+    assert steps.index("install") < steps.index("wave", steps.index("install"))
+
+
+def test_stopping_the_agent_lets_the_running_step_clean_up(
+    tmp_path: Path,
+) -> None:
+    ready, cleaned = tmp_path / "ready", tmp_path / "cleaned"
+    program = (
+        "import signal, sys, time, pathlib\n"
+        "def stop(*_):\n    pathlib.Path(sys.argv[2]).touch()\n    sys.exit(1)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "pathlib.Path(sys.argv[1]).touch()\ntime.sleep(30)\n"
+    )
+    job = pipeline.Job(tmp_path / "job", "commit")
+    earlier = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    def stop() -> None:
+        while not ready.exists():
+            threading.Event().wait(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=stop, daemon=True).start()
+    try:
+        with pytest.raises(SystemExit):
+            command = (sys.executable, "-c", program, ready, cleaned)
+            job.step("wave", command, cwd=tmp_path)
+    finally:
+        signal.signal(signal.SIGTERM, earlier)
+    assert cleaned.exists()
+    assert json.loads((job.folder / "result.json").read_text())["state"] == "running"
+
+
+def test_the_service_is_not_replaced_while_an_agent_uses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    readings = iter([1, 2, 3, 3, 3, 4, 4, 4, 4])
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(pipeline, "traffic", lambda _: next(readings))
+    pipeline.wait_until_idle(7)
+    assert next(readings, None) is None
+
+    busy = iter(range(10_000))
+    monkeypatch.setattr(pipeline, "traffic", lambda _: next(busy))
+    with pytest.raises(pipeline.StepFailed, match="kept using"):
+        pipeline.wait_until_idle(7)

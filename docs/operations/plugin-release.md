@@ -13,6 +13,8 @@ and one release pipeline; there is no marketplace publish step:
   safety and identity, then install it into an isolated temporary home.
 - `scripts/verify_darwin_release.py` — compare an Apple Silicon archive with
   the producer revision, guest receipts and an optional installed tree.
+- `scripts/macos_pipeline.py` — test each commit on `main` in the background and
+  release a tested one for Apple Silicon.
 
 ## Core invariant
 
@@ -290,9 +292,13 @@ not qualify.
 
 For repeatable builds, keep the toolchain, signing settings and absolute
 build paths stable. Use a clean staging directory at the same path for each
-build and retain its outputs separately. A different linker UUID or signing
-timestamp changes the signed bytes. Never strip or replace these to make
-the comparison pass.
+build and retain its outputs separately. A different linker UUID changes the
+signed bytes. Never strip or replace it to make the comparison pass.
+
+A certificate signature also contains the time it was made. The producer
+therefore signs each service app once and keeps it in `target/signed`. A
+release built in the candidate's checkout gets the signature that was tested,
+as long as the unsigned app and the certificate are the same.
 
 **Always run fresh on the release.** Keep all required release gates. Verify
 the published tag, package provenance, checksums and signatures. Test clean
@@ -496,6 +502,56 @@ interruption with stale-basis refusal and bounded `settle_ms` resume, `revise`
 mid-soak `sky-cua-service` restarts, followed by an idle cooldown window. It
 writes per-cycle and idle telemetry to `evidence/soak-samples.jsonl` and the
 aggregate leak/idle verdict to `evidence/soak-summary.json`.
+
+### Background candidates and Apple Silicon releases
+
+`scripts/macos_pipeline.py` runs the steps above without anyone waiting for
+them. A LaunchAgent on the release Mac looks for a new commit on `main` every
+two minutes, builds it and runs the wave, one commit at a time. If several
+commits land during a wave, only the newest is tested next. A wave uses up to
+two guests while the Mac is in use. GitHub shows the outcome beside the commit
+as `macos-qa`.
+
+```bash
+python3.14 scripts/macos_pipeline.py status
+python3.14 scripts/macos_pipeline.py release --patch
+python3.14 scripts/macos_pipeline.py retry
+```
+
+`release` works on the newest commit of `main`. It waits for a running
+candidate and publishes nothing unless that candidate passed. Then it:
+
+1. runs `install.py release`, which verifies again, commits the version and
+   pushes the tag
+2. builds the tag and requires a matching `candidate_comparison`
+3. installs, rolls back, restores and reinstalls in a throwaway home, checks
+   every installed file and runs the installed transcript
+4. runs the wave on the tagged archive, where every suite with unchanged inputs
+   reuses the candidate's result
+5. waits until no agent uses the installed service, installs the release on
+   this Mac, restarts the service and runs `doctor`
+
+A failed candidate or release stays failed until `retry` or `release` asks for
+it again. It then continues from its own last wave. If the comparison with the
+previous release requires `exclusion`, record it on the candidate's archive and
+pass its verdict with `--exclusion`.
+
+**Set up.** Give every input from the table above once. The previous release is
+the starting point for the upgrade and rollback checks.
+
+```bash
+python3.14 scripts/macos_pipeline.py setup \
+  --previous standalone-v0.12.22 "$archive" \
+  --input MACOS_QA_CHROMIUM_APP="/Applications/Brave Browser.app" \
+  --input MACOS_QA_ELECTRON_ZIP="$inputs/electron.zip"
+```
+
+Everything is under `~/.local/state/sky-cua/pipeline`: the checkout, each
+result with its logs, `pipeline.log` and the settings. Do not work in that
+checkout. The agent resets it. Commands run in the LaunchAgent because a shell
+from SSH cannot use the signing key. To stop it, run
+`launchctl bootout gui/$(id -u)/dev.bex.sky-cua.pipeline`. A running wave then
+releases its guests first.
 
 ### Consumer contract and local evidence
 
