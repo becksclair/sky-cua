@@ -129,7 +129,7 @@ def ask(action: str = "release", **details: Any) -> None:
 def test_every_new_commit_is_tested_once_and_its_release_reuses_the_wave(world: World) -> None:
     assert world.work() == [], "the released commit needs no candidate"
     commit = world.commit("second")
-    assert world.work() == ["build", "archive", "wave"]
+    assert world.work() == [*pipeline.CHECKS, "build", "archive", "wave"]
     assert world.work() == []
 
     ask()
@@ -159,7 +159,7 @@ def test_a_failed_candidate_waits_for_a_request_and_continues_from_its_own_wave(
 
     world.fail = set()
     ask("retry")
-    assert world.work() == ["build", "archive", "wave"]
+    assert world.work() == [*pipeline.CHECKS, "build", "archive", "wave"]
     wave = world.waves[-1]
     assert wave[wave.index("--reuse-from") + 1].endswith("wave-02/wave.json")
     assert world.state(pipeline.CANDIDATES / commit) == "passed"
@@ -170,7 +170,7 @@ def test_the_display_is_recorded_when_the_overlay_changed(world: World) -> None:
     world.commit("second")
     world.fail = {"exclusion"}
     ask()
-    assert world.work() == ["build", "archive", "wave", "exclusion"]
+    assert world.work() == [*pipeline.CHECKS, "build", "archive", "wave", "exclusion"]
 
     world.fail = set()
     ask()
@@ -392,6 +392,33 @@ def test_stopping_the_agent_lets_the_running_step_clean_up(
         signal.signal(signal.SIGTERM, earlier)
     assert cleaned.exists()
     assert json.loads((job.folder / "result.json").read_text())["state"] == "running"
+
+
+def test_an_installation_replaces_the_running_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from macos_qa import packaging
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(pipeline, "wait_until_idle", lambda _: None)
+    monkeypatch.setattr(pipeline.Job, "step", lambda *_, **__: None)
+    monkeypatch.setattr(pipeline.Job, "verify", lambda *_: None)
+    program = tmp_path / ".local/share/sky-cua/service"
+    with subprocess.Popen(["sleep", "60"]) as old:
+
+        def executable(pid: int) -> Path:
+            assert pid != old.pid, "macOS cannot name a program whose file was deleted"
+            return program
+
+        monkeypatch.setattr(packaging, "executable", executable)
+        monkeypatch.setattr(
+            packaging, "service_pid", lambda _: old.pid if old.poll() is None else 7
+        )
+        try:
+            pipeline.install_here(pipeline.Job(tmp_path / "job", "commit"), tmp_path, "tag")
+            assert old.returncode == -signal.SIGTERM
+        finally:
+            old.kill()
 
 
 def test_the_service_is_not_replaced_while_an_agent_uses_it(

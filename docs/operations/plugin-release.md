@@ -509,8 +509,9 @@ aggregate leak/idle verdict to `evidence/soak-summary.json`.
 
 `scripts/macos_pipeline.py` runs the steps above without anyone waiting for
 them. A LaunchAgent on the release Mac looks for a new commit on `main` every
-two minutes, builds it and runs the wave, one commit at a time. If several
-commits land during a wave, only the newest is tested next. A wave uses up to
+two minutes, runs the checks of `install.py release`, builds it and runs the wave,
+one commit at a time. If several commits land during a wave, only the newest is
+tested next. A wave uses up to
 two guests while the Mac is in use. GitHub shows the outcome beside the commit
 as `macos-qa`.
 
