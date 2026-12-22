@@ -420,8 +420,9 @@ def latency(repetitions: int = 5) -> None:
         times: dict[str, list[float]] = {name: [] for name in endpoints}
         failures: Counter[str] = Counter()
         base_has_observation: bool | None = None
-        # A guest is busy for minutes after it starts.
-        wait_for(lambda: os.getloadavg()[0] < 3, "an idle guest", 420)
+        if repetitions > 5:
+            # A benchmark needs an idle guest, which takes minutes after it starts.
+            wait_for(lambda: os.getloadavg()[0] < 3, "an idle guest", 420)
         started = {"time": time.time(), "load": os.getloadavg()}
         for index in range(WARMUP + repetitions):
             for name in sorted(endpoints, reverse=bool(index % 2)):

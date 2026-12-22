@@ -47,6 +47,14 @@ need() {
 }
 needed() { [[ $needs == *" $1 "* ]]; }
 
+# These time the code in their test binaries, so they need a release build of it.
+if selected operator preview-regions; then
+    for suite in "${suites[@]}"; do
+        [[ $suite == operator || $suite == preview-regions ]] ||
+            fail "operator and preview-regions measure a release build. Run them without $suite." 2
+    done
+fi
+
 # Suites that drive the desktop through a private daemon rather than an archive.
 daemon=(sky-cua-client sky-cua-service sky-cua-overlay-host)
 for suite in "${suites[@]}"; do
@@ -79,14 +87,10 @@ for suite in "${suites[@]}"; do
             ;;
         preview) need tests service-tests sky-cua-overlay-host ExclusionFixture OverlayFixture ;;
         operator)
-            # Reading and encoding time is part of the measurement.
-            ((${#suites[@]} == 1)) || fail "operator measures a release build. Run it alone." 2
             need tests service-tests Fixture Operator
             ;;
         operator-soak) need archive Fixture Operator ;;
         preview-regions)
-            # Encoding time is part of the measurement.
-            ((${#suites[@]} == 1)) || fail "preview-regions measures a release build. Run it alone." 2
             need tests RegionStage RegionTransfer
             ;;
         appshot-fence)

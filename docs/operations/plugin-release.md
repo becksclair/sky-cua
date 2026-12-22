@@ -388,17 +388,25 @@ python3 scripts/macos_qa/run_wave.py --dry-run --json \
   --archive "$archive" --expected "$expected" --reuse-from "$earlier/wave.json"
 ```
 
-Then repeat the command without `--dry-run`. The wave has two phases:
+Then repeat the command without `--dry-run`. The wave has three phases:
 
-1. **Functional suites** use up to two guests, each leased by its own worktree.
-   `--max-functional-guests 1` uses one. The second worktree is temporary
-   unless `--lane` names one.
-2. **Timed suites** start after both guests are released and no functional
-   suite has failed. `sequence`, `checked-effects`, `effects`,
-   `fast-actions`, `operator`, `appshot-fence`, `preview-regions` and
-   `native-timing` each run alone in a new guest. The runner waits for a host without other
-   virtual machines and with a load below 75% of its cores. It rejects a result
-   if another one ran beside it.
+1. **Shared guests.** Most suites use up to two guests, each leased by its own
+   worktree. `--max-functional-guests 1` uses one. The second worktree is
+   temporary unless `--lane` names one.
+2. **Time limits.** `sequence`, `fast-actions` and `native-timing` fail when
+   something takes too long, so no other suite of the wave runs beside them.
+   Other work on the Mac can only make a limit harder to meet, so a pass
+   stands and the wave does not wait for an idle host.
+3. **Second try.** Every suite that failed runs once more on a new guest.
+   `wave.json` keeps the first result under `retried`. Read it: a suite that
+   needs a second try has a bug, in the suite or in the product.
+
+`--benchmark` also measures `sequence`, `checked-effects`, `effects`,
+`fast-actions`, `operator`, `appshot-fence`, `preview-regions` and
+`native-timing` one at a time, each in a new guest. It waits for a host without
+other virtual machines and with a load below 75% of its cores, and rejects a
+result if another one ran beside it. Publish latency only from such a wave. A
+default wave proves pass or fail, and its timings are not comparable.
 
 Start from a clean commit and leave both worktrees alone until the wave ends.
 The wave runs its own copy of the archive. It rejects a result if the worktree
@@ -422,12 +430,12 @@ below. The plan and `wave.json` list every suite that the wave leaves out as
 | Default (`run_wave.py`) | Pull requests, candidates, and release waves | Every suite in `WAVE` (including `native-timing` and `preview-regions`) | 5 warm repetitions + every fault case |
 | `--benchmark` | Published latency tails and statistical benchmarks | Every suite in `WAVE` | 100 warm repetitions + every fault case |
 
-There is no deferred-suite mode: the default wave runs every functional suite,
-every timed solo suite, and every fault case. Pass `--benchmark` only when you
+There is no deferred-suite mode: the default wave runs every suite and every
+fault case. Pass `--benchmark` only when you
 need 100-repetition statistical tails for `sequence`, `checked-effects`, and
 `appshot-fence`. A passing `--benchmark` (100-rep) result satisfies a default
 (5-rep) wave on reuse, whereas a 5-rep result reruns when `--benchmark` is
-requested. The total time depends on what can be reused, which
+requested, as does every timed suite that a default wave ran. The total time depends on what can be reused, which
 `estimated_guest_seconds` in the plan shows before you start.
 
 **Inputs.** Set these to the same files that earlier runs used. The runner
@@ -440,11 +448,13 @@ passes each suite only the ones it declares.
 | `MACOS_QA_FENCE_BASE` | `appshot-fence` |
 | `MACOS_QA_NODE_ONLY`, `MACOS_QA_CODEX_BINARY` | `upgrade-denied`, `upgrade` |
 
-**Permissions.** `cua-screen-only`, `upgrade`, `cua` and `launch` need a
-person or a guest specialist to approve the app in the guest.
-`--consent-command` names a program that gets `screen-recording` or
-`accessibility` as its argument and exits zero once that is approved. Without
-it, those suites end as `needs-consent` and the wave stays incomplete.
+**Permissions.** `cua-screen-only`, `upgrade`, `cua` and `launch` need the app
+approved in the guest. `scripts/macos_qa/approve_in_guest.py` writes the entry
+that the switch in System Settings writes, bound to the app's code signature.
+It refuses to run outside a Sky Box guest. The suites then check with the
+service which permissions it has. `--consent-command` names another program
+that gets `screen-recording` or `accessibility` as its argument and exits zero
+once that is approved. If it fails, those suites end as `needs-consent`.
 
 **Reuse.** A result carries over only if the component comparison allows it and
 the repetitions, external inputs, guest image and evidence digest match. Timed
@@ -461,7 +471,7 @@ pass its own `wave.json` with the same archive.
 | 0 | Every suite passed or was reused |
 | 1 | A suite failed, a guest could not be released or the archive changed |
 | 2 | Refused before any guest started |
-| 3 | Incomplete: an approval is missing, the host was never quiet or `--only` was used |
+| 3 | Incomplete: an approval is missing, a benchmark never got a quiet host or `--only` was used |
 
 #### Opt-in standalone operator soak (`operator-soak`)
 

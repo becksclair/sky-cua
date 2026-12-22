@@ -307,7 +307,10 @@ def verify_browse() -> None:
         def previous_desktop():
             config.write_text("")
             install_payload(root / "previous")
-            assert not (install / "browser/browser-client.mjs").exists()
+            # Old desktop-only releases shipped no Browser client.
+            client = Path("browser/browser-client.mjs")
+            shipped = (root / "previous/sky-cua-darwin-arm64" / client).exists()
+            assert (install / client).exists() == shipped
             desktop_env = {**env, "SKY_CUA_SURFACES": "desktop"}
             desktop_env.pop("SKY_CUA_CODEX_BROWSER_SOCKET_PATH")
             subprocess.run(

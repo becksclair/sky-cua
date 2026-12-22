@@ -204,6 +204,7 @@ HARNESS_OWNERS = {
             ("BrowseToolbar.swift", "browse.mjs", "browse.py", "browse_profiles.py"),
             ("browse",),
         ),
+        (("approve_in_guest.py",), ("cua", "cua-screen-only", "launch", "upgrade")),
         (("checked_effects.py",), ("checked-effects",)),
         (("ColdCover.swift", "cold.html", "cold.py"), ("cold",)),
         (("CompactContext.swift",), ("compact-context",)),
