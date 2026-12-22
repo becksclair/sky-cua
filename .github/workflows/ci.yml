@@ -30,53 +30,14 @@ jobs:
         with:
           fetch-depth: 2
 
-      # `just verify-changed` mirrors these lists.
+      # `just verify-changed` reads the same table.
       - name: Choose the gates
         id: lanes
+        shell: bash
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
-        run: |
-          case $EVENT in
-            pull_request) base=HEAD^1 ;;
-            push)
-              base=$BEFORE
-              # A new or rewritten branch has no usable base. Run everything.
-              git fetch --quiet --depth=1 origin "$base" || base=
-              ;;
-            *) base= ;;
-          esac
-
-          lane() {
-            local name=$1 run=true
-            shift
-            if [[ -n $base ]] && git diff --quiet "$base" HEAD -- "$@"; then run=false; fi
-            echo "$name=$run" | tee -a "$GITHUB_OUTPUT"
-          }
-
-          lane rust \
-            crates docs/runtime/fixtures/phone-control-v2 packages/browser-use/fixtures \
-            resources bin/sky-cua-client Cargo.toml Cargo.lock .cargo rust-toolchain.toml \
-            .config/nextest.toml justfile scripts/ci_workspace_build.py \
-            .github/workflows/rust.yml .github/workflows/ci.yml
-
-          # Contract tests read most of the tree: model docs, plugin and standalone
-          # packaging, env-key parity, workspace dependencies, overlay fixtures and
-          # agent guides.
-          lane python \
-            scripts pyproject.toml uv.lock install.py justfile packages runtime skills \
-            resources opencode/.mcp.json opencode/resources/app-instructions goals specs \
-            prds rfcs archive/plans assets bin \
-            android/phone-companion/app/src/main/java/com/skycua/phonecompanion \
-            android/phone-companion/app/src/test/resources/overlay \
-            ':(glob)android/phone-companion/**/*.kts' docs plans .agents .config \
-            .github/workflows .mcp.json .codex-plugin .claude-plugin Cargo.toml Cargo.lock \
-            .cargo crates mise.toml '*.md'
-
-          lane js \
-            packages runtime/cua-node resources \
-            crates/sky-cua-platform/tests/fixtures/service-protocol-cua-js.json \
-            justfile .github/workflows/js.yml .github/workflows/ci.yml
+        run: python3 scripts/verify_lanes.py ci | tee -a "$GITHUB_OUTPUT"
 
   rust:
     needs: changes
