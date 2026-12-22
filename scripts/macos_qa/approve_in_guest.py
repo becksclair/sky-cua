@@ -2,8 +2,9 @@
 
 Usage: approve_in_guest.py screen-recording|accessibility
 
-This writes the entry that the switch in System Settings writes, bound to the same code
-signature. It works only inside a virtual machine that Sky Box leased to this worktree,
+This writes what the switch in System Settings writes, bound to the same code signature.
+For screen recording it also records the answer to the dialog that macOS shows at the
+first capture. It works only inside a virtual machine that Sky Box leased to this worktree,
 whose image has System Integrity Protection off. The suites then check with the service
 itself which permissions it has.
 """
@@ -37,6 +38,20 @@ sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "
         (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags)
     VALUES ('$1', '$client', 0, 2, 2, 1, X'$code', 0);"
 sudo -n launchctl kickstart -k system/com.apple.tccd.system
+
+if [[ $1 == kTCCServiceScreenCapture ]]; then
+    program=$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+    now=$(date -u "+%Y-%m-%d %H:%M:%S +0000")
+    later=$(date -u -v+30d "+%Y-%m-%d %H:%M:%S +0000")
+    defaults write "$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals" \
+        "$program" -dict \
+        kScreenCaptureAlertableUsageCount -int 1 \
+        kScreenCaptureApprovalLastAlerted -date "$now" \
+        kScreenCaptureApprovalLastUsed -date "$now" \
+        kScreenCapturePrivacyHintDate -date "$later" \
+        kScreenCapturePrivacyHintPolicy -int 2592000
+    killall replayd 2>/dev/null || true
+fi
 echo "Approved $1 for $client"
 """
 
