@@ -320,6 +320,11 @@ def run_effects(repetitions: int, *, stages: bool, paired: bool, block: int) -> 
             planner="none",
         )
         (EVIDENCE / "conditions.json").write_text(json.dumps(metadata))
+
+        def stacked(case: str) -> bool:
+            order = [w["id"] for w in sample()["windows"] if w["pid"] == pid and w["layer"] == 0]
+            return len(order) == 2 and order[int(case == "covered")] == visible.owner
+
         rng = random.Random(SEED + block)
         attempts = []
         for pair in range(repetitions + 1):
@@ -363,10 +368,8 @@ def run_effects(repetitions: int, *, stages: bool, paired: bool, block: int) -> 
                     assert rpc(visible.endpoint, "hide_agent_cursor")["type"] == "hide_agent_cursor"
                 state = command(case)
                 assert not state["hits"] and state["display"] == metadata["display"]
-                order = [
-                    w["id"] for w in sample()["windows"] if w["pid"] == pid and w["layer"] == 0
-                ]
-                assert len(order) == 2 and order[int(case == "covered")] == visible.owner, order
+                # The window server can show the new order a moment after AppKit asked for it.
+                wait_for(lambda c=case: stacked(c), f"{case} window order", 3)
                 trace = Trace(run)
                 by_daemon["visible" if mode == "stalled" else mode].append(trace)
                 try:
