@@ -18,6 +18,21 @@ import run_gui_testing_vm_smoke
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def record_runs(monkeypatch: pytest.MonkeyPatch, *, check: bool) -> list[list[str]]:
+    """Record the runner's commands in place of running them."""
+    commands: list[list[str]] = []
+    expected = check
+
+    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
+        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
+        assert check is expected
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    return commands
+
+
 def load_screenshot_preauth_module() -> Any:
     script_path = (
         Path(__file__).resolve().parents[1]
@@ -171,20 +186,8 @@ def test_gui_test_profiles_use_host_built_rust_artifacts() -> None:
 def test_testing_vm_runner_runs_remote_arch_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is False
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=False)
     monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
 
     assert (
@@ -225,20 +228,8 @@ def test_testing_vm_runner_runs_remote_arch_profile(
 def test_testing_vm_runner_never_forwards_provider_keys(
     monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is False
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=False)
     for key in ("OPENAI_API_KEY", "OPENCODE_API_KEY", "CONTEXT7_API_KEY"):
         monkeypatch.setenv(key, "dummy-secret")
     monkeypatch.setenv("SKY_CUA_SMOKE_OPENCODE_MODEL", "opencode/nemotron-3-ultra-free")
@@ -422,11 +413,6 @@ def test_testing_vm_runner_main_dispatches_kwin_system_install_profile(
         run_gui_testing_vm_smoke,
         "wake_guest_display",
         lambda ssh_target, port, ssh_options: None,
-    )
-    monkeypatch.setattr(
-        run_gui_testing_vm_smoke,
-        "refresh_guest_portal_stack",
-        lambda ssh_target, port, ssh_options, *, wayland_display, desktop_env: None,
     )
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
@@ -895,15 +881,8 @@ def test_testing_vm_runner_reads_remote_jsons_with_nul_separators(
 def test_testing_vm_runner_preauthorizes_kde_remote_desktop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     assert run_gui_testing_vm_smoke.should_preauthorize_kde_remote_desktop(
         run_gui_testing_vm_smoke.profile_descriptor("computer-use"), "KDE"
@@ -939,15 +918,8 @@ def test_testing_vm_runner_preauthorizes_kde_remote_desktop(
 def test_testing_vm_runner_preauthorizes_gnome_remote_desktop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     assert run_gui_testing_vm_smoke.should_preauthorize_gnome_remote_desktop(
         run_gui_testing_vm_smoke.profile_descriptor("computer-use"), "GNOME"
@@ -996,15 +968,8 @@ def test_kde_remote_desktop_preauthorizer_grants_empty_and_desktop_app_ids() -> 
 def test_testing_vm_runner_resets_overlay_host_processes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.reset_guest_sky_cua_processes(
         "skycua@testing-vm",
@@ -1024,15 +989,8 @@ def test_testing_vm_runner_resets_overlay_host_processes(
 def test_testing_vm_runner_wakes_guest_display(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.wake_guest_display(
         "skycua@testing-vm", 2222, ["StrictHostKeyChecking=no"]
@@ -1047,15 +1005,8 @@ def test_testing_vm_runner_wakes_guest_display(
 def test_testing_vm_runner_refreshes_portal_stack_after_session_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.refresh_guest_portal_stack(
         "skycua@testing-vm",
@@ -1076,15 +1027,8 @@ def test_testing_vm_runner_refreshes_portal_stack_after_session_switch(
 def test_testing_vm_syncs_checkout_with_excludes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.sync_checkout("skycua@testing-vm", 22, [], Path("/workspace"))
 
@@ -1115,16 +1059,9 @@ def test_testing_vm_runner_builds_runtimes_on_host(
         monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
     else:
         monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
-    commands: list[list[str]] = []
     stamps: list[Path] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
         "write_build_stamp",
@@ -1157,7 +1094,6 @@ def test_testing_vm_runner_builds_runtimes_on_host(
 def test_testing_vm_runner_syncs_essential_codex_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    commands: list[list[str]] = []
     codex_home = tmp_path / ".codex"
     (codex_home / "browser").mkdir(parents=True)
     private = ("auth.json", "installation_id", "internal_storage.json", "cap_sid", "state_5.sqlite")
@@ -1168,18 +1104,7 @@ def test_testing_vm_runner_syncs_essential_codex_settings(
     (codex_home / "browser" / "config.toml").write_text("", encoding="utf-8")
     (codex_home / "plugins").mkdir()
 
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.sync_codex_settings(
         "skycua@testing-vm", 2222, ["StrictHostKeyChecking=no"], codex_home

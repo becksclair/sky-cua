@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/_session.sh"
 
 helper="${SKY_CUA_COSMIC_HELPER:-/workspace/target/release/sky-cua-cosmic-helper}"
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-COSMIC}"
@@ -13,10 +14,7 @@ if [[ ! -x "$helper" ]]; then
   exit 66
 fi
 
-if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-  printf 'COSMIC helper profile requires a real Wayland session socket: %s/%s\n' "$XDG_RUNTIME_DIR" "$WAYLAND_DISPLAY" >&2
-  exit 67
-fi
+require_wayland_session "COSMIC helper"
 
 artifact_dir="/workspace/artifacts/gui-desktop-smoke/cosmic-helper/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$artifact_dir"

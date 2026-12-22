@@ -77,15 +77,6 @@ def require_submitted_value(dialog: subprocess.Popen[str], artifact_dir: Path) -
         )
 
 
-def close_dialog_if_running(dialog: subprocess.Popen[str]) -> None:
-    if dialog.poll() is None:
-        dialog.terminate()
-        try:
-            dialog.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            dialog.kill()
-
-
 def require_text_readback_message(message: dict[str, Any], artifact_dir: Path) -> None:
     if message.get("status") != "completed":
         raise SystemExit(

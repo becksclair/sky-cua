@@ -23,7 +23,7 @@ from typing import Any
 
 from _codex_exec import read_last_message, run_codex_exec, transcript_mcp_tool_calls
 from _codex_inference import validate_codex_home
-from _cua_coverage import bare_tool_name, call_failed
+from _cua_coverage import bare_tool_name, call_failed, call_id_of
 from _model_profiles import model_profile, required_reasoning_effort, resolve_model
 from _plugin_bundle import DEFAULT_CODEX_HOME, REPO_ROOT
 
@@ -59,14 +59,6 @@ def prepare_judge_codex_home(artifact_dir: Path) -> Path:
         encoding="utf-8",
     )
     return judge_home
-
-
-def _call_id(item: Mapping[str, Any]) -> str | None:
-    for key in ("id", "call_id", "callId", "tool_call_id", "toolCallId"):
-        value = item.get(key)
-        if isinstance(value, str) and value:
-            return value
-    return None
 
 
 def _arguments_excerpt(item: Mapping[str, Any]) -> str:
@@ -116,7 +108,7 @@ def condense_transcript(
         }
         if entry["status"] == "error":
             entry["error"] = _error_excerpt(item)
-        call_id = _call_id(item)
+        call_id = call_id_of(item)
         if call_id is None:
             anonymous.append(entry)
             continue

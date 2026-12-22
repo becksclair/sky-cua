@@ -488,44 +488,49 @@ def test_kde_smoke_native_point_for_stream_local_portal_capture_stays_stream_log
     }
 
 
+class GeometryMissingClient:
+    """Has no capture source geometry, before and after a refresh of the app state."""
+
+    def __init__(self, snapshot_id: str, image_path: Path) -> None:
+        self.snapshot_id = snapshot_id
+        self.image_path = image_path
+        self.requests: list[dict[str, object]] = []
+
+    def call(
+        self,
+        request: dict[str, object],
+        *,
+        timeout: float,
+        raise_errors: bool = True,
+    ) -> dict[str, object]:
+        del raise_errors
+        self.requests.append(request)
+        if len(self.requests) in {1, 3}:
+            return {
+                "type": "error",
+                "code": "CaptureSourceGeometryMissing",
+                "message": "targeted screenshot requires capture source geometry",
+            }
+        if len(self.requests) == 2:
+            return {"snapshot": {"environment": {"displays": []}}}
+        return {
+            "snapshot": {
+                "snapshot_id": self.snapshot_id,
+                "capture": {
+                    "inspection_image_path": str(self.image_path),
+                    "pixel_size": {"width": 20, "height": 10},
+                },
+            }
+        }
+
+
 def test_kde_smoke_targeted_capture_refreshes_and_falls_back_on_missing_source_geometry(
     tmp_path: Path,
 ) -> None:
     image_path = tmp_path / "fallback.png"
     image_path.write_bytes(b"not inspected by this helper")
 
-    class FakeClient:
-        def __init__(self) -> None:
-            self.requests: list[dict[str, object]] = []
-
-        def call(
-            self,
-            request: dict[str, object],
-            *,
-            timeout: float,
-            raise_errors: bool = True,
-        ) -> dict[str, object]:
-            del raise_errors
-            self.requests.append(request)
-            if len(self.requests) in {1, 3}:
-                return {
-                    "type": "error",
-                    "code": "CaptureSourceGeometryMissing",
-                    "message": "targeted screenshot requires capture source geometry",
-                }
-            if len(self.requests) == 2:
-                return {"snapshot": {"environment": {"displays": []}}}
-            return {
-                "snapshot": {
-                    "snapshot_id": "fallback-snapshot",
-                    "capture": {
-                        "inspection_image_path": str(image_path),
-                        "pixel_size": {"width": 20, "height": 10},
-                    },
-                }
-            }
-
-    client = FakeClient()
+    client = GeometryMissingClient("fallback-snapshot", image_path)
 
     response, snapshot, capture, returned_path = live_agent_cursor_kde_smoke.screenshot_capture(
         cast(live_agent_cursor_kde_smoke.ServiceClient, client),
@@ -551,38 +556,7 @@ def test_kde_smoke_untargeted_capture_refreshes_and_falls_back_on_missing_source
     image_path = tmp_path / "fallback.png"
     image_path.write_bytes(b"not inspected by this helper")
 
-    class FakeClient:
-        def __init__(self) -> None:
-            self.requests: list[dict[str, object]] = []
-
-        def call(
-            self,
-            request: dict[str, object],
-            *,
-            timeout: float,
-            raise_errors: bool = True,
-        ) -> dict[str, object]:
-            del raise_errors
-            self.requests.append(request)
-            if len(self.requests) in {1, 3}:
-                return {
-                    "type": "error",
-                    "code": "CaptureSourceGeometryMissing",
-                    "message": "targeted screenshot requires capture source geometry",
-                }
-            if len(self.requests) == 2:
-                return {"snapshot": {"environment": {"displays": []}}}
-            return {
-                "snapshot": {
-                    "snapshot_id": "primary-fallback-snapshot",
-                    "capture": {
-                        "inspection_image_path": str(image_path),
-                        "pixel_size": {"width": 20, "height": 10},
-                    },
-                }
-            }
-
-    client = FakeClient()
+    client = GeometryMissingClient("primary-fallback-snapshot", image_path)
 
     _response, snapshot, _capture, returned_path = live_agent_cursor_kde_smoke.screenshot_capture(
         cast(live_agent_cursor_kde_smoke.ServiceClient, client),

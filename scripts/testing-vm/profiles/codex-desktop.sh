@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/_session.sh"
 
 if ! command -v codex-desktop >/dev/null; then
   printf 'codex-desktop is not installed in the testing VM\n' >&2
@@ -9,10 +10,7 @@ fi
 artifact_root="/workspace/artifacts/gui-desktop-smoke/codex-desktop/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$artifact_root"
 
-if [[ -z "${WAYLAND_DISPLAY:-}" || ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-  printf 'codex-desktop profile requires a real Wayland session socket: %s/%s\n' "$XDG_RUNTIME_DIR" "${WAYLAND_DISPLAY:-}" >&2
-  exit 67
-fi
+require_wayland_session "codex-desktop"
 
 export DISPLAY="${DISPLAY:-}"
 export ELECTRON_OZONE_PLATFORM_HINT=wayland

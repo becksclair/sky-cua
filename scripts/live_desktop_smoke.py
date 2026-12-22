@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -56,13 +56,16 @@ def wait_for_window_snapshot(
     )
 
 
-def grouped_structured_result(result: dict[str, Any]) -> dict[str, Any]:
+def structured_payload(result: Mapping[str, Any]) -> dict[str, Any]:
     structured = result.get("structuredContent") or {}
     if not isinstance(structured, dict):
         return {}
     nested = structured.get("result")
-    payload = nested if isinstance(nested, dict) else structured
-    return normalized_appshot(payload)
+    return nested if isinstance(nested, dict) else structured
+
+
+def grouped_structured_result(result: dict[str, Any]) -> dict[str, Any]:
+    return normalized_appshot(structured_payload(result))
 
 
 def normalized_appshot(payload: dict[str, Any]) -> dict[str, Any]:

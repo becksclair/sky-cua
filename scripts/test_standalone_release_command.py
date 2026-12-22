@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -468,14 +468,11 @@ def test_release_rejects_remote_readback_mismatch_after_atomic_push(tmp_path: Pa
     assert not runner.steps
 
 
-def test_release_end_to_end_with_isolated_git_remote(tmp_path: Path) -> None:
+def _release_repo(tmp_path: Path) -> tuple[Path, Callable[..., subprocess.CompletedProcess[str]]]:
+    """A real repository with one commit at the current version, and a git for it."""
     repo = tmp_path / "repo"
-    intended_remote = repo / "release-target"
-    shadow_first = tmp_path / "shadow-first.git"
-    shadow_second = tmp_path / "shadow-second.git"
     _write(repo / "scripts/build_plugin.py")
-    version_path = repo / release_command.VERSION_PATH
-    _write(version_path, _release_source(standalone_release.PRODUCT_VERSION))
+    _write(repo / release_command.VERSION_PATH, _release_source(standalone_release.PRODUCT_VERSION))
 
     def git(*arguments: str, cwd: Path = repo) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -491,6 +488,15 @@ def test_release_end_to_end_with_isolated_git_remote(tmp_path: Path) -> None:
     git("config", "user.email", "release-test@example.invalid")
     git("add", "scripts/build_plugin.py", release_command.VERSION_PATH.as_posix())
     git("commit", "-m", "Initial fixture")
+    return repo, git
+
+
+def test_release_end_to_end_with_isolated_git_remote(tmp_path: Path) -> None:
+    repo, git = _release_repo(tmp_path)
+    intended_remote = repo / "release-target"
+    shadow_first = tmp_path / "shadow-first.git"
+    shadow_second = tmp_path / "shadow-second.git"
+    version_path = repo / release_command.VERSION_PATH
     git("init", "--bare", intended_remote.name)
     _write(repo / ".git/info/exclude", f"{intended_remote.name}/\n")
     git("remote", "add", "origin", intended_remote.name)
@@ -533,27 +539,10 @@ def test_release_end_to_end_with_isolated_git_remote(tmp_path: Path) -> None:
 
 
 def test_release_rejects_version_below_existing_remote_release(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
+    repo, git = _release_repo(tmp_path)
     remote = tmp_path / "remote.git"
-    _write(repo / "scripts/build_plugin.py")
     version_path = repo / release_command.VERSION_PATH
-    original_source = _release_source(standalone_release.PRODUCT_VERSION)
-    _write(version_path, original_source)
-
-    def git(*arguments: str, cwd: Path = repo) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", *arguments],
-            cwd=cwd,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    git("init", "--initial-branch=main")
-    git("config", "user.name", "Release Test")
-    git("config", "user.email", "release-test@example.invalid")
-    git("add", "scripts/build_plugin.py", release_command.VERSION_PATH.as_posix())
-    git("commit", "-m", "Initial fixture")
+    original_source = version_path.read_text(encoding="utf-8")
     initial_commit = git("rev-parse", "HEAD").stdout.strip()
     higher_tag = f"standalone-v{HIGHER_REMOTE_VERSION}"
     git("tag", "-a", higher_tag, "-m", "Existing higher release")
@@ -571,28 +560,11 @@ def test_release_rejects_version_below_existing_remote_release(tmp_path: Path) -
 
 
 def test_release_rejects_multiple_push_destinations_before_writing(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
+    repo, git = _release_repo(tmp_path)
     first_remote = tmp_path / "first.git"
     second_remote = tmp_path / "second.git"
-    _write(repo / "scripts/build_plugin.py")
     version_path = repo / release_command.VERSION_PATH
-    original_source = _release_source(standalone_release.PRODUCT_VERSION)
-    _write(version_path, original_source)
-
-    def git(*arguments: str, cwd: Path = repo) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", *arguments],
-            cwd=cwd,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    git("init", "--initial-branch=main")
-    git("config", "user.name", "Release Test")
-    git("config", "user.email", "release-test@example.invalid")
-    git("add", "scripts/build_plugin.py", release_command.VERSION_PATH.as_posix())
-    git("commit", "-m", "Initial fixture")
+    original_source = version_path.read_text(encoding="utf-8")
     initial_commit = git("rev-parse", "HEAD").stdout.strip()
     git("init", "--bare", str(first_remote), cwd=tmp_path)
     git("init", "--bare", str(second_remote), cwd=tmp_path)

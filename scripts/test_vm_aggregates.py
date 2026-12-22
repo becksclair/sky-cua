@@ -103,9 +103,39 @@ def test_every_guest_profile_reaches_its_script(tmp_path: Path, profile: str) ->
     assert run_profile(tmp_path, profile) == (0, [f"{script}.sh --run-id one two"])
 
 
-@pytest.mark.parametrize("profile", ["gnome", "run-profile", "no-such-profile"])
+@pytest.mark.parametrize("profile", ["gnome", "run-profile", "_session", "no-such-profile"])
 def test_unknown_guest_profile_fails(tmp_path: Path, profile: str) -> None:
     assert run_profile(tmp_path, profile) == (64, [])
+
+
+def test_profiles_refuse_to_run_without_a_real_session(tmp_path: Path) -> None:
+    python = tmp_path / "python"
+    python.write_text('#!/bin/sh\ntouch "$HOME/started"\n')
+    for name in ("ps", "xdpyinfo", "codex", "browse"):
+        (tmp_path / name).write_text("#!/bin/sh\nexit 1\n")
+    for stub in tmp_path.iterdir():
+        stub.chmod(0o755)
+    guarded = {path for path in PROFILES.glob("*.sh") if "/_session.sh" in path.read_text()}
+    assert len(guarded) == 12
+    guarded.remove(PROFILES / "codex-desktop.sh")  # It looks for the installed app first.
+    for path in guarded:
+        for display in ({}, {"WAYLAND_DISPLAY": "wayland-0"}):
+            result = subprocess.run(
+                ["bash", str(path)],
+                env={
+                    "HOME": str(tmp_path),
+                    "PATH": f"{tmp_path}:/usr/bin",
+                    "XDG_RUNTIME_DIR": str(tmp_path),
+                    "SKY_CUA_COSMIC_HELPER": "/bin/true",
+                    **display,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode == 67, (path.name, display, result.stderr)
+            assert "requires a re" in result.stderr
+    assert not (tmp_path / "started").exists()
 
 
 def test_profile_listing_in_clean_process(tmp_path: Path) -> None:

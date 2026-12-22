@@ -32,6 +32,7 @@ from live_desktop_smoke import (  # type: ignore[import-not-found]
     load_state,
     require_ok,
     run_pointer_fixture,
+    structured_payload,
     wait_for_stable_pointer_fixture,
     wait_for_state,
 )
@@ -129,21 +130,13 @@ def terminate_processes_for_temp_socket(service_socket_path: Path) -> None:
 
 
 def action_diagnostic_codes(result: dict[str, Any]) -> set[str]:
-    structured = grouped_structured_result(result)
+    structured = structured_payload(result)
     diagnostics = structured.get("diagnostics") or []
     return {
         code
         for entry in diagnostics
         if isinstance(entry, dict) and isinstance(code := entry.get("code"), str)
     }
-
-
-def grouped_structured_result(result: dict[str, Any]) -> dict[str, Any]:
-    structured = result.get("structuredContent") or {}
-    if not isinstance(structured, dict):
-        return {}
-    nested = structured.get("result")
-    return nested if isinstance(nested, dict) else structured
 
 
 def require_gnome_eis_input_used(result: dict[str, Any], action: str, *, is_gnome: bool) -> None:
@@ -164,7 +157,7 @@ def require_gnome_eis_input_used(result: dict[str, Any], action: str, *, is_gnom
 def _observe_desktop(client: McpClient, call_id: int) -> str:
     """Call observe on the desktop and return the appshot_id."""
     result = client.tools_call(call_id, "observe", {"surface": "desktop"})
-    structured = grouped_structured_result(result)
+    structured = structured_payload(result)
     appshot_id = structured.get("appshot_id")
     if not isinstance(appshot_id, str) or not appshot_id:
         raise RuntimeError(
@@ -479,7 +472,7 @@ def main() -> int:
                     {"surface": "desktop", "resource": "windows"},
                 )
                 write_json(artifact_dir / "pre-activate-windows.json", list_result)
-                windows = grouped_structured_result(list_result).get("windows") or []
+                windows = structured_payload(list_result).get("windows") or []
                 title_matches = [w for w in windows if w.get("title") == "sky-cua pointer smoke"]
                 fixture_window = next(
                     (w for w in title_matches if w.get("pid") == fixture.pid),
@@ -516,7 +509,7 @@ def main() -> int:
                     {"surface": "desktop", "resource": "focused_window"},
                 )
                 write_json(artifact_dir / "focused-window-after-activate.json", focused_result)
-                focused_window = grouped_structured_result(focused_result).get("window")
+                focused_window = structured_payload(focused_result).get("window")
                 # All backends, including KWin (scripted active-window readback),
                 # must report the fixture as focused after verified activation.
                 if focused_window is None or focused_window.get("title") != "sky-cua pointer smoke":
@@ -638,7 +631,7 @@ def main() -> int:
                 )
                 write_json(artifact_dir / "pre-scroll-observe.json", observe_result)
                 require_ok(observe_result, "visible Wayland pre-scroll observation")
-                observed = grouped_structured_result(observe_result)
+                observed = structured_payload(observe_result)
                 # Flatten semantic_projection elements to top level for find_scroll_region.
                 sem = observed.get("semantic_projection") or {}
                 if "elements" not in observed and isinstance(sem.get("elements"), list):

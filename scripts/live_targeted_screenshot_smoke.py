@@ -23,6 +23,7 @@ from live_desktop_smoke import (  # type: ignore[import-not-found]
     McpClient,
     require_ok,
     run_zenity_input,
+    structured_payload,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +63,7 @@ def write_json(path: Path, value: Any) -> None:
 
 
 def diagnostic_codes(result: Mapping[str, Any]) -> set[str]:
-    structured = grouped_structured_result(result)
+    structured = structured_payload(result)
     diagnostics = structured.get("diagnostics")
     if not isinstance(diagnostics, list):
         return set()
@@ -74,7 +75,7 @@ def diagnostic_codes(result: Mapping[str, Any]) -> set[str]:
 
 
 def require_doctor_display_topology(result: Mapping[str, Any]) -> Mapping[str, Any]:
-    structured = grouped_structured_result(result)
+    structured = structured_payload(result)
     if not structured:
         raise RuntimeError("doctor did not return structuredContent")
     topology = structured.get("display_topology")
@@ -192,14 +193,6 @@ def targeted_click_arguments(
     }
 
 
-def grouped_structured_result(result: Mapping[str, Any]) -> Mapping[str, Any]:
-    structured = result.get("structuredContent") or {}
-    if not isinstance(structured, Mapping):
-        return {}
-    nested = structured.get("result")
-    return nested if isinstance(nested, Mapping) else structured
-
-
 def wait_for_desktop_snapshot(
     client: McpClient,
     title_hint: str,
@@ -214,7 +207,7 @@ def wait_for_desktop_snapshot(
             request_id, "list_resources", {"surface": "desktop", "resource": "apps"}
         )
         request_id += 1
-        apps = grouped_structured_result(apps_result).get("apps")
+        apps = structured_payload(apps_result).get("apps")
         if not isinstance(apps, list):
             time.sleep(0.5)
             continue
@@ -241,7 +234,7 @@ def wait_for_desktop_snapshot(
             )
             request_id += 1
             require_ok(result, "observe desktop app snapshot")
-            return grouped_structured_result(result)
+            return structured_payload(result)
         time.sleep(0.5)
     raise RuntimeError(f"timed out waiting for an app with title containing {title_hint!r}")
 
@@ -262,7 +255,7 @@ def find_window_by_title_and_pid(
         )
         write_json(artifact_dir / f"windows-{request_id}.json", result)
         request_id += 1
-        windows = grouped_structured_result(result).get("windows") or []
+        windows = structured_payload(result).get("windows") or []
         title_matches = [
             window
             for window in windows
@@ -402,7 +395,7 @@ def main() -> int:
                 untargeted_result = client.tools_call(21, "capture_desktop", {})
                 write_json(artifact_dir / "untargeted-screenshot-result.json", untargeted_result)
                 require_ok(untargeted_result, "untargeted screenshot reference")
-                untargeted_snapshot = grouped_structured_result(untargeted_result)
+                untargeted_snapshot = structured_payload(untargeted_result)
                 if not isinstance(untargeted_snapshot, Mapping):
                     raise RuntimeError("untargeted screenshot did not return structuredContent")
                 reference_capture = require_capture(untargeted_snapshot)
@@ -411,7 +404,7 @@ def main() -> int:
                 screenshot_result = client.tools_call(22, "capture_desktop", target)
                 write_json(artifact_dir / "targeted-screenshot-result.json", screenshot_result)
                 require_ok(screenshot_result, "targeted screenshot")
-                snapshot = grouped_structured_result(screenshot_result)
+                snapshot = structured_payload(screenshot_result)
                 if not isinstance(snapshot, Mapping):
                     raise RuntimeError("targeted screenshot did not return structuredContent")
                 snapshot_id = snapshot.get("snapshot_id")
@@ -434,7 +427,7 @@ def main() -> int:
                     {"surface": "desktop", "resource": "focused_window"},
                 )
                 write_json(artifact_dir / "focused-window-after-screenshot.json", focused_result)
-                focused_window = grouped_structured_result(focused_result).get("window")
+                focused_window = structured_payload(focused_result).get("window")
                 if (
                     not isinstance(focused_window, Mapping)
                     or focused_window.get("title") != TARGET_TITLE

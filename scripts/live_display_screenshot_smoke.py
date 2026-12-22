@@ -20,6 +20,7 @@ from live_desktop_smoke import (
     isolated_daemon_env,
     require_ok,
     run_zenity_input,
+    structured_payload,
 )
 from live_targeted_screenshot_smoke import (
     gtk_session_env,
@@ -50,14 +51,6 @@ def require_display_id(capture: Mapping[str, Any], expected: str, label: str) ->
     actual = display.get("display_id")
     if actual != expected:
         raise RuntimeError(f"{label} display_id={actual!r}, expected {expected!r}")
-
-
-def grouped_structured_result(result: Mapping[str, Any]) -> Mapping[str, Any]:
-    structured = result.get("structuredContent") or {}
-    if not isinstance(structured, Mapping):
-        return {}
-    nested = structured.get("result")
-    return nested if isinstance(nested, Mapping) else structured
 
 
 def require_positive_capture(capture: Mapping[str, Any], label: str) -> None:
@@ -184,7 +177,7 @@ def main() -> int:
                 )
                 write_json(artifact_dir / "windows-20.json", windows_result)
                 require_ok(windows_result, "list_resources desktop/windows")
-                windows_snapshot = grouped_structured_result(windows_result)
+                windows_snapshot = structured_payload(windows_result)
                 if not isinstance(windows_snapshot, Mapping):
                     raise RuntimeError("desktop/windows list did not return structuredContent")
                 displays = require_displays(windows_snapshot)
@@ -197,7 +190,7 @@ def main() -> int:
                 default_result = client.tools_call(21, "capture_desktop", {})
                 write_json(artifact_dir / "default-primary-screenshot-result.json", default_result)
                 require_ok(default_result, "default primary screenshot")
-                default_snapshot = grouped_structured_result(default_result)
+                default_snapshot = structured_payload(default_result)
                 if not isinstance(default_snapshot, Mapping):
                     raise RuntimeError("default screenshot did not return structuredContent")
                 primary = primary_display(displays)
@@ -212,7 +205,7 @@ def main() -> int:
                 )
                 write_json(artifact_dir / "explicit-primary-screenshot-result.json", primary_result)
                 require_ok(primary_result, "explicit primary display screenshot")
-                primary_snapshot = grouped_structured_result(primary_result)
+                primary_snapshot = structured_payload(primary_result)
                 if not isinstance(primary_snapshot, Mapping):
                     raise RuntimeError(
                         "explicit primary screenshot did not return structuredContent"
@@ -250,7 +243,7 @@ def main() -> int:
                         secondary_result,
                     )
                     require_ok(secondary_result, "explicit secondary display screenshot")
-                    secondary_snapshot = grouped_structured_result(secondary_result)
+                    secondary_snapshot = structured_payload(secondary_result)
                     if not isinstance(secondary_snapshot, Mapping):
                         raise RuntimeError(
                             "explicit secondary screenshot did not return structuredContent"
@@ -285,7 +278,7 @@ def main() -> int:
                 )
                 write_json(artifact_dir / "target-display-screenshot-result.json", target_result)
                 require_ok(target_result, "target display screenshot")
-                target_snapshot = grouped_structured_result(target_result)
+                target_snapshot = structured_payload(target_result)
                 if not isinstance(target_snapshot, Mapping):
                     raise RuntimeError("target display screenshot did not return structuredContent")
                 target_capture = require_capture(target_snapshot)
@@ -308,7 +301,7 @@ def main() -> int:
                     window_capture_result,
                 )
                 require_ok(window_capture_result, "target window capture")
-                window_capture = grouped_structured_result(window_capture_result)
+                window_capture = structured_payload(window_capture_result)
                 if not isinstance(window_capture, Mapping):
                     raise RuntimeError(
                         "target window capture did not return structuredContent: "
@@ -323,7 +316,7 @@ def main() -> int:
                 )
                 write_json(artifact_dir / "target-display-observe.json", observe_result)
                 require_ok(observe_result, "target display observe for appshot fences")
-                observe_snapshot = grouped_structured_result(observe_result)
+                observe_snapshot = structured_payload(observe_result)
                 if not isinstance(observe_snapshot, Mapping):
                     raise RuntimeError(
                         "target display observe did not return structuredContent: "

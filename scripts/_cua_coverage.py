@@ -130,7 +130,7 @@ def _arguments_of(item: Mapping[str, Any]) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
-def _call_id_of(item: Mapping[str, Any]) -> str | None:
+def call_id_of(item: Mapping[str, Any]) -> str | None:
     for key in ("id", "call_id", "callId", "tool_call_id", "toolCallId"):
         value = item.get(key)
         if isinstance(value, str) and value:
@@ -164,7 +164,7 @@ def _merge_calls(calls: Iterable[Mapping[str, Any]]) -> list[_MergedCall]:
         args = _arguments_of(item)
         failed = call_failed(item)
         error = _error_excerpt(item) if failed else ""
-        call_id = _call_id_of(item)
+        call_id = call_id_of(item)
         if call_id is None:
             anonymous.append(
                 _MergedCall(tool=tool, arguments=dict(args), failed=failed, error=error)
@@ -435,7 +435,7 @@ def analyze_cua_transcript(
         if item.get("server") != "computer-use":
             violations.add("unexpected MCP server")
             continue
-        call_id = _call_id_of(item)
+        call_id = call_id_of(item)
         if call_id in completed or (event["type"] == "item.started" and call_id in pending):
             violations.add("duplicate MCP call id")
             continue

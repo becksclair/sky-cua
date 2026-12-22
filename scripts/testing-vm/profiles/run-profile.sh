@@ -15,7 +15,7 @@ computer-use) profile=wayland-pointer ;;
 esac
 
 script="$profile_dir/$profile.sh"
-if [[ "$profile" == run-profile || ! -f "$script" ]]; then
+if [[ "$profile" == run-profile || "$profile" == _* || ! -f "$script" ]]; then
 	printf 'unknown testing VM profile: %s\n' "$profile" >&2
 	exit 64
 fi

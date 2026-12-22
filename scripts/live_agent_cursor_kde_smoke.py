@@ -293,7 +293,7 @@ def main() -> int:
         write_summary(artifact_dir, summary)
         return 0 if summary["ok"] else 1
     finally:
-        terminate_service(service)
+        terminate_process(service, name="service")
         socket_path.unlink(missing_ok=True)
 
 
@@ -480,7 +480,7 @@ def run_layer_shell_display_target_smoke(args: argparse.Namespace) -> int:
         write_summary(artifact_dir, summary)
         return 0 if summary["ok"] else 1
     finally:
-        terminate_service(service)
+        terminate_process(service, name="service")
         terminate_process(fixture, name="GTK pointer fixture")
         socket_path.unlink(missing_ok=True)
 
@@ -619,7 +619,7 @@ def run_layer_shell_click_through_smoke(args: argparse.Namespace) -> int:
         write_summary(artifact_dir, summary)
         return 0 if summary["ok"] else 1
     finally:
-        terminate_service(service)
+        terminate_process(service, name="service")
         terminate_process(fixture, name="GTK pointer fixture")
         socket_path.unlink(missing_ok=True)
 
@@ -731,7 +731,7 @@ def run_layer_shell_fixture_visible_smoke(args: argparse.Namespace) -> int:
         write_summary(artifact_dir, summary)
         return 0 if summary["ok"] else 1
     finally:
-        terminate_service(service)
+        terminate_process(service, name="service")
         terminate_process(fixture, name="GTK pointer fixture")
         socket_path.unlink(missing_ok=True)
 
@@ -1215,7 +1215,7 @@ def run_kwin_effect_system_install_smoke(args: argparse.Namespace) -> int:
             )
             require_kwin_system_cursor_capabilities(hide_response, hidden=False)
     finally:
-        terminate_service(service)
+        terminate_process(service, name="service")
         socket_path.unlink(missing_ok=True)
     state_readback = run_kwin_agent_cursor_state()
     cleanup = cleanup_system_kwin_effect(installed_files)
@@ -2603,17 +2603,6 @@ def wait_for_pointer_click(state_path: Path, *, deadline: float) -> dict[str, An
 
 
 def terminate_process(proc: subprocess.Popen[Any], *, name: str) -> None:
-    if proc.poll() is not None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
-
-
-def terminate_service(proc: subprocess.Popen[bytes]) -> None:
     if proc.poll() is not None:
         return
     proc.terminate()
