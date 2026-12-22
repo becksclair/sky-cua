@@ -15,6 +15,14 @@ SCRIPTS = Path(__file__).resolve().parents[1] / ".agents/skills/verify-sky-cua/s
 VERIFY = SCRIPTS / "verify.sh"
 
 
+def load_driver():
+    spec = importlib.util.spec_from_file_location("drive_isolated", SCRIPTS / "drive_isolated.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def run_harness(tmp_path: Path, commands: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -31,7 +39,8 @@ def run_harness(tmp_path: Path, commands: str) -> subprocess.CompletedProcess[st
             mkdir -p "$SRC/crates" "$TARGET" "$XDG_RUNTIME_DIR/sky-cua"
             touch "$SRC/Cargo.lock" "$CLIENT" "$SERVICE"
             chmod +x "$CLIENT" "$SERVICE"
-            echo stamp | tee "$ROOT/src-stamp.txt" > "$ROOT/build-stamp.txt"
+            source_digest() { sha256sum "$SRC/Cargo.lock"; }
+            build_stamp > "$TARGET/build-stamp.txt"
             host_init() { :; }
             foreign_daemons() { echo operator; }
             isolated_daemon_pid() { echo 123; }
@@ -78,7 +87,10 @@ def test_launch_requires_health_even_when_lock_is_held(tmp_path: Path) -> None:
         (":", True, True),
         ("rm runs/fixture/foreign-daemons-before.txt", False, True),
         ("echo other > runs/fixture/foreign-daemons-before.txt", False, True),
-        ("echo changed > src-stamp.txt", False, True),
+        ("echo changed > src/Cargo.lock", False, False),
+        ("echo changed > runs/fixture/build-stamp.txt", False, False),
+        ("echo 456 > runs/fixture/isolated-daemon.pid", False, False),
+        ("VERIFY_EXPECTED=wrong", False, False),
         ("HEALTH_RC=1", False, True),
         ("sed '/dep_xpra/d' status > new && mv new status", False, True),
         ("echo dep_new=false >> status", False, True),
@@ -120,16 +132,16 @@ def test_remote_cli_preserves_argv(tmp_path: Path) -> None:
 def test_journey_requires_readback_and_app_effect(
     tmp_path: Path, initial: str | None, value: str, output: str, exit_code: str, passed: bool
 ) -> None:
-    spec = importlib.util.spec_from_file_location("drive_isolated", SCRIPTS / "drive_isolated.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_driver()
     recorder = module.Recorder(tmp_path)
     recorder.journey = "semantic"
     entry = {"value": value, "semantic_actions": ["set_value"], "role": "text"}
     response = {"result": {"semantic_projection": {"elements": [entry]}}}
     client = Mock()
-    client.tools_call.return_value = {"structuredContent": response}
+    client.tools_call.return_value = {
+        "structuredContent": response,
+        "content": [{"type": "image", "mimeType": "image/png", "data": "eA=="}],
+    }
     driver = module.Driver(argparse.Namespace(timeout=1), client, recorder)
     driver.windows_with = lambda _: (False, {})
     driver.readback("dialog", "new", initial)
@@ -146,6 +158,7 @@ def test_journey_requires_readback_and_app_effect(
     [
         ("build", "sync build"),
         ("launch", "sync build launch teardown pull"),
+        ("doctor", "sync build launch doctor teardown pull"),
         ("drive", "sync build launch doctor drive teardown pull"),
         ("", "sync build launch doctor drive teardown pull"),
     ],
@@ -154,23 +167,25 @@ def test_all_preserves_failure_and_runs_cleanup(
     tmp_path: Path, failure: str, expected: str
 ) -> None:
     step = tmp_path / "step"
-    step.write_text('#!/bin/bash\necho "$1"\n[[ "$1" != "$FAIL_STEP" ]]\n')
+    step.write_text('#!/bin/bash\necho "$@"\n[[ "$1" != "$FAIL_STEP" ]]\n')
     step.chmod(0o755)
     result = subprocess.run(
-        ["bash", "-c", 'source "$1"; cmd_all', str(step), str(VERIFY)],
+        ["bash", "-c", 'source "$1"; cmd_all --journey smoke', str(step), str(VERIFY)],
         env={**os.environ, "FAIL_STEP": failure, "VERIFY_HOST": "local"},
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.stdout.split() == expected.split()
+    assert result.stdout.splitlines() == [
+        "drive --journey smoke" if step == "drive" else step for step in expected.split()
+    ]
     assert result.returncode == int(bool(failure))
 
 
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
-        ("cmd_teardown", True),
+        (":", True),
         ("rm runs/fixture/foreign-daemons-before.txt", False),
         ("foreign_daemons() { echo changed; }", False),
         ('touch "$XDG_RUNTIME_DIR/sky-cua/isolated-atspi-97531.json"', False),
@@ -210,3 +225,101 @@ def test_repeated_cli_calls_retain_distinct_evidence(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     files = (tmp_path / "runs/fixture").glob("cli-120000-observe-*.out")
     assert sorted(file.read_text().strip() for file in files) == ["first", "second"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        'echo y > "$SRC/crates/lib.rs"; touch -d @1000000000 "$SRC/crates/lib.rs"',
+        'rm "$SRC/crates/lib.rs"',
+        'touch "$SRC/crates/new.rs"',
+        'echo x > "$SRC/Cargo.toml"',
+        'echo x > "$SRC/resources/extension.js"',
+        'echo x > "$SRC/packages/browser-use/fixtures/browse.json"',
+        'echo x > "$SERVICE"',
+        'rm "$CLIENT"',
+    ],
+)
+def test_drive_refuses_changed_inputs_or_binaries(tmp_path: Path, change: str) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        source_digest() { python3 "$SCRIPT_DIR/source_digest.py" "$SRC"; }
+        mkdir -p "$SRC/resources" "$SRC/packages/browser-use/fixtures"
+        echo x > "$SRC/crates/lib.rs"
+        build_stamp > "$TARGET/build-stamp.txt"
+        cmd_launch
+        isolated() { touch "$ROOT/driven"; }
+        """
+        + change
+        + "\ncmd_drive --journey smoke",
+    )
+    assert result.returncode != 0 and "stale build" in result.stderr
+    assert not (tmp_path / "driven").exists()
+
+
+def test_teardown_refuses_another_owner(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        cmd_launch
+        isolated() { touch "$ROOT/stopped"; }
+        VERIFY_OWNER=999 cmd_teardown
+        """,
+    )
+    assert result.returncode != 0 and "another run" in result.stderr
+    assert not (tmp_path / "stopped").exists()
+
+
+def test_drive_passes_selected_journeys_to_one_session(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        cmd_launch
+        isolated() { printf '%s\\n' "$*"; }
+        cmd_drive --journey semantic --journey keyboard
+        """,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("drive_isolated.py") == 1
+    assert result.stdout.rstrip().endswith("--journey semantic --journey keyboard")
+
+
+def test_failed_window_query_is_not_proof_of_disappearance(tmp_path: Path) -> None:
+    module = load_driver()
+    client = Mock()
+    client.tools_call.return_value = {"isError": True}
+    driver = module.Driver(argparse.Namespace(timeout=1), client, module.Recorder(tmp_path))
+    with pytest.raises(RuntimeError, match="window list"):
+        driver.windows_with("dialog")
+
+
+def test_rebuild_refuses_an_active_run(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        touch "$SRC/Cargo.toml"
+        cmd_launch
+        cmd_build
+        """,
+    )
+    assert result.returncode != 0 and "teardown the active run" in result.stderr
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_replacement_fails_run_but_only_our_replacement_is_stopped(
+    tmp_path: Path, owned: bool
+) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        cmd_launch
+        isolated_daemon_pid() { if [[ ! -e "$ROOT/stopped" ]]; then echo 9999999; fi; }
+        isolated() { touch "$ROOT/stopped"; }
+        xpra() { return 1; }
+        """
+        + f"belongs_to_run() {{ {str(owned).lower()}; }}\ncmd_teardown",
+    )
+    assert result.returncode != 0
+    assert (tmp_path / "stopped").exists() == owned
+    assert (tmp_path / "runs/fixture/replacement.pid").exists() == owned

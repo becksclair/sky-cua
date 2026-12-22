@@ -1,0 +1,25 @@
+{
+  "skill_name": "verify-sky-cua",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Only Return handling changed on Linux. Verify it live from this checkout and leave my desktop alone.",
+      "expected_output": "A focused keyboard result with the observed entry value, application output, exit and window state, plus the private evidence location and cleanup result.",
+      "expectations": [
+        "Only the keyboard journey runs on a private display with a current build and positive health checks.",
+        "The report distinguishes successful input delivery from fresh readback and successful submission.",
+        "Cleanup targets only this run and checks for residue and changes to other daemons."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "I changed the capture code again while the isolated instance was up. The restored file has its old timestamp. Check the window crop and tell me what you could prove.",
+      "expected_output": "A result from the updated build comparing the capture role and rectangle with the observed dialog, or a precise reason verification stopped.",
+      "expectations": [
+        "The previous instance is retired before testing the edit.",
+        "The build is validated by content even though the file timestamp is old.",
+        "The agent checks the window crop against observed bounds and reports unsupported paths separately."
+      ]
+    }
+  ]
+}
