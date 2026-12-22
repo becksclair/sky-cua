@@ -1196,7 +1196,7 @@ def test_only_a_standalone_arm64_program_can_go_into_a_guest(tmp_path: Path) -> 
 def test_unusable_inputs_are_found_before_any_guest_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app, extension = tmp_path / "Chrome.app", tmp_path / "Browse"
+    app, extension = tmp_path / "Chrome.app", tmp_path / "extension"
     (app / "Contents").mkdir(parents=True)
     (app / "Contents/Info.plist").touch()
     extension.mkdir()

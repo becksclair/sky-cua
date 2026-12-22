@@ -42,9 +42,12 @@ PYTHON = (sys.executable, "-B")
 PACKAGE = "sky-cua-darwin-arm64"
 ARCHIVE = f"{PACKAGE}.tar.gz"
 KEPT = 5
+# The release command requires these too. Here they fail before the long wave.
+CHECKS = ("verify-rust", "verify-python")
 # The service answers within 30 s, so a longer silence means that no request is running.
 QUIET = 35
 IDLE_WAIT = 900
+QUIT = 12
 
 
 class StepFailed(RuntimeError):
@@ -187,6 +190,8 @@ def test_candidate(commit: str) -> None:
     error = None
     try:
         previous = previous_release(commit)
+        for check in CHECKS:
+            job.step(check, ("just", check))
         archive = job.build()
         compare = ("--compare-components", RELEASES / previous / "archive.json")
         verified = read(job.verify("archive", archive, commit, *compare))
@@ -323,23 +328,28 @@ def install_here(job: Job, archive: Path, tag: str) -> None:
     """Install on this Mac, and replace a service that still runs the old build."""
     from macos_qa import packaging
 
-    packaging.EVIDENCE = job.folder
     root = Path.home() / ".local/share/sky-cua"
     endpoint = Path.home() / ".cache/sky-cua/service.sock"
 
     def service() -> int | None:
-        with contextlib.suppress(FileNotFoundError, ConnectionRefusedError):
+        with contextlib.suppress(OSError):  # It does not run, or it is quitting.
             return packaging.service_pid(endpoint)
         return None
 
     before = service()
-    running = packaging.executable(before) if before else root
     command = (*PYTHON, "install.py", "install")
     job.step("install", command, cwd=job.folder / "lifecycle/new" / PACKAGE)
     job.verify("installed", archive, tag, "--installed-root", root)
     if before and service() == before:
         wait_until_idle(before)
-        packaging.quit_service(endpoint, running, before)
+        # The installation deleted its files, so only the socket can still identify it.
+        if service() == before:
+            os.kill(before, signal.SIGTERM)
+        deadline = time.monotonic() + QUIT
+        while service() == before:
+            if time.monotonic() > deadline:
+                raise StepFailed("the old service did not quit")
+            time.sleep(0.1)
     job.step("doctor", (root / "bin/sky-cua-client", "doctor"))
     after = service()
     if not after or after == before:

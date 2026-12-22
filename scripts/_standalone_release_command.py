@@ -115,7 +115,8 @@ def _capture(
 
 
 def _command_detail(result: subprocess.CompletedProcess[str]) -> str:
-    return (result.stderr or result.stdout or f"exit status {result.returncode}").strip()
+    output = "\n".join(filter(None, (result.stdout.strip(), result.stderr.strip())))
+    return output or f"exit status {result.returncode}"
 
 
 def _checked_capture(
