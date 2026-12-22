@@ -54,14 +54,14 @@ remote() {
   # Forward one command to the host copy of this script.
   local cmd expected=""
   case "$1" in
-    build | launch | doctor | drive | cli) expected="$(source_digest "$(repo_root)")" ;;
+    build | launch | doctor | drive | cli) expected="$(source_digest "$(repo_root)" --synced)" ;;
   esac
   printf -v cmd '%q ' "$@"
   ssh -o BatchMode=yes "$VERIFY_HOST" \
     "VERIFY_HOST=local VERIFY_OWNER='${VERIFY_OWNER:-}' VERIFY_PROFILE='$VERIFY_PROFILE' VERIFY_EXPECTED='$expected' VERIFY_DISPLAY='$VERIFY_DISPLAY' VERIFY_RUN_ID='${VERIFY_RUN_ID:-}' \
      VERIFY_SRC=\"\$HOME/$ROOT_REL/src\" bash \"\$HOME/$ROOT_REL/src/$SKILL_REL/scripts/verify.sh\" $cmd"
   if [[ -n "$expected" ]]; then
-    [[ "$expected" == "$(source_digest "$(repo_root)")" ]] || die "checkout changed during command"
+    [[ "$expected" == "$(source_digest "$(repo_root)" --synced)" ]] || die "checkout changed during command"
   fi
 }
 
@@ -174,11 +174,13 @@ isolated_daemon_pid() {
   local pid
   pid="$(head -n 1 "${ISOLATED_SOCKET}.lock" 2>/dev/null | tr -dc '0-9' || true)"
   [[ -n "$pid" && -d "/proc/$pid" ]] || return 0
+  if service_pid_alive "$pid"; then printf '%s\n' "$pid"; fi
+}
+
+service_pid_alive() {
   local exe
-  exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
-  if [[ "${exe% (deleted)}" == "$SERVICE" ]]; then
-    printf '%s\n' "$pid"
-  fi
+  exe="$(readlink "/proc/$1/exe" 2>/dev/null || true)"
+  [[ "${exe% (deleted)}" == "$SERVICE" ]]
 }
 
 # The user's own daemons: every sky-cua-service whose binary is not ours.
@@ -186,7 +188,7 @@ foreign_daemons() {
   local pid exe
   for pid in $(pgrep -x sky-cua-service || true); do
     exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
-    [[ "$exe" == "$SERVICE" ]] && continue
+    [[ "${exe% (deleted)}" == "$SERVICE" ]] && continue
     printf '%s %s\n' "$pid" "$exe"
   done
 }
@@ -194,7 +196,7 @@ foreign_daemons() {
 local_mode() { [[ -z "${VERIFY_SRC:-}" ]]; }
 
 source_digest() {
-  python3 "$SCRIPT_DIR/source_digest.py" "$1"
+  python3 "$SCRIPT_DIR/source_digest.py" "$@"
 }
 
 source_stamp() {
@@ -281,7 +283,10 @@ cmd_launch() {
   ln -sfn "$run/owned-socket" "$TARGET/active"
   exec 9>&-
   log "run $run_id: ensuring private desktop $VERIFY_DISPLAY"
-  isolated "$CLIENT" isolated-desktop ensure | tee "$run/launch-ensure.txt"
+  # Keep terminal interrupts from killing ensure between X startup and the
+  # product's ownership record. Write directly so a disconnected reader is safe.
+  isolated setsid --wait "$CLIENT" isolated-desktop ensure >"$run/launch-ensure.txt"
+  cat "$run/launch-ensure.txt"
   if [[ -e "/tmp/.X${DISPLAY_NUMBER}-lock" ]]; then
     cp "/tmp/.X${DISPLAY_NUMBER}-lock" "$run/x-server.pid"
   fi
@@ -310,9 +315,17 @@ cmd_launch() {
 
 cmd_doctor() {
   host_init
-  local ok=1 run pid
+  local run
   run="$(current_run_dir 2>/dev/null || true)"
-  if [[ -n "$run" && -d "$run" ]]; then exec > >(tee "$run/doctor.txt"); fi
+  if [[ -n "$run" && -d "$run" ]]; then
+    doctor_report "$run" | tee "$run/doctor.txt"
+  else
+    doctor_report "$run"
+  fi
+}
+
+doctor_report() {
+  local run="$1" ok=1 pid
   printf 'host=%s kernel=%s\n' "$(hostname)" "$(uname -r)"
   if [[ -n "$run" ]] && fresh "$run" && [[ "$(cat "$run/owned-socket")" == "$ISOLATED_SOCKET" ]]; then
     printf 'build_fresh=true\n'
@@ -409,6 +422,21 @@ belongs_to_run() {
   grep -zFxq "VERIFY_RUN_ID=${2##*/}" "/proc/$1/environ"
 }
 
+recover_x_pid() {
+  local lock="$1" record="$2" saved="$3" attempt value
+  # An interrupted launcher can leave ensure finishing in its own session.
+  for ((attempt=0; attempt<100; attempt++)); do
+    [[ -e "$lock" ]] || return 0
+    if [[ -s "$record" ]]; then
+      value="$(python3 -c 'import json, sys; print("%10d" % json.load(sys.stdin)["x_server"]["identity"]["pid"])' <"$record")" || return 1
+      printf '%s\n' "$value" >"$saved"
+      return 0
+    fi
+    sleep 0.1
+  done
+  die "no X ownership record; retry teardown after ensure finishes"
+}
+
 cmd_teardown() {
   host_init
   local run status=0
@@ -424,9 +452,7 @@ cmd_teardown() {
   pid="$(isolated_daemon_pid)"
   local lock="/tmp/.X${DISPLAY_NUMBER}-lock"
   if [[ -e "$lock" && ! -f "$run/x-server.pid" ]]; then
-    # ensure can be interrupted after Sky records Xorg but before our copy.
-    python3 -c 'import json, sys; print("%10d" % json.load(sys.stdin)["x_server"]["identity"]["pid"])' \
-      <"$XDG_RUNTIME_DIR/sky-cua/isolated-xpra-$DISPLAY_NUMBER.json" >"$run/x-server.pid"
+    recover_x_pid "$lock" "$XDG_RUNTIME_DIR/sky-cua/isolated-xpra-$DISPLAY_NUMBER.json" "$run/x-server.pid"
   fi
   if [[ -e "$lock" ]] && ! cmp -s "$lock" "$run/x-server.pid"; then
     die "X server changed; refusing stop"
@@ -453,7 +479,7 @@ cmd_teardown() {
       sleep 0.1
       waited=$((waited + 1))
     done
-    if [[ -d "/proc/$pid" && "$(readlink "/proc/$pid/exe" 2>/dev/null)" == "$SERVICE" ]]; then
+    if service_pid_alive "$pid" && belongs_to_run "$pid" "$run"; then
       log "isolated daemon $pid survived stop; terminating it by pid"
       kill "$pid" 2>/dev/null || true
     fi
@@ -531,7 +557,9 @@ PY
   # xpra otherwise waits 20 seconds for a missing server to start.
   XPRA_CONNECT_TIMEOUT=0 xpra info "$VERIFY_DISPLAY" >/dev/null 2>&1 && residue+=("xpra session on $VERIFY_DISPLAY")
   [[ -e "/tmp/.X${DISPLAY_NUMBER}-lock" ]] && residue+=("/tmp/.X${DISPLAY_NUMBER}-lock")
-  [[ -n "$(isolated_daemon_pid)" ]] && residue+=("isolated daemon")
+  if [[ -n "$(isolated_daemon_pid)" ]] || { [[ -n "$pid" ]] && service_pid_alive "$pid"; }; then
+    residue+=("isolated daemon")
+  fi
   [[ -e "$ISOLATED_SOCKET" ]] && residue+=("isolated socket")
   [[ -S "${ISOLATED_SOCKET%.sock}.codex-browser.sock" ]] && residue+=("isolated browser socket")
   [[ -e "$rt/isolated-xpra-$DISPLAY_NUMBER.json" ]] && residue+=("xpra ownership record")

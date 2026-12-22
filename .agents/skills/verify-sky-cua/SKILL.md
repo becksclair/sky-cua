@@ -6,7 +6,7 @@ description: Verify changes to Sky CUA’s real Linux desktop behavior on isolat
 # Verify Sky CUA on a private desktop
 
 From the checkout under test, pick the affected journeys from the [feature map](features/README.md).
-Use a free display on a Linux session with the repo toolchain, Python 3, rsync,
+Use a free display on a Linux session with the repo toolchain, Python 3, rsync, setsid,
 xpra, Openbox, xdotool, AT-SPI, GStreamer and Zenity.
 
 ```bash
@@ -34,7 +34,8 @@ For repeated probes of **unchanged** code, run `"$v" sync`, `build`, `launch`
 and `doctor` in order with the same exports and a unique `VERIFY_RUN_ID`.
 Require `verdict=drivable` before `"$v" drive --journey semantic` or
 `"$v" cli list-windows`. Always run `"$v" teardown` then `"$v" pull` for
-that run, including after interruption. Stop on an ownership mismatch.
+that run, including after interruption. If ensure is still recording X, retry
+teardown after it finishes. Stop on an ownership mismatch.
 
 Check the exit status, `doctor.txt`, selected results in `summary.json` and
 `teardown.txt` for no residue and unchanged foreign daemons. Inspect

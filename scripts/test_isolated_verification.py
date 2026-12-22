@@ -46,6 +46,7 @@ def run_harness(tmp_path: Path, commands: str) -> subprocess.CompletedProcess[st
             isolated_daemon_pid() { echo 123; }
             sleep() { :; }
             isolated() {
+              if [[ "$1" == setsid ]]; then shift 2; fi
               case "$2 ${3:-}" in
                 "isolated-desktop ensure")
                   printf 'display=%s\\ngeometry=%s\\nsocket=%s\\n' "$VERIFY_DISPLAY" "$RESOLUTION" "$ISOLATED_SOCKET" ;;
@@ -323,3 +324,61 @@ def test_replacement_fails_run_but_only_our_replacement_is_stopped(
     assert result.returncode != 0
     assert (tmp_path / "stopped").exists() == owned
     assert (tmp_path / "runs/fixture/replacement.pid").exists() == owned
+
+
+def test_remote_digest_matches_sync_file_selection(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "crates").mkdir()
+    (tmp_path / ".gitignore").write_text("*.swp\n")
+    source = tmp_path / "crates/new.rs"
+    source.write_text("before")
+
+    def fingerprint() -> bytes:
+        return subprocess.check_output(
+            ["python3", SCRIPTS / "source_digest.py", tmp_path, "--synced"]
+        )
+
+    initial = fingerprint()
+    (tmp_path / "crates/editor.swp").touch()
+    assert fingerprint() == initial
+    source.write_text("after")
+    assert fingerprint() != initial
+
+
+def test_doctor_propagates_evidence_failure(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        cmd_launch
+        tee() { cat; return 73; }
+        cmd_doctor
+        """,
+    )
+    assert result.returncode == 73
+
+
+def test_deleted_service_is_still_ours(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        source "$1"
+        pgrep() { echo "$$"; }
+        readlink() { echo "$SERVICE (deleted)"; }
+        foreign_daemons
+        service_pid_alive "$$"
+        """,
+    )
+    assert result.returncode == 0 and not result.stdout
+
+
+def test_interrupted_ensure_waits_for_record(tmp_path: Path) -> None:
+    result = run_harness(
+        tmp_path,
+        """
+        printf '%10d\\n' 42 > "$HOME/lock"
+        sleep() { echo '{"x_server":{"identity":{"pid":42}}}' > "$HOME/record"; }
+        recover_x_pid "$HOME/lock" "$HOME/record" "$HOME/saved"
+        cmp "$HOME/lock" "$HOME/saved"
+        """,
+    )
+    assert result.returncode == 0, result

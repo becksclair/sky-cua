@@ -16,11 +16,19 @@ INPUTS = (
 )
 
 
-def digest(root: Path) -> str:
+def digest(root: Path, *, synced: bool = False) -> str:
+    allowed = None
+    if synced:
+        files = subprocess.check_output(
+            ["git", "ls-files", "-coz", "--exclude-standard", "--", *INPUTS], cwd=root
+        )
+        allowed = set(files.split(b"\0"))
     result = hashlib.sha256()
     for name in INPUTS:
         base = root / name
         for path in sorted(base.rglob("*")) if base.is_dir() else [base]:
+            if allowed is not None and bytes(path.relative_to(root)) not in allowed:
+                continue
             if "__pycache__" in path.parts:
                 continue
             if path.is_symlink():
@@ -32,7 +40,9 @@ def digest(root: Path) -> str:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3:
+    if sys.argv[2:] == ["--synced"]:
+        print(digest(Path(sys.argv[1]), synced=True))
+    elif len(sys.argv) == 3:
         subprocess.run(
             [
                 "rsync",
