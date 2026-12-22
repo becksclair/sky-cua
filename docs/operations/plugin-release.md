@@ -539,7 +539,8 @@ commit. After a crash the agent asks the remote whether its tag arrived, and
 then finishes or undoes the release.
 
 A failed candidate or release stays failed until `retry` or `release` asks for
-it again. It then continues from its own last wave. If the comparison with the
+it again. It then continues from its own last wave. A newer commit also reuses
+every suite that passed in a failed wave, if its inputs did not change. If the comparison with the
 previous release requires `exclusion`, the candidate runs it too, after its
 wave.
 

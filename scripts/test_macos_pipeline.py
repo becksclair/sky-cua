@@ -165,6 +165,18 @@ def test_a_failed_candidate_waits_for_a_request_and_continues_from_its_own_wave(
     assert world.state(pipeline.CANDIDATES / commit) == "passed"
 
 
+def test_the_next_commit_reuses_what_a_failed_wave_passed(world: World) -> None:
+    failed = world.commit("second")
+    world.fail = {"wave"}
+    world.work()
+    world.fail = set()
+    world.commit("third")
+    world.work()
+    wave = world.waves[-1]
+    earlier = pipeline.CANDIDATES / failed / "wave-01/wave.json"
+    assert wave[wave.index("--reuse-from") + 1] == str(earlier)
+
+
 def test_the_display_is_recorded_when_the_overlay_changed(world: World) -> None:
     world.exclusion_due = True
     world.commit("second")
