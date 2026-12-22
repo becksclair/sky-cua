@@ -173,6 +173,7 @@ verify-changed base="origin/main":
         "opencode/.mcp.json",
         "Cargo.toml",
         "Cargo.lock",
+        "mise.toml",
     )
     kotlin_triggers = (
         "android/",

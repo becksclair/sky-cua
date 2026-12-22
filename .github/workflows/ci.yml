@@ -70,7 +70,7 @@ jobs:
             android/phone-companion/app/src/test/resources/overlay \
             ':(glob)android/phone-companion/**/*.kts' docs plans .agents .config \
             .github/workflows .mcp.json .codex-plugin .claude-plugin Cargo.toml Cargo.lock \
-            .cargo crates '*.md'
+            .cargo crates mise.toml '*.md'
 
           lane js \
             packages runtime/cua-node resources \

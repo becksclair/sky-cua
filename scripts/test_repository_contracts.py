@@ -57,6 +57,13 @@ def test_rust_test_commands_use_process_isolation() -> None:
                 assert "--doc" in line, (path, line)
 
 
+def test_every_build_uses_the_same_bun() -> None:
+    """Another Bun packs other bytes, which then fail the locked hash of the sky-cua package."""
+    pinned = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["bun"]
+    text = "".join(path.read_text() for path in (ROOT / ".github/workflows").glob("*.yml"))
+    assert set(re.findall(r"bun-version: *(\S+)", text)) == {pinned}
+
+
 def test_verification_preserves_type_checks_and_workspace_coverage() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ty"]
     assert "scripts" in config["src"]["include"]
