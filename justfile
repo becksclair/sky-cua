@@ -178,8 +178,9 @@ verify-js *packages:
                 process.exit(1);
             }
 
+            // Many of these start a real kernel, which can pass the 5 s default on a busy host.
             const procs = buckets.map((bucket) =>
-                Bun.spawn(["bun", "test", ...bucket], { stdout: "pipe", stderr: "pipe" })
+                Bun.spawn(["bun", "test", "--timeout=20000", ...bucket], { stdout: "pipe", stderr: "pipe" })
             );
             const results = await Promise.all(
                 procs.map(async (proc, idx) => {

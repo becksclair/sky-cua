@@ -20,8 +20,8 @@ import { createMacClient } from "../src/targets/mac";
 import { NdjsonConnection, SkyCuaTransport } from "../src/transport/ndjson-client";
 import { FakeDaemon } from "./fake-daemon/fake-daemon";
 
-const ROOT_SOCKET = `/tmp/sky-cua-js-contract-${Date.now()}.sock`;
-const TEST_CONFIG = `/tmp/sky-cua-js-config-${Date.now()}.json`;
+const ROOT_SOCKET = `/tmp/sky-cua-js-contract-${process.pid}.sock`;
+const TEST_CONFIG = `/tmp/sky-cua-js-config-${process.pid}.json`;
 
 function setEnvironment(values: Record<string, string | undefined>): () => void {
   const previous: Record<string, string | undefined> = {};
@@ -504,9 +504,11 @@ describe("fake daemon transport", () => {
 
   test("cancels through the control connection without retrying the action", async () => {
     const path = `${ROOT_SOCKET}.abort`;
+    const controller = new AbortController();
     const daemon = new FakeDaemon(path, {
       onRequest: async ({ request }) => {
         if (request.type === "click") {
+          controller.abort();
           await new Promise((resolve) => setTimeout(resolve, 200));
           return actionResponse(request);
         }
@@ -517,10 +519,9 @@ describe("fake daemon transport", () => {
     const restore = setEnvironment({ SKY_CUA_SERVICE_SOCKET_PATH: path });
     try {
       const transport = new SkyCuaTransport({ target: "linux", post_action_sleep_ms: 0, mouse_size_px: 0 });
-      const controller = new AbortController();
       const request: ServiceRequest = {
         type: "click",
-        context: { session_id: "s", turn_id: "t", deadline_ms: 500 },
+        context: { session_id: "s", turn_id: "t", deadline_ms: 10_000 },
         x: 1,
         y: 1
       };
@@ -529,7 +530,6 @@ describe("fake daemon transport", () => {
         requiredCapabilities: ["linux.click"],
         signal: controller.signal
       });
-      setTimeout(() => controller.abort(), 20);
       await expectReject(pending, "SKY_CUA_TURN_CANCELLED");
       expect(daemon.requests.filter((item) => item.type === "click").length).toBe(1);
       expect(daemon.requests.filter((item) => item.type === "cancel_turn").length).toBe(1);
