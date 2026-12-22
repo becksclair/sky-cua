@@ -16,11 +16,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from _session_env_smoke import close_dialog_if_running
 from _text_readback_smoke import (
     INITIAL_VALUE,
     REPLACEMENT_VALUE,
     TITLE,
-    close_dialog_if_running,
     require_submitted_value,
     run_zenity_readback_dialog,
 )

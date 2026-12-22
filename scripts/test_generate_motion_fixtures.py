@@ -2,8 +2,7 @@
 
 These tests exercise generation freshness, byte idempotence, the Kotlin Float
 emulation helper, and the branch-flip sample-selection rule without requiring
-a device, desktop, or Android runtime. The cross-language byte-sync guard for
-the two fixture copies also lives in `test_overlay_spec_codegen.py`.
+a device, desktop, or Android runtime.
 """
 
 from __future__ import annotations
@@ -46,7 +45,7 @@ GENERATED_FAMILIES = ("mover_trajectory", "approach_angle", "wrap_radians", "tra
 @pytest.fixture(autouse=True)
 def isolated_generator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Each xdist worker mutates its own copy instead of racing on the checkout.
-    for name in ("SPEC_PATH", "CANONICAL_OUT", "ANDROID_OUT"):
+    for name in ("SPEC_PATH", "CANONICAL_OUT"):
         source = getattr(gmf, name)
         target = tmp_path / source.relative_to(REPO_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -71,7 +70,7 @@ def _run_generator(*args: str, check: bool = True) -> subprocess.CompletedProces
 
 
 def test_check_passes_when_fresh() -> None:
-    # Verify the real checked-in fixture copies are up to date (read-only).
+    # Verify the real checked-in fixtures are up to date (read-only).
     result = subprocess.run(
         [sys.executable, str(GENERATOR), "--check"],
         cwd=REPO_ROOT,
@@ -81,14 +80,6 @@ def test_check_passes_when_fresh() -> None:
     )
     assert result.returncode == 0
     assert "up to date" in result.stdout
-
-
-def test_check_fails_when_android_copy_diverges() -> None:
-    _run_generator()
-    gmf.ANDROID_OUT.write_bytes(gmf.ANDROID_OUT.read_bytes() + b"\n")
-    result = _run_generator("--check", check=False)
-    assert result.returncode == 1
-    assert "stale or missing" in result.stderr
 
 
 def test_check_fails_when_generated_family_is_hand_edited() -> None:
@@ -105,15 +96,8 @@ def test_check_fails_when_generated_family_is_hand_edited() -> None:
 def test_regeneration_is_byte_idempotent() -> None:
     _run_generator()
     first_canonical = gmf.CANONICAL_OUT.read_bytes()
-    first_android = gmf.ANDROID_OUT.read_bytes()
     _run_generator()
     assert gmf.CANONICAL_OUT.read_bytes() == first_canonical
-    assert gmf.ANDROID_OUT.read_bytes() == first_android
-
-
-def test_both_copies_are_written_byte_identical() -> None:
-    _run_generator()
-    assert gmf.CANONICAL_OUT.read_bytes() == gmf.ANDROID_OUT.read_bytes()
 
 
 def test_f32_round_trips_known_binary32_values() -> None:

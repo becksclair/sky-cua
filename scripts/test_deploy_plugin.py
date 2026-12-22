@@ -213,15 +213,8 @@ def test_drop_retired_channel_caches_noop_without_state(tmp_path: Path) -> None:
     assert not (tmp_path / "plugins").exists()
 
 
-def test_fast_deploy_offcompat_enables_local_refreshes_runtime_and_skips_disabled_phone(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    codex_home = tmp_path / "codex-home"
-    config_path = codex_home / "config.toml"
-    calls: dict[str, object] = {}
-    atspi_refreshes = 0
-
+def _stub_bundle_and_processes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a fast deploy from building, installing or stopping anything real."""
     monkeypatch.setattr(deploy_plugin, "build_bundle", lambda: None)
     monkeypatch.setattr(deploy_plugin, "ensure_bundle_structure", lambda _root: None)
     monkeypatch.setattr(
@@ -233,6 +226,18 @@ def test_fast_deploy_offcompat_enables_local_refreshes_runtime_and_skips_disable
     monkeypatch.setattr(deploy_plugin, "run_browser_preflight", lambda _dest, _home: None)
     monkeypatch.setattr(deploy_plugin, "stop_unix_runtime_processes", lambda _roots: None)
     monkeypatch.setattr(deploy_plugin, "stop_windows_cache_processes", lambda _root: None)
+
+
+def test_fast_deploy_offcompat_enables_local_refreshes_runtime_and_skips_disabled_phone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / "codex-home"
+    config_path = codex_home / "config.toml"
+    calls: dict[str, object] = {}
+    atspi_refreshes = 0
+
+    _stub_bundle_and_processes(monkeypatch)
     monkeypatch.setattr(deploy_plugin, "compat_plugin_targets_payload", lambda _home, _dest: False)
     monkeypatch.setattr(
         deploy_plugin,
@@ -311,17 +316,7 @@ def test_fast_deploy_returns_failure_when_kwin_live_reload_fails(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     codex_home = tmp_path / "codex-home"
-    monkeypatch.setattr(deploy_plugin, "build_bundle", lambda: None)
-    monkeypatch.setattr(deploy_plugin, "ensure_bundle_structure", lambda _root: None)
-    monkeypatch.setattr(
-        deploy_plugin,
-        "drop_retired_channel_caches",
-        lambda _home, **_kwargs: None,
-    )
-    monkeypatch.setattr(deploy_plugin, "install_bundle", lambda *_args: None)
-    monkeypatch.setattr(deploy_plugin, "run_browser_preflight", lambda _dest, _home: None)
-    monkeypatch.setattr(deploy_plugin, "stop_unix_runtime_processes", lambda _roots: None)
-    monkeypatch.setattr(deploy_plugin, "stop_windows_cache_processes", lambda _root: None)
+    _stub_bundle_and_processes(monkeypatch)
     monkeypatch.setattr(deploy_plugin, "compat_plugin_targets_payload", lambda _home, _dest: True)
     monkeypatch.setattr(deploy_plugin, "refresh_accessibility_bus", lambda: None)
     monkeypatch.setattr(

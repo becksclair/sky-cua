@@ -189,6 +189,22 @@ def test_remove_path_retries_transient_non_empty_directory(
     assert not target.exists()
 
 
+def record_kills(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """Record signals in place of sending them. A terminated process is gone."""
+    calls: list[tuple[int, int]] = []
+    terminated: set[int] = set()
+
+    def fake_kill(pid: int, signal: int) -> None:
+        calls.append((pid, signal))
+        if signal == plugin_bundle.SIGTERM:
+            terminated.add(pid)
+        if signal == 0 and pid in terminated:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(plugin_bundle.os, "kill", fake_kill)
+    return calls
+
+
 def test_stop_unix_runtime_processes_targets_deleted_cache_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,17 +246,7 @@ def test_stop_unix_runtime_processes_targets_deleted_cache_process(
     (overlay_proc / "exe").symlink_to(overlay_exe)
     (overlay_proc / "cwd").symlink_to(overlay_exe.parent.parent)
 
-    terminated: set[int] = set()
-    calls: list[tuple[int, int]] = []
-
-    def fake_kill(pid: int, signal: int) -> None:
-        calls.append((pid, signal))
-        if signal == plugin_bundle.SIGTERM:
-            terminated.add(pid)
-        if signal == 0 and pid in terminated:
-            raise ProcessLookupError
-
-    monkeypatch.setattr(plugin_bundle.os, "kill", fake_kill)
+    calls = record_kills(monkeypatch)
 
     stop_unix_runtime_processes([cache_root], proc_root=proc_root)
 
@@ -274,17 +280,7 @@ def test_stop_unix_runtime_processes_match_all_reaps_off_path_zombies(
     (other / "exe").symlink_to("/usr/bin/firefox")
     (other / "cwd").symlink_to("/usr/bin")
 
-    calls: list[tuple[int, int]] = []
-    terminated: set[int] = set()
-
-    def fake_kill(pid: int, signal: int) -> None:
-        calls.append((pid, signal))
-        if signal == plugin_bundle.SIGTERM:
-            terminated.add(pid)
-        if signal == 0 and pid in terminated:
-            raise ProcessLookupError
-
-    monkeypatch.setattr(plugin_bundle.os, "kill", fake_kill)
+    calls = record_kills(monkeypatch)
     # The fake /proc entries are owned by the test user, matching getuid().
     monkeypatch.setattr(plugin_bundle.os, "getuid", lambda: zombie.stat().st_uid)
 

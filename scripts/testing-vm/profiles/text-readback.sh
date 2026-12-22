@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-  printf 'text-readback profile requires a real Wayland session socket: %s/%s\n' "$XDG_RUNTIME_DIR" "$WAYLAND_DISPLAY" >&2
-  exit 67
-fi
+source "$(dirname -- "${BASH_SOURCE[0]}")/_session.sh"
+require_wayland_session "text-readback"
 
 exec python scripts/live_text_readback_smoke.py

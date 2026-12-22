@@ -406,10 +406,8 @@ def test_host_judges_only_the_fresh_input_set(
         22,
         [],
         root,
-        headed=False,
         wayland_display="wayland-0",
         desktop_env="KDE",
-        sync_codex_settings=False,
     )
     assert result == int(fault is not None)
     assert bool(judge_calls) == (

@@ -18,6 +18,21 @@ import run_gui_testing_vm_smoke
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def record_runs(monkeypatch: pytest.MonkeyPatch, *, check: bool) -> list[list[str]]:
+    """Record the runner's commands in place of running them."""
+    commands: list[list[str]] = []
+    expected = check
+
+    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
+        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
+        assert check is expected
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    return commands
+
+
 def load_screenshot_preauth_module() -> Any:
     script_path = (
         Path(__file__).resolve().parents[1]
@@ -117,29 +132,6 @@ def test_testing_vm_provisioner_installs_arch_desktop_packages() -> None:
     assert "xorg-server-xvfb" not in content
 
 
-def test_gui_test_profile_copies_essential_codex_settings() -> None:
-    run_profile = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "testing-vm"
-        / "profiles"
-        / "run-profile.sh"
-    )
-    content = run_profile.read_text(encoding="utf-8")
-
-    assert "SKY_CUA_COPY_CODEX_SETTINGS" in content
-    assert "auth.json" not in content
-    assert "config.toml" in content
-    assert "config.json" in content
-    assert "installation_id" not in content
-    assert "internal_storage.json" not in content
-    assert "cap_sid" not in content
-    assert "state_5.sqlite" not in content
-    assert "browser/config.toml" in content
-    assert "for relative_dir in plugins skills" in content
-    assert "/mnt/host-codex" in content
-
-
 def test_testing_vm_opencode_sync_has_user_writable_latest_fallback() -> None:
     script_root = Path(__file__).resolve().parents[1] / "scripts" / "testing-vm"
     sync_script = (script_root / "sync-opencode-to-vm.sh").read_text(encoding="utf-8")
@@ -181,7 +173,6 @@ def test_gui_test_profiles_use_host_built_rust_artifacts() -> None:
     kde = (profile_root / "kde-kwin-effect.sh").read_text(encoding="utf-8")
     cosmic_helper = (profile_root / "cosmic-helper.sh").read_text(encoding="utf-8")
     display_screenshot = (profile_root / "display-screenshot.sh").read_text(encoding="utf-8")
-    run_profile = (profile_root / "run-profile.sh").read_text(encoding="utf-8")
 
     assert "cargo build" not in wayland_pointer
     assert "live_wayland_pointer_smoke.py" in wayland_pointer
@@ -189,29 +180,14 @@ def test_gui_test_profiles_use_host_built_rust_artifacts() -> None:
     assert "/workspace/target/release/sky-cua-cosmic-helper" in cosmic_helper
     assert "weston-flower" in cosmic_helper
     assert "cargo build" not in kde
-    assert "SKY_CUA_OVERLAY_HOST_PATH" in kde
-    assert "/workspace/target/release/sky-cua-overlay-host" in kde
     assert "SKY_CUA_DISPLAY_SCREENSHOT_REQUIRE_SECONDARY" in display_screenshot
-    assert "${SKY_CUA_COPY_CODEX_SETTINGS:-0}" in run_profile
 
 
 def test_testing_vm_runner_runs_remote_arch_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is False
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=False)
     monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
 
     assert (
@@ -230,7 +206,6 @@ def test_testing_vm_runner_runs_remote_arch_profile(
     assert "ssh -p 2222" in command_text
     assert "-o StrictHostKeyChecking=no" in command_text
     assert "SKY_CUA_USE_PREBUILT_RUNTIMES=1" in command_text
-    assert "SKY_CUA_COPY_CODEX_SETTINGS=0" in command_text
     assert (
         "SKY_CUA_OVERLAY_HOST_PATH=/workspace/target/release/sky-cua-overlay-host" in command_text
     )
@@ -245,7 +220,6 @@ def test_testing_vm_runner_runs_remote_arch_profile(
     assert "scripts/testing-vm/profiles/run-profile.sh" in command_text
     assert "kde-kwin-effect" in command_text
     assert "OPENAI_API_KEY" not in command_text
-    assert "kde-plasma" in run_gui_testing_vm_smoke.PROFILES
     assert "mcp-x11" not in run_gui_testing_vm_smoke.PROFILES
     assert "computer-use" in run_gui_testing_vm_smoke.PROFILES
 
@@ -254,20 +228,8 @@ def test_testing_vm_runner_runs_remote_arch_profile(
 def test_testing_vm_runner_never_forwards_provider_keys(
     monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is False
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=False)
     for key in ("OPENAI_API_KEY", "OPENCODE_API_KEY", "CONTEXT7_API_KEY"):
         monkeypatch.setenv(key, "dummy-secret")
     monkeypatch.setenv("SKY_CUA_SMOKE_OPENCODE_MODEL", "opencode/nemotron-3-ultra-free")
@@ -293,42 +255,6 @@ def test_testing_vm_runner_never_forwards_provider_keys(
     assert "SKY_CUA_MCP_TOOL_PROFILE" not in command_text
     assert "SKY_CUA_BROWSER_EVAL=on" in command_text
     assert "SKY_CUA_MODEL_SUPPORTS_IMAGES=false" in command_text
-
-
-def test_testing_vm_runner_remote_profile_opts_into_codex_settings(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is False
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
-
-    assert (
-        run_gui_testing_vm_smoke.run_remote_profile(
-            "skycua@testing-vm",
-            2222,
-            [],
-            Path("/workspace"),
-            "kde-kwin-effect",
-            sync_codex_settings=True,
-        )
-        == 0
-    )
-
-    assert "SKY_CUA_COPY_CODEX_SETTINGS=1" in " ".join(commands[0])
-    assert "codex-desktop" in run_gui_testing_vm_smoke.PROFILES
-    assert "cosmic-helper" in run_gui_testing_vm_smoke.PROFILES
-    assert "wayland-pointer" in run_gui_testing_vm_smoke.PROFILES
 
 
 def test_testing_vm_profile_descriptors_carry_dispatch_and_curated_metadata() -> None:
@@ -415,7 +341,6 @@ def test_testing_vm_profile_listing_reports_metadata() -> None:
     assert "text-readback  remote  curated  -" in lines
     assert "desktop-smoke  remote  -  -" in lines
     assert "curated  curated  -  -" in lines
-    assert "gnome  remote  -  -" in lines
 
 
 def test_testing_vm_remote_runner_builds_shared_runtime_script() -> None:
@@ -496,11 +421,6 @@ def test_testing_vm_runner_main_dispatches_kwin_system_install_profile(
     )
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
-        "refresh_guest_portal_stack",
-        lambda ssh_target, port, ssh_options, *, wayland_display, desktop_env: None,
-    )
-    monkeypatch.setattr(
-        run_gui_testing_vm_smoke,
         "preauthorize_kde_remote_desktop",
         lambda ssh_target, port, ssh_options, remote_root, *, wayland_display, desktop_env: None,
     )
@@ -513,7 +433,6 @@ def test_testing_vm_runner_main_dispatches_kwin_system_install_profile(
         *,
         wayland_display: str,
         desktop_env: str,
-        sync_codex_settings: bool,
         vm_name: str,
         libvirt_uri: str,
     ) -> int:
@@ -525,7 +444,6 @@ def test_testing_vm_runner_main_dispatches_kwin_system_install_profile(
                 "remote_root": remote_root,
                 "wayland_display": wayland_display,
                 "desktop_env": desktop_env,
-                "sync_codex_settings": sync_codex_settings,
                 "vm_name": vm_name,
                 "libvirt_uri": libvirt_uri,
             }
@@ -547,7 +465,6 @@ def test_testing_vm_runner_main_dispatches_kwin_system_install_profile(
             "remote_root": Path("/workspace"),
             "wayland_display": "wayland-0",
             "desktop_env": "KDE",
-            "sync_codex_settings": True,
             "vm_name": "testing-vm",
             "libvirt_uri": "qemu:///session",
         }
@@ -724,10 +641,8 @@ def test_testing_vm_runner_main_dispatches_curated_profile_set(
         remote_root: Path,
         profile: str,
         *,
-        headed: bool = False,
         wayland_display: str = "wayland-0",
         desktop_env: str = "",
-        sync_codex_settings: bool = False,
     ) -> int:
         executed_profiles.append(profile)
         return 0
@@ -779,10 +694,8 @@ def test_testing_vm_runner_curated_profile_set_aggregates_failures(
         remote_root: Path,
         profile: str,
         *,
-        headed: bool = False,
         wayland_display: str = "wayland-0",
         desktop_env: str = "",
-        sync_codex_settings: bool = False,
     ) -> int:
         executed_profiles.append(profile)
         return 3 if profile == "session-env" else 0
@@ -968,15 +881,8 @@ def test_testing_vm_runner_reads_remote_jsons_with_nul_separators(
 def test_testing_vm_runner_preauthorizes_kde_remote_desktop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     assert run_gui_testing_vm_smoke.should_preauthorize_kde_remote_desktop(
         run_gui_testing_vm_smoke.profile_descriptor("computer-use"), "KDE"
@@ -1012,15 +918,8 @@ def test_testing_vm_runner_preauthorizes_kde_remote_desktop(
 def test_testing_vm_runner_preauthorizes_gnome_remote_desktop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     assert run_gui_testing_vm_smoke.should_preauthorize_gnome_remote_desktop(
         run_gui_testing_vm_smoke.profile_descriptor("computer-use"), "GNOME"
@@ -1069,15 +968,8 @@ def test_kde_remote_desktop_preauthorizer_grants_empty_and_desktop_app_ids() -> 
 def test_testing_vm_runner_resets_overlay_host_processes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.reset_guest_sky_cua_processes(
         "skycua@testing-vm",
@@ -1097,15 +989,8 @@ def test_testing_vm_runner_resets_overlay_host_processes(
 def test_testing_vm_runner_wakes_guest_display(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.wake_guest_display(
         "skycua@testing-vm", 2222, ["StrictHostKeyChecking=no"]
@@ -1120,15 +1005,8 @@ def test_testing_vm_runner_wakes_guest_display(
 def test_testing_vm_runner_refreshes_portal_stack_after_session_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.refresh_guest_portal_stack(
         "skycua@testing-vm",
@@ -1149,15 +1027,8 @@ def test_testing_vm_runner_refreshes_portal_stack_after_session_switch(
 def test_testing_vm_syncs_checkout_with_excludes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    commands: list[list[str]] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.sync_checkout("skycua@testing-vm", 22, [], Path("/workspace"))
 
@@ -1188,16 +1059,9 @@ def test_testing_vm_runner_builds_runtimes_on_host(
         monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
     else:
         monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
-    commands: list[list[str]] = []
     stamps: list[Path] = []
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
         "write_build_stamp",
@@ -1230,26 +1094,17 @@ def test_testing_vm_runner_builds_runtimes_on_host(
 def test_testing_vm_runner_syncs_essential_codex_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    commands: list[list[str]] = []
     codex_home = tmp_path / ".codex"
     (codex_home / "browser").mkdir(parents=True)
-    (codex_home / "auth.json").write_text("{}", encoding="utf-8")
+    private = ("auth.json", "installation_id", "internal_storage.json", "cap_sid", "state_5.sqlite")
+    for name in private:
+        (codex_home / name).write_text("{}", encoding="utf-8")
+    (codex_home / "config.json").write_text("{}", encoding="utf-8")
     (codex_home / "config.toml").write_text("model = 'gpt-5.6-luna'\n", encoding="utf-8")
     (codex_home / "browser" / "config.toml").write_text("", encoding="utf-8")
     (codex_home / "plugins").mkdir()
 
-    def fake_run(
-        command: list[str],
-        *,
-        cwd: Path,
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        assert cwd == run_gui_testing_vm_smoke.REPO_ROOT
-        assert check is True
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    commands = record_runs(monkeypatch, check=True)
 
     run_gui_testing_vm_smoke.sync_codex_settings(
         "skycua@testing-vm", 2222, ["StrictHostKeyChecking=no"], codex_home
@@ -1260,7 +1115,8 @@ def test_testing_vm_runner_syncs_essential_codex_settings(
     assert "ControlMaster=auto" in command_text
     assert "StrictHostKeyChecking=no" in command_text
     assert "skycua@testing-vm mkdir -p .codex" in command_text
-    assert "auth.json skycua@testing-vm:.codex/auth.json" not in command_text
+    assert not [name for name in private if name in command_text]
+    assert "config.json skycua@testing-vm:.codex/config.json" in command_text
     assert "config.toml skycua@testing-vm:.codex/config.toml" in command_text
     assert "browser/config.toml" in command_text
     assert "--delete" in command_text

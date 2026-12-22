@@ -1,9 +1,9 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "bun:test";
 import { releaseRoot, runtimeRoot, skipRuntime } from "../test/packaged-runtime.ts";
+import { runAcceptanceCli } from "./run-acceptance-cli.ts";
 
 type Report = {
   schema: string;
@@ -48,24 +48,8 @@ const acceptanceModule = require(script) as {
   };
 };
 
-function run(
-  arguments_: string[],
-  timeout = 10_000,
-): { status: number | null; report: Report; stderr: string } {
-  const result = spawnSync(process.execPath, [script, ...arguments_], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-  const stdout = (result.stdout ?? "").trim();
-  assert.notEqual(stdout, "", result.stderr);
-  return {
-    status: result.status,
-    report: JSON.parse(stdout) as Report,
-    stderr: result.stderr ?? "",
-  };
-}
+const run = (arguments_: string[], timeout?: number) =>
+  runAcceptanceCli<Report>(script, arguments_, timeout);
 
 test("CLI fails closed when required offline inputs are missing", () => {
   const result = run(["--json"]);

@@ -9,7 +9,10 @@ use super::build_tool_registry;
 use super::fixture_tests::{process_config, process_config_with_surfaces};
 use crate::mcp_server::ModelSessionInfo;
 
+/// Every distinct advertised tool once, and the `tools/list` order of each launch mode.
+/// A mode that advertises another version of a tool names it `<tool>#2`.
 pub(super) fn generated_surface_matrix() -> Value {
+    let mut tools = serde_json::Map::new();
     let mut rows = Vec::new();
     for can_receive_images in [false, true] {
         for browser_eval_enabled in [false, true] {
@@ -17,6 +20,15 @@ pub(super) fn generated_surface_matrix() -> Value {
             let registry = build_tool_registry(&process_config(browser_eval_enabled), &model);
             let tools_list = registry.tools_list_result();
             let serialized = serde_json::to_string(&tools_list).expect("tools list json");
+            let mut list = tools_list.as_object().expect("tools list object").clone();
+            let Some(Value::Array(advertised)) = list.remove("tools") else {
+                panic!("tools/list has no tools array");
+            };
+            assert!(list.is_empty(), "tools/list has unrecorded fields {list:?}");
+            let names: Vec<String> = advertised
+                .into_iter()
+                .map(|tool| record_tool(&mut tools, tool))
+                .collect();
             rows.push(json!({
                 "surface": "grouped",
                 "can_receive_images": can_receive_images,
@@ -25,16 +37,30 @@ pub(super) fn generated_surface_matrix() -> Value {
                 "serialized_bytes": serialized.len(),
                 "description_bytes": description_bytes(&registry.tools),
                 "largest_schema_bytes": largest_schema_bytes(&registry.tools),
-                "tools_list": tools_list
+                "tools": names
             }));
         }
     }
 
     json!({
-        "version": 1,
+        "version": 2,
         "generated_by": "crates/sky-cua-mcp/src/mcp_tools/definitions.rs",
+        "tools": tools,
         "rows": rows
     })
+}
+
+/// Returns the name under which `tools` holds exactly this tool, adding it if needed.
+fn record_tool(tools: &mut serde_json::Map<String, Value>, tool: Value) -> String {
+    let name = tool["name"].as_str().expect("tool name").to_string();
+    let mut key = name.clone();
+    let mut version = 1;
+    while tools.get(&key).is_some_and(|known| *known != tool) {
+        version += 1;
+        key = format!("{name}#{version}");
+    }
+    tools.entry(key.clone()).or_insert(tool);
+    key
 }
 
 pub(super) fn generated_surface_policy_matrix() -> Value {
@@ -117,6 +143,7 @@ fn largest_schema_bytes(tools: &Value) -> usize {
         .unwrap_or(0)
 }
 
+/// What the surface matrix does not already hold for each tool.
 pub(super) fn generated_tool_contract() -> Value {
     let registry = build_tool_registry(&process_config(true), &model_with_image_capability(true));
     let advertised = registry.tools.as_array().expect("tools");
@@ -128,33 +155,49 @@ pub(super) fn generated_tool_contract() -> Value {
                 .iter()
                 .find(|tool| tool["name"] == name)
                 .unwrap_or_else(|| panic!("contract references unadvertised tool {name}"));
-            let validation = registry
+            let schema = &public["inputSchema"];
+            assert!(serde_json::to_string(schema).expect("schema json").len() <= 8192);
+            let validation_only = registry
                 .validation_schemas
                 .get(name)
-                .cloned()
-                .unwrap_or_else(|| public["inputSchema"].clone());
+                .map(|validation| validation_only(name, schema, validation))
+                .unwrap_or_default();
             let object = contract.as_object_mut().expect("contract object");
-            object.insert("annotations".to_string(), public["annotations"].clone());
-            object.insert("input_schema".to_string(), public["inputSchema"].clone());
-            object.insert("validation_schema".to_string(), validation);
+            object.insert("validation_only".to_string(), validation_only.into());
             object.insert("content_policy".to_string(), json!("grouped_rewrite"));
             object.insert("structured_policy".to_string(), json!("grouped_envelope"));
             contract
         })
         .collect();
-    assert!(tools.iter().all(|tool| {
-        serde_json::to_string(&tool["input_schema"])
-            .expect("schema json")
-            .len()
-            <= 8192
-    }));
     json!({
-        "version": 1,
+        "version": 2,
         "surface": "grouped",
         "default_tool_count": 43,
         "eval_tool_count": 44,
         "tools": tools
     })
+}
+
+/// The root keywords that runtime validation has beyond the advertised schema. Everything
+/// else is the same in both, so the surface matrix records it.
+fn validation_only(
+    name: &str,
+    advertised: &Value,
+    validation: &Value,
+) -> serde_json::Map<String, Value> {
+    let advertised = advertised.as_object().expect("advertised schema object");
+    let validation = validation.as_object().expect("validation schema object");
+    for key in advertised.keys() {
+        assert!(
+            validation.contains_key(key),
+            "validation of {name} dropped the advertised {key}"
+        );
+    }
+    validation
+        .iter()
+        .filter(|(key, value)| advertised.get(*key) != Some(value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 fn grouped_contract_tools() -> Vec<Value> {

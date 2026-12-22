@@ -11,23 +11,24 @@ trustworthy enough for a pre-click driven by physical coordinates.
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
-from live_desktop_smoke import (  # type: ignore[import-not-found]
-    CLIENT,
+from _app_smoke import (
+    app_snapshot,
+    describe,
+    failure,
+    largest,
+    require_installed,
+    require_title,
+    wait_for_file,
+)
+from live_desktop_smoke import (
     McpClient,
     appshot_action_fences,
     grouped_structured_result,
-    isolated_daemon_env,
-    require_no_portal_approval_pending,
     require_ok,
-    wait_for_app_snapshot_result,
 )
 
 GHOSTTY_TITLE = "sky-cua ghostty smoke"
@@ -48,35 +49,6 @@ SUMMARY_COMMAND = (
     f"> {SUMMARY_NAME}"
 )
 COUNT_COMMAND = f"wc -l {SUMMARY_NAME} > {COUNT_NAME}"
-
-
-def require_installed(binary: str) -> None:
-    if shutil.which(binary) is None:
-        raise RuntimeError(f"required binary is not installed: {binary}")
-
-
-def launch_ghostty(workdir: Path) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        ["ghostty", f"--title={GHOSTTY_TITLE}", "-e", "bash", "--noprofile", "--norc"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        cwd=workdir,
-        env=dict(os.environ),
-    )
-
-
-def terminate_process(process: subprocess.Popen[str], *, name: str) -> None:
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-    stderr = process.stderr.read() if process.stderr is not None else ""
-    if stderr.strip():
-        print(f"{name} stderr: {stderr.strip()}")
 
 
 def find_ghostty_target(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -101,125 +73,66 @@ def find_ghostty_target(snapshot: dict[str, Any]) -> dict[str, Any]:
         return named_widget
 
     if not candidates:
-        raise RuntimeError(
-            "did not find a plausible Ghostty focus target.\n"
-            f"elements={json.dumps(snapshot.get('elements', []), indent=2, sort_keys=True)}"
+        raise failure(
+            "did not find a plausible Ghostty focus target.",
+            "elements",
+            snapshot.get("elements", []),
         )
-
-    return max(
-        candidates,
-        key=lambda element: float(element["bounds"]["width"]) * float(element["bounds"]["height"]),
-    )
+    return largest(candidates)
 
 
-def wait_for_file_text(path: Path, expected: str, *, deadline: float) -> str | None:
-    last = None
-    while time.time() < deadline:
-        if path.exists():
-            last = path.read_text(encoding="utf-8")
-            if last == expected:
-                return last
-        time.sleep(0.25)
-    return last
-
-
-def wait_for_file_contains(path: Path, needle: str, *, deadline: float) -> str | None:
-    last = None
-    while time.time() < deadline:
-        if path.exists():
-            last = path.read_text(encoding="utf-8")
-            if needle in last:
-                return last
-        time.sleep(0.25)
-    return last
+def run_command(
+    client: McpClient, snapshot: dict[str, Any], first_id: int, label: str, command: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Type a shell command and press Enter."""
+    results = []
+    for offset, (operation, argument, step) in enumerate(
+        (("type_text", {"text": command}, "type_text"), ("press_key", {"key": "Enter"}, "enter"))
+    ):
+        result = client.tools_call(
+            first_id + offset,
+            "desktop_keyboard",
+            {"operation": operation, **appshot_action_fences(snapshot), **argument},
+        )
+        require_ok(result, f"Ghostty {label} {step}")
+        results.append(grouped_structured_result(result))
+    return results[0], results[1]
 
 
 def main() -> int:
     print("Starting live Ghostty Wayland smoke.")
     print("If KDE shows a portal approval prompt, approve it so the test can continue.\n")
-
     require_installed("ghostty")
 
     with tempfile.TemporaryDirectory(prefix="sky-cua-ghostty-smoke-") as tmpdir:
-        tmpdir_path = Path(tmpdir)
-        socket_path = tmpdir_path / "service.sock"
-        summary_path = tmpdir_path / SUMMARY_NAME
-        count_path = tmpdir_path / COUNT_NAME
-
-        ghostty = launch_ghostty(tmpdir_path)
-        client = McpClient(
-            [str(CLIENT), "mcp"],
-            extra_env=isolated_daemon_env({"SKY_CUA_SERVICE_SOCKET_PATH": str(socket_path)}),
-        )
-        try:
-            client.initialize()
-            tools = {tool["name"] for tool in client.tools_list()}
-            missing = sorted({"desktop_keyboard", "list_resources", "observe"} - tools)
-            if missing:
-                raise RuntimeError(f"MCP server did not advertise required tools: {missing}")
-
-            result = wait_for_app_snapshot_result(
-                client,
-                GHOSTTY_TITLE,
-                deadline=time.time() + 30,
-            )
-            if result.get("isError"):
-                structured = result.get("structuredContent") or {}
-                code = structured.get("code")
-                if code == "PortalApprovalPending":
-                    raise RuntimeError(
-                        "Ghostty smoke is still waiting on portal approval. "
-                        "Approve the KDE dialog and re-run.\n"
-                        f"result={json.dumps(result, indent=2, sort_keys=True)}"
-                    )
-                raise RuntimeError(
-                    "Ghostty smoke failed before a snapshot was produced.\n"
-                    f"result={json.dumps(result, indent=2, sort_keys=True)}"
-                )
-
-            snapshot = result["structuredContent"]
-            require_no_portal_approval_pending(snapshot, "Ghostty snapshot")
+        workdir = Path(tmpdir)
+        count_path = workdir / COUNT_NAME
+        with app_snapshot(
+            "Ghostty",
+            ["ghostty", f"--title={GHOSTTY_TITLE}", "-e", "bash", "--noprofile", "--norc"],
+            title=GHOSTTY_TITLE,
+            tools={"desktop_keyboard", "list_resources", "observe"},
+            workdir=workdir,
+            cwd=workdir,
+        ) as (client, snapshot):
             focused_app = snapshot.get("focused_app") or {}
             if focused_app.get("desktop_file_id") != "com.mitchellh.ghostty.desktop":
-                raise RuntimeError(
-                    "Ghostty smoke did not focus the expected desktop app.\n"
-                    f"focused_app={json.dumps(focused_app, indent=2, sort_keys=True)}"
+                raise failure(
+                    "Ghostty smoke did not focus the expected desktop app.",
+                    "focused_app",
+                    focused_app,
                 )
             if str(focused_app.get("app_id") or "").startswith("x11:"):
-                raise RuntimeError(
-                    "Ghostty smoke surfaced as X11/XWayland instead of native Wayland.\n"
-                    f"focused_app={json.dumps(focused_app, indent=2, sort_keys=True)}"
+                raise failure(
+                    "Ghostty smoke surfaced as X11/XWayland instead of native Wayland.",
+                    "focused_app",
+                    focused_app,
                 )
-            if GHOSTTY_TITLE.lower() not in ((focused_app.get("window_title") or "").lower()):
-                raise RuntimeError(
-                    "Ghostty smoke did not focus the expected titled window.\n"
-                    f"focused_app={json.dumps(focused_app, indent=2, sort_keys=True)}"
-                )
-
+            require_title("Ghostty", focused_app, GHOSTTY_TITLE, "titled window")
             target = find_ghostty_target(snapshot)
 
-            type_summary = client.tools_call(
-                30,
-                "desktop_keyboard",
-                {
-                    "operation": "type_text",
-                    **appshot_action_fences(snapshot),
-                    "text": SUMMARY_COMMAND,
-                },
-            )
-            require_ok(type_summary, "Ghostty summary type_text")
-            run_summary = client.tools_call(
-                31,
-                "desktop_keyboard",
-                {
-                    "operation": "press_key",
-                    **appshot_action_fences(snapshot),
-                    "key": "Enter",
-                },
-            )
-            require_ok(run_summary, "Ghostty summary enter")
-
-            final_text = wait_for_file_text(summary_path, EXPECTED_TEXT, deadline=time.time() + 10)
+            typed, entered = run_command(client, snapshot, 30, "summary", SUMMARY_COMMAND)
+            final_text = wait_for_file(workdir / SUMMARY_NAME, lambda text: text == EXPECTED_TEXT)
             if final_text != EXPECTED_TEXT:
                 raise RuntimeError(
                     "Ghostty smoke wrote the wrong summary bytes.\n"
@@ -227,28 +140,8 @@ def main() -> int:
                     f"actual={final_text!r}"
                 )
 
-            type_count = client.tools_call(
-                32,
-                "desktop_keyboard",
-                {
-                    "operation": "type_text",
-                    **appshot_action_fences(snapshot),
-                    "text": COUNT_COMMAND,
-                },
-            )
-            require_ok(type_count, "Ghostty count type_text")
-            run_count = client.tools_call(
-                33,
-                "desktop_keyboard",
-                {
-                    "operation": "press_key",
-                    **appshot_action_fences(snapshot),
-                    "key": "Enter",
-                },
-            )
-            require_ok(run_count, "Ghostty count enter")
-
-            count_text = wait_for_file_contains(count_path, SUMMARY_NAME, deadline=time.time() + 10)
+            run_command(client, snapshot, 32, "count", COUNT_COMMAND)
+            count_text = wait_for_file(count_path, lambda text: SUMMARY_NAME in text)
             if count_text is None:
                 raise RuntimeError(
                     f"Ghostty smoke did not produce the line-count artifact.\npath={count_path}"
@@ -259,31 +152,13 @@ def main() -> int:
                 )
 
             print(f"Focused app: {focused_app}")
-            print(
-                "Target element: "
-                + json.dumps(
-                    {
-                        "element_index": target["element_index"],
-                        "role": target.get("role"),
-                        "name": target.get("name"),
-                        "bounds": target.get("bounds"),
-                    },
-                    sort_keys=True,
-                )
-            )
-            print(
-                f"type_text result: {json.dumps(grouped_structured_result(type_summary), sort_keys=True)}"
-            )
-            print(
-                f"press_key result: {json.dumps(grouped_structured_result(run_summary), sort_keys=True)}"
-            )
+            print(f"Target element: {describe(target)}")
+            print(f"type_text result: {json.dumps(typed, sort_keys=True)}")
+            print(f"press_key result: {json.dumps(entered, sort_keys=True)}")
             print(f"summary bytes: {final_text!r}")
             print(f"count file: {count_text!r}")
             print("\nLive Ghostty Wayland smoke completed successfully.")
             return 0
-        finally:
-            client.close()
-            terminate_process(ghostty, name="Ghostty")
 
 
 if __name__ == "__main__":

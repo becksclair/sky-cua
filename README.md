@@ -306,12 +306,6 @@ in `scripts/model_profiles.yaml`.
 uv run python scripts/run_gui_testing_vm_smoke.py --host testing-vm --profile codex-cua --sync-codex-settings
 ```
 
-Diagnostic or legacy lanes:
-
-```bash
-python3 scripts/live_kdialog_smoke.py
-```
-
 For the full installed-plugin ChatGPT-auth E2E investigation, see
 `docs/research/2026-04-codex-plugin-chatgpt-auth-expedition.md`.
 

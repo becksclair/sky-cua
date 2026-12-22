@@ -104,83 +104,64 @@ def test_unstamped_binary_mtime_fallback(tmp_path: Path) -> None:
     assert "newer than this unstamped binary" in stale.reason
 
 
+def _assert_wrapper_uses_newer_runtime(
+    repo: Path, wrapper: Path, runtime: Path, runtime_dir: str
+) -> None:
+    """A wrapper older than the sources is fresh when the binary it runs is newer."""
+    wrapper.parent.mkdir(parents=True)
+    runtime.parent.mkdir(parents=True)
+    wrapper.write_text(
+        f'#!/bin/sh\nexec "$(dirname "$0")/{runtime_dir}/sky-cua-client" "$@"\n',
+        encoding="utf-8",
+    )
+    runtime.write_bytes(b"binary")
+
+    for path in [
+        repo / "Cargo.toml",
+        repo / "Cargo.lock",
+        repo / "crates" / "sky-cua-service" / "Cargo.toml",
+        repo / "crates" / "sky-cua-service" / "src" / "lib.rs",
+        wrapper,
+    ]:
+        os.utime(path, (1000, 1000))
+    os.utime(runtime, (2000, 2000))
+
+    fresh = df.check_client_freshness(wrapper, repo)
+    assert fresh.fresh
+    assert fresh.client_path == runtime
+
+
 def test_repo_wrapper_freshness_uses_runtime_binary_mtime(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path / "r")
     wrapper = repo / "bin" / "sky-cua-client"
     runtime = repo / "target" / "release" / "sky-cua-client"
-    wrapper.parent.mkdir(parents=True)
-    runtime.parent.mkdir(parents=True)
-    wrapper.write_text(
-        '#!/bin/sh\nexec "$(dirname "$0")/../target/release/sky-cua-client" "$@"\n',
-        encoding="utf-8",
-    )
-    runtime.write_bytes(b"binary")
-
-    for path in [
-        repo / "Cargo.toml",
-        repo / "Cargo.lock",
-        repo / "crates" / "sky-cua-service" / "Cargo.toml",
-        repo / "crates" / "sky-cua-service" / "src" / "lib.rs",
-        wrapper,
-    ]:
-        os.utime(path, (1000, 1000))
-    os.utime(runtime, (2000, 2000))
-
-    fresh = df.check_client_freshness(wrapper, repo)
-    assert fresh.fresh
-    assert fresh.client_path == runtime
+    _assert_wrapper_uses_newer_runtime(repo, wrapper, runtime, "../target/release")
 
 
-@pytest.mark.parametrize(
-    ("machine", "platform"),
-    [("x86_64", "linux-x64"), ("aarch64", "linux-arm64"), ("arm64", "darwin-arm64")],
+@pytest.fixture(
+    params=[("x86_64", "linux-x64"), ("aarch64", "linux-arm64"), ("arm64", "darwin-arm64")],
+    ids=["x86_64-linux-x64", "aarch64-linux-arm64", "arm64-darwin-arm64"],
 )
-def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    machine: str,
-    platform: str,
-) -> None:
-    monkeypatch.setattr(sys, "platform", platform.split("-")[0])
+def platform(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Runs the test as each installed host; returns its bundled runtime's directory name."""
+    machine, name = request.param
+    monkeypatch.setattr(sys, "platform", name.split("-")[0])
     monkeypatch.setattr(_plugin_bundle.platform, "machine", lambda: machine)
+    return name
+
+
+def test_installed_wrapper_freshness_uses_bundled_runtime_mtime(
+    tmp_path: Path, platform: str
+) -> None:
     repo = _make_repo(tmp_path / "r")
     wrapper = tmp_path / "install" / "bin" / "sky-cua-client"
     runtime = wrapper.parent / "runtimes" / platform / "sky-cua-client"
-    wrapper.parent.mkdir(parents=True)
-    runtime.parent.mkdir(parents=True)
-    wrapper.write_text(
-        f'#!/bin/sh\nexec "$(dirname "$0")/runtimes/{platform}/sky-cua-client" "$@"\n',
-        encoding="utf-8",
-    )
-    runtime.write_bytes(b"binary")
-
-    for path in [
-        repo / "Cargo.toml",
-        repo / "Cargo.lock",
-        repo / "crates" / "sky-cua-service" / "Cargo.toml",
-        repo / "crates" / "sky-cua-service" / "src" / "lib.rs",
-        wrapper,
-    ]:
-        os.utime(path, (1000, 1000))
-    os.utime(runtime, (2000, 2000))
-
-    fresh = df.check_client_freshness(wrapper, repo)
-    assert fresh.fresh
-    assert fresh.client_path == runtime
+    _assert_wrapper_uses_newer_runtime(repo, wrapper, runtime, f"runtimes/{platform}")
 
 
-@pytest.mark.parametrize(
-    ("machine", "platform"),
-    [("x86_64", "linux-x64"), ("aarch64", "linux-arm64"), ("arm64", "darwin-arm64")],
-)
 def test_installed_binary_freshness_ignores_stale_bundled_sibling(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    machine: str,
-    platform: str,
+    tmp_path: Path, platform: str
 ) -> None:
-    monkeypatch.setattr(sys, "platform", platform.split("-")[0])
-    monkeypatch.setattr(_plugin_bundle.platform, "machine", lambda: machine)
     repo = _make_repo(tmp_path / "r")
     client = tmp_path / "install" / "bin" / "sky-cua-client"
     stale_runtime = client.parent / "runtimes" / platform / "sky-cua-client"

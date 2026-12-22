@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateSync } from "node:zlib";
 import { test } from "bun:test";
 import {
   browserInfoMatchesAcceptance,
@@ -26,6 +25,7 @@ import {
   validateShutdownResponse,
   type BrowserAcceptanceOptions,
 } from "./browser-live-acceptance.ts";
+import { solidPng } from "./solid-png.ts";
 
 function iabBrowserEvidence(sessionId: string): Record<string, unknown> {
   return {
@@ -75,40 +75,6 @@ class FakeNodeRepl extends EventEmitter {
   }
 }
 
-function pngCrc32(bytes: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type: string, data: Buffer): Buffer {
-  const typeBytes = Buffer.from(type, "ascii");
-  const chunk = Buffer.alloc(12 + data.length);
-  chunk.writeUInt32BE(data.length, 0);
-  typeBytes.copy(chunk, 4);
-  data.copy(chunk, 8);
-  chunk.writeUInt32BE(pngCrc32(Buffer.concat([typeBytes, data])), 8 + data.length);
-  return chunk;
-}
-
-function solidPng(red: number): Buffer {
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(2, 0);
-  header.writeUInt32BE(2, 4);
-  header[8] = 8;
-  header[9] = 6;
-  const row = Buffer.from([0, red, 0, 0, 255, red, 0, 0, 255]);
-  return Buffer.concat([
-    Buffer.from("89504e470d0a1a0a", "hex"),
-    pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(Buffer.concat([row, row]))),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
 function imageItem(bytes: Buffer, mimeType = "image/png"): Record<string, unknown> {
   return {
     type: "image",
@@ -116,6 +82,68 @@ function imageItem(bytes: Buffer, mimeType = "image/png"): Record<string, unknow
     mimeType,
     _meta: { "codex/imageDetail": "original" },
   };
+}
+
+function completeEvidence(options: BrowserAcceptanceOptions, before: Buffer, after: Buffer) {
+  return {
+    browser: iabBrowserEvidence(options.sessionId),
+    navigation: { requested_url: options.url, final_url: options.url },
+    keyboard: {
+      method: "PlaywrightLocator.type+press",
+      key: "End",
+      text: options.typedText,
+      value: options.typedText,
+    },
+    click: { actual: true, button_name: options.buttonName },
+    readback: options.typedText,
+    screenshot: {
+      method: "Tab.screenshot",
+      emitted: true,
+      expected_width: 2,
+      expected_height: 2,
+      before_byte_length: before.length,
+      after_byte_length: after.length,
+    },
+    request_meta: {
+      session_id: options.sessionId,
+      turn_id: options.turnId,
+      "x-codex-turn-metadata": {
+        session_id: options.sessionId,
+        turn_id: options.turnId,
+      },
+    },
+  };
+}
+
+function toolResponse(images: Array<Record<string, unknown>>, evidence: unknown) {
+  return {
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      content: [...images, { type: "text", text: JSON.stringify(evidence) }],
+      isError: false,
+      _meta: {
+        "codex/toolSurface": {
+          kind: "browserUse",
+          backend: "iab",
+          browserId: "iab",
+        },
+      },
+    },
+  };
+}
+
+/** The response a run that emitted these two screenshots would return. */
+function screenshotResponse(
+  options: BrowserAcceptanceOptions,
+  before: Buffer,
+  after: Buffer,
+  mimeType = "image/png",
+) {
+  return toolResponse(
+    [imageItem(before, mimeType), imageItem(after, mimeType)],
+    completeEvidence(options, before, after),
+  );
 }
 
 function solidWebp(marker: number): Buffer {
@@ -341,58 +369,11 @@ test("parses and verifies complete structured live evidence", () => {
   const { options } = fixture();
   const beforePng = solidPng(16);
   const afterPng = solidPng(240);
-  const requestMeta = {
-    session_id: options.sessionId,
-    turn_id: options.turnId,
-    "x-codex-turn-metadata": {
-      session_id: options.sessionId,
-      turn_id: options.turnId,
-    },
-  };
-  const browserEvidence = {
-    browser: iabBrowserEvidence(options.sessionId),
-    navigation: { requested_url: options.url, final_url: options.url },
-    keyboard: {
-      method: "PlaywrightLocator.type+press",
-      key: "End",
-      text: options.typedText,
-      value: options.typedText,
-    },
-    click: { actual: true, button_name: options.buttonName },
-    readback: options.typedText,
-    screenshot: {
-      method: "Tab.screenshot",
-      emitted: true,
-      expected_width: 2,
-      expected_height: 2,
-      before_byte_length: beforePng.length,
-      after_byte_length: afterPng.length,
-    },
-    request_meta: requestMeta,
-  };
-  const parsed = parseToolResult(
-    {
-      jsonrpc: "2.0",
-      id: 2,
-      result: {
-        content: [
-          imageItem(beforePng),
-          imageItem(afterPng),
-          { type: "text", text: JSON.stringify(browserEvidence) },
-        ],
-        isError: false,
-        _meta: {
-          "codex/toolSurface": {
-            kind: "browserUse",
-            backend: "iab",
-            browserId: "iab",
-          },
-        },
-      },
-    },
-    options,
-  );
-  assert.deepEqual(parsed.navigation, browserEvidence.navigation);
+  const parsed = parseToolResult(screenshotResponse(options, beforePng, afterPng), options);
+  assert.deepEqual(parsed.navigation, {
+    requested_url: options.url,
+    final_url: options.url,
+  });
   assert.deepEqual(parsed.tool_surface, {
     kind: "browserUse",
     backend: "iab",
@@ -420,53 +401,8 @@ test("accepts WebP-default screenshots at the display scale", () => {
   const { options } = fixture();
   const beforeWebp = solidWebp(0);
   const afterWebp = solidWebp(1);
-  const requestMeta = {
-    session_id: options.sessionId,
-    turn_id: options.turnId,
-    "x-codex-turn-metadata": {
-      session_id: options.sessionId,
-      turn_id: options.turnId,
-    },
-  };
-  const evidence = {
-    browser: iabBrowserEvidence(options.sessionId),
-    navigation: { requested_url: options.url, final_url: options.url },
-    keyboard: {
-      method: "PlaywrightLocator.type+press",
-      key: "End",
-      text: options.typedText,
-      value: options.typedText,
-    },
-    click: { actual: true, button_name: options.buttonName },
-    readback: options.typedText,
-    screenshot: {
-      method: "Tab.screenshot",
-      emitted: true,
-      expected_width: 2,
-      expected_height: 2,
-      before_byte_length: beforeWebp.length,
-      after_byte_length: afterWebp.length,
-    },
-    request_meta: requestMeta,
-  };
   const parsed = parseToolResult(
-    {
-      result: {
-        content: [
-          imageItem(beforeWebp, "image/webp"),
-          imageItem(afterWebp, "image/webp"),
-          { type: "text", text: JSON.stringify(evidence) },
-        ],
-        isError: false,
-        _meta: {
-          "codex/toolSurface": {
-            kind: "browserUse",
-            backend: "iab",
-            browserId: "iab",
-          },
-        },
-      },
-    },
+    screenshotResponse(options, beforeWebp, afterWebp, "image/webp"),
     options,
   );
   assert.deepEqual(parsed.emitted_images, {
@@ -489,91 +425,24 @@ test("accepts WebP-default screenshots at the display scale", () => {
 
 test("rejects missing or malformed screenshot image evidence", () => {
   const { options } = fixture();
-  const evidence = {
-    browser: iabBrowserEvidence(options.sessionId),
-    navigation: { requested_url: options.url, final_url: options.url },
-    keyboard: {
-      method: "PlaywrightLocator.type+press",
-      key: "End",
-      text: options.typedText,
-      value: options.typedText,
-    },
-    click: { actual: true, button_name: options.buttonName },
-    readback: options.typedText,
-    screenshot: {
-      method: "Tab.screenshot",
-      emitted: true,
-      expected_width: 2,
-      expected_height: 2,
-      before_byte_length: 8,
-      after_byte_length: 8,
-    },
-    request_meta: {
-      session_id: options.sessionId,
-      turn_id: options.turnId,
-      "x-codex-turn-metadata": {
-        session_id: options.sessionId,
-        turn_id: options.turnId,
-      },
-    },
-  };
-  const response = (content: Array<Record<string, unknown>>) => ({
-    result: {
-      content,
-      isError: false,
-      _meta: {
-        "codex/toolSurface": {
-          kind: "browserUse",
-          backend: "iab",
-          browserId: "iab",
-        },
-      },
-    },
-  });
+  const signatureOnly = Buffer.from("89504e470d0a1a0a", "hex");
+  const evidence = completeEvidence(options, signatureOnly, signatureOnly);
   assert.throws(
-    () =>
-      parseToolResult(
-        response([{ type: "text", text: JSON.stringify(evidence) }]),
-        options,
-      ),
+    () => parseToolResult(toolResponse([], evidence), options),
+    /screenshots were not emitted/u,
+  );
+  const empty = { type: "image", data: "", mimeType: "image/png" };
+  assert.throws(
+    () => parseToolResult(toolResponse([empty, empty], evidence), options),
     /screenshots were not emitted/u,
   );
   assert.throws(
     () =>
       parseToolResult(
-        response([
-          { type: "image", data: "", mimeType: "image/png" },
-          { type: "image", data: "", mimeType: "image/png" },
-          { type: "text", text: JSON.stringify(evidence) },
-        ]),
-        options,
-      ),
-    /screenshots were not emitted/u,
-  );
-  assert.throws(
-    () =>
-      parseToolResult(
-        response([
-          {
-            type: "image",
-            data: "iVBORw0KGgo=",
-            mimeType: "image/png",
-            _meta: { "codex/imageDetail": "original" },
-          },
-          {
-            type: "image",
-            data: "iVBORw0KGgo=",
-            mimeType: "image/png",
-            _meta: { "codex/imageDetail": "original" },
-          },
-          {
-            type: "text",
-            text: JSON.stringify({
-              ...evidence,
-              screenshot: { ...evidence.screenshot, after_byte_length: 7 },
-            }),
-          },
-        ]),
+        toolResponse([imageItem(signatureOnly), imageItem(signatureOnly)], {
+          ...evidence,
+          screenshot: { ...evidence.screenshot, after_byte_length: 7 },
+        }),
         options,
       ),
     /byte length does not match/u,
@@ -583,64 +452,16 @@ test("rejects missing or malformed screenshot image evidence", () => {
 test("rejects signature-only PNG and header-only WebP screenshots", () => {
   const { options } = fixture();
   const validPng = solidPng(32);
-  const requestMeta = {
-    session_id: options.sessionId,
-    turn_id: options.turnId,
-    "x-codex-turn-metadata": {
-      session_id: options.sessionId,
-      turn_id: options.turnId,
-    },
-  };
-  const response = (before: Buffer, after: Buffer, mimeType = "image/png") => ({
-    result: {
-      content: [
-        imageItem(before, mimeType),
-        imageItem(after, mimeType),
-        {
-          type: "text",
-          text: JSON.stringify({
-            browser: iabBrowserEvidence(options.sessionId),
-            navigation: { requested_url: options.url, final_url: options.url },
-            keyboard: {
-              method: "PlaywrightLocator.type+press",
-              key: "End",
-              text: options.typedText,
-              value: options.typedText,
-            },
-            click: { actual: true, button_name: options.buttonName },
-            readback: options.typedText,
-            screenshot: {
-              method: "Tab.screenshot",
-              emitted: true,
-              expected_width: 2,
-              expected_height: 2,
-              before_byte_length: before.length,
-              after_byte_length: after.length,
-            },
-            request_meta: requestMeta,
-          }),
-        },
-      ],
-      isError: false,
-      _meta: {
-        "codex/toolSurface": {
-          kind: "browserUse",
-          backend: "iab",
-          browserId: "iab",
-        },
-      },
-    },
-  });
   assert.throws(
     () =>
       parseToolResult(
-        response(Buffer.from("89504e470d0a1a0a", "hex"), validPng),
+        screenshotResponse(options, Buffer.from("89504e470d0a1a0a", "hex"), validPng),
         options,
       ),
     /truncated/u,
   );
   assert.throws(
-    () => parseToolResult(response(validPng.subarray(0, -4), validPng), options),
+    () => parseToolResult(screenshotResponse(options, validPng.subarray(0, -4), validPng), options),
     /truncated/u,
   );
   const headerOnly = Buffer.alloc(30);
@@ -649,7 +470,7 @@ test("rejects signature-only PNG and header-only WebP screenshots", () => {
   headerOnly.write("WEBPVP8X", 8, "ascii");
   headerOnly.writeUInt32LE(10, 16);
   assert.throws(
-    () => parseToolResult(response(headerOnly, solidWebp(0), "image/webp"), options),
+    () => parseToolResult(screenshotResponse(options, headerOnly, solidWebp(0), "image/webp"), options),
     /no complete WebP image payload/u,
   );
 });
@@ -657,62 +478,8 @@ test("rejects signature-only PNG and header-only WebP screenshots", () => {
 test("rejects identical decoded before and after screenshots", () => {
   const { options } = fixture();
   const png = solidPng(64);
-  const requestMeta = {
-    session_id: options.sessionId,
-    turn_id: options.turnId,
-    "x-codex-turn-metadata": {
-      session_id: options.sessionId,
-      turn_id: options.turnId,
-    },
-  };
   assert.throws(
-    () =>
-      parseToolResult(
-        {
-          result: {
-            content: [
-              imageItem(png),
-              imageItem(png),
-              {
-                type: "text",
-                text: JSON.stringify({
-                  browser: iabBrowserEvidence(options.sessionId),
-                  navigation: {
-                    requested_url: options.url,
-                    final_url: options.url,
-                  },
-                  keyboard: {
-                    method: "PlaywrightLocator.type+press",
-                    key: "End",
-                    text: options.typedText,
-                    value: options.typedText,
-                  },
-                  click: { actual: true, button_name: options.buttonName },
-                  readback: options.typedText,
-                  screenshot: {
-                    method: "Tab.screenshot",
-                    emitted: true,
-                    expected_width: 2,
-                    expected_height: 2,
-                    before_byte_length: png.length,
-                    after_byte_length: png.length,
-                  },
-                  request_meta: requestMeta,
-                }),
-              },
-            ],
-            isError: false,
-            _meta: {
-              "codex/toolSurface": {
-                kind: "browserUse",
-                backend: "iab",
-                browserId: "iab",
-              },
-            },
-          },
-        },
-        options,
-      ),
+    () => parseToolResult(screenshotResponse(options, png, png), options),
     /identical decoded pixels/u,
   );
 });

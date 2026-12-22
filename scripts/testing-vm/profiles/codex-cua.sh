@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/_session.sh"
 
 # Heavy single-run codex tool-use profile: drives the full computer-use and
 # browser-use surface in one codex exec run, then writes a deterministic
 # coverage summary. Configure a paired disposable Browse profile in the VM.
 #
-# Auth: codex exec authenticates from the VM's own ~/.codex/auth.json (copied
-# from the host via SKY_CUA_COPY_CODEX_SETTINGS). This profile is intentionally
+# Auth: codex exec authenticates from the VM's own ~/.codex/auth.json. This profile is intentionally
 # absent from AGENT_PROFILES in run_gui_testing_vm_smoke.py, so no host
 # AGENT_ENV_KEYS are forwarded for it (it needs none). Re-scp ~/.codex to
 # the VM when that auth is stale; see the testing-vm codex auth runbook.
@@ -21,11 +21,7 @@ if ! command -v browse >/dev/null; then
     printf 'Configure OpenCode Browse and pair the VM test profile first.\n' >&2
     exit 66
 fi
-if [[ -z "${WAYLAND_DISPLAY:-}" || ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-	printf 'codex-cua profile requires a real Wayland session socket: %s/%s\n' \
-		"$XDG_RUNTIME_DIR" "${WAYLAND_DISPLAY:-}" >&2
-	exit 67
-fi
+require_wayland_session "codex-cua"
 
 remote_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 

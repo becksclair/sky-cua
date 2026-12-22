@@ -12,8 +12,8 @@ from _codex_exec import (
     transcript_mcp_tool_calls,
 )
 from _plugin_bundle import REPO_ROOT
+from _session_env_smoke import close_dialog_if_running
 from _text_readback_smoke import (
-    close_dialog_if_running,
     readback_artifact_dir,
     require_submitted_value,
     require_text_readback_message,

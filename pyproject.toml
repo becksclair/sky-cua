@@ -54,6 +54,8 @@ known-first-party = [
 ]
 
 [tool.pytest.ini_options]
+# More workers than this cost CPU time without finishing sooner. Applies with `-n auto`.
+addopts = "--maxprocesses=16"
 testpaths = ["scripts"]
 python_files = ["test_*.py", "*_test.py"]
 

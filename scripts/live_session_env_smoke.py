@@ -23,16 +23,9 @@ from live_desktop_smoke import (
     find_editable,
     isolated_daemon_env,
     require_ok,
+    structured_payload,
     wait_for_app_snapshot_result,
 )
-
-
-def grouped_structured_result(result: dict[str, Any]) -> dict[str, Any]:
-    structured = result.get("structuredContent") or {}
-    if not isinstance(structured, dict):
-        return {}
-    nested = structured.get("result")
-    return nested if isinstance(nested, dict) else structured
 
 
 def main() -> int:
@@ -45,7 +38,7 @@ def main() -> int:
     try:
         client.initialize()
         doctor = client.tools_call(3, "doctor", {})
-        doctor_report = grouped_structured_result(doctor)
+        doctor_report = structured_payload(doctor)
         require_session_env_doctor(doctor_report, artifact_dir)
 
         apps = client.tools_call(4, "list_resources", {"surface": "desktop", "resource": "apps"})

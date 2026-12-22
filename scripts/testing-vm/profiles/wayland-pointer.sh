@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-  printf 'visible Wayland pointer profile requires a real Wayland session socket: %s/%s\n' "$XDG_RUNTIME_DIR" "$WAYLAND_DISPLAY" >&2
-  exit 67
-fi
+source "$(dirname -- "${BASH_SOURCE[0]}")/_session.sh"
+require_wayland_session "visible Wayland pointer"
 
 exec python scripts/live_wayland_pointer_smoke.py

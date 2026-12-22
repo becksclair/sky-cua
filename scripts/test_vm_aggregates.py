@@ -31,7 +31,6 @@ BASE = (
     "codex-cua",
     "kde-kwin-effect",
 )
-HEADED = ("kde-plasma", "gnome", "cosmic", "hyprland")
 
 
 def test_only_direct_codex_cua_runs_the_host_judge() -> None:
@@ -51,45 +50,112 @@ def test_curated_order() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("display", "xpra_exit"), [(None, 0), ("", 67), ("wayland-1", 0), ("wayland-1", 42)]
-)
-def test_all_dispatch(tmp_path: Path, display: str | None, xpra_exit: int) -> None:
-    for script in ("run-profile.sh", "all.sh"):
-        shutil.copy(PROFILES / script, tmp_path)
-    for name in BASE + HEADED:
-        assert name in VM_PROFILE_DESCRIPTORS
-        assert (PROFILES / f"{name}.sh").is_file()
-        stub = tmp_path / f"{name}.sh"
+def run_profile(tmp_path: Path, profile: str, xpra_exit: int = 0) -> tuple[int, list[str]]:
+    """Dispatch through the real scripts, with a stub for each profile that they may call."""
+    for script in PROFILES.glob("*.sh"):
+        if script.name in {"run-profile.sh", "all.sh"}:
+            shutil.copy(script, tmp_path)
+            continue
+        stub = tmp_path / script.name
         stub.write_text(
             "#!/bin/sh\n"
             'echo "${0##*/} $*" >> "$HOME/calls"\n'
             'case "$0" in */isolated-xpra.sh) exit "$XPRA_EXIT" ;; esac\n'
         )
         stub.chmod(0o755)
-    env = {
-        "HOME": str(tmp_path),
-        "XDG_RUNTIME_DIR": str(tmp_path / "run"),
-        "XPRA_EXIT": str(xpra_exit),
-    }
-    if display is not None:
-        env["HOST_WAYLAND_DISPLAY"] = display
     result = subprocess.run(
-        ["bash", str(tmp_path / "run-profile.sh"), "all"],
-        env=env,
+        ["bash", str(tmp_path / "run-profile.sh"), profile, "--run-id", "one two"],
+        env={
+            "HOME": str(tmp_path),
+            "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+            "XPRA_EXIT": str(xpra_exit),
+        },
         check=False,
     )
-    calls = (tmp_path / "calls").read_text().splitlines()
-    if xpra_exit not in {0, 67}:
-        assert result.returncode == xpra_exit
-        assert calls == ["isolated-xpra.sh "]
-        return
+    calls = tmp_path / "calls"
+    return result.returncode, calls.read_text().splitlines() if calls.exists() else []
 
-    assert result.returncode == 0
-    expected = [f"{name}.sh " for name in BASE]
-    if display:
-        expected.extend(f"{name}.sh --headed" for name in HEADED)
-    assert calls == expected
+
+@pytest.mark.parametrize("xpra_exit", [0, 67, 42])
+def test_all_dispatch(tmp_path: Path, xpra_exit: int) -> None:
+    assert set(BASE) <= set(VM_PROFILE_DESCRIPTORS)
+    returncode, calls = run_profile(tmp_path, "all", xpra_exit)
+    if xpra_exit == 42:
+        assert returncode == xpra_exit
+        assert calls == ["isolated-xpra.sh "]
+    else:
+        assert returncode == 0
+        assert calls == [f"{name}.sh " for name in BASE]
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        name
+        for name, descriptor in VM_PROFILE_DESCRIPTORS.items()
+        if descriptor.dispatch in {"remote", CODEX_CUA_JUDGE_DISPATCH} and name != "all"
+    ]
+    + ["kde", "kde-kwin-effect-system-install"],
+)
+def test_every_guest_profile_reaches_its_script(tmp_path: Path, profile: str) -> None:
+    aliases = {"computer-use": "wayland-pointer", "kde": "kde-kwin-effect"}
+    script = aliases.get(profile, profile)
+    assert run_profile(tmp_path, profile) == (0, [f"{script}.sh --run-id one two"])
+
+
+@pytest.mark.parametrize("profile", ["gnome", "run-profile", "_session", "no-such-profile"])
+def test_unknown_guest_profile_fails(tmp_path: Path, profile: str) -> None:
+    assert run_profile(tmp_path, profile) == (64, [])
+
+
+def test_profiles_refuse_to_run_without_a_real_session(tmp_path: Path) -> None:
+    python = tmp_path / "python"
+    python.write_text('#!/bin/sh\ntouch "$HOME/started"\n')
+    for name in ("ps", "xdpyinfo", "codex", "browse"):
+        (tmp_path / name).write_text("#!/bin/sh\nexit 1\n")
+    for stub in tmp_path.iterdir():
+        stub.chmod(0o755)
+    guarded = {path for path in PROFILES.glob("*.sh") if "/_session.sh" in path.read_text()}
+    assert len(guarded) == 12
+    guarded.remove(PROFILES / "codex-desktop.sh")  # It looks for the installed app first.
+    for path in guarded:
+        for display in ({}, {"WAYLAND_DISPLAY": "wayland-0"}):
+            result = subprocess.run(
+                ["bash", str(path)],
+                env={
+                    "HOME": str(tmp_path),
+                    "PATH": f"{tmp_path}:/usr/bin",
+                    "XDG_RUNTIME_DIR": str(tmp_path),
+                    "SKY_CUA_COSMIC_HELPER": "/bin/true",
+                    "XDG_SESSION_TYPE": "wayland",  # The runner always sets it.
+                    **display,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode == 67, (path.name, display, result.stderr)
+            assert "requires a re" in result.stderr
+    assert not (tmp_path / "started").exists()
+
+
+def test_profiles_that_overlap_keep_their_own_x11_cookie(tmp_path: Path) -> None:
+    (tmp_path / "server-auth").touch()
+    stubs = {
+        "ps": f"echo '/usr/lib/Xorg -nolisten tcp :7 vt1 -auth {tmp_path}/server-auth'",
+        "xauth": "echo 'host/unix:7  MIT-MAGIC-COOKIE-1  00'",
+        "xdpyinfo": 'test -n "$XAUTHORITY"',
+        "python": 'echo "$DISPLAY $XAUTHORITY" >>"$HOME/used"',
+    }
+    for name, body in stubs.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin", "XDG_RUNTIME_DIR": str(tmp_path)}
+    for profile in ("i3", "targeted-screenshot", "display-screenshot"):
+        subprocess.run(["bash", str(PROFILES / f"{profile}.sh")], env=env, check=True)
+    used = [line.split() for line in (tmp_path / "used").read_text().splitlines()]
+    assert [display for display, _ in used] == [":7"] * 3
+    assert len({cookie for _, cookie in used}) == 3
 
 
 def test_profile_listing_in_clean_process(tmp_path: Path) -> None:

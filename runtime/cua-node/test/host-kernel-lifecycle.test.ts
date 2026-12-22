@@ -224,14 +224,15 @@ setInterval(() => {}, 1000);
   }
 });
 
-test("malformed implicit runtime manifest fails before child spawn", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "cua-node-malformed-manifest-"));
+/** Checks that a bad manifest next to the node binary stops the run before node starts. */
+async function assertManifestRejected(manifest: string, expected: RegExp): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), "cua-node-bad-manifest-"));
   const binDirectory = join(directory, "bin");
   const fakeNode = join(binDirectory, "fake-node");
   const pidFile = join(directory, "pid");
   try {
     await mkdir(binDirectory);
-    await writeFile(join(directory, "manifest.json"), "{ malformed", "utf8");
+    await writeFile(join(directory, "manifest.json"), manifest, "utf8");
     await writeFile(
       fakeNode,
       `#!/usr/bin/env node
@@ -250,10 +251,10 @@ setInterval(() => {}, 1000);
     try {
       await assert.rejects(
         manager.execute("nodeRepl.write('never')", {
-          requestId: "malformed-manifest",
+          requestId: "bad-manifest",
           requestMeta: null,
         }),
-        /JSON|property name|position/u,
+        expected,
       );
       await assert.rejects(readFile(pidFile, "utf8"), /ENOENT/u);
     } finally {
@@ -262,7 +263,10 @@ setInterval(() => {}, 1000);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-});
+}
+
+test("malformed implicit runtime manifest fails before child spawn", () =>
+  assertManifestRejected("{ malformed", /JSON|property name|position/u));
 
 for (const fixture of [
   {
@@ -281,54 +285,14 @@ for (const fixture of [
   },
 ] as const) {
   test(`${fixture.name} implicit runtime manifest fails before child spawn`, async () => {
-    const directory = await mkdtemp(join(tmpdir(), `cua-node-${fixture.name}-`));
-    const binDirectory = join(directory, "bin");
-    const fakeNode = join(binDirectory, "fake-node");
-    const pidFile = join(directory, "pid");
-    try {
-      await mkdir(binDirectory);
-      const manifest = JSON.parse(
-        await readFile(
-          join(import.meta.dir, "fixtures", "fake-runtime", "manifest.json"),
-          "utf8",
-        ),
-      ) as Record<string, unknown>;
-      fixture.mutate(manifest);
-      await writeFile(
-        join(directory, "manifest.json"),
-        `${JSON.stringify(manifest)}\n`,
+    const manifest = JSON.parse(
+      await readFile(
+        join(import.meta.dir, "fixtures", "fake-runtime", "manifest.json"),
         "utf8",
-      );
-      await writeFile(
-        fakeNode,
-        `#!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-setInterval(() => {}, 1000);
-`,
-        "utf8",
-      );
-      await chmod(fakeNode, 0o755);
-      const manager = new RuntimeManager({
-        nodePath: fakeNode,
-        cwd: directory,
-        allowHostNode: true,
-      });
-      try {
-        await assert.rejects(
-          manager.execute("nodeRepl.write('never')", {
-            requestId: fixture.name,
-            requestMeta: null,
-          }),
-          fixture.expected,
-        );
-        await assert.rejects(readFile(pidFile, "utf8"), /ENOENT/u);
-      } finally {
-        await manager.close();
-      }
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      ),
+    ) as Record<string, unknown>;
+    fixture.mutate(manifest);
+    await assertManifestRejected(`${JSON.stringify(manifest)}\n`, fixture.expected);
   });
 }
 
@@ -365,9 +329,7 @@ test("runtime authenticated fetch forwards its child abort signal", async () => 
   }
 });
 
-test("MCP client requests abort without retaining stale generation handlers", async () => {
-  const output = new PassThrough();
-  const server = new McpServer({ output });
+async function initializeWithElicitation(server: McpServer): Promise<void> {
   await server.dispatch({
     jsonrpc: "2.0",
     id: 1,
@@ -377,6 +339,44 @@ test("MCP client requests abort without retaining stale generation handlers", as
       capabilities: { elicitation: { form: {} } },
     },
   });
+}
+
+/** Asks for elicitation the way a running kernel does, through the runtime manager. */
+function elicitFromKernel(server: McpServer): Promise<unknown> {
+  const managerState = server.manager as unknown as {
+    options: {
+      onElicitation(request: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
+    };
+  };
+  return managerState.options.onElicitation(
+    { message: "Choose", requestedSchema: { type: "object" } },
+    new AbortController().signal,
+  );
+}
+
+/** What the server has written to its MCP client. */
+class ClientOutput {
+  private written = "";
+
+  constructor(output: PassThrough) {
+    output.on("data", (chunk) => { this.written += chunk.toString(); });
+  }
+
+  /** Waits for the server's elicitation request and returns it. */
+  async elicitationRequest(): Promise<Record<string, unknown> | undefined> {
+    await waitFor(() => this.written.includes('"method":"elicitation/create"'));
+    return this.written
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((message) => message.method === "elicitation/create");
+  }
+}
+
+test("MCP client requests abort without retaining stale generation handlers", async () => {
+  const output = new PassThrough();
+  const server = new McpServer({ output });
+  await initializeWithElicitation(server);
   const controller = new AbortController();
   const request = server.requestClient("elicitation/create", {}, controller.signal);
   controller.abort();
@@ -388,34 +388,12 @@ test("MCP client requests abort without retaining stale generation handlers", as
 
 test("production nodeRepl elicitation round-trips through the MCP client", async () => {
   const output = new PassThrough();
-  let written = "";
-  output.on("data", (chunk) => { written += chunk.toString(); });
+  const client = new ClientOutput(output);
   const server = new McpServer({ output });
   try {
-    await server.dispatch({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: { elicitation: { form: {} } },
-      },
-    });
-    const managerState = server.manager as unknown as {
-      options: {
-        onElicitation(request: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
-      };
-    };
-    const execution = managerState.options.onElicitation(
-      { message: "Choose", requestedSchema: { type: "object" } },
-      new AbortController().signal,
-    );
-    await waitFor(() => written.includes('"method":"elicitation/create"'));
-    const outbound = written
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .find((message) => message.method === "elicitation/create");
+    await initializeWithElicitation(server);
+    const execution = elicitFromKernel(server);
+    const outbound = await client.elicitationRequest();
     assert.equal(typeof outbound?.id, "string");
     await server.handleLine(JSON.stringify({
       jsonrpc: "2.0",
@@ -433,28 +411,14 @@ test("production nodeRepl elicitation round-trips through the MCP client", async
 
 test("production nodeRepl preserves MCP client rejection details", async () => {
   const output = new PassThrough();
-  let written = "";
-  output.on("data", (chunk) => { written += chunk.toString(); });
+  const client = new ClientOutput(output);
   const server = new McpServer({ output });
   try {
-    await server.dispatch({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: { elicitation: { form: {} } },
-      },
-    });
+    await initializeWithElicitation(server);
     const request = server.requestClient("elicitation/create", {
       message: "Choose",
     });
-    await waitFor(() => written.includes('"method":"elicitation/create"'));
-    const outbound = written
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .find((message) => message.method === "elicitation/create");
+    const outbound = await client.elicitationRequest();
     await server.handleLine(JSON.stringify({
       jsonrpc: "2.0",
       id: outbound?.id,
@@ -472,29 +436,12 @@ test("production nodeRepl preserves MCP client rejection details", async () => {
 test("client disconnect rejects production elicitation and lets the server stop", async () => {
   const input = new PassThrough();
   const output = new PassThrough();
-  let written = "";
-  output.on("data", (chunk) => { written += chunk.toString(); });
+  const client = new ClientOutput(output);
   const server = new McpServer({ input, output });
   const started = server.start();
-  await server.dispatch({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "initialize",
-    params: {
-      protocolVersion: "2025-11-25",
-      capabilities: { elicitation: { form: {} } },
-    },
-  });
-  const managerState = server.manager as unknown as {
-    options: {
-      onElicitation(request: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
-    };
-  };
-  const execution = managerState.options.onElicitation(
-    { message: "Choose", requestedSchema: { type: "object" } },
-    new AbortController().signal,
-  );
-  await waitFor(() => written.includes('"method":"elicitation/create"'));
+  await initializeWithElicitation(server);
+  const execution = elicitFromKernel(server);
+  await client.elicitationRequest();
   input.end();
   await assert.rejects(execution, /MCP host closed/);
   await started;

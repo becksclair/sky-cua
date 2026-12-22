@@ -23,11 +23,3 @@ profile_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # codex-cua`, which has the host Codex auth the VM lacks).
 "$profile_dir/codex-cua.sh"
 "$profile_dir/kde-kwin-effect.sh"
-
-if [[ -n "${HOST_WAYLAND_DISPLAY:-}" ]]; then
-	for headed in kde-plasma gnome cosmic hyprland; do
-		"$profile_dir/$headed.sh" --headed
-	done
-else
-	printf 'Skipping legacy nested visual-debug compositor profiles; run the VM in the target desktop session for real-session proof, or pass --headed for nested debug profiles.\n'
-fi
