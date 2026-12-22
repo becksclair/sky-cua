@@ -20,6 +20,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tarfile
@@ -161,6 +162,25 @@ def is_tar(path: Path) -> bool:
     return path.is_file() and tarfile.is_tarfile(path)
 
 
+def runs_on_arm64(path: Path) -> bool:
+    """The suites copy the program into the guest, where a launcher script finds nothing."""
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    with path.open("rb") as program:
+        header = program.read(4096)
+    if len(header) < 4096:
+        return False
+    if struct.unpack_from("<I", header) == (0xFEEDFACF,):
+        return struct.unpack_from("<I", header, 4) == (ARM64,)
+    magic, count = struct.unpack_from(">II", header)
+    return magic == 0xCAFEBABE and any(
+        struct.unpack_from(">I", header, 8 + 20 * index) == (ARM64,)
+        for index in range(min(count, 100))
+    )
+
+
+ARM64 = 0x0100000C  # The processor type in a Mach-O header.
+
 # What an input has to be, by the end of its name.
 INPUT_KINDS: dict[str, tuple[str, Callable[[Path], bool]]] = {
     "_APP": ("an application", lambda path: (path / "Contents/Info.plist").is_file()),
@@ -169,7 +189,7 @@ INPUT_KINDS: dict[str, tuple[str, Callable[[Path], bool]]] = {
     "_FENCE_BASE": ("a tar archive", is_tar),
     "_NODE_ONLY": ("a tar archive", is_tar),
     "_EXTENSION": ("an unpacked extension", lambda path: (path / "manifest.json").is_file()),
-    "_BINARY": ("an executable file", lambda path: path.is_file() and os.access(path, os.X_OK)),
+    "_BINARY": ("a standalone arm64 program", lambda path: runs_on_arm64(path)),
 }
 # build.sh falls back to these programs on PATH.
 PROGRAMS = {"MACOS_QA_BROWSE_BINARY": "browse", "MACOS_QA_CODEX_BINARY": "codex"}

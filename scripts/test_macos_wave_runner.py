@@ -8,6 +8,7 @@ import json
 import os
 import re
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -1171,7 +1172,30 @@ def test_tree_digest_covers_names_modes_links_and_contents(tmp_path: Path) -> No
         run_wave.tree_digest(folder / "missing")
 
 
-def test_unusable_inputs_are_found_before_any_guest_starts(tmp_path: Path) -> None:
+def test_only_a_standalone_arm64_program_can_go_into_a_guest(tmp_path: Path) -> None:
+    thin, fat = 0xFEEDFACF, 0xCAFEBABE
+    arm64, x86_64 = 0x0100000C, 0x01000007
+    program = tmp_path / "program"
+
+    def usable(header: bytes, mode: int = 0o755) -> bool:
+        program.write_bytes(header.ljust(5000, b"\0"))
+        program.chmod(mode)
+        return run_wave.runs_on_arm64(program)
+
+    assert usable(struct.pack("<II", thin, arm64))
+    assert not usable(struct.pack("<II", thin, arm64), 0o644)
+    assert not usable(struct.pack("<II", thin, x86_64))
+    slices = [struct.pack(">IIIII", kind, 0, 0, 0, 0) for kind in (x86_64, arm64)]
+    assert usable(struct.pack(">II", fat, 2) + b"".join(slices))
+    assert not usable(struct.pack(">II", fat, 1) + slices[0])
+    assert not usable(b"#!/bin/sh\nexec node cli.js\n")
+    program.write_text("#!/bin/sh\n")
+    assert not run_wave.runs_on_arm64(program)
+
+
+def test_unusable_inputs_are_found_before_any_guest_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     app, extension = tmp_path / "Chrome.app", tmp_path / "Browse"
     (app / "Contents").mkdir(parents=True)
     (app / "Contents/Info.plist").touch()
@@ -1192,6 +1216,10 @@ def test_unusable_inputs_are_found_before_any_guest_starts(tmp_path: Path) -> No
             "MACOS_QA_ELECTRON_ZIP": broken,
         }.items()
     }
+    assert run_wave.unusable_inputs(inputs, ["browse", "dialogs"]) == [
+        f"MACOS_QA_BROWSE_BINARY is not a standalone arm64 program: {binary}"
+    ]
+    monkeypatch.setattr(run_wave, "runs_on_arm64", lambda _: True)
     assert run_wave.unusable_inputs(inputs, ["browse", "dialogs"]) == []
     assert run_wave.unusable_inputs(inputs, ["scroll"]) == [
         f"MACOS_QA_ELECTRON_ZIP is not a zip archive: {broken}"
