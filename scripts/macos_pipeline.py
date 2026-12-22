@@ -82,7 +82,10 @@ def previous_release(commit: str) -> str:
     if not tags:
         raise StepFailed("there is no earlier release")
     folder = RELEASES / tags[0]
-    report = read(folder / "archive.json")
+    try:
+        report = read(folder / "archive.json")
+    except ValueError:  # The verifier stopped early.
+        report = {}
     if report.get("release_eligible") is not True or "first_mismatch" in report:
         raise StepFailed(f"no verified archive of {tags[0]}. Add it with `setup --previous`")
     with (folder / ARCHIVE).open("rb") as archive:
@@ -185,8 +188,13 @@ def test_candidate(commit: str) -> None:
         previous = previous_release(commit)
         archive = job.build()
         compare = ("--compare-components", RELEASES / previous / "archive.json")
-        job.verify("archive", archive, commit, *compare)
+        verified = read(job.verify("archive", archive, commit, *compare))
         job.wave(archive, commit, previous, read(LAST_WAVE).get("path"))
+        if "exclusion" in verified["component_comparison"]["required_suites"]:
+            # The one release check outside the wave.
+            output = job.folder / f"exclusion-{time.time_ns()}"
+            script = "scripts/macos_qa/record_exclusion.py"
+            job.step("exclusion", (*PYTHON, script, archive, output))
     except FAILURES as failure:
         error = failure
     job.finish(error)
@@ -206,30 +214,13 @@ def prune() -> None:
                 archive.unlink()
 
 
-def check_exclusion(tested: Path, verdict: str | None) -> None:
-    """The one check outside the wave: it needs a recording of the guest's display."""
-    archive = read(tested / "archive.json")
-    due = archive["component_comparison"]["required_suites"].get("exclusion")
-    if not due:
-        return
-    if not verdict:
-        raise StepFailed(f"record `exclusion` and pass --exclusion ({'; '.join(due)})")
-    found = read(Path(verdict))
-    if not (found.get("pass") and found.get("complete")):
-        raise StepFailed(f"`exclusion` did not pass: {verdict}")
-    if found["archive"]["sha256"] != archive["sha256"]:
-        raise StepFailed(f"`exclusion` tested another archive: {verdict}")
-
-
 def publish(commit: str, request: Mapping[str, Any]) -> None:
     """Commit the version and push it with its tag. A failed check publishes nothing."""
-    tested = CANDIDATES / commit
-    check_exclusion(tested, request.get("exclusion"))
     write(PUBLISHING, {"commit": commit, "requested_at": request["at"]})
     error = None
     try:
         command = (*PYTHON, "install.py", "release", *request["version"])
-        Job(tested / "publish", commit).step("release", command)
+        Job(CANDIDATES / commit / "publish", commit).step("release", command)
     except StepFailed as failure:
         error = failure
     if not settle_publication():
@@ -246,6 +237,7 @@ def settle_publication() -> bool:
         if theirs == [ours] and git("rev-parse", "HEAD^") == started["commit"]:
             result = {"state": "tagged", "requested_at": started["requested_at"]}
             write(RELEASES / tag / "result.json", result)
+            CLAIMED.unlink(missing_ok=True)  # One request publishes once.
             PUBLISHING.unlink()
             return True
         if git("rev-parse", "HEAD") != started["commit"]:
@@ -355,6 +347,12 @@ def install_here(job: Job, archive: Path, tag: str) -> None:
         raise StepFailed(f"the service runs from {packaging.executable(after)}")
 
 
+def failed_release() -> str | None:
+    """The newest release, if it is published but its checks or its installation failed."""
+    tag = next(iter(git("tag", "--list", "--sort=-v:refname", "standalone-v*").splitlines()), "")
+    return tag if read(RELEASES / tag / "result.json").get("state") == "failed" else None
+
+
 def newest() -> str:
     """Move the checkout to `origin/main`, and continue with the code of that commit."""
     git("fetch", "--quiet", "--tags", "origin", "main")
@@ -384,13 +382,15 @@ def work_once() -> bool:
 
     commit = newest()
     request = claim()
-    if tag := release_tag(commit):
+    released, failed = release_tag(commit), failed_release()
+    if request and failed and (request["action"] == "retry" or released == failed):
+        CLAIMED.unlink()
+        finish_release(failed)
+        return True
+    if released:
         CLAIMED.unlink(missing_ok=True)
-        if request and read(RELEASES / tag / "result.json").get("state") == "failed":
-            finish_release(tag)
-            return True
         if request:
-            log(f"nothing to do: {commit} is {tag}")
+            log(f"nothing to do: {commit} is {released}")
         return False
 
     def state() -> str | None:
@@ -400,10 +400,15 @@ def work_once() -> bool:
     if ran:
         test_candidate(commit)
         request = claim()
-    if request.get("action") == "release" and state() == "passed":
+    if request.get("action") == "release":
         try:
+            if state() != "passed":
+                raise StepFailed("the candidate failed")
             publish(commit, request)
+            return True
         except FAILURES as error:
+            if PUBLISHING.exists():
+                raise  # The remote did not answer. The next start has to ask it again.
             if newest() != commit:
                 log("main moved. The release waits for the newest commit")
                 return True
@@ -477,7 +482,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     install.add_argument("--input", action="append", default=[], metavar="MACOS_QA_NAME=PATH")
     install.add_argument("--previous", nargs=2, metavar=("TAG", "ARCHIVE"))
     release = commands.add_parser("release", help="release the newest commit once it has passed")
-    release.add_argument("--exclusion", type=Path, metavar="VERDICT", help="its verdict.json")
     bump = release.add_mutually_exclusive_group()
     bump.add_argument("--version", metavar="X.Y.Z")
     for part in ("patch", "minor", "major"):
@@ -492,11 +496,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         ask("retry")
     elif args.command == "release":
         version = ["--version", args.version] if args.version else [args.bump or "--patch"]
-        ask(
-            "release",
-            version=version,
-            exclusion=str(args.exclusion.resolve()) if args.exclusion else None,
-        )
+        ask("release", version=version)
     else:
         if CHECKOUT.resolve() != ROOT:
             raise SystemExit(f"`work` resets its checkout, so it runs only in {CHECKOUT}")

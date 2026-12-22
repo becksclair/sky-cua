@@ -318,6 +318,7 @@ def sign_darwin_service(
         for earlier in kept.glob("*"):
             if digest(earlier) != earlier.name:
                 raise ValueError(f"the kept service app changed. Delete it: {earlier}")
+            os.utime(kept)  # Its age decides when it may be deleted.
             remove_path(app)
             shutil.copytree(earlier, app)
             verify_darwin_service(directory, env=env)

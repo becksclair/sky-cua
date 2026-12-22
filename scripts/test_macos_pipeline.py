@@ -165,19 +165,31 @@ def test_a_failed_candidate_waits_for_a_request_and_continues_from_its_own_wave(
     assert world.state(pipeline.CANDIDATES / commit) == "passed"
 
 
-def test_a_release_needs_the_display_recording_when_the_overlay_changed(
-    world: World, tmp_path: Path
-) -> None:
+def test_the_display_is_recorded_when_the_overlay_changed(world: World) -> None:
     world.exclusion_due = True
     world.commit("second")
+    world.fail = {"exclusion"}
     ask()
-    assert "release" not in world.work()
+    assert world.work() == ["build", "archive", "wave", "exclusion"]
 
-    verdict = tmp_path / "verdict.json"
-    for sha256, published in (("another", False), (world.report("archive")["sha256"], True)):
-        pipeline.write(verdict, {"pass": True, "complete": True, "archive": {"sha256": sha256}})
-        ask(exclusion=str(verdict))
-        assert ("release" in world.work()) is published
+    world.fail = set()
+    ask()
+    steps = world.work()
+    assert steps.index("exclusion") < steps.index("release")
+
+
+def test_a_failed_release_can_be_finished_after_main_moved(world: World) -> None:
+    world.commit("second")
+    world.work()
+    ask()
+    world.fail = {"wave"}
+    world.work()
+    world.fail = set()
+    world.commit("third")
+    assert "install" not in world.work()
+    ask("retry")
+    assert world.work()[-1] == "install"
+    assert world.state(pipeline.RELEASES / "standalone-v0.1.1") == "passed"
 
 
 def test_a_release_that_was_not_pushed_leaves_nothing_behind(world: World) -> None:
@@ -207,7 +219,30 @@ def test_a_release_continues_when_the_agent_stopped_right_after_the_push(world: 
         world.work()
     world.commit("third")  # Main moves on before the agent starts again.
     steps = world.work()
-    assert steps[:2] == ["build", "archive"] and "install" in steps
+    assert steps[:2] == ["build", "archive"] and steps.count("install") == 1
+    assert "release" not in steps, "one request published twice"
+    assert world.state(pipeline.RELEASES / "standalone-v0.1.1") == "passed"
+
+
+def test_a_release_waits_for_the_remote_when_it_cannot_ask_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.commit("second")
+    real, offline = pipeline.git, [True]
+
+    def git(*args: str) -> str:
+        if args[0] == "ls-remote" and offline[0]:
+            raise subprocess.CalledProcessError(128, args)
+        return real(*args)
+
+    monkeypatch.setattr(pipeline, "git", git)
+    ask()
+    for _ in range(2):
+        with pytest.raises(subprocess.CalledProcessError):
+            world.work()
+    offline[0] = False
+    world.commit("third")
+    assert world.work().count("install") == 1
     assert world.state(pipeline.RELEASES / "standalone-v0.1.1") == "passed"
 
 
@@ -241,6 +276,26 @@ def test_a_release_follows_main_when_it_moves_during_the_candidate(world: World)
     assert world.git(pipeline.CHECKOUT, "rev-parse", "standalone-v0.1.1^") == third
 
 
+def test_a_release_follows_main_when_its_candidate_fails_meanwhile(world: World) -> None:
+    world.commit("second")
+    ask()
+    pipeline.newest()
+    world.fail = {"wave"}
+    step = world.step
+
+    def fail_and_move(job: pipeline.Job, name: str, *args: Any, **kwargs: Any) -> Path:
+        if name == "wave" and world.fail:
+            world.commit("third")
+            try:
+                return step(job, name, *args, **kwargs)
+            finally:
+                world.fail = set()
+        return step(job, name, *args, **kwargs)
+
+    world.step = fail_and_move  # type: ignore[method-assign]
+    assert world.work()[-1] == "install"
+
+
 def test_a_request_during_a_job_is_kept(world: World) -> None:
     world.commit("second")
 
@@ -261,6 +316,9 @@ def test_the_previous_release_needs_its_verified_archive(world: World) -> None:
     assert pipeline.previous_release(commit) == "standalone-v0.1.0"
     (folder / pipeline.ARCHIVE).write_text("changed")
     with pytest.raises(pipeline.StepFailed, match="changed after"):
+        pipeline.previous_release(commit)
+    (folder / "archive.json").write_text("")
+    with pytest.raises(pipeline.StepFailed, match="no verified archive"):
         pipeline.previous_release(commit)
 
     world.git(world.writer, "tag", "-a", "standalone-v0.2.0", "-m", "made elsewhere")

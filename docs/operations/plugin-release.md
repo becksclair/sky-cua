@@ -425,8 +425,10 @@ Run them with `just verify-macos-smokes` when a change affects them.
 
 It also leaves out `exclusion`, which only measures captures in the guest. Its
 verdict needs a recording of the guest's display from the host, and Sky Box does
-not serve that display. When the component comparison requires `exclusion`,
-[record and verify it separately](../features/agent-cursor-overlay.md#macos-panel-host).
+not serve that display. When the component comparison requires `exclusion`, run
+`python3.14 scripts/macos_qa/record_exclusion.py "$archive" "$output"`. It
+starts its own guest and exits zero only for a
+[passing verdict](../features/agent-cursor-overlay.md#macos-panel-host).
 It also leaves out `operator-soak`, an opt-in standalone soak harness documented
 below. The plan and `wave.json` list every suite that the wave leaves out as
 `not_in_wave`.
@@ -537,8 +539,8 @@ then finishes or undoes the release.
 
 A failed candidate or release stays failed until `retry` or `release` asks for
 it again. It then continues from its own last wave. If the comparison with the
-previous release requires `exclusion`, record it on the candidate's archive and
-pass its verdict with `--exclusion`.
+previous release requires `exclusion`, the candidate runs it too, after its
+wave.
 
 **Set up.** Give every input from the table above once. The previous release is
 the starting point for the upgrade and rollback checks. Add a release that was
