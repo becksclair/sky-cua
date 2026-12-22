@@ -82,10 +82,15 @@ struct DisplayGuard {
     display: String,
     number: u32,
     child: Option<std::process::Child>,
+    /// Stopping a display that is already gone makes xpra wait 20 seconds.
+    stopped: bool,
 }
 
 impl DisplayGuard {
     fn teardown(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
         match self.provider {
             DisplayProvider::Xpra => {
                 // `xpra stop :N` targets exactly the one display.
@@ -270,6 +275,7 @@ fn start_display(
                 display: display.to_string(),
                 number,
                 child: None,
+                stopped: false,
             })
         }
         DisplayProvider::Xvfb => {
@@ -286,6 +292,7 @@ fn start_display(
                 display: display.to_string(),
                 number,
                 child: Some(child),
+                stopped: false,
             })
         }
     }

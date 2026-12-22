@@ -374,11 +374,11 @@ def test_managed_daemon_stop_reaps_direct_child_and_checks_socket_release(
     child_code = (
         "import pathlib, signal, sys, time\n"
         "p = pathlib.Path(sys.argv[1])\n"
-        "p.write_text('open')\n"
         "def _term(_signum, _frame):\n"
         "    p.unlink(missing_ok=True)\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, _term)\n"
+        "p.write_text('open')\n"
         "while True:\n"
         "    time.sleep(0.05)\n"
     )
