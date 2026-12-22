@@ -697,7 +697,9 @@ def stage_bundle(
         client = build_canonical_browser_client()
         (temp_root / "browser").mkdir(exist_ok=True)
         shutil.copy2(client, temp_root / "browser/browser-client.mjs")
-        sign_darwin_service(temp_root / "bin/runtimes" / platform_id)
+        sign_darwin_service(
+            temp_root / "bin/runtimes" / platform_id, signed=cargo_target_root() / "signed"
+        )
 
     if release_core_commit is not None:
         write_release_core_input_provenance(temp_root, release_core_commit)

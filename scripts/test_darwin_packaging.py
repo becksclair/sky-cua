@@ -505,6 +505,37 @@ def test_signing_auto_discovery_prefers_developer_id_and_refuses_ambiguity(
         )
 
 
+def test_the_same_app_keeps_its_first_certificate_signature(
+    desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signatures = []
+
+    def codesign(*args: str | Path) -> None:
+        if "--sign" in args:
+            signatures.append(args)
+            seal = Path(args[-1]) / "Contents/_CodeSignature/CodeResources"
+            seal.parent.mkdir(exist_ok=True)
+            seal.write_text(f"signed at {len(signatures)}")
+
+    def build(name: str, identity: str, code: bytes = b"") -> str:
+        runtime = tmp_path / name
+        shutil.copytree(desktop_core / "bin/runtimes" / DARWIN, runtime)
+        service = runtime / bundle.DARWIN_SERVICE
+        service.write_bytes(service.read_bytes() + code)
+        env = {"SKY_CUA_MACOS_SIGNING_IDENTITY": identity}
+        bundle.sign_darwin_service(runtime, env=env, signed=tmp_path / "signed")
+        assert os.access(service, os.X_OK) and service.read_bytes().endswith(code)
+        return (runtime / bundle.DARWIN_APP_METADATA[1]).read_text()
+
+    monkeypatch.setattr(bundle, "_codesign", codesign)
+    monkeypatch.setattr(bundle, "darwin_designated_requirement", lambda _: "identifier")
+    assert build("candidate", "a" * 40) == "signed at 1"
+    assert build("release", "a" * 40) == "signed at 1"
+    assert build("changed", "a" * 40, b"new code") == "signed at 2"
+    assert build("renewed", "b" * 40) == "signed at 3"
+    assert build("ad-hoc", "-") == "signed at 4" and build("ad-hoc-2", "-") == "signed at 5"
+
+
 def test_signed_install_rejects_downgrade_or_different_signing_identity(
     desktop_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

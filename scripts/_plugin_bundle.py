@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import platform
@@ -275,8 +276,15 @@ def darwin_signing_details(app: Path) -> dict[str, Any]:
     return details
 
 
-def sign_darwin_service(directory: Path, *, env: Mapping[str, str] | None = None) -> None:
-    """Sign the staged native app once. Installers must preserve that signature."""
+def sign_darwin_service(
+    directory: Path, *, env: Mapping[str, str] | None = None, signed: Path | None = None
+) -> None:
+    """Sign the staged native app once. Installers must preserve that signature.
+
+    A certificate signature contains the time it was made, so signing the same app again
+    gives different bytes. `signed` is a folder that keeps every signed app. A later build
+    of the same app gets the signature that was tested.
+    """
     identity, keychain = resolve_darwin_signing_identity(env)
     identifier = DARWIN_LOCAL_ID if identity == "-" else DARWIN_ID
     info = {
@@ -288,13 +296,33 @@ def sign_darwin_service(directory: Path, *, env: Mapping[str, str] | None = None
         "LSUIElement": True,
     }
     (directory / DARWIN_APP_METADATA[0]).write_bytes(plistlib.dumps(info))
+    app = directory / DARWIN_APP
+    kept = None
+    if signed is not None and identity != "-":
+        unsigned = hashlib.sha256(identity.encode())
+        for path in sorted(path for path in app.rglob("*") if path.is_file()):
+            unsigned.update(f"\0{path.relative_to(app)}\0".encode())
+            unsigned.update(hashlib.sha256(path.read_bytes()).digest())
+        kept = signed / unsigned.hexdigest()
+        if kept.is_dir():
+            remove_path(app)
+            shutil.copytree(kept, app)
+            verify_darwin_service(directory, env=env)
+            return
+
     timestamp = "--timestamp=none" if identity == "-" else "--timestamp"
     command: list[str | Path] = ["--force", "--sign", identity]
     if keychain is not None:
         command.extend(["--keychain", keychain])
-    command.extend(["--options", "runtime", timestamp, directory / DARWIN_APP])
+    command.extend(["--options", "runtime", timestamp, app])
     _codesign(*command)
     verify_darwin_service(directory, env=env)
+
+    if kept is not None:
+        partial = kept.with_suffix(".partial")
+        remove_path(partial)
+        shutil.copytree(app, partial)
+        partial.rename(kept)
 
 
 def verify_darwin_service(directory: Path, *, env: Mapping[str, str] | None = None) -> None:
