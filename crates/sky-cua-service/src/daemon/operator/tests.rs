@@ -699,11 +699,30 @@ fn a_planner_sees_only_the_current_controls() {
     assert!(shown.contains("Code") && !shown.contains("secret"));
 }
 
-/// Derives authority from the events alone and compares it with the machine.
 #[test]
-fn random_orders_never_admit_or_keep_a_stale_command() {
+fn random_orders_never_admit_or_keep_a_stale_command_1() {
+    random_orders_never_admit_or_keep_a_stale_command(0..5_000);
+}
+
+#[test]
+fn random_orders_never_admit_or_keep_a_stale_command_2() {
+    random_orders_never_admit_or_keep_a_stale_command(5_000..10_000);
+}
+
+#[test]
+fn random_orders_never_admit_or_keep_a_stale_command_3() {
+    random_orders_never_admit_or_keep_a_stale_command(10_000..15_000);
+}
+
+#[test]
+fn random_orders_never_admit_or_keep_a_stale_command_4() {
+    random_orders_never_admit_or_keep_a_stale_command(15_000..20_000);
+}
+
+/// Derives authority from the events alone and compares it with the machine.
+fn random_orders_never_admit_or_keep_a_stale_command(seeds: std::ops::Range<u64>) {
     let mut early_plans = 0;
-    for seed in 0..20_000 {
+    for seed in seeds {
         let mut rng = Rng(seed);
         let mut bench = Bench::ready();
         let mut tickets = vec![];
@@ -852,7 +871,8 @@ fn random_orders_never_admit_or_keep_a_stale_command() {
             }
         }
     }
-    assert!(early_plans > 50, "only {early_plans} early plans ran");
+    // The four parts together ran more than 50.
+    assert!(early_plans > 12, "only {early_plans} early plans ran");
 }
 
 #[test]

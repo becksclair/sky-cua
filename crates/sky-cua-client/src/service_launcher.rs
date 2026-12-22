@@ -3239,6 +3239,7 @@ mod tests {
         let socket_path = temp_dir.join("service.sock");
         // The spawned daemon inherits the real session, so the client must see it too.
         let env = Env::process()
+            .without("SKY_CUA_BROWSER")
             .with(MACHINE_CONFIG_PATH_ENV, TEST_CONFIG_PATH)
             .with(BROWSER_CONTROL_MODE_ENV, "browse")
             .with("SKY_CUA_SERVICE_PATH", &service_script)

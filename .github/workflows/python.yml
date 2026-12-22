@@ -3,52 +3,9 @@ name: python
 # Runs the Python verification gate on GitHub-hosted runners.
 
 on:
-  push:
-    branches: [main]
-    paths: &paths
-      - 'scripts/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'install.py'
-      - 'justfile'
-      # Contract tests read these trees (model docs, plugin/standalone packaging,
-      # env-key parity, workspace dep contracts, overlay spec/fixtures, agent guides).
-      - 'packages/**'
-      - 'runtime/**'
-      - 'skills/**'
-      - 'resources/**'
-      - 'opencode/.mcp.json'
-      - 'opencode/resources/app-instructions/**'
-      - 'goals/**'
-      - 'specs/**'
-      - 'prds/**'
-      - 'rfcs/**'
-      - 'archive/plans/**'
-      - 'assets/**'
-      - 'bin/**'
-      - 'android/phone-companion/app/src/main/java/com/skycua/phonecompanion/**'
-      - 'android/phone-companion/app/src/test/resources/overlay/**'
-      - 'android/phone-companion/**/*.kts'
-      - 'docs/**'
-      - 'plans/**'
-      - '.agents/**'
-      - '.config/**'
-      - '.github/workflows/*.yml'
-      - '.mcp.json'
-      - '.codex-plugin/**'
-      - '.claude-plugin/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'crates/**'
-      - '*.md'
-      - '**/AGENTS.md'
-  pull_request:
-    paths: *paths
+  # ci.yml decides which changes need this gate.
+  workflow_call:
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

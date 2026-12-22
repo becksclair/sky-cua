@@ -211,6 +211,8 @@ struct LeakGuard {
     display: String,
     number: u32,
     server_child: Option<std::process::Child>,
+    /// Stopping a display that is already gone makes xpra wait 20 seconds.
+    stopped: bool,
     app_pid: Option<u32>,
     /// The throwaway private session `dbus-daemon` (the sandbox bus), reaped by
     /// handle so no broker outlives the test.
@@ -219,6 +221,9 @@ struct LeakGuard {
 
 impl LeakGuard {
     fn teardown(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
         // Kill the launched app first (by pid, never by pattern) so it cannot
         // outlive the display.
         if let Some(pid) = self.app_pid.take() {
@@ -698,6 +703,7 @@ fn start_display(
                 display: display.to_string(),
                 number,
                 server_child: None,
+                stopped: false,
                 app_pid: None,
                 bus_child: None,
             })
@@ -718,6 +724,7 @@ fn start_display(
                 display: display.to_string(),
                 number,
                 server_child: Some(child),
+                stopped: false,
                 app_pid: None,
                 bus_child: None,
             })
