@@ -195,6 +195,7 @@ def test_a_failed_release_can_be_finished_after_main_moved(world: World) -> None
 def test_status_shows_why_a_release_was_refused(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    pipeline.status()  # Before the first job there is no log.
     world.commit("second")
     world.release = world.make_release
     world.fail = {"release"}

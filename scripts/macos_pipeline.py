@@ -472,7 +472,7 @@ def status() -> None:
         detail = result.get("error") or (result["state"] == "running" and result["step"]) or ""
         print(f"{path.parent.name[:24]:24} {result['state']:8} {minutes:5.1f} min  {detail}")
     # A refused release publishes nothing, so only the log knows about it.
-    if lines := LOG.read_text().splitlines():
+    if LOG.exists() and (lines := LOG.read_text().splitlines()):
         print(f"\nLast event: {lines[-1]}")
 
 
