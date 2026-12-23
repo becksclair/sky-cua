@@ -101,6 +101,23 @@ pub(crate) fn merge_app_lists(
     merged
 }
 
+/// In an i3 session the ids decide whether two entries are one window: i3 reports
+/// the X server's own window ids. Bounds cannot, because i3 includes its frame,
+/// and tabbed windows of one app can share everything except the id. `None` when
+/// the pair does not involve i3.
+pub(crate) fn i3_window_identity(
+    left: &linux_windowing::LinuxWindowInfo,
+    right: &linux_windowing::LinuxWindowInfo,
+) -> Option<bool> {
+    use crate::windowing::registry::{I3_BACKEND, X11_BACKEND};
+
+    matches!(
+        (left.backend.as_str(), right.backend.as_str()),
+        (I3_BACKEND, I3_BACKEND | X11_BACKEND) | (X11_BACKEND, I3_BACKEND)
+    )
+    .then(|| left.window_id == right.window_id)
+}
+
 /// A COSMIC foreign-toplevel and an X11 window describe the same XWayland
 /// surface. cosmic-comp surfaces an XWayland window's WM_CLASS instance name as
 /// its foreign-toplevel `app_id` (e.g. `kwrite`), while the X11 backend reports

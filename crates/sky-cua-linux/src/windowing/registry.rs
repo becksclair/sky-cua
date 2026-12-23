@@ -606,11 +606,14 @@ fn finalize_window_list(windows: &mut Vec<LinuxWindowInfo>, preserve_backend_ids
     });
 }
 
-/// Identity without the XWayland alias tier: same backend + window id, or the
-/// pid/title/bounds triple. The alias tier is one-to-one per surface and is
-/// handled separately by `dedupe_windows` so a second same-class X11 toplevel
-/// is not silently dropped.
+/// Identity without the XWayland alias tier: the window id alone in an i3
+/// session, otherwise same backend + window id, or the pid/title/bounds triple.
+/// The alias tier is one-to-one per surface and is handled separately by
+/// `dedupe_windows` so a second same-class X11 toplevel is not silently dropped.
 fn same_window_identity_core(left: &LinuxWindowInfo, right: &LinuxWindowInfo) -> bool {
+    if let Some(same) = crate::app_match::i3_window_identity(left, right) {
+        return same;
+    }
     (left.backend == right.backend && left.window_id == right.window_id)
         || (left.pid.is_some()
             && left.pid == right.pid
@@ -701,6 +704,8 @@ mod tests {
     };
 
     use super::*;
+    use crate::windowing::target::resolve_window_target;
+    use crate::windowing::types::WindowTarget;
 
     fn app(id: &str) -> AppInfo {
         AppInfo {
@@ -1136,5 +1141,209 @@ mod tests {
             &expected,
             &[first.clone(), second]
         ));
+    }
+
+    /// `i3-msg -t get_tree` for two windows of one GTK process, reduced to the
+    /// fields the parser reads. Recorded from i3 4.25.1.
+    const I3_TREE: &str = r#"{"type": "root", "nodes": [{"type": "workspace", "num": 3,
+        "nodes": [{"type": "con", "window": 10485764, "name": "doc one", "focused": false,
+            "window_properties": {"class": "Editor", "instance": "editor", "title": "doc one"},
+            "rect": {"x": 0, "y": 0, "width": 1280, "height": 1024},
+            "window_rect": {"x": 2, "y": 22, "width": 1276, "height": 1000}}],
+        "floating_nodes": [{"type": "floating_con", "nodes": [
+            {"type": "con", "window": 10485768, "name": "doc two", "focused": true,
+            "window_properties": {"class": "Editor", "instance": "editor", "title": "doc two"},
+            "rect": {"x": 601, "y": 475, "width": 79, "height": 74},
+            "window_rect": {"x": 2, "y": 22, "width": 75, "height": 50}}]}]}]}"#;
+
+    /// The X11 backend's view of the same two windows: the client area without
+    /// i3's frame, and a desktop index instead of the workspace number.
+    fn x11_editor_window(
+        window_id: &str,
+        title: &str,
+        bounds: [f64; 4],
+        focused: bool,
+    ) -> LinuxWindowInfo {
+        let [x, y, width, height] = bounds;
+        let mut app = app(&format!("x11:{window_id}"));
+        app.name = "Editor".to_string();
+        app.pid = Some(31);
+        app.executable = Some("editor".to_string());
+        app.desktop_file_id = Some("editor.desktop".to_string());
+        app.toolkit_guess = Some("X11".to_string());
+        app.window_title = Some(title.to_string());
+        app.is_focused_candidate = focused;
+        linux_window_from_x11(X11WindowInfo {
+            window_id: window_id.to_string(),
+            instance_name: Some("editor".to_string()),
+            class_name: Some("Editor".to_string()),
+            app,
+            bounds: Some(RectF {
+                x,
+                y,
+                width,
+                height,
+                space: CoordinateSpace::DesktopLogical,
+            }),
+            workspace: Some(1),
+            child_regions: Vec::new(),
+        })
+    }
+
+    /// Both listings of an i3 session, in backend order.
+    fn i3_session_windows() -> Vec<LinuxWindowInfo> {
+        let mut windows = i3::parse_i3_tree(I3_TREE).expect("recorded i3 tree");
+        for window in &mut windows {
+            window.pid = Some(31);
+        }
+        windows.push(x11_editor_window(
+            "0xa00004",
+            "doc one",
+            [2.0, 22.0, 1276.0, 1000.0],
+            false,
+        ));
+        windows.push(x11_editor_window(
+            "0xa00008",
+            "doc two",
+            [603.0, 497.0, 75.0, 50.0],
+            true,
+        ));
+        windows
+    }
+
+    /// Resolve against the list that captures, observations and activation use.
+    fn resolve(
+        mut windows: Vec<LinuxWindowInfo>,
+        target: WindowTarget,
+    ) -> Result<LinuxWindowInfo, BackendError> {
+        finalize_window_list(&mut windows, true);
+        resolve_window_target(&windows, &target).cloned()
+    }
+
+    fn by_id(window_id: &str) -> WindowTarget {
+        WindowTarget {
+            window_id: Some(window_id.to_string()),
+            ..WindowTarget::default()
+        }
+    }
+
+    fn by_title(title: &str) -> WindowTarget {
+        WindowTarget {
+            title: Some(title.to_string()),
+            ..WindowTarget::default()
+        }
+    }
+
+    /// Selectors that name the application instead of one window.
+    fn app_targets() -> Vec<WindowTarget> {
+        let mut targets = vec![
+            WindowTarget {
+                pid: Some(31),
+                ..WindowTarget::default()
+            },
+            WindowTarget {
+                wm_class: Some("editor".to_string()),
+                ..WindowTarget::default()
+            },
+        ];
+        // i3 and X11 spell the app id differently. Both spellings must work.
+        for app_id in ["editor", "editor.desktop"] {
+            targets.push(WindowTarget {
+                app_id: Some(app_id.to_string()),
+                ..WindowTarget::default()
+            });
+        }
+        targets
+    }
+
+    #[test]
+    fn i3_window_listed_by_both_backends_resolves() {
+        let mut windows = i3_session_windows();
+        // Unfocused, so that focus cannot settle a title that matches twice.
+        windows.iter_mut().for_each(|window| window.focused = false);
+
+        for target in [by_id("0xa00004"), by_title("doc one"), by_title("one")] {
+            let window = resolve(windows.clone(), target).unwrap();
+            assert_eq!(window.window_id, "0xa00004");
+            // Only i3 reports the workspace number, and it activates the window.
+            assert_eq!(window.backend, I3_BACKEND);
+            assert_eq!(window.workspace, Some(3));
+        }
+
+        windows.retain(|window| window.window_id == "0xa00004");
+        for target in app_targets() {
+            let window = resolve(windows.clone(), target).unwrap();
+            assert_eq!(window.window_id, "0xa00004");
+        }
+    }
+
+    #[test]
+    fn distinct_i3_windows_of_one_app_stay_ambiguous() {
+        let mut targets = app_targets();
+        targets.push(by_title("doc"));
+        for target in targets {
+            let error = resolve(i3_session_windows(), target).unwrap_err();
+            assert!(error.message.contains("(0xa00008, 0xa00004)"), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn equal_ids_stay_ambiguous_without_a_shared_id_space() {
+        for (left, right) in [
+            (HYPRLAND_BACKEND, X11_BACKEND),
+            (GNOME_SHELL_EXTENSION_BACKEND, X11_BACKEND),
+            (HYPRLAND_BACKEND, I3_BACKEND),
+        ] {
+            let windows = vec![
+                linux_window(left, "0xa00004"),
+                linux_window(right, "0xa00004"),
+            ];
+            let error = resolve(windows, by_id("0xa00004")).unwrap_err();
+            assert!(error.message.contains("matched multiple"), "{left}/{right}");
+        }
+    }
+
+    #[test]
+    fn i3_session_lists_each_window_once() {
+        let distinct = i3_session_windows();
+        // Tabbed windows share their bounds, and one process can give them the
+        // same title. Only the id tells them apart.
+        let mut tabbed = distinct.clone();
+        for index in [0, 2] {
+            tabbed[index + 1].bounds = tabbed[index].bounds.clone();
+            tabbed[index + 1].title = tabbed[index].title.clone();
+        }
+
+        for mut windows in [distinct, tabbed] {
+            finalize_window_list(&mut windows, false);
+            assert_eq!(
+                windows
+                    .iter()
+                    .map(|window| (window.backend.as_str(), window.window_id.as_str()))
+                    .collect::<Vec<_>>(),
+                [(I3_BACKEND, "0xa00008"), (I3_BACKEND, "0xa00004")]
+            );
+        }
+    }
+
+    #[test]
+    fn i3_focus_verification_uses_the_shared_window_id() {
+        let windows = i3_session_windows();
+        let focused = |backend: &str| {
+            windows
+                .iter()
+                .find(|window| window.backend == backend && window.focused)
+                .cloned()
+                .expect("focused window")
+        };
+        let i3 = focused(I3_BACKEND);
+        // Without a PID or an up-to-date title only the id identifies the window.
+        let mut x11 = focused(X11_BACKEND);
+        x11.pid = None;
+        x11.title = Some("doc two (edited)".to_string());
+
+        assert!(same_focus_target(&i3, &x11, &windows));
+        x11.window_id = "0xa0000c".to_string();
+        assert!(!same_focus_target(&i3, &x11, &windows));
     }
 }

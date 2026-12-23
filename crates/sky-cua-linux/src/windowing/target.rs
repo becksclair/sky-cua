@@ -102,18 +102,16 @@ fn unique_window_match<'a>(
     resolve_window_match(matches, description, false)
 }
 
-/// Collapse COSMIC+X11 pairs that describe the same XWayland toplevel, keeping
-/// the first (COSMIC, per backend order) entry so a selector that matches both
-/// resolves to the single logical window with logical bounds.
-fn dedupe_xwayland_alias_matches<'a>(
-    matches: Vec<&'a LinuxWindowInfo>,
-) -> Vec<&'a LinuxWindowInfo> {
+/// Collapse pairs that describe the same window, keeping the first entry. For a
+/// COSMIC+X11 pair that is COSMIC, with logical bounds. For an i3+X11 pair it is
+/// i3, with the framed bounds, the workspace number and activation through i3.
+fn dedupe_alias_matches<'a>(matches: Vec<&'a LinuxWindowInfo>) -> Vec<&'a LinuxWindowInfo> {
     let mut unique: Vec<&'a LinuxWindowInfo> = Vec::new();
     for window in matches {
-        if !unique
-            .iter()
-            .any(|existing| crate::app_match::xwayland_window_alias(existing, window))
-        {
+        if !unique.iter().any(|existing| {
+            crate::app_match::i3_window_identity(existing, window)
+                .unwrap_or_else(|| crate::app_match::xwayland_window_alias(existing, window))
+        }) {
             unique.push(window);
         }
     }
@@ -132,18 +130,18 @@ fn best_window_match<'a>(
 /// multi-match is ambiguous and lists bare ids. The singleton and no-match arms
 /// are identical for both modes.
 ///
-/// COSMIC+X11 XWayland aliases are collapsed first: an XWayland toplevel is
-/// listed once by the COSMIC helper (WM_CLASS surfaced as `app_id`, no PID,
-/// logical bounds) and once by the X11 EWMH backend (`<stem>.desktop` app_id,
-/// PID, physical bounds). A title selector matching both must resolve to one
-/// logical window rather than reporting a spurious ambiguity; explicit
+/// Entries for the same window are collapsed first. For example, the COSMIC
+/// helper lists an XWayland toplevel with WM_CLASS surfaced as `app_id`, no PID
+/// and logical bounds, and the X11 EWMH backend lists it with a `<stem>.desktop`
+/// app_id, a PID and physical bounds. A title selector matching both must resolve
+/// to one logical window rather than reporting a spurious ambiguity; explicit
 /// `window_id`/`app_id` targets still match whichever backend carries them.
 fn resolve_window_match<'a>(
     matches: Vec<&'a LinuxWindowInfo>,
     description: &str,
     prefer_focused: bool,
 ) -> Result<&'a LinuxWindowInfo, BackendError> {
-    let matches = dedupe_xwayland_alias_matches(matches);
+    let matches = dedupe_alias_matches(matches);
     match matches.as_slice() {
         [window] => Ok(*window),
         [] => Err(invalid(format!("No window matched {description}."))),
