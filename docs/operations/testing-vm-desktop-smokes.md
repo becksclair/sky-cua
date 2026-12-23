@@ -16,6 +16,19 @@ If a command fails with `Could not resolve hostname testing-vm`, rerun with the 
 
 If the domain does not start because a storage file is missing, its files moved. Compare the paths in `virsh -c qemu:///session dumpxml --inactive testing-vm`, and the backing file that `qemu-img info` reports for the disk, with where the files are now.
 
+## Start the VM
+
+Start the libvirt session daemon in its own unit first:
+
+```bash
+systemd-run --user --unit=libvirt-session-virtqemud -p Type=notify -p KillMode=process virtqemud
+virsh -c qemu:///session start testing-vm
+```
+
+Otherwise the first `virsh` call starts the daemon inside the caller's systemd scope, and the VMs run there too. When that agent session ends, systemd stops the scope and kills every VM in it.
+
+`systemd-run` fails if a daemon is already running. `cat /proc/$(pgrep -x virtqemud)/cgroup` shows where. If it is in its own unit, continue with `virsh`. If it is in a session scope, shut down its VMs, wait two minutes without `virsh` calls until the daemon exits, then run the commands again.
+
 ## Guest glibc
 
 The runner builds on the host, so the guest needs a glibc at least as new as the host's. The runner compares both versions before it builds or syncs, and stops when the guest is older. Upgrade glibc in the guest, then run again:
