@@ -9,7 +9,6 @@ Exported callers: ``standalone_release.install_payload``.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
@@ -17,10 +16,11 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+from _standalone_hosts import _write_config_backup
+
 OPENCODE_GLOBAL_CONFIG_NAMES = ("opencode.json", "opencode.jsonc")
 OPENCODE_MANAGED_SERVERS = ("sky_cua", "node_repl")
 OPENCODE_MCP_TIMEOUT_MS = 30_000
-OPENCODE_BACKUP_DIR_NAME = ".sky-cua-backups"
 
 # Genuine operator runtime-config overrides that may be forwarded to the MCP
 # server. Session variables (XDG_RUNTIME_DIR, Wayland/X11 display, dbus,
@@ -200,22 +200,6 @@ def _merge_opencode_servers(
     return merged
 
 
-def _write_opencode_backup(config_path: Path, content: bytes, mode: int) -> Path:
-    backup_dir = config_path.parent / OPENCODE_BACKUP_DIR_NAME
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    backup_dir.chmod(0o700)
-    digest = hashlib.sha256(content).hexdigest()
-    backup_path = backup_dir / f"{config_path.name}.{digest}.{mode:04o}.json"
-    if backup_path.exists() and backup_path.read_bytes() == content:
-        backup_path.chmod(0o600)
-        return backup_path
-    if backup_path.exists():
-        raise RuntimeError(f"OpenCode rollback snapshot collision: {backup_path}")
-    backup_path.write_bytes(content)
-    backup_path.chmod(0o600)
-    return backup_path
-
-
 def install_opencode_config(
     install_root: Path,
     *,
@@ -275,7 +259,7 @@ def install_opencode_config(
             "servers": list(OPENCODE_MANAGED_SERVERS),
         }
 
-    backup_path = _write_opencode_backup(config_path, original_bytes, original_mode)
+    backup_path = _write_config_backup(config_path, original_bytes, original_mode)
     try:
         fd, tmp_path_str = tempfile.mkstemp(
             dir=str(config_path.parent), prefix=f".{config_path.name}.tmp."

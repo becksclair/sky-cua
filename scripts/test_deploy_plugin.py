@@ -12,7 +12,9 @@ from _plugin_bundle import (
     COMPUTER_USE_COMPAT_PLUGIN_ID,
     PLUGIN_ID,
     SHARED_AGENT_SKILL_OVERRIDES_BEGIN,
+    SHARED_AGENT_SKILL_OVERRIDES_END,
     SKY_CUA_SKILLS,
+    apply_shared_agent_skill_deduplication,
     compat_plugin_cache_root,
     installed_plugin_root,
     update_codex_config,
@@ -83,6 +85,75 @@ def test_update_codex_config_disables_shared_agent_skill_copies(tmp_path: Path) 
         }
         for skill_name in SKY_CUA_SKILLS
     ]
+
+
+@pytest.mark.parametrize("end_comment", ["below the user's tables", "above BEGIN"])
+def test_skill_deduplication_keeps_user_tables_wherever_its_comments_are(
+    tmp_path: Path, end_comment: str
+) -> None:
+    # Codex adds new tables above a trailing comment, so they land before END.
+    # A table appended after END later takes the comment along when it moves.
+    skills_root = tmp_path / ".agents/skills"
+    managed = apply_shared_agent_skill_deduplication("", skills_root, codex_home=tmp_path)
+    entries = managed.removesuffix(f"{SHARED_AGENT_SKILL_OVERRIDES_END}\n")
+    plugins = '[plugins."other@openai-bundled"]\nenabled = true\n\n'
+    added = (
+        '[[skills.config]]\npath = "/elsewhere/skills/phone-use/SKILL.md"\nenabled = false\n\n'
+        '# Trusted by hand.\n[projects."/work/app"]\ntrust_level = "trusted"\n\n'
+    )
+    config = (
+        f"{SHARED_AGENT_SKILL_OVERRIDES_END}\n{plugins}{entries}{added}"
+        if end_comment == "above BEGIN"
+        else f"{plugins}{entries}{added}{SHARED_AGENT_SKILL_OVERRIDES_END}\n"
+    )
+
+    once = apply_shared_agent_skill_deduplication(config, skills_root, codex_home=tmp_path)
+    twice = apply_shared_agent_skill_deduplication(once, skills_root, codex_home=tmp_path)
+
+    assert once == twice == f"{plugins}{added}{managed}"
+
+
+def test_skill_deduplication_keeps_a_managed_entry_the_user_extended(tmp_path: Path) -> None:
+    skills_root = tmp_path / ".agents/skills"
+    managed = apply_shared_agent_skill_deduplication("", skills_root, codex_home=tmp_path)
+    extended = managed.replace("enabled = false\n", 'enabled = false\n\n# Mine.\nname = "x"\n', 1)
+    config = f'[projects."/work/app"]\ntrust_level = "trusted"\n\n{extended}'
+
+    parsed = tomllib.loads(
+        apply_shared_agent_skill_deduplication(config, skills_root, codex_home=tmp_path)
+    )
+
+    assert parsed["projects"] == {"/work/app": {"trust_level": "trusted"}}
+    assert [entry.get("name") for entry in parsed["skills"]["config"]] == ["x", None, None, None]
+
+
+def test_skill_deduplication_keeps_a_plugin_skill_the_user_hid(tmp_path: Path) -> None:
+    # Codex saves this choice in the installer's own format, for one path.
+    hidden = installed_plugin_root(tmp_path) / "skills/phone-use/SKILL.md"
+    config = f'[[skills.config]]\npath = "{hidden}"\nenabled = false\n'
+    skills_root = tmp_path / ".agents/skills"
+
+    for enabled in (SKY_CUA_SKILLS, ("computer-use",), SKY_CUA_SKILLS):
+        config = apply_shared_agent_skill_deduplication(
+            config, skills_root, codex_home=tmp_path, enabled_skill_names=enabled
+        )
+
+    paths = [entry["path"] for entry in tomllib.loads(config)["skills"]["config"]]
+    assert paths == [
+        str(hidden),
+        *(str(skills_root / name / "SKILL.md") for name in SKY_CUA_SKILLS),
+    ]
+
+
+def test_update_codex_config_leaves_a_config_it_cannot_extend(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    original = '[skills]\nconfig = [{ name = "mine", enabled = false }]\n'
+    config_path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="left unchanged"):
+        update_codex_config(config_path, shared_agent_skills_root=tmp_path / ".agents/skills")
+
+    assert config_path.read_text(encoding="utf-8") == original
 
 
 def test_update_codex_config_disables_plugin_skills_for_disabled_surfaces(

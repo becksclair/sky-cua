@@ -14,6 +14,7 @@ import pytest
 
 import _standalone_codex
 import standalone_release
+from _plugin_bundle import SHARED_AGENT_SKILL_OVERRIDES_BEGIN, SHARED_AGENT_SKILL_OVERRIDES_END
 from test_plugin_bundle import load_browser_preflight
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -118,6 +119,54 @@ def test_disabled_browser_never_discovers_native_package_and_installs_computer(
     assert report == {"mode": "native-api", "completed": ["computer-use"], "unfinished": []}
     assert (home / ".codex/plugins/cache/openai-bundled/computer-use/latest/.mcp.json").is_file()
     assert not (home / ".codex/.tmp/bundled-marketplaces/openai-bundled/plugins/browser").exists()
+
+
+def test_install_keeps_and_backs_up_a_codex_config_whose_skill_comments_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One install updates the config twice. The first update must not leave
+    # comments that make the second delete the user's tables.
+    monkeypatch.setattr(standalone_release, "NATIVE_BROWSER_PLUGIN_ROOT", tmp_path / "no-browser")
+    monkeypatch.setattr(standalone_release, "NATIVE_CODEX_BINARY", tmp_path / "no-codex")
+    monkeypatch.setattr(standalone_release, "CodexAppServerClient", _Client)
+    home = tmp_path / "home"
+    config = home / ".codex/config.toml"
+    projects = {f"/work/{name}": {"trust_level": "trusted"} for name in ("a", "b")}
+    _write(
+        config,
+        f"{SHARED_AGENT_SKILL_OVERRIDES_END}\n"
+        '[mcp_servers.mine]\ncommand = "mine"\n\n'
+        f"{SHARED_AGENT_SKILL_OVERRIDES_BEGIN}\n"
+        f'[[skills.config]]\npath = "{home}/.agents/skills/phone-use/SKILL.md"\n'
+        "enabled = false\n\n"
+        + "".join(f'[projects."{path}"]\ntrust_level = "trusted"\n\n' for path in projects),
+    )
+    config.chmod(0o640)
+    original = config.read_bytes()
+    report: dict[str, object] = {}
+
+    standalone_release._install_codex_plugins(
+        _payload(tmp_path / "sky"),
+        home=home,
+        env={},
+        which=lambda _name: "codex",
+        enabled_skill_names=("computer-use",),
+        report=report,
+    )
+
+    text = config.read_text(encoding="utf-8")
+    parsed = tomllib.loads(text)
+    assert parsed["projects"] == projects
+    assert parsed["mcp_servers"] == {"mine": {"command": "mine"}}
+    assert text.count(SHARED_AGENT_SKILL_OVERRIDES_BEGIN) == 1
+    assert text.count(SHARED_AGENT_SKILL_OVERRIDES_END) == 1
+    paths = [entry["path"] for entry in parsed["skills"]["config"]]
+    assert len(paths) == len(set(paths))
+
+    backup = Path(str(report["config_backup"]))
+    assert backup.read_bytes() == original
+    assert backup.stat().st_mode & 0o777 == 0o600
+    assert backup.parent.stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.parametrize("native_state", ["absent", "malformed"])

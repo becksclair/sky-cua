@@ -138,7 +138,9 @@ launchers, links packaged skills, and configures
 detected host integration. ChatGPT gets the bundled plugins, Claude Code and
 existing Claude Desktop configuration get `sky-cua` and `node_repl`, and OpenCode
 gets native `mcp.servers` entries. Existing host settings and permissions are
-preserved. OpenCode uses phase-specific startup/catalog/execution timeouts;
+preserved. Before it changes the Codex or OpenCode config, the installer saves
+the previous file in `.sky-cua-backups` next to it. OpenCode uses
+phase-specific startup/catalog/execution timeouts;
 its tool catalog becomes available asynchronously after startup. Repeating the
 command converges to the
 same layout and removes stale files from the previous payload.

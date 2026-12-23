@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
@@ -18,6 +19,7 @@ from _standalone_hosts import (
     _remove_path,
     _toml_string,
     _upsert_toml_key,
+    _write_config_backup,
     _write_text_atomically,
 )
 
@@ -172,6 +174,13 @@ def _install_codex_plugins(
         native_browser_root=native_browser_root,
         plugin_names=plugin_names,
     )
+    config_path = codex_home / "config.toml"
+    if config_path.is_file():
+        backup_path = _write_config_backup(
+            config_path, config_path.read_bytes(), stat.S_IMODE(config_path.stat().st_mode)
+        )
+        if report is not None:
+            report["config_backup"] = str(backup_path)
     _update_codex_config_for_bundled(codex_home, enabled_skill_names=enabled_skill_names)
     marketplace = codex_home / ".tmp/bundled-marketplaces/openai-bundled"
     command_env = os.environ.copy()

@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 
 import _opencode_config
+import _standalone_hosts
 import standalone_release
 from _cua_fixture import write_cua_node
 from _skill_projection import PUBLIC_SKILLS_ROOT_MARKER, PUBLIC_SKILLS_ROOT_MARKER_CONTENT
@@ -1347,7 +1348,7 @@ def test_install_rewrites_existing_opencode_config_to_flat_root(
     opencode = cast("dict[str, object]", report["opencode_config"])
     assert opencode["status"] == "updated"
     backup_path = Path(str(opencode["backup_path"]))
-    assert backup_path.parent == config_path.parent / _opencode_config.OPENCODE_BACKUP_DIR_NAME
+    assert backup_path.parent == config_path.parent / _standalone_hosts.CONFIG_BACKUP_DIR_NAME
     assert backup_path.read_bytes() == legacy_body.encode("utf-8")
 
     second_report = install_payload(payload, home=home, env=env, configure_hosts=False)
@@ -1865,6 +1866,7 @@ def test_codex_plugin_install_and_reinstall_follow_durable_surface_policy(
     home = tmp_path / "home"
     codex_home = home / ".codex"
     config = codex_home / "config.toml"
+    latest = codex_home / "plugins/cache/openai-bundled/computer-use/latest"
     _write(home / ".config/sky-cua/sky-cua.toml", policy)
     _write(
         config,
@@ -1875,7 +1877,12 @@ def test_codex_plugin_install_and_reinstall_follow_durable_surface_policy(
         '[plugins."browser-use@openai-bundled"]\nenabled = true\n'
         '[[skills.config]]\npath = "/user/custom/SKILL.md"\nenabled = true\n'
         "# BEGIN sky-cua managed shared-agent skill overrides\n"
-        '[[skills.config]]\npath = "/stale-managed/SKILL.md"\nenabled = false\n'
+        + "".join(
+            f'[[skills.config]]\npath = "{root}/skills/computer-use/SKILL.md"\nenabled = false\n'
+            for root in (codex_home / "plugins/cache/local/sky-cua/local", latest)
+        )
+        # Codex adds new tables above the trailing END comment.
+        + '[[skills.config]]\npath = "/user/disabled/SKILL.md"\nenabled = false\n'
         "# END sky-cua managed shared-agent skill overrides\n",
     )
     calls: list[str] = []
@@ -1932,7 +1939,6 @@ def test_codex_plugin_install_and_reinstall_follow_durable_surface_policy(
             )
             == expected
         )
-        latest = codex_home / "plugins/cache/openai-bundled/computer-use/latest"
         assert latest.is_symlink()
         assert (latest / "skills/computer-use/SKILL.md").read_text() == revision
         mcp = json.loads((latest / ".mcp.json").read_text())["mcpServers"]["computer-use"]
@@ -1951,7 +1957,7 @@ def test_codex_plugin_install_and_reinstall_follow_durable_surface_policy(
         assert plugins["browser@openai-bundled"]["enabled"] == ("browser-use" in enabled)
         overrides = {item["path"]: item["enabled"] for item in parsed["skills"]["config"]}
         assert overrides["/user/custom/SKILL.md"] is True
-        assert "/stale-managed/SKILL.md" not in overrides
+        assert overrides["/user/disabled/SKILL.md"] is False
         for name in standalone_release.SKILL_NAMES:
             assert overrides[str(home / ".agents/skills" / name / "SKILL.md")] is False
             assert (str(latest / "skills" / name / "SKILL.md") in overrides) == (
