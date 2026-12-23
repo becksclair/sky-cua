@@ -643,6 +643,26 @@ def test_portal_downgrade_summary_accepts_restored_session_text() -> None:
     assert live_portal_downgrade_smoke.summary_mentions_portal_session(summary)
 
 
+def test_wayland_pointer_smoke_reads_diagnostics_of_each_action_shape() -> None:
+    def grouped(tool: str, result: dict[str, Any]) -> dict[str, Any]:
+        return {"structuredContent": {"tool": tool, "branch": tool, "result": result}}
+
+    def outcome(*codes: str) -> dict[str, Any]:
+        return {"success": True, "diagnostics": [{"code": code} for code in codes]}
+
+    codes = live_wayland_pointer_smoke.action_diagnostic_codes
+
+    verified = {"outcome": outcome("WindowFocusVerified"), "destination_appshot": None}
+    assert codes(grouped("activate_window", verified)) == {"WindowFocusVerified"}
+
+    # The destination AppShot's own diagnostics do not prove the activation.
+    unverified = {"outcome": outcome(), "destination_appshot": outcome("WindowFocusVerified")}
+    assert codes(grouped("activate_window", unverified)) == set()
+
+    click = grouped("desktop_pointer", outcome("PortalEisInputUsed"))
+    assert codes(click) == {"PortalEisInputUsed"}
+
+
 def test_wayland_pointer_smoke_requires_gnome_eis_diagnostics() -> None:
     success = {
         "structuredContent": {

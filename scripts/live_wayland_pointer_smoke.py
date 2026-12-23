@@ -131,7 +131,10 @@ def terminate_processes_for_temp_socket(service_socket_path: Path) -> None:
 
 def action_diagnostic_codes(result: dict[str, Any]) -> set[str]:
     structured = structured_payload(result)
-    diagnostics = structured.get("diagnostics") or []
+    # activate_window nests its outcome beside the destination AppShot. Pointer,
+    # scroll and keyboard actions return the outcome itself.
+    outcome = structured.get("outcome", structured)
+    diagnostics = outcome.get("diagnostics") or []
     return {
         code
         for entry in diagnostics
