@@ -131,8 +131,9 @@ class FakeBox(SkyBox):
                 self.awake.remove(tree)
                 self.events.append(("release", tree))
 
-    def consent(self, tree: Path, grant: str) -> bool:
+    def consent(self, tree: Path, grant: str, env: dict[str, str]) -> bool:
         self.events.append(("consent", grant))
+        self.environments[f"consent {grant}"] = env
         return self.approves
 
     def changed(self, tree: Path, revision: str, inputs: dict[str, dict[str, str]]) -> list[str]:
@@ -381,6 +382,9 @@ def test_full_wave_passes_and_records_every_result(tmp_path: Path) -> None:
         ("consent", "screen-recording"),
         ("consent", "accessibility"),
     ]
+    # A parked guest is woken for the suite that needs the approval, not for every suite.
+    assert box.environments["consent screen-recording"]["MACOS_QA_SUITE"] == "cua-screen-only"
+    assert box.environments["consent accessibility"]["MACOS_QA_SUITE"] == "upgrade"
 
 
 def test_suites_after_the_consent_chain_get_a_new_guest(tmp_path: Path) -> None:
@@ -995,10 +999,10 @@ def test_sky_box_client_reads_the_documented_contract(
     with pytest.raises(WaveError, match="still busy"):
         box.release(tmp_path)
 
-    assert not box.consent(tmp_path, "accessibility")
+    assert not box.consent(tmp_path, "accessibility", {})
     approver = SkyBox(0, "/bin/test accessibility =")
-    assert approver.consent(tmp_path, "accessibility")
-    assert not approver.consent(tmp_path, "screen-recording")
+    assert approver.consent(tmp_path, "accessibility", {})
+    assert not approver.consent(tmp_path, "screen-recording", {})
 
 
 def _stubborn_sky_box() -> str:
@@ -1075,6 +1079,25 @@ def test_interrupt_stops_the_whole_sky_box_session(
     assert outcome and (tmp_path / "stopped").exists() and not box.running
     with pytest.raises(WaveError, match="interrupted"):
         box.test(tmp_path, Job(("menu",), 0), [], {}, tmp_path / "log")
+
+
+def test_interrupt_stops_an_approval_that_is_still_waiting(tmp_path: Path) -> None:
+    waiting = "import pathlib, time; pathlib.Path('started').touch(); time.sleep(30)"
+    box = SkyBox(
+        0, shlex.join([sys.executable, "-c", waiting]), interrupt_grace=2.0, terminate_grace=0.2
+    )
+    outcome: list[bool] = []
+    worker = threading.Thread(
+        target=lambda: outcome.append(box.consent(tmp_path, "accessibility", {}))
+    )
+    worker.start()
+    _wait_for(tmp_path / "started")
+    box.interrupt()
+    worker.join(10)
+    assert outcome == [False] and not box.running
+    (tmp_path / "started").unlink()
+    assert not box.consent(tmp_path, "accessibility", {})
+    assert not (tmp_path / "started").exists()
 
 
 def test_interrupt_escalates_when_the_script_survives_sigint_and_sigterm(

@@ -462,7 +462,10 @@ that the switch in System Settings writes, bound to the app's code signature.
 It refuses to run outside a Sky Box guest. The suites then check with the
 service which permissions it has. `--consent-command` names another program
 that gets `screen-recording` or `accessibility` as its argument and exits zero
-once that is approved. If it fails, those suites end as `needs-consent`.
+once that is approved. If it fails, those suites end as `needs-consent`. It
+runs with the environment of the suite that needs the approval. If another project
+parked the guest, `approve_in_guest.py` wakes it with `sky-box up` and waits up
+to 30 minutes.
 
 **Reuse.** A result carries over only if the component comparison allows it and
 the repetitions, external inputs, guest image and evidence digest match. Timed
