@@ -33,6 +33,9 @@ BROWSER_COMPAT_PLUGIN_IDS = ("browser@openai-bundled",)
 RETIRED_BROWSER_PLUGIN_ID = "browser-use@openai-bundled"
 SKY_CUA_SKILLS = ("computer-use", "browser-use", "phone-use")
 SHARED_AGENT_SKILL_OVERRIDES_BEGIN = "# BEGIN sky-cua managed shared-agent skill overrides"
+SHARED_AGENT_SKILL_OVERRIDES_NOTE = (
+    "# Shared copies stay available to non-Codex agents; plugin skills are canonical in Codex."
+)
 SHARED_AGENT_SKILL_OVERRIDES_END = "# END sky-cua managed shared-agent skill overrides"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DIST_PLUGIN_ROOT = REPO_ROOT / "dist" / "plugin" / PLUGIN_NAME
@@ -1039,6 +1042,11 @@ def disable_retired_channels(config_text: str) -> str:
     return config_text
 
 
+def _disabled_skill_entry(skill_root: Path) -> str:
+    path = json.dumps(str(skill_root / "SKILL.md"))
+    return f"[[skills.config]]\npath = {path}\nenabled = false"
+
+
 def apply_shared_agent_skill_deduplication(
     config_text: str,
     skills_root: Path,
@@ -1055,49 +1063,46 @@ def apply_shared_agent_skill_deduplication(
     rules, so selectors written against the stable symlink paths continue to
     follow the public sky-cua install root while leaving the plugin-namespaced
     copies enabled.
+
+    Earlier entries are found by their exact text. The BEGIN and END comments
+    are only labels: Codex adds new tables above a trailing END comment, so the
+    text between them may belong to the user.
     """
-    managed_block_re = re.compile(
-        rf"(?ms)^{re.escape(SHARED_AGENT_SKILL_OVERRIDES_BEGIN)}\r?\n"
-        rf".*?^{re.escape(SHARED_AGENT_SKILL_OVERRIDES_END)}(?:\r?\n)?"
-    )
-    config_text = managed_block_re.sub("", config_text).rstrip()
-
     skills_root = skills_root.expanduser()
-    lines = [
-        SHARED_AGENT_SKILL_OVERRIDES_BEGIN,
-        "# Shared copies stay available to non-Codex agents; plugin skills are canonical in Codex.",
-    ]
-    for skill_name in SKY_CUA_SKILLS:
-        lines.extend(
-            [
-                "[[skills.config]]",
-                f"path = {json.dumps(str(skills_root / skill_name / 'SKILL.md'))}",
-                "enabled = false",
-                "",
-            ]
-        )
+    home = (codex_home or DEFAULT_CODEX_HOME).expanduser()
+    plugin_roots = (installed_plugin_root(home), compat_plugin_cache_root(home) / "latest")
 
-    disabled = set(SKY_CUA_SKILLS) - set(enabled_skill_names)
-    if disabled:
-        home = (codex_home or DEFAULT_CODEX_HOME).expanduser()
-        plugin_roots = (
-            installed_plugin_root(home),
-            compat_plugin_cache_root(home) / "latest",
-        )
-        for plugin_root in plugin_roots:
-            for skill_name in SKY_CUA_SKILLS:
-                if skill_name not in disabled:
-                    continue
-                lines.extend(
-                    [
-                        "[[skills.config]]",
-                        f"path = {json.dumps(str(plugin_root / 'skills' / skill_name / 'SKILL.md'))}",
-                        "enabled = false",
-                        "",
-                    ]
-                )
-    lines.append(SHARED_AGENT_SKILL_OVERRIDES_END)
-    managed_block = "\n".join(lines)
+    shared_entries = [_disabled_skill_entry(skills_root / name) for name in SKY_CUA_SKILLS]
+    plugin_entries = {
+        (root, name): _disabled_skill_entry(root / "skills" / name)
+        for root in plugin_roots
+        for name in SKY_CUA_SKILLS
+    }
+
+    labels = (
+        SHARED_AGENT_SKILL_OVERRIDES_BEGIN,
+        SHARED_AGENT_SKILL_OVERRIDES_NOTE,
+        SHARED_AGENT_SKILL_OVERRIDES_END,
+    )
+    label_re = "|".join(map(re.escape, labels))
+    entry_re = "|".join(map(re.escape, (*shared_entries, *plugin_entries.values())))
+    # An entry that gained another key is no longer ours, and removing part of
+    # it would move that key into the table above.
+    table_end_re = r"(?=\s*(?:#.*\n\s*)*(?:\[|\Z))"
+    managed_re = re.compile(rf"(?m)^(?:{label_re}|(?:{entry_re}){table_end_re})\n+")
+    config_text = managed_re.sub("", f"{config_text}\n").rstrip()
+
+    entries = shared_entries + [
+        entry for (_, name), entry in plugin_entries.items() if name not in enabled_skill_names
+    ]
+    managed_block = "\n".join(
+        [
+            SHARED_AGENT_SKILL_OVERRIDES_BEGIN,
+            SHARED_AGENT_SKILL_OVERRIDES_NOTE,
+            *(f"{entry}\n" for entry in entries),
+            SHARED_AGENT_SKILL_OVERRIDES_END,
+        ]
+    )
     if not config_text:
         return f"{managed_block}\n"
     return f"{config_text}\n\n{managed_block}\n"

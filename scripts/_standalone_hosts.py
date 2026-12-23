@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -9,6 +10,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
+CONFIG_BACKUP_DIR_NAME = ".sky-cua-backups"
 PI_MCP_RUNTIME_ENV = (
     "PATH",
     "SKY_CUA_BROWSER_EVAL",
@@ -104,6 +106,23 @@ def _write_text_atomically(path: Path, text: str) -> None:
         os.replace(temporary, write_path)
     finally:
         _remove_path(temporary)
+
+
+def _write_config_backup(config_path: Path, content: bytes, mode: int) -> Path:
+    """Keep a private copy of a host config from before the installer changes it."""
+    backup_dir = config_path.parent / CONFIG_BACKUP_DIR_NAME
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir.chmod(0o700)
+    digest = hashlib.sha256(content).hexdigest()
+    backup_path = backup_dir / f"{config_path.name}.{digest}.{mode:04o}{config_path.suffix}"
+    if backup_path.exists() and backup_path.read_bytes() == content:
+        backup_path.chmod(0o600)
+        return backup_path
+    if backup_path.exists():
+        raise RuntimeError(f"config backup collision: {backup_path}")
+    backup_path.write_bytes(content)
+    backup_path.chmod(0o600)
+    return backup_path
 
 
 def _install_pi_mcp(
