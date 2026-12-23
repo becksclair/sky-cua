@@ -25,6 +25,8 @@ def load_driver():
 
 
 def run_harness(tmp_path: Path, commands: str) -> subprocess.CompletedProcess[str]:
+    if sys.platform != "linux" and "cmd_launch" in commands:
+        pytest.skip("cmd_launch is verify.sh's Linux-only host side (flock, stat -c, /proc)")
     return subprocess.run(
         [
             "bash",
@@ -41,7 +43,7 @@ def run_harness(tmp_path: Path, commands: str) -> subprocess.CompletedProcess[st
             touch "$SRC/Cargo.lock" "$CLIENT" "$SERVICE"
             chmod +x "$CLIENT" "$SERVICE"
             source_digest() { sha256sum "$SRC/Cargo.lock"; }
-            build_stamp > "$TARGET/build-stamp.txt"
+            [[ "$OSTYPE" != linux* ]] || build_stamp > "$TARGET/build-stamp.txt"
             host_init() { :; }
             foreign_daemons() { echo operator; }
             isolated_daemon_pid() { echo 123; }

@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import struct
 import subprocess
@@ -1042,8 +1043,9 @@ def test_interrupt_stops_the_whole_sky_box_session(
         "#!/bin/sh\n"
         "trap ': > stopped; exit 1' INT\n"
         "echo $$ > group\n"
-        ": > started\n"
-        "sleep 10\n"
+        # The child reports the start: /bin/sh can lose a SIGINT while it still spawns it.
+        f"{shlex.quote(sys.executable)} -c "
+        "'import pathlib, time; pathlib.Path(\"started\").touch(); time.sleep(10)'\n"
         "exit 2\n"
     )
     program.chmod(0o755)
