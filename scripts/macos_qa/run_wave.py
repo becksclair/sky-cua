@@ -38,6 +38,7 @@ if not __package__:
 
 import verify_darwin_release as verify
 from _artifact_helpers import canonical_json_bytes, sha256_file
+from macos_qa.approve_in_guest import BUSY
 from macos_qa.sequence import REPETITIONS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -226,8 +227,9 @@ QUIET_LOAD = 0.75  # of the host's cores
 QUIET_READINGS = 3
 QUIET_INTERVAL = 5
 # Sky Box refuses commands for a moment while it parks a guest or ends a stopped run.
-BUSY = ("Another guest command is using", "Finish the active guest operation first")
 BUSY_TRIES = 60
+# What an approval may take beyond the wait for a guest.
+CONSENT_GRACE = 600
 
 
 class WaveError(RuntimeError):
@@ -313,11 +315,13 @@ class SkyBox:
         *,
         interrupt_grace: float = 5.0,
         terminate_grace: float = 1.0,
+        consent_timeout: float | None = None,
     ):
         self.queue_wait = queue_wait
         self.consent_command = consent_command
         self.interrupt_grace = interrupt_grace
         self.terminate_grace = terminate_grace
+        self.consent_timeout = consent_timeout or queue_wait + CONSENT_GRACE
         self.stopped = threading.Event()
         self.guard = threading.Lock()
         self.running: set[subprocess.Popen[str]] = set()
@@ -460,12 +464,29 @@ class SkyBox:
             if run.returncode:
                 raise WaveError(f"cannot release the guest of {tree}: {run.stderr.strip()}")
 
-    def consent(self, tree: Path, grant: str) -> bool:
-        """Approve the app in this worktree's guest."""
+    def consent(self, tree: Path, grant: str, env: dict[str, str]) -> bool:
+        """Approve the app in this worktree's guest. `env` is that of the suite that needs it."""
         if not self.consent_command:
             return False
         command = [*shlex.split(self.consent_command), grant]
-        return subprocess.run(command, cwd=tree, stdout=sys.stderr).returncode == 0
+        with self.guard:
+            if self.stopped.is_set():
+                return False
+            # It may wait a long time for a parked guest, or hang. Its own session lets
+            # both the timeout and interrupt() stop everything it started.
+            run = subprocess.Popen(
+                command, cwd=tree, env=env, stdout=sys.stderr, text=True, start_new_session=True
+            )
+            self.running.add(run)
+        try:
+            return run.wait(timeout=self.consent_timeout) == 0
+        except subprocess.TimeoutExpired:
+            print(f"The approval of {grant} timed out", file=sys.stderr, flush=True)
+            self._stop(run)
+            return False
+        finally:
+            with self.guard:
+                self.running.discard(run)
 
     def guests(self) -> int:
         """Running virtual machines, including those that Sky Box did not start."""
@@ -928,10 +949,11 @@ class Wave:
                         self.record(job.suites, "blocked", f"{broken} failed on this guest")
                         continue
                     wanted = [g for g in GRANTS.get(job.suites[0], ()) if g not in granted]
+                    env = job_environment(job, self.archive, self.inputs, solo=False)
                     for grant in wanted:
                         if self.box.stopped.is_set():
                             return
-                        if not self.box.consent(tree, grant):
+                        if not self.box.consent(tree, grant, env):
                             break
                         granted.add(grant)
                     if not granted.issuperset(GRANTS.get(job.suites[0], ())):
