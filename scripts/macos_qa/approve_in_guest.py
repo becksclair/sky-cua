@@ -54,6 +54,11 @@ sudo -n sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "
 sudo -n launchctl kickstart -k system/com.apple.tccd.system
 echo "Approved $1 for $client"
 """
+# A guest that is suspended during the transfer must not leave half a file behind.
+REPLACE = r"""
+killall -9 replayd
+mkdir -p "$(dirname "$1")" && cat > "$1.new" && [[ $(wc -c < "$1.new") -eq $2 ]] && mv "$1.new" "$1"
+"""
 
 
 def in_guest(guest: str, script: str, *args: str, data: bytes = b"") -> bytes:
@@ -77,14 +82,14 @@ def approve(guest: str, grant: str) -> None:
         "kScreenCapturePrivacyHintDate": now + timedelta(days=30),
         "kScreenCapturePrivacyHintPolicy": 30 * 24 * 3600,
     }
-    replace = 'killall -9 replayd; mkdir -p "$(dirname "$1")" && cat > "$1.new" && mv "$1.new" "$1"'
-    in_guest(guest, replace, APPROVALS, data=plistlib.dumps(approvals))
+    data = plistlib.dumps(approvals)
+    in_guest(guest, REPLACE, APPROVALS, str(len(data)), data=data)
 
 
-def sky_box(*args: str, deadline: float) -> str:
+def sky_box(*args: str, deadline: float, timeout: float | None = None) -> str:
     """Run Sky Box, after any operation on this worktree that is still ending."""
     while True:
-        done = subprocess.run([SKY_BOX, *args], capture_output=True, text=True)
+        done = subprocess.run([SKY_BOX, *args], capture_output=True, text=True, timeout=timeout)
         if done.returncode == 0:
             return done.stdout
         busy = any(reason in done.stderr for reason in BUSY)
@@ -95,7 +100,7 @@ def sky_box(*args: str, deadline: float) -> str:
 
 def leased_guest(deadline: float, lease_id: str | None = None) -> dict:
     """This worktree's macOS guest. `lease_id` refuses any lease but that one."""
-    lease = json.loads(sky_box("status", deadline=deadline))
+    lease = json.loads(sky_box("status", deadline=deadline, timeout=60))
     if lease["backend"] != "tart" or Path(lease["owner_worktree"]) != Path.cwd():
         raise SystemExit("This worktree has no macOS guest")
     if lease_id not in (None, lease["lease_id"]):
@@ -120,6 +125,7 @@ def main(grant: str) -> None:
         if time.monotonic() >= deadline:
             raise SystemExit("The guest did not stay awake long enough to approve it")
         print("Another project parked the guest. Waking it.", file=sys.stderr, flush=True)
+        # `up` may build first, so only the wave can bound it. It stops this whole session.
         sky_box("--wait", str(int(deadline - time.monotonic())), "up", deadline=deadline)
         lease = leased_guest(deadline, first)
 

@@ -1100,6 +1100,29 @@ def test_interrupt_stops_an_approval_that_is_still_waiting(tmp_path: Path) -> No
     assert not (tmp_path / "started").exists()
 
 
+def test_an_approval_that_hangs_is_stopped_with_all_it_started(tmp_path: Path) -> None:
+    child = "import time; time.sleep(30)"
+    parent = (
+        "import pathlib, subprocess, sys; "
+        f"child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+        "pathlib.Path('child').write_text(str(child.pid)); child.wait()"
+    )
+    box = SkyBox(
+        0,
+        shlex.join([sys.executable, "-c", parent]),
+        interrupt_grace=2.0,
+        terminate_grace=0.2,
+        consent_timeout=2.0,
+    )
+    started = time.monotonic()
+    assert not box.consent(tmp_path, "accessibility", {})
+    assert time.monotonic() - started < 15 and not box.running
+    with pytest.raises(ProcessLookupError):
+        for _ in range(500):
+            os.kill(int((tmp_path / "child").read_text()), 0)
+            time.sleep(0.01)
+
+
 def test_interrupt_escalates_when_the_script_survives_sigint_and_sigterm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

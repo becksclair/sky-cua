@@ -228,6 +228,8 @@ QUIET_READINGS = 3
 QUIET_INTERVAL = 5
 # Sky Box refuses commands for a moment while it parks a guest or ends a stopped run.
 BUSY_TRIES = 60
+# What an approval may take beyond the wait for a guest.
+CONSENT_GRACE = 600
 
 
 class WaveError(RuntimeError):
@@ -313,11 +315,13 @@ class SkyBox:
         *,
         interrupt_grace: float = 5.0,
         terminate_grace: float = 1.0,
+        consent_timeout: float | None = None,
     ):
         self.queue_wait = queue_wait
         self.consent_command = consent_command
         self.interrupt_grace = interrupt_grace
         self.terminate_grace = terminate_grace
+        self.consent_timeout = consent_timeout or queue_wait + CONSENT_GRACE
         self.stopped = threading.Event()
         self.guard = threading.Lock()
         self.running: set[subprocess.Popen[str]] = set()
@@ -468,13 +472,18 @@ class SkyBox:
         with self.guard:
             if self.stopped.is_set():
                 return False
-            # It may wait a long time for a parked guest, so interrupt() has to reach it.
+            # It may wait a long time for a parked guest, or hang. Its own session lets
+            # both the timeout and interrupt() stop everything it started.
             run = subprocess.Popen(
                 command, cwd=tree, env=env, stdout=sys.stderr, text=True, start_new_session=True
             )
             self.running.add(run)
         try:
-            return run.wait() == 0
+            return run.wait(timeout=self.consent_timeout) == 0
+        except subprocess.TimeoutExpired:
+            print(f"The approval of {grant} timed out", file=sys.stderr, flush=True)
+            self._stop(run)
+            return False
         finally:
             with self.guard:
                 self.running.discard(run)

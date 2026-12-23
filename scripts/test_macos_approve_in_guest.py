@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -99,6 +100,19 @@ def test_a_lock_that_never_clears_ends_the_wait(
     with pytest.raises(SystemExit, match="Another guest command"):
         approve_in_guest.main("accessibility")
     assert host.calls == ["status"]
+
+
+@pytest.mark.parametrize(("sent", "stored"), [(b"new file", b"new file"), (b"new", b"old")])
+def test_a_cut_off_transfer_keeps_the_old_approvals(
+    tmp_path: Path, sent: bytes, stored: bytes
+) -> None:
+    target = tmp_path / "approvals.plist"
+    target.write_bytes(b"old")
+    # The function keeps this test from killing a real replayd.
+    script = "killall() { :; }" + approve_in_guest.REPLACE
+    command = ["/bin/bash", "-c", script, "approve", str(target), "8"]
+    subprocess.run(command, input=sent, check=False)
+    assert target.read_bytes() == stored
 
 
 @pytest.mark.parametrize("change", ["owner", "lease"])

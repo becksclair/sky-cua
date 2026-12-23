@@ -465,7 +465,8 @@ that gets `screen-recording` or `accessibility` as its argument and exits zero
 once that is approved. If it fails, those suites end as `needs-consent`. It
 runs with the environment of the suite that needs the approval. If another project
 parked the guest, `approve_in_guest.py` wakes it with `sky-box up` and waits up
-to 30 minutes.
+to 30 minutes. The wave stops an approval that takes 10 minutes longer than
+`--queue-wait`.
 
 **Reuse.** A result carries over only if the component comparison allows it and
 the repetitions, external inputs, guest image and evidence digest match. Timed
