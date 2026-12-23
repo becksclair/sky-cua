@@ -1306,18 +1306,16 @@ fn x11_app_window(app: &str, window_id: &str, pid: u32, title: &str) -> X11Windo
 }
 
 /// The window that input goes to after a snapshot of zenity's window
-/// `window_id`. Without a `desktop` the session is a bare X11 server.
+/// `window_id`. A session does not always name its desktop.
 fn x11_input_window(
     windows: &[X11WindowInfo],
-    desktop: Option<&str>,
+    (session_kind, desktop): (SessionKind, Option<&str>),
     (window_id, pid, title): (&str, u32, &str),
 ) -> Result<Option<String>, &'static str> {
     let mut environment = wayland_pipewire_environment();
     environment.compositor = None;
     environment.desktop_environment = desktop.map(str::to_string);
-    if desktop.is_none() {
-        environment.session_kind = SessionKind::X11;
-    }
+    environment.session_kind = session_kind;
     let observed = FocusedApp {
         app_id: "zenity".to_string(),
         name: "zenity".to_string(),
@@ -1348,12 +1346,19 @@ fn input_goes_to_the_observed_x11_window_and_not_to_another_window_of_the_app() 
         ("0xe00005", 980, "occluder"),
         ("0xe00009", 980, "occluder"),
     ] {
-        // i3, a session that does not name its desktop, and XWayland on KDE.
-        for desktop in [Some("i3"), None, Some("KDE")] {
+        for session in [
+            (SessionKind::X11, Some("i3")),
+            (SessionKind::X11, None),
+            // An isolated X11 desktop inherits the name from its host.
+            (SessionKind::X11, Some("Hyprland")),
+            // XWayland windows. Sway often does not name itself.
+            (SessionKind::Wayland, None),
+            (SessionKind::Wayland, Some("KDE")),
+        ] {
             assert_eq!(
-                x11_input_window(&windows, desktop, observed),
+                x11_input_window(&windows, session.clone(), observed),
                 Ok(Some(observed.0.to_string())),
-                "{desktop:?}"
+                "{session:?}"
             );
         }
     }
@@ -1371,7 +1376,7 @@ fn input_is_refused_when_the_observed_x11_window_is_gone() {
         vec![x11_app_window("zenity", "0xc00005", 1200, "target")],
     ] {
         assert_eq!(
-            x11_input_window(&windows, Some("i3"), target),
+            x11_input_window(&windows, (SessionKind::X11, Some("i3")), target),
             Err(BackendErrorCode::SnapshotStale.as_str())
         );
     }
@@ -1385,17 +1390,24 @@ fn window_ids_of_other_backends_do_not_select_an_x11_window() {
     ];
     // A Hyprland address that equals the X11 id of an unrelated window, an
     // address that no X11 window has, and the other forms of id.
-    for (desktop, window_id) in [
-        ("Hyprland", "0xe00005"),
-        ("Hyprland", "0x55d0c8a1b2c0"),
-        ("KDE", "kwin:{0xe00005}"),
-        ("GNOME", "14680069"),
-        ("COSMIC", "14680069"),
+    for (session_kind, desktop, window_id) in [
+        (SessionKind::Wayland, Some("Hyprland"), "0xe00005"),
+        (SessionKind::Wayland, Some("Hyprland"), "0x55d0c8a1b2c0"),
+        (SessionKind::Wayland, None, "0x55d0c8a1b2c0"),
+        // XDG_SESSION_TYPE can be out of date.
+        (SessionKind::X11, Some("Hyprland"), "0x55d0c8a1b2c0"),
+        (SessionKind::Wayland, Some("KDE"), "kwin:{0xe00005}"),
+        (SessionKind::Wayland, Some("GNOME"), "14680069"),
+        (SessionKind::Wayland, Some("COSMIC"), "14680069"),
     ] {
         assert_eq!(
-            x11_input_window(&windows, Some(desktop), (window_id, 698, "target")),
+            x11_input_window(
+                &windows,
+                (session_kind, desktop),
+                (window_id, 698, "target")
+            ),
             Ok(Some("0xc00005".to_string())),
-            "{desktop} {window_id}"
+            "{desktop:?} {window_id}"
         );
     }
 }

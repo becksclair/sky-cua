@@ -396,12 +396,15 @@ fn backend_can_list_in_environment(backend: BackendKind, environment: &Environme
 }
 
 /// Whether `window_id`, from a snapshot taken in `environment`, is the X server's
-/// id. i3 and X11 report those as hexadecimal numbers. Of the other backends only
-/// Hyprland uses that form, for addresses, and it never runs on an X11 session.
+/// id. i3 and X11 report those as hexadecimal numbers of at most 32 bits. Of the
+/// other backends only Hyprland uses that form, for 64-bit addresses that can be
+/// small enough to look the same.
 pub(crate) fn is_x11_window_id(window_id: &str, environment: &EnvironmentInfo) -> bool {
-    window_id.starts_with("0x")
+    window_id
+        .strip_prefix("0x")
+        .is_some_and(|digits| u32::from_str_radix(digits, 16).is_ok())
         && (environment.session_kind == SessionKind::X11
-            || !backend_can_list_in_environment(BackendKind::Hyprland, environment))
+            || !environment_matches(environment, &["hyprland"]))
 }
 
 fn environment_matches_or_unknown(environment: &EnvironmentInfo, needles: &[&str]) -> bool {
