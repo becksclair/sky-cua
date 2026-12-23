@@ -4,7 +4,7 @@ pub use gnome_introspect::GNOME_SHELL_INTROSPECT_BACKEND;
 pub use hyprland::HYPRLAND_BACKEND;
 pub use i3::I3_BACKEND;
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
-use sky_cua_platform::model::EnvironmentInfo;
+use sky_cua_platform::model::{EnvironmentInfo, SessionKind};
 
 use super::probe::{BackendDescriptor, BackendProbe};
 use super::request_memo;
@@ -397,10 +397,11 @@ fn backend_can_list_in_environment(backend: BackendKind, environment: &Environme
 
 /// Whether `window_id`, from a snapshot taken in `environment`, is the X server's
 /// id. i3 and X11 report those as hexadecimal numbers. Of the other backends only
-/// Hyprland uses that form, for addresses.
+/// Hyprland uses that form, for addresses, and it never runs on an X11 session.
 pub(crate) fn is_x11_window_id(window_id: &str, environment: &EnvironmentInfo) -> bool {
     window_id.starts_with("0x")
-        && !backend_can_list_in_environment(BackendKind::Hyprland, environment)
+        && (environment.session_kind == SessionKind::X11
+            || !backend_can_list_in_environment(BackendKind::Hyprland, environment))
 }
 
 fn environment_matches_or_unknown(environment: &EnvironmentInfo, needles: &[&str]) -> bool {

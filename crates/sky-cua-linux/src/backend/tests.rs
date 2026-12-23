@@ -1306,15 +1306,18 @@ fn x11_app_window(app: &str, window_id: &str, pid: u32, title: &str) -> X11Windo
 }
 
 /// The window that input goes to after a snapshot of zenity's window
-/// `window_id` in a `desktop` session.
+/// `window_id`. Without a `desktop` the session is a bare X11 server.
 fn x11_input_window(
     windows: &[X11WindowInfo],
-    desktop: &str,
+    desktop: Option<&str>,
     (window_id, pid, title): (&str, u32, &str),
 ) -> Result<Option<String>, &'static str> {
     let mut environment = wayland_pipewire_environment();
     environment.compositor = None;
-    environment.desktop_environment = Some(desktop.to_string());
+    environment.desktop_environment = desktop.map(str::to_string);
+    if desktop.is_none() {
+        environment.session_kind = SessionKind::X11;
+    }
     let observed = FocusedApp {
         app_id: "zenity".to_string(),
         name: "zenity".to_string(),
@@ -1345,37 +1348,33 @@ fn input_goes_to_the_observed_x11_window_and_not_to_another_window_of_the_app() 
         ("0xe00005", 980, "occluder"),
         ("0xe00009", 980, "occluder"),
     ] {
-        assert_eq!(
-            x11_input_window(&windows, "i3", observed),
-            Ok(Some(observed.0.to_string()))
-        );
+        // i3, a session that does not name its desktop, and XWayland on KDE.
+        for desktop in [Some("i3"), None, Some("KDE")] {
+            assert_eq!(
+                x11_input_window(&windows, desktop, observed),
+                Ok(Some(observed.0.to_string())),
+                "{desktop:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn input_is_refused_when_the_observed_x11_window_is_gone() {
-    let sibling = x11_app_window("zenity", "0xe00005", 980, "occluder");
-    let same_process = x11_app_window("zenity", "0xc0000a", 698, "other");
-    let recreated = x11_app_window("zenity", "0xc0000b", 698, "target");
-    let second = x11_app_window("zenity", "0xc0000c", 698, "target");
     let target = ("0xc00005", 698, "target");
-
     for windows in [
         vec![],
-        vec![sibling.clone()],
-        vec![sibling.clone(), same_process.clone()],
-        vec![recreated.clone(), second],
+        vec![x11_app_window("zenity", "0xe00005", 980, "occluder")],
+        // Another window of the process, even with the same title.
+        vec![x11_app_window("zenity", "0xc0000a", 698, "target")],
+        // The X server gave the id to a later process.
+        vec![x11_app_window("zenity", "0xc00005", 1200, "target")],
     ] {
         assert_eq!(
-            x11_input_window(&windows, "i3", target),
+            x11_input_window(&windows, Some("i3"), target),
             Err(BackendErrorCode::SnapshotStale.as_str())
         );
     }
-    // An app can replace a window with a new one, which gets a new id.
-    assert_eq!(
-        x11_input_window(&[sibling, same_process, recreated], "i3", target),
-        Ok(Some("0xc0000b".to_string()))
-    );
 }
 
 #[test]
@@ -1394,7 +1393,7 @@ fn window_ids_of_other_backends_do_not_select_an_x11_window() {
         ("COSMIC", "14680069"),
     ] {
         assert_eq!(
-            x11_input_window(&windows, desktop, (window_id, 698, "target")),
+            x11_input_window(&windows, Some(desktop), (window_id, 698, "target")),
             Ok(Some("0xc00005".to_string())),
             "{desktop} {window_id}"
         );

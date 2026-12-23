@@ -459,7 +459,17 @@ where
                     "Clicked the target through the Linux virtual input fallback.",
                     "click fallback",
                 )
-                .await?;
+                .await;
+            let next = match next {
+                // Its own code could claim that no input was sent.
+                Err(error) if outcome.is_some() => {
+                    return Err(BackendError::new(
+                        BackendErrorCode::CuaActionOutcomeUnknown,
+                        format!("an earlier click was sent, then: {}", error.message),
+                    ));
+                }
+                next => next?,
+            };
             outcome = Some(next);
             if index + 1 < click_count {
                 tokio::time::sleep(Duration::from_millis(15)).await;
@@ -2003,6 +2013,8 @@ mod tests {
         semantic_default: bool,
         xtest_available: bool,
         matched_x11_window: bool,
+        /// The observed window is gone after this many clicks.
+        x11_window_gone_after: Option<usize>,
         portal_scroll_at_denied: bool,
         cancel_drag_after_input_down: bool,
         fail_modifier_release: bool,
@@ -2104,6 +2116,17 @@ mod tests {
             &self,
             _request: &ActionRequest,
         ) -> Result<Option<X11WindowInfo>, BackendError> {
+            let clicks = self.events.lock().expect("events lock");
+            let clicks = clicks.iter().filter(|event| event.contains("click"));
+            if self
+                .x11_window_gone_after
+                .is_some_and(|limit| clicks.count() >= limit)
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::SnapshotStale,
+                    "synthetic missing window",
+                ));
+            }
             Ok(self.matched_x11_window.then(|| X11WindowInfo {
                 window_id: "0x2400006".to_string(),
                 instance_name: Some("pointer-smoke".to_string()),
@@ -3560,6 +3583,72 @@ mod tests {
             ]
         );
         assert_eq!(outcome.diagnostics[0].code, "HeuristicSetValueFallbackUsed");
+    }
+
+    #[tokio::test]
+    async fn executor_sends_no_input_when_the_observed_x11_window_is_gone() {
+        let mut click = action_request(ActionName::Click, json!({}));
+        click.resolved_element = targeted_scroll_request("down").resolved_element;
+        click.environment = Some(EnvironmentInfo {
+            input_backend: InputBackendKind::XTest,
+            ..wayland_pipewire_environment()
+        });
+        let mut set_value = action_request(ActionName::SetValue, json!({"value": "replacement"}));
+        set_value.resolved_element = Some(element_with_backend_ref());
+
+        for request in [
+            click,
+            set_value,
+            targeted_scroll_request("down"),
+            action_request(ActionName::TypeText, json!({"text": "hello"})),
+            action_request(ActionName::PressKey, json!({"key": "Return"})),
+        ] {
+            let runtime = FakeRuntime {
+                xtest_available: true,
+                x11_window_gone_after: Some(0),
+                policy: Some(ResolvedSetValueFallbackPolicy {
+                    key: "kwrite desktop".to_string(),
+                    mode: SetValueFallbackMode::FocusClickSelectAllType,
+                    routing: SetValueRouting::PreferPhysicalFallback,
+                }),
+                ..FakeRuntime::default()
+            };
+            let action = request.action.clone();
+            let error = LinuxActionExecutor::new(&runtime)
+                .execute(request)
+                .await
+                .expect_err("the observed window is gone");
+            assert_eq!(error.code, "SnapshotStale", "{action:?}");
+            assert_eq!(runtime.take_events(), Vec::<String>::new(), "{action:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn executor_reports_an_unknown_outcome_when_the_first_click_closes_the_window() {
+        let runtime = FakeRuntime {
+            matched_x11_window: true,
+            xtest_available: true,
+            x11_window_gone_after: Some(1),
+            ..FakeRuntime::default()
+        };
+        let mut request = action_request(ActionName::Click, json!({"click_count": 2}));
+        request.resolved_element = targeted_scroll_request("down").resolved_element;
+        request.environment = Some(EnvironmentInfo {
+            input_backend: InputBackendKind::XTest,
+            ..wayland_pipewire_environment()
+        });
+
+        let error = LinuxActionExecutor::new(&runtime)
+            .execute(request)
+            .await
+            .expect_err("the second click has no window");
+
+        // SnapshotStale would claim that no input was sent.
+        assert_eq!(error.code, "CuaActionOutcomeUnknown");
+        assert_eq!(
+            runtime.take_events(),
+            vec!["xtest_move:25,40", "xtest_click:Left"]
+        );
     }
 
     #[tokio::test]

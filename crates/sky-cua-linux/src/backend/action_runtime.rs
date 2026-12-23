@@ -391,24 +391,23 @@ pub(super) fn x11_window_for_focused_app<'a>(
             crate::windowing::registry::is_x11_window_id(window_id, environment)
         })
     {
-        if let Some(window) = windows.iter().find(|window| window.window_id == window_id) {
-            return Ok(Some(window));
-        }
-        // An app can replace its window, for example to change the window type.
-        let mut replacements = windows.iter().filter(|window| {
-            app.pid.is_some()
-                && window.app.pid == app.pid
-                && window.app.window_title == app.window_title
+        // The X server gives the ids of an exited process to later ones.
+        let observed = windows.iter().find(|window| {
+            window.window_id == window_id
+                && window
+                    .app
+                    .pid
+                    .zip(app.pid)
+                    .is_none_or(|(live, observed)| live == observed)
         });
-        return match (replacements.next(), replacements.next()) {
-            (Some(window), None) => Ok(Some(window)),
-            _ => Err(BackendError::new(
+        return observed.map(Some).ok_or_else(|| {
+            BackendError::new(
                 BackendErrorCode::SnapshotStale,
                 format!(
-                    "window {window_id} from the snapshot is no longer open. Observe the desktop again and retry."
+                    "window {window_id} from the snapshot is no longer in the X11 window list. Observe the desktop again and retry."
                 ),
-            )),
-        };
+            )
+        });
     }
 
     let app = AppInfo {
