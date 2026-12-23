@@ -1120,7 +1120,7 @@ def test_pointer_fixture_saves_a_change_right_after_another_write(
     monkeypatch.delitem(sys.modules, "gtk_pointer_smoke_fixture")
     monkeypatch.setattr(fixture, "time", SimpleNamespace(time=lambda: 100.0))
     window = object.__new__(fixture.PointerSmokeWindow)
-    vars(window).update(state_path=tmp_path / "state.json", state={}, update_status=Mock())
+    window.__dict__.update(state_path=tmp_path / "state.json", state={}, update_status=Mock())
 
     window.write_state()
     getattr(window, handler)(SimpleNamespace(**widget), *extra)
