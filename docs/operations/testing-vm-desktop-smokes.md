@@ -14,6 +14,18 @@ The libvirt domain is named `testing-vm`, but SSH may not resolve that hostname 
 
 If a command fails with `Could not resolve hostname testing-vm`, rerun with the port-forward form instead of debugging the smoke itself.
 
+If the domain does not start because a storage file is missing, its files moved. Compare the paths in `virsh -c qemu:///session dumpxml --inactive testing-vm`, and the backing file that `qemu-img info` reports for the disk, with where the files are now. Use one absolute `known_hosts` path when you run from a worktree: `artifacts/` belongs to each checkout.
+
+## Guest glibc
+
+The runner builds on the host, so the guest needs a glibc at least as new as the host's. The runner compares both versions before it builds or syncs, and stops when the guest is older. Upgrade glibc in the guest, then run again:
+
+```bash
+ssh -p 22222 skycua@127.0.0.1 'sudo pacman -Sy glibc'
+```
+
+Do not run a full `pacman -Syu` for this. The domain boots a kernel stored on the host, so a full upgrade can replace the guest's modules with ones that do not match it.
+
 ## Session Selection
 
 Select the intended desktop inside the guest before every real-session profile:
