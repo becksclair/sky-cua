@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -1074,3 +1078,53 @@ def test_cua_transcript_rejects_shell_even_with_complete_coverage() -> None:
     lines.append(json.dumps({"type": "item.started", "item": {"type": "command_execution"}}))
     report = _cua_coverage.analyze_cua_transcript(lines)
     assert not report.ok and report.transcript_violations == ["command_execution"]
+
+
+@pytest.mark.parametrize(
+    ("handler", "widget", "extra", "field", "expected"),
+    [
+        ("on_entry_changed", {"get_text": lambda: "smoke"}, (), "entry_text", "smoke"),
+        ("on_entry_activate", {"get_text": lambda: "smoke"}, (), "submitted_text", "smoke"),
+        (
+            "on_semantic_checkbox_toggled",
+            {"get_active": lambda: True},
+            (),
+            "checkbox_toggled",
+            True,
+        ),
+        (
+            "on_semantic_expander_expanded",
+            {"get_expanded": lambda: True},
+            (None,),
+            "expander_expanded",
+            True,
+        ),
+    ],
+)
+def test_pointer_fixture_saves_a_change_right_after_another_write(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    handler: str,
+    widget: dict[str, Any],
+    extra: tuple[object, ...],
+    field: str,
+    expected: object,
+) -> None:
+    # GTK is not installed in CI, and the handlers do not need a display.
+    gtk = SimpleNamespace(Window=object)
+    repository = SimpleNamespace(Gdk=MagicMock(), GLib=MagicMock(), Gtk=gtk)
+    monkeypatch.setitem(sys.modules, "gi", MagicMock(repository=repository))
+    monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    monkeypatch.delitem(sys.modules, "gtk_pointer_smoke_fixture", raising=False)
+    fixture = importlib.import_module("gtk_pointer_smoke_fixture")
+    monkeypatch.delitem(sys.modules, "gtk_pointer_smoke_fixture")
+    monkeypatch.setattr(fixture, "time", SimpleNamespace(time=lambda: 100.0))
+    window = object.__new__(fixture.PointerSmokeWindow)
+    vars(window).update(state_path=tmp_path / "state.json", state={}, update_status=Mock())
+
+    window.write_state()
+    getattr(window, handler)(SimpleNamespace(**widget), *extra)
+
+    saved = live_desktop_smoke.load_state(window.state_path)
+    assert saved is not None
+    assert saved[field] == expected
