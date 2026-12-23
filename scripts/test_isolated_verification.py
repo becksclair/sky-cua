@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -301,6 +302,32 @@ def test_drive_passes_selected_journeys_to_one_session(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stdout.count("drive_isolated.py") == 1
     assert result.stdout.rstrip().endswith("--journey semantic --journey keyboard")
+
+
+def test_drive_resolves_python_before_isolating(tmp_path: Path) -> None:
+    # Like a mise shim, this python3 refuses to run under the private config directory.
+    shim = tmp_path / "shims/python3"
+    shim.parent.mkdir()
+    shim.write_text(
+        '#!/bin/sh\n[ "$XDG_CONFIG_HOME" != "$HOME/config" ] || exit 1\n'
+        f'exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    shim.chmod(0o755)
+    driver = tmp_path / "src/.agents/skills/verify-sky-cua/scripts/drive_isolated.py"
+    driver.parent.mkdir(parents=True)
+    driver.write_text("import os\nprint(os.environ['XDG_CONFIG_HOME'])\n")
+    result = run_harness(
+        tmp_path,
+        """
+        source "$1"
+        host_init() { :; }
+        require_run() { :; }
+        PATH="$HOME/shims:$PATH"
+        cmd_drive
+        """,
+    )
+    assert result.returncode == 0, result
+    assert result.stdout.strip() == str(tmp_path / "config")
 
 
 def test_failed_window_query_is_not_proof_of_disappearance(tmp_path: Path) -> None:

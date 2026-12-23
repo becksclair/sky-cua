@@ -400,7 +400,11 @@ cmd_drive() {
   local run
   run="$(current_run_dir)"
   require_run "$run"
-  isolated python3 "$SRC/$SKILL_REL/scripts/drive_isolated.py" \
+  # A version manager's python3 shim can refuse to run under the private XDG
+  # directories (mise reports an untrusted config), so resolve it outside them.
+  local python
+  python="$(python3 -c 'import sys; print(sys.executable)')"
+  isolated "$python" "$SRC/$SKILL_REL/scripts/drive_isolated.py" \
     --client "$CLIENT" --run-dir "$run" --display "$VERIFY_DISPLAY" \
     --repo-scripts "$SRC/scripts" "$@"
   require_run "$run"
