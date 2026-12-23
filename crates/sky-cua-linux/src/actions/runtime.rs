@@ -81,7 +81,12 @@ pub(crate) trait LinuxActionRuntime {
         request: &ActionRequest,
     ) -> Result<Option<LinuxWindowInfo>, BackendError>;
 
-    fn matched_x11_window_for_request(&self, request: &ActionRequest) -> Option<X11WindowInfo>;
+    /// The X11 window that `request` was observed in, to raise it before input.
+    /// `SnapshotStale` when that window is gone.
+    fn matched_x11_window_for_request(
+        &self,
+        request: &ActionRequest,
+    ) -> Result<Option<X11WindowInfo>, BackendError>;
 
     fn xtest_is_available(&self) -> bool;
 
