@@ -153,7 +153,8 @@ isolated() {
   done < <(env)
   mkdir -p "$ROOT/state" "$ROOT/config"
   # The cursor host unlinks agent-cursor.sock in the shared socket directory.
-  env "${strip[@]}" -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS \
+  # bash before 4.4, as on macOS, treats an empty array as unset under set -u.
+  env ${strip[@]+"${strip[@]}"} -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS \
     VERIFY_RUN_ID="${VERIFY_RUN_ID:-$(cat "$ROOT/current-run")}" \
     XDG_STATE_HOME="$ROOT/state" \
     XDG_CONFIG_HOME="$ROOT/config" \
