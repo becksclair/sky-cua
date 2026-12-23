@@ -555,7 +555,7 @@ where
                 ))
             }
             InputBackendKind::XTest => {
-                let x11_window = self.runtime.matched_x11_window_for_request(request);
+                let x11_window = self.runtime.matched_x11_window_for_request(request)?;
                 self.runtime.activate_x11_window(x11_window.as_ref());
                 self.runtime.xtest_pointer_move_absolute(x, y)?;
                 self.runtime.xtest_click(button)?;
@@ -589,6 +589,7 @@ where
         let input_backend = input_backend_for(&request);
         let x11_window = matches!(input_backend, InputBackendKind::PortalRemoteDesktop)
             .then(|| self.runtime.matched_x11_window_for_request(&request))
+            .transpose()?
             .flatten();
         let target_point = match action_point_for_backend(&request, input_backend.clone()) {
             Ok(point) => Some(point),
@@ -1100,7 +1101,7 @@ where
             .focus_window_target_for_keyboard(request)
             .await?;
         let x11_window = if target_window.is_none() {
-            self.runtime.matched_x11_window_for_request(request)
+            self.runtime.matched_x11_window_for_request(request)?
         } else {
             None
         };
@@ -1241,7 +1242,7 @@ where
     ) -> Result<ActionOutcome, BackendError> {
         match policy.mode {
             SetValueFallbackMode::FocusClickSelectAllType => {
-                let x11_window = self.runtime.matched_x11_window_for_request(request);
+                let x11_window = self.runtime.matched_x11_window_for_request(request)?;
                 let physical_backend = effective_keyboard_input_backend(
                     request,
                     x11_window.is_some(),
@@ -2102,8 +2103,8 @@ mod tests {
         fn matched_x11_window_for_request(
             &self,
             _request: &ActionRequest,
-        ) -> Option<X11WindowInfo> {
-            self.matched_x11_window.then(|| X11WindowInfo {
+        ) -> Result<Option<X11WindowInfo>, BackendError> {
+            Ok(self.matched_x11_window.then(|| X11WindowInfo {
                 window_id: "0x2400006".to_string(),
                 instance_name: Some("pointer-smoke".to_string()),
                 class_name: Some("PointerSmoke".to_string()),
@@ -2122,7 +2123,7 @@ mod tests {
                 bounds: None,
                 workspace: None,
                 child_regions: Vec::new(),
-            })
+            }))
         }
 
         fn xtest_is_available(&self) -> bool {

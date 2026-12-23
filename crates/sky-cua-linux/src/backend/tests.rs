@@ -6,11 +6,13 @@ use sky_cua_platform::model::test_support::wayland_pipewire_environment;
 use sky_cua_platform::model::{
     CaptureBackendKind, CaptureInfo, CaptureScope, CaptureScreenMode, CoordinateSpace, DisplayInfo,
     DisplayRef, DoctorDisplayTopologyReport, DoctorSessionEnvRepair, DoctorSessionEnvReport,
-    ElementNode, ElementNumericValueReadback, EnvironmentInfo, InputBackendKind, PixelSize,
-    PortalCapabilities, RectF, ScrollDirection, SemanticBackendKind, SessionKind,
+    ElementNode, ElementNumericValueReadback, EnvironmentInfo, FocusedApp, InputBackendKind,
+    PixelSize, PortalCapabilities, RectF, ScrollDirection, SemanticBackendKind, SessionKind,
 };
 
-use super::action_runtime::{scroll_target_value, vertical_scrollbar_for_point};
+use super::action_runtime::{
+    scroll_target_value, vertical_scrollbar_for_point, x11_window_for_focused_app,
+};
 use super::elements::{
     fallback_window_elements_with_x11_detail, linux_fallback_snapshot, linux_window_elements,
     x11_window_elements,
@@ -1278,4 +1280,123 @@ fn prefers_the_best_x11_window_match_when_multiple_windows_share_a_process() {
     let windows = [weaker.clone(), stronger.clone()];
     let matched = best_x11_window_match(&windows, &app).expect("a best match should be found");
     assert_eq!(matched.window_id, stronger.window_id);
+}
+
+fn x11_app_window(app: &str, window_id: &str, pid: u32, title: &str) -> X11WindowInfo {
+    X11WindowInfo {
+        window_id: window_id.to_string(),
+        instance_name: Some(app.to_string()),
+        class_name: Some(app.to_string()),
+        app: AppInfo {
+            app_id: format!("x11:{window_id}"),
+            name: app.to_string(),
+            pid: Some(pid),
+            executable: Some(app.to_string()),
+            desktop_file_id: Some(format!("{app}.desktop")),
+            app_user_model_id: None,
+            window_handle: None,
+            toolkit_guess: Some("X11".to_string()),
+            window_title: Some(title.to_string()),
+            is_focused_candidate: false,
+        },
+        bounds: None,
+        workspace: None,
+        child_regions: Vec::new(),
+    }
+}
+
+/// The window that input goes to after a snapshot of zenity's window
+/// `window_id` in a `desktop` session.
+fn x11_input_window(
+    windows: &[X11WindowInfo],
+    desktop: &str,
+    (window_id, pid, title): (&str, u32, &str),
+) -> Result<Option<String>, &'static str> {
+    let mut environment = wayland_pipewire_environment();
+    environment.compositor = None;
+    environment.desktop_environment = Some(desktop.to_string());
+    let observed = FocusedApp {
+        app_id: "zenity".to_string(),
+        name: "zenity".to_string(),
+        pid: Some(pid),
+        desktop_file_id: Some("zenity.desktop".to_string()),
+        app_user_model_id: None,
+        window_handle: Some(window_id.to_string()),
+        toolkit_guess: None,
+        window_title: Some(title.to_string()),
+        display: None,
+    };
+    x11_window_for_focused_app(windows, &observed, Some(&environment))
+        .map(|window| window.map(|window| window.window_id.clone()))
+        .map_err(|error| error.code)
+}
+
+#[test]
+fn input_goes_to_the_observed_x11_window_and_not_to_another_window_of_the_app() {
+    // Another process of the app scores higher than the pid match, and windows
+    // of one process can share even their title.
+    let windows = [
+        x11_app_window("zenity", "0xc00005", 698, "target"),
+        x11_app_window("zenity", "0xe00005", 980, "occluder"),
+        x11_app_window("zenity", "0xe00009", 980, "occluder"),
+    ];
+    for observed in [
+        ("0xc00005", 698, "target"),
+        ("0xe00005", 980, "occluder"),
+        ("0xe00009", 980, "occluder"),
+    ] {
+        assert_eq!(
+            x11_input_window(&windows, "i3", observed),
+            Ok(Some(observed.0.to_string()))
+        );
+    }
+}
+
+#[test]
+fn input_is_refused_when_the_observed_x11_window_is_gone() {
+    let sibling = x11_app_window("zenity", "0xe00005", 980, "occluder");
+    let same_process = x11_app_window("zenity", "0xc0000a", 698, "other");
+    let recreated = x11_app_window("zenity", "0xc0000b", 698, "target");
+    let second = x11_app_window("zenity", "0xc0000c", 698, "target");
+    let target = ("0xc00005", 698, "target");
+
+    for windows in [
+        vec![],
+        vec![sibling.clone()],
+        vec![sibling.clone(), same_process.clone()],
+        vec![recreated.clone(), second],
+    ] {
+        assert_eq!(
+            x11_input_window(&windows, "i3", target),
+            Err(BackendErrorCode::SnapshotStale.as_str())
+        );
+    }
+    // An app can replace a window with a new one, which gets a new id.
+    assert_eq!(
+        x11_input_window(&[sibling, same_process, recreated], "i3", target),
+        Ok(Some("0xc0000b".to_string()))
+    );
+}
+
+#[test]
+fn window_ids_of_other_backends_do_not_select_an_x11_window() {
+    let windows = [
+        x11_app_window("editor", "0xe00005", 31, "notes"),
+        x11_app_window("zenity", "0xc00005", 698, "target"),
+    ];
+    // A Hyprland address that equals the X11 id of an unrelated window, an
+    // address that no X11 window has, and the other forms of id.
+    for (desktop, window_id) in [
+        ("Hyprland", "0xe00005"),
+        ("Hyprland", "0x55d0c8a1b2c0"),
+        ("KDE", "kwin:{0xe00005}"),
+        ("GNOME", "14680069"),
+        ("COSMIC", "14680069"),
+    ] {
+        assert_eq!(
+            x11_input_window(&windows, desktop, (window_id, 698, "target")),
+            Ok(Some("0xc00005".to_string())),
+            "{desktop} {window_id}"
+        );
+    }
 }

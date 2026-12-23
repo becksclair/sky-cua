@@ -134,7 +134,10 @@ impl LinuxActionRuntime for LinuxDesktopBackend {
         self.focus_window_target_for_keyboard(request).await
     }
 
-    fn matched_x11_window_for_request(&self, request: &ActionRequest) -> Option<X11WindowInfo> {
+    fn matched_x11_window_for_request(
+        &self,
+        request: &ActionRequest,
+    ) -> Result<Option<X11WindowInfo>, BackendError> {
         matched_x11_window_for_request(request)
     }
 
@@ -358,13 +361,56 @@ fn activate_x11_window(window: Option<&X11WindowInfo>) {
     }
 }
 
-fn matched_x11_window_for_request(request: &ActionRequest) -> Option<X11WindowInfo> {
-    let app = request.resolved_focused_app.as_ref()?;
+fn matched_x11_window_for_request(
+    request: &ActionRequest,
+) -> Result<Option<X11WindowInfo>, BackendError> {
+    let Some(app) = request.resolved_focused_app.as_ref() else {
+        return Ok(None);
+    };
     if !windowing::x11_window_query_available() {
-        return None;
+        return Ok(None);
     }
 
-    let windows = windowing::discover_windows().ok()?;
+    let Ok(windows) = windowing::discover_windows() else {
+        return Ok(None);
+    };
+    x11_window_for_focused_app(&windows, app, request.environment.as_ref())
+        .map(|window| window.cloned())
+}
+
+/// The window that `app` was observed in. A score cannot find it, because another
+/// window of the same app can score higher and would then receive the input. The
+/// score is only for snapshots without an X11 window id.
+pub(super) fn x11_window_for_focused_app<'a>(
+    windows: &'a [X11WindowInfo],
+    app: &FocusedApp,
+    environment: Option<&EnvironmentInfo>,
+) -> Result<Option<&'a X11WindowInfo>, BackendError> {
+    if let Some(window_id) = app.window_handle.as_deref()
+        && environment.is_some_and(|environment| {
+            crate::windowing::registry::is_x11_window_id(window_id, environment)
+        })
+    {
+        if let Some(window) = windows.iter().find(|window| window.window_id == window_id) {
+            return Ok(Some(window));
+        }
+        // An app can replace its window, for example to change the window type.
+        let mut replacements = windows.iter().filter(|window| {
+            app.pid.is_some()
+                && window.app.pid == app.pid
+                && window.app.window_title == app.window_title
+        });
+        return match (replacements.next(), replacements.next()) {
+            (Some(window), None) => Ok(Some(window)),
+            _ => Err(BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                format!(
+                    "window {window_id} from the snapshot is no longer open. Observe the desktop again and retry."
+                ),
+            )),
+        };
+    }
+
     let app = AppInfo {
         app_id: app.app_id.clone(),
         name: app.name.clone(),
@@ -377,7 +423,7 @@ fn matched_x11_window_for_request(request: &ActionRequest) -> Option<X11WindowIn
         window_title: app.window_title.clone(),
         is_focused_candidate: true,
     };
-    best_x11_window_match(&windows, &app).cloned()
+    Ok(best_x11_window_match(windows, &app))
 }
 
 fn portal_lifecycle_diagnostics(
