@@ -18,6 +18,9 @@ from run_gui_testing_vm_smoke import (
 )
 
 PROFILES = Path(__file__).parent / "testing-vm/profiles"
+linux_guest = pytest.mark.skipif(
+    sys.platform != "linux", reason="the session guard is Linux guest code (bash 4, Xorg)"
+)
 BASE = (
     "isolated-xpra",
     "wayland-pointer",
@@ -108,6 +111,7 @@ def test_unknown_guest_profile_fails(tmp_path: Path, profile: str) -> None:
     assert run_profile(tmp_path, profile) == (64, [])
 
 
+@linux_guest
 def test_profiles_refuse_to_run_without_a_real_session(tmp_path: Path) -> None:
     python = tmp_path / "python"
     python.write_text('#!/bin/sh\ntouch "$HOME/started"\n')
@@ -139,6 +143,7 @@ def test_profiles_refuse_to_run_without_a_real_session(tmp_path: Path) -> None:
     assert not (tmp_path / "started").exists()
 
 
+@linux_guest
 def test_profiles_that_overlap_keep_their_own_x11_cookie(tmp_path: Path) -> None:
     (tmp_path / "server-auth").touch()
     stubs = {
