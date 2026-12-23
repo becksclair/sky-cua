@@ -1101,19 +1101,9 @@ def test_interrupt_stops_an_approval_that_is_still_waiting(tmp_path: Path) -> No
 
 
 def test_an_approval_that_hangs_is_stopped_with_all_it_started(tmp_path: Path) -> None:
-    child = "import time; time.sleep(30)"
-    parent = (
-        "import pathlib, subprocess, sys; "
-        f"child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
-        "pathlib.Path('child').write_text(str(child.pid)); child.wait()"
-    )
-    box = SkyBox(
-        0,
-        shlex.join([sys.executable, "-c", parent]),
-        interrupt_grace=2.0,
-        terminate_grace=0.2,
-        consent_timeout=2.0,
-    )
+    # A shell starts in milliseconds, so a loaded host still records the child in time.
+    hang = shlex.join(["/bin/sh", "-c", "sleep 30 & echo $! > child; wait", "approve"])
+    box = SkyBox(0, hang, interrupt_grace=0.5, terminate_grace=0.2, consent_timeout=2.0)
     started = time.monotonic()
     assert not box.consent(tmp_path, "accessibility", {})
     assert time.monotonic() - started < 15 and not box.running
