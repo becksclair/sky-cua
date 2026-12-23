@@ -360,12 +360,12 @@ class PointerSmokeWindow(Gtk.Window):
     def on_semantic_checkbox_toggled(self, button: Gtk.CheckButton) -> None:
         self.state["checkbox_toggled"] = bool(button.get_active())
         self.state["last_event"] = "checkbox-toggled"
-        self.write_state()
+        self.write_state(force=True)
 
     def on_semantic_expander_expanded(self, expander: Gtk.Expander, _param: object) -> None:
         self.state["expander_expanded"] = bool(expander.get_expanded())
         self.state["last_event"] = "expander-toggled"
-        self.write_state()
+        self.write_state(force=True)
 
     def on_size_allocate(self, _widget: Gtk.Widget, allocation: Gdk.Rectangle) -> None:
         width = allocation.width
@@ -550,7 +550,7 @@ class PointerSmokeWindow(Gtk.Window):
         self.update_status()
         # Keep the requested layout points; GTK allocation translation can report local widget
         # coordinates after activation, which makes the harness click the wrong targets.
-        self.write_state()
+        self.write_state(force=True)
         return False
 
     def points_from_rects(
@@ -763,6 +763,10 @@ class PointerSmokeWindow(Gtk.Window):
         )
 
     def write_state(self, *, force: bool = False) -> None:
+        """Save the state. Without `force`, a write soon after another one is dropped.
+
+        Nothing repeats a dropped write, so force every change that a script waits for.
+        """
         now = time.time()
         if not force and hasattr(self, "_last_write_time") and now - self._last_write_time < 0.05:
             return
@@ -852,13 +856,13 @@ class PointerSmokeWindow(Gtk.Window):
         self.state["entry_text"] = entry.get_text()
         self.state["last_event"] = "entry-changed"
         self.update_status()
-        self.write_state()
+        self.write_state(force=True)
 
     def on_entry_activate(self, entry: Gtk.Entry) -> None:
         self.state["submitted_text"] = entry.get_text()
         self.state["last_event"] = "entry-activate"
         self.update_status()
-        self.write_state()
+        self.write_state(force=True)
 
     def on_secondary_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
         if event.button == 3:
