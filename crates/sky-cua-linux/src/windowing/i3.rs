@@ -222,6 +222,7 @@ struct I3Node {
     window_type: Option<String>,
     window_properties: Option<I3WindowProperties>,
     rect: Option<I3Rect>,
+    window_rect: Option<I3Rect>,
     geometry: Option<I3Rect>,
     #[serde(default)]
     focused: bool,
@@ -239,7 +240,7 @@ struct I3WindowProperties {
     instance: Option<String>,
     title: Option<String>,
 }
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct I3Rect {
     x: i32,
     y: i32,
@@ -248,6 +249,24 @@ struct I3Rect {
 }
 
 impl I3Node {
+    /// The window without i3's border and title bar, as the X server and the
+    /// toolkits report it. `window_rect` is relative to the framed `rect`, and is
+    /// empty until i3 has laid the window out.
+    fn client_rect(&self) -> Option<I3Rect> {
+        let mut rect = self.rect.as_ref().or(self.geometry.as_ref())?.clone();
+        if let Some(client) = self
+            .window_rect
+            .as_ref()
+            .filter(|client| client.width > 0 && client.height > 0)
+        {
+            rect.x += client.x;
+            rect.y += client.y;
+            rect.width = client.width;
+            rect.height = client.height;
+        }
+        Some(rect)
+    }
+
     fn to_window_info(&self, workspace: Option<i32>, in_dockarea: bool) -> Option<LinuxWindowInfo> {
         if in_dockarea || self.window_type.as_deref() == Some("dock") {
             return None;
@@ -269,9 +288,9 @@ impl I3Node {
                 .and_then(|properties| properties.instance.as_deref())
                 .or(wm_class.as_deref()),
         );
-        let rect = self.rect.as_ref().or(self.geometry.as_ref());
-        let bounds =
-            rect.map(|rect| rect_from_i32(Some(rect.x), Some(rect.y), rect.width, rect.height));
+        let bounds = self
+            .client_rect()
+            .map(|rect| rect_from_i32(Some(rect.x), Some(rect.y), rect.width, rect.height));
         Some(LinuxWindowInfo {
             window_id: format!("0x{window_id:x}"),
             title,

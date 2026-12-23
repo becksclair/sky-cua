@@ -628,6 +628,9 @@ fn same_window_identity(left: &LinuxWindowInfo, right: &LinuxWindowInfo) -> bool
 }
 
 fn same_focus_target_strong(left: &LinuxWindowInfo, right: &LinuxWindowInfo) -> bool {
+    if let Some(same) = crate::app_match::i3_window_identity(left, right) {
+        return same;
+    }
     (left.backend == right.backend && left.window_id == right.window_id)
         || same_window_identity(left, right)
         || (left.pid.is_some() && left.pid == right.pid && optional_same(&left.title, &right.title))
@@ -635,6 +638,7 @@ fn same_focus_target_strong(left: &LinuxWindowInfo, right: &LinuxWindowInfo) -> 
 
 fn cross_backend_focus_alias(left: &LinuxWindowInfo, right: &LinuxWindowInfo) -> bool {
     left.backend != right.backend
+        && crate::app_match::i3_window_identity(left, right).is_none()
         && optional_same(&left.title, &right.title)
         && (optional_same(&left.app_id, &right.app_id)
             || optional_same(&left.wm_class, &right.wm_class))
@@ -1261,6 +1265,8 @@ mod tests {
         let mut windows = i3_session_windows();
         // Unfocused, so that focus cannot settle a title that matches twice.
         windows.iter_mut().for_each(|window| window.focused = false);
+        let client_bounds = windows[2].bounds.clone();
+        assert_eq!(windows[2].backend, X11_BACKEND);
 
         for target in [by_id("0xa00004"), by_title("doc one"), by_title("one")] {
             let window = resolve(windows.clone(), target).unwrap();
@@ -1268,6 +1274,9 @@ mod tests {
             // Only i3 reports the workspace number, and it activates the window.
             assert_eq!(window.backend, I3_BACKEND);
             assert_eq!(window.workspace, Some(3));
+            // Element bounds are corrected against these, so they must be the
+            // client area that toolkits report, not i3's frame.
+            assert_eq!(window.bounds, client_bounds);
         }
 
         windows.retain(|window| window.window_id == "0xa00004");
@@ -1344,6 +1353,11 @@ mod tests {
 
         assert!(same_focus_target(&i3, &x11, &windows));
         x11.window_id = "0xa0000c".to_string();
+        assert!(!same_focus_target(&i3, &x11, &windows));
+
+        // A second window of the process with the same title is not the target.
+        x11.pid = i3.pid;
+        x11.title = i3.title.clone();
         assert!(!same_focus_target(&i3, &x11, &windows));
     }
 }

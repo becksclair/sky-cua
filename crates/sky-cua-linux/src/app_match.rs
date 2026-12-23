@@ -102,9 +102,9 @@ pub(crate) fn merge_app_lists(
 }
 
 /// In an i3 session the ids decide whether two entries are one window: i3 reports
-/// the X server's own window ids. Bounds cannot, because i3 includes its frame,
-/// and tabbed windows of one app can share everything except the id. `None` when
-/// the pair does not involve i3.
+/// the X server's own window ids. Nothing else can, because tabbed windows of one
+/// app can share everything except the id. `None` when the pair does not involve
+/// i3.
 pub(crate) fn i3_window_identity(
     left: &linux_windowing::LinuxWindowInfo,
     right: &linux_windowing::LinuxWindowInfo,

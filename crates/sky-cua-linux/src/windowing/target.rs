@@ -104,7 +104,7 @@ fn unique_window_match<'a>(
 
 /// Collapse pairs that describe the same window, keeping the first entry. For a
 /// COSMIC+X11 pair that is COSMIC, with logical bounds. For an i3+X11 pair it is
-/// i3, with the framed bounds, the workspace number and activation through i3.
+/// i3, with the workspace number and activation through i3.
 fn dedupe_alias_matches<'a>(matches: Vec<&'a LinuxWindowInfo>) -> Vec<&'a LinuxWindowInfo> {
     let mut unique: Vec<&'a LinuxWindowInfo> = Vec::new();
     for window in matches {
