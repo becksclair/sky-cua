@@ -480,6 +480,7 @@ def main() -> int:
     profile = VM_PROFILE_DESCRIPTORS[args.profile]
     ssh_target = f"{args.user}@{args.host}"
     remote_root = args.remote_root
+    verify_guest_glibc(ssh_target, args.port, args.ssh_option)
     if args.skip_host_build:
         verify_host_runtime_artifacts()
     else:
@@ -1005,6 +1006,30 @@ def format_profile_listing() -> str:
             f"{'host-proof' if descriptor.host_framebuffer_proof else '-'}"
         )
     return "\n".join(lines)
+
+
+def verify_guest_glibc(ssh_target: str, port: int, ssh_options: list[str]) -> None:
+    """Refuse a guest that cannot load binaries linked against the host's glibc."""
+    host = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    guest = subprocess.run(
+        [*ssh_base_command(port, ssh_options), ssh_target, "getconf", "GNU_LIBC_VERSION"],
+        cwd=REPO_ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+
+    if glibc_version(guest) < glibc_version(host):
+        raise SystemExit(
+            f"The guest has {guest}, older than the build host's {host}. "
+            "Host-built binaries may not start there. Upgrade glibc in the guest: "
+            "see docs/operations/testing-vm-desktop-smokes.md#guest-glibc."
+        )
+
+
+def glibc_version(value: str) -> tuple[int, ...]:
+    """Parse getconf output such as `glibc 2.44`."""
+    return tuple(int(part) for part in value.removeprefix("glibc ").split("."))
 
 
 def verify_host_runtime_artifacts() -> None:

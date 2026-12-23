@@ -393,6 +393,7 @@ def test_testing_vm_runner_main_dispatches_kwin_system_install_profile(
             "--sync-codex-settings",
         ],
     )
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "verify_guest_glibc", lambda *args: None)
     monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", lambda: None)
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
@@ -476,6 +477,7 @@ def test_testing_vm_runner_main_dispatches_cosmic_host_proof_profiles(
 ) -> None:
     calls: list[tuple[str, str, str]] = []
 
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "verify_guest_glibc", lambda *args: None)
     monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", lambda: None)
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
@@ -582,6 +584,7 @@ def _patch_curated_main_dependencies(
     kde_preauth_calls: list[None],
     gnome_preauth_calls: list[None],
 ) -> None:
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "verify_guest_glibc", lambda *args: None)
     monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", lambda: None)
     monkeypatch.setattr(
         run_gui_testing_vm_smoke,
@@ -1047,6 +1050,36 @@ def test_testing_vm_syncs_checkout_with_excludes(
     assert "skycua@testing-vm:/workspace/" in command_text
 
 
+@pytest.mark.parametrize(
+    ("guest", "accepted"),
+    [("2.43", False), ("2.9", False), ("2.44", True), ("2.100", True)],
+)
+def test_testing_vm_runner_checks_guest_glibc_before_building(
+    monkeypatch: pytest.MonkeyPatch, guest: str, accepted: bool
+) -> None:
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert command[-3:] == ["skycua@fixture", "getconf", "GNU_LIBC_VERSION"]
+        return subprocess.CompletedProcess(command, 0, stdout=f"glibc {guest}\n")
+
+    def reach_build() -> None:
+        raise SystemExit("reached build")
+
+    monkeypatch.setattr(run_gui_testing_vm_smoke.os, "confstr", lambda name: "glibc 2.44")
+    monkeypatch.setattr(run_gui_testing_vm_smoke.subprocess, "run", fake_run)
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", reach_build)
+    monkeypatch.setattr(sys, "argv", ["vm", "--host", "fixture"])
+
+    with pytest.raises(SystemExit) as stopped:
+        run_gui_testing_vm_smoke.main()
+
+    message = str(stopped.value)
+    if accepted:
+        assert message == "reached build"
+    else:
+        assert f"glibc {guest}, older than the build host's glibc 2.44" in message
+        assert "Upgrade glibc in the guest" in message
+
+
 @pytest.mark.parametrize("custom_target", [False, True])
 def test_testing_vm_runner_builds_runtimes_on_host(
     monkeypatch: pytest.MonkeyPatch,
@@ -1147,6 +1180,7 @@ def test_profiles_with_codex_cua_stage_before_sync(
 
     staged: list[Path] = []
     monkeypatch.setattr(sys, "argv", ["vm", "--profile", profile, "--host", "fixture"])
+    monkeypatch.setattr(run_gui_testing_vm_smoke, "verify_guest_glibc", lambda *args: None)
     monkeypatch.setattr(run_gui_testing_vm_smoke, "build_host_runtime_artifacts", lambda: None)
     monkeypatch.setattr(build_plugin, "stage_bundle", staged.append)
 
