@@ -127,6 +127,35 @@ def test_skill_deduplication_keeps_a_managed_entry_the_user_extended(tmp_path: P
     assert [entry.get("name") for entry in parsed["skills"]["config"]] == ["x", None, None, None]
 
 
+def test_skill_deduplication_keeps_a_plugin_skill_the_user_hid(tmp_path: Path) -> None:
+    # Codex saves this choice in the installer's own format, for one path.
+    hidden = installed_plugin_root(tmp_path) / "skills/phone-use/SKILL.md"
+    config = f'[[skills.config]]\npath = "{hidden}"\nenabled = false\n'
+    skills_root = tmp_path / ".agents/skills"
+
+    for enabled in (SKY_CUA_SKILLS, ("computer-use",), SKY_CUA_SKILLS):
+        config = apply_shared_agent_skill_deduplication(
+            config, skills_root, codex_home=tmp_path, enabled_skill_names=enabled
+        )
+
+    paths = [entry["path"] for entry in tomllib.loads(config)["skills"]["config"]]
+    assert paths == [
+        str(hidden),
+        *(str(skills_root / name / "SKILL.md") for name in SKY_CUA_SKILLS),
+    ]
+
+
+def test_update_codex_config_leaves_a_config_it_cannot_extend(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    original = '[skills]\nconfig = [{ name = "mine", enabled = false }]\n'
+    config_path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="left unchanged"):
+        update_codex_config(config_path, shared_agent_skills_root=tmp_path / ".agents/skills")
+
+    assert config_path.read_text(encoding="utf-8") == original
+
+
 def test_update_codex_config_disables_plugin_skills_for_disabled_surfaces(
     tmp_path: Path,
 ) -> None:

@@ -1877,9 +1877,12 @@ def test_codex_plugin_install_and_reinstall_follow_durable_surface_policy(
         '[plugins."browser-use@openai-bundled"]\nenabled = true\n'
         '[[skills.config]]\npath = "/user/custom/SKILL.md"\nenabled = true\n'
         "# BEGIN sky-cua managed shared-agent skill overrides\n"
-        f'[[skills.config]]\npath = "{latest}/skills/computer-use/SKILL.md"\nenabled = false\n'
+        + "".join(
+            f'[[skills.config]]\npath = "{root}/skills/computer-use/SKILL.md"\nenabled = false\n'
+            for root in (codex_home / "plugins/cache/local/sky-cua/local", latest)
+        )
         # Codex adds new tables above the trailing END comment.
-        '[[skills.config]]\npath = "/user/disabled/SKILL.md"\nenabled = false\n'
+        + '[[skills.config]]\npath = "/user/disabled/SKILL.md"\nenabled = false\n'
         "# END sky-cua managed shared-agent skill overrides\n",
     )
     calls: list[str] = []

@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -1074,10 +1075,28 @@ def apply_shared_agent_skill_deduplication(
 
     shared_entries = [_disabled_skill_entry(skills_root / name) for name in SKY_CUA_SKILLS]
     plugin_entries = {
-        (root, name): _disabled_skill_entry(root / "skills" / name)
-        for root in plugin_roots
+        name: [_disabled_skill_entry(root / "skills" / name) for root in plugin_roots]
         for name in SKY_CUA_SKILLS
     }
+
+    config_text = f"{config_text}\n"
+
+    def spans(entry: str) -> list[tuple[int, int]]:
+        # An entry that gained another key is no longer ours, and removing part
+        # of it would move that key into the table above.
+        table_end = r"(?=\s*(?:#.*\n\s*)*(?:\[|\Z))"
+        entry_re = rf"(?m)^{re.escape(entry)}{table_end}\n+"
+        return [match.span() for match in re.finditer(entry_re, config_text)]
+
+    managed = [span for entry in shared_entries for span in spans(entry)]
+    for entries in plugin_entries.values():
+        # The installer writes both paths. Codex saves a user's choice to hide
+        # a plugin skill in the same form, but for one path.
+        found = [spans(entry) for entry in entries]
+        pairs = min(map(len, found))
+        managed += [span for group in found for span in group[len(group) - pairs :]]
+    for start, end in sorted(managed, reverse=True):
+        config_text = config_text[:start] + config_text[end:]
 
     labels = (
         SHARED_AGENT_SKILL_OVERRIDES_BEGIN,
@@ -1085,15 +1104,13 @@ def apply_shared_agent_skill_deduplication(
         SHARED_AGENT_SKILL_OVERRIDES_END,
     )
     label_re = "|".join(map(re.escape, labels))
-    entry_re = "|".join(map(re.escape, (*shared_entries, *plugin_entries.values())))
-    # An entry that gained another key is no longer ours, and removing part of
-    # it would move that key into the table above.
-    table_end_re = r"(?=\s*(?:#.*\n\s*)*(?:\[|\Z))"
-    managed_re = re.compile(rf"(?m)^(?:{label_re}|(?:{entry_re}){table_end_re})\n+")
-    config_text = managed_re.sub("", f"{config_text}\n").rstrip()
+    config_text = re.sub(rf"(?m)^(?:{label_re})\n+", "", config_text).rstrip()
 
     entries = shared_entries + [
-        entry for (_, name), entry in plugin_entries.items() if name not in enabled_skill_names
+        entry
+        for name in SKY_CUA_SKILLS
+        if name not in enabled_skill_names
+        for entry in plugin_entries[name]
     ]
     managed_block = "\n".join(
         [
@@ -1103,9 +1120,15 @@ def apply_shared_agent_skill_deduplication(
             SHARED_AGENT_SKILL_OVERRIDES_END,
         ]
     )
-    if not config_text:
-        return f"{managed_block}\n"
-    return f"{config_text}\n\n{managed_block}\n"
+    result = f"{config_text}\n\n{managed_block}\n" if config_text else f"{managed_block}\n"
+    try:
+        tomllib.loads(result)
+    except tomllib.TOMLDecodeError as error:
+        # For example, an inline `config = [...]` under [skills] cannot be extended.
+        raise ValueError(
+            f"Codex config.toml left unchanged, cannot add skills.config: {error}"
+        ) from error
+    return result
 
 
 def apply_browser_companion_enablement(config_text: str, *, enabled: bool) -> str:
