@@ -9,7 +9,7 @@ use super::element::{AxElement, as_string, cf_string};
 use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Inventory, Scope, descends_from, inspect, optional_element};
 use super::scroll::{Rect, frame, same_frame};
-use super::{AxRuntime, window};
+use super::{AxRuntime, ProtectionState, window};
 use crate::input::TextCheck;
 use crate::types::MacWindow;
 use crate::{permissions, windows};
