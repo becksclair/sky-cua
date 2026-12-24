@@ -22,6 +22,7 @@ HTML = """<!doctype html>
   <input id="it" type="text" aria-label="Plain input" value="hello"><br>
   <input id="pw" type="password" aria-label="Password input" value="s3cr3t"><br>
   <input id="tp" type="text" aria-label="Flip input" value="s3cr3t"><br>
+  <div id="rt" contenteditable="true" role="textbox" aria-label="Rich editor"></div>
   <div id="status">ready</div>
   <script>
     window.runCmd = function(cmd) {
@@ -60,6 +61,11 @@ HTML = """<!doctype html>
         tp.value = 's3cr3t';
         tp.focus();
         tp.setSelectionRange(2, 2);
+      } else if (cmd === 'reset_rt') {
+        const rt = document.getElementById('rt');
+        rt.innerHTML = '<p>First 🎉 line</p><p>Second <b>Window</b> seat</p>';
+        rt.focus();
+        getSelection().collapse(rt.firstChild, 0);
       } else if (cmd === 'read') {
         // read only
       }
@@ -67,6 +73,7 @@ HTML = """<!doctype html>
         ta: { value: ta.value, start: ta.selectionStart, end: ta.selectionEnd },
         pw: { type: pw.type, value: pw.value, start: pw.selectionStart, end: pw.selectionEnd },
         tp: { type: tp.type, value: tp.value, start: tp.selectionStart, end: tp.selectionEnd },
+        rt: document.getElementById('rt').innerHTML,
         active: document.activeElement ? document.activeElement.id : null,
       });
     };
@@ -182,6 +189,34 @@ def _refuse_shown_password(
             args,
             expected_error="ActionUnsupportedForEnvironment",
         )
+
+
+def _correct_selected_word(
+    desktop: Desktop, cell: Cell, window_id: int, pid: int, name: str, word: str, typed: str
+) -> None:
+    """Select one word by its place in the value, then type over it."""
+    label = f"wk-select-{name.split()[0].lower()}"
+    value = control(desktop.observe(window_id), "text", name)["value"]
+    offset = len(value[: value.index(word)].encode("utf-16-le")) // 2
+    result = cell(
+        label,
+        f"""
+        shot = await sky.get_app_state({{target: {{pid:{pid}, window_id:'{window_id}'}}, request_id: 'check'}});
+        {{
+          const field = shot.appshot.semantic_projection.elements.find(
+            e => e.name === {json.dumps(name)} && e.semantic_actions.includes('select_text'));
+          show(field ? await sky.select_text({{observation: shot.observation,
+            element_index: field.element_index, offset: {offset}, length: {len(word)}}})
+            .catch(e => ({{code: e.code, message: e.message}})) : {{code: 'not offered'}});
+        }}
+        """,
+    )
+    assert result.get("success") is True, (label, result)
+    field = control(desktop.observe(window_id), "text", name)
+    assert field["text"]["selections"] == [
+        {"start_offset": offset, "end_offset": offset + len(word)}
+    ], field
+    _dispatch(desktop, cell, "js", window_id, pid, f"{label}-type", "type_text", {"text": typed})
 
 
 def _verify_observation(desktop: Desktop, window_id: int, label_prefix: str) -> None:
@@ -319,6 +354,17 @@ def _run_wkwebview(bin_path: str, url: str, desktop: Desktop, cell: Cell, report
         assert prot_appkit.get("value") is None, prot_appkit
         assert prot_appkit["text"]["content_suppressed"] is True, prot_appkit
         report.record("wkwebview-observation", "PASS")
+
+        # Text in the middle of a web editor can be corrected without losing its formatting.
+        focus_web_ta()
+        _correct_selected_word(desktop, cell, window_id, pid, "Plain textarea", "cd", "XY")
+        dom = js_cmd("read")
+        assert dom["ta"] == {"value": "abXYef", "start": 4, "end": 4}, dom
+        js_cmd("reset_rt")
+        _correct_selected_word(desktop, cell, window_id, pid, "Rich editor", "Window", "Aisle")
+        dom = js_cmd("read")
+        assert dom["rt"] == "<p>First 🎉 line</p><p>Second <b>Aisle</b> seat</p>", dom
+        report.record("wkwebview-select-text-corrects-a-word", "PASS")
 
         for caller in ("mcp", "js"):
             # Ordinary WKWebView textarea: type_text, press_key, Cmd+A, Cmd+Up, Cmd+Down

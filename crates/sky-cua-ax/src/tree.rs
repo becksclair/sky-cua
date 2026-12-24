@@ -608,7 +608,9 @@ pub(super) fn read_element(
             let detail = read_detail(element, &names.text_detail, deadline, stats)?;
             attrs.number_of_characters = detail.character_count();
             let selection = detail.selection(attrs.value.as_ref());
-            attrs.selected_text_range = selection.map(|s| s.primary);
+            attrs.selected_text_range = selection
+                .filter(|s| s.listed != Listed::NoValue)
+                .map(|s| s.primary);
             attrs.placeholder = detail.get(1).and_then(as_string);
             attrs.protection = if attrs.protection == crate::ProtectionState::Protected
                 || vocab::is_secure(attrs.subrole.as_deref())
@@ -635,15 +637,30 @@ pub(super) fn read_element(
                     }
                 }
             };
-            if selection.is_some_and(|s| s.confirmed_single)
+            if let Some(selection) = selection
                 && attrs.enabled == Some(true)
                 && attrs.focused == Some(true)
                 && attrs.protection.is_unprotected()
                 && !vocab::is_secure(attrs.subrole.as_deref())
             {
-                stats.round_trips += 1;
-                attrs.selection_settable =
-                    settable(element, &cf_string("AXSelectedTextRange"), deadline)? == Some(true);
+                let settable_range =
+                    match page_selection(element, &attrs, selection.primary, deadline, stats) {
+                        PageSelection::Native => selection.listed == Listed::Single,
+                        PageSelection::Matches => {
+                            attrs.selected_text_range = Some(selection.primary);
+                            true
+                        }
+                        PageSelection::Elsewhere => {
+                            attrs.selected_text_range = None;
+                            false
+                        }
+                    };
+                if settable_range {
+                    stats.round_trips += 1;
+                    attrs.selection_settable =
+                        settable(element, &cf_string("AXSelectedTextRange"), deadline)?
+                            == Some(true);
+                }
             }
         }
         vocab::ValueKind::Range => {
@@ -715,7 +732,17 @@ struct Details(Vec<Result<CFRetained<CFType>, AxErr>>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Selection {
     primary: (isize, isize),
-    confirmed_single: bool,
+    listed: Listed,
+}
+
+/// What `AXSelectedTextRanges` says about the primary range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Listed {
+    /// It is the only range.
+    Single,
+    Unsupported,
+    /// Safari's answer for an attribute it does not have. A native editor may be hiding ranges.
+    NoValue,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -751,18 +778,16 @@ impl Details {
         if end > limit {
             return None;
         }
-        // A singular-only editor can hide disjoint ranges. Keep the primary
+        // A singular-only native editor can hide disjoint ranges. Keep the primary
         // range for observation, but require a matching list to write or verify.
         let primary = (start, length);
-        let confirmed_single = match ranges {
-            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => false,
-            Ok(array) if element::as_single_range(array)? == primary => true,
+        let listed = match ranges {
+            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => Listed::Unsupported,
+            Err(AxErr::NO_VALUE) => Listed::NoValue,
+            Ok(array) if element::as_single_range(array)? == primary => Listed::Single,
             _ => return None,
         };
-        Some(Selection {
-            primary,
-            confirmed_single,
-        })
+        Some(Selection { primary, listed })
     }
 
     fn text_protection(&self) -> Result<TextProtection, AxErr> {
@@ -819,6 +844,61 @@ fn read_detail(
     }
 }
 
+/// What a browser reports about the selection of a focused editor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PageSelection {
+    /// Not a web page.
+    Native,
+    /// The page's own selection. A page has one range at most, so a missing
+    /// `AXSelectedTextRanges` hides nothing.
+    Matches,
+    /// The selected words are not the ones at that range of the value. Chromium counts the breaks
+    /// between paragraphs in one and not in the other, and reads back the range it was given.
+    Elsewhere,
+}
+
+fn page_selection(
+    element: &AxElement,
+    attrs: &RawAttrs,
+    range: (isize, isize),
+    deadline: Instant,
+    stats: &mut WalkStats,
+) -> PageSelection {
+    let mut read = |name: &str| {
+        within(deadline)?;
+        stats.round_trips += 1;
+        element.copy_attribute(&cf_string(name))
+    };
+    // Only browser engines describe their selection with text markers. These reads are optional, so
+    // an app that is slow to answer loses the selection, not the rest of its window.
+    match read("AXSelectedTextMarkerRange") {
+        Ok(_) if range.1 == 0 => return PageSelection::Matches,
+        Ok(_) => {}
+        Err(error) if error.is_timeout() => return PageSelection::Elsewhere,
+        Err(_) => return PageSelection::Native,
+    }
+    let selected = read("AXSelectedText").ok().as_deref().and_then(as_string);
+    match (&attrs.value, selected) {
+        (Some(RawValue::Text(text)), Some(selected)) if selects(text, range, &selected) => {
+            PageSelection::Matches
+        }
+        _ => PageSelection::Elsewhere,
+    }
+}
+
+/// Whether the UTF-16 range of `text` holds exactly `selected`.
+fn selects(text: &str, (start, length): (isize, isize), selected: &str) -> bool {
+    let (Ok(start), Ok(length)) = (usize::try_from(start), usize::try_from(length)) else {
+        return false;
+    };
+    selected.encode_utf16().count() == length
+        && text
+            .encode_utf16()
+            .skip(start)
+            .take(length)
+            .eq(selected.encode_utf16())
+}
+
 fn settable(
     element: &AxElement,
     attribute: &CFString,
@@ -869,7 +949,7 @@ mod tests {
             detail.selection(None),
             Some(Selection {
                 primary: (1, 2),
-                confirmed_single: true,
+                listed: Listed::Single,
             })
         );
         for plural in [
@@ -879,7 +959,6 @@ mod tests {
             Ok(array(&[])),
             Ok(array(&[cf_string("wrong type").into()])),
             Ok(span(1, 2)),
-            Err(AxErr::NO_VALUE),
             Err(AxErr::FAILURE),
             Err(AxErr::NOT_IMPLEMENTED),
             Err(AxErr::ACTION_UNSUPPORTED),
@@ -888,20 +967,39 @@ mod tests {
             detail.0[3] = plural;
             assert_eq!(detail.selection(None), None);
         }
-        detail.0[3] = absent.clone();
-        assert_eq!(
-            detail.selection(None),
-            Some(Selection {
-                primary: (1, 2),
-                confirmed_single: false,
-            })
-        );
+        for (answer, listed) in [
+            (AxErr::ATTRIBUTE_UNSUPPORTED, Listed::Unsupported),
+            (AxErr::NO_VALUE, Listed::NoValue),
+        ] {
+            detail.0[3] = Err(answer);
+            assert_eq!(
+                detail.selection(None),
+                Some(Selection {
+                    primary: (1, 2),
+                    listed,
+                })
+            );
+        }
         detail.0[4] = Ok(cf_string("wrong type").into());
         assert_eq!(detail.selection(None), None);
         detail.0[4] = absent;
         assert_eq!(detail.selection(None), None);
         detail.0.truncate(3);
         assert_eq!(detail.selection(None), None);
+    }
+
+    #[test]
+    fn a_page_selection_counts_only_with_the_words_at_its_range() {
+        let text = "First 🎉 line\nSecond Window";
+        assert!(selects(text, (21, 6), "Window"));
+        assert!(selects(text, (6, 7), "🎉 line"));
+        assert!(selects(text, (6, 9), "🎉 line\nS"));
+        // What Chromium selects there when it skips the paragraph break.
+        assert!(!selects(text, (21, 6), "indow "));
+        assert!(!selects(text, (21, 6), "indow"));
+        assert!(!selects(text, (21, 6), ""));
+        assert!(!selects(text, (23, 6), "ndow"));
+        assert!(!selects(text, (-1, 1), "F"));
     }
 
     #[test]
