@@ -608,7 +608,9 @@ pub(super) fn read_element(
             let detail = read_detail(element, &names.text_detail, deadline, stats)?;
             attrs.number_of_characters = detail.character_count();
             let selection = detail.selection(attrs.value.as_ref());
-            attrs.selected_text_range = selection.map(|s| s.primary);
+            attrs.selected_text_range = selection
+                .filter(|s| s.listed != Listed::NoValue)
+                .map(|s| s.primary);
             attrs.placeholder = detail.get(1).and_then(as_string);
             attrs.protection = if attrs.protection == crate::ProtectionState::Protected
                 || vocab::is_secure(attrs.subrole.as_deref())
@@ -641,10 +643,19 @@ pub(super) fn read_element(
                 && attrs.protection.is_unprotected()
                 && !vocab::is_secure(attrs.subrole.as_deref())
             {
-                let page = page_selection(element, &attrs, selection.primary, deadline, stats)?;
-                if page == PageSelection::Elsewhere {
-                    attrs.selected_text_range = None;
-                } else if selection.confirmed_single || page == PageSelection::Matches {
+                let settable_range =
+                    match page_selection(element, &attrs, selection.primary, deadline, stats)? {
+                        PageSelection::Native => selection.listed == Listed::Single,
+                        PageSelection::Matches => {
+                            attrs.selected_text_range = Some(selection.primary);
+                            true
+                        }
+                        PageSelection::Elsewhere => {
+                            attrs.selected_text_range = None;
+                            false
+                        }
+                    };
+                if settable_range {
                     stats.round_trips += 1;
                     attrs.selection_settable =
                         settable(element, &cf_string("AXSelectedTextRange"), deadline)?
@@ -721,7 +732,17 @@ struct Details(Vec<Result<CFRetained<CFType>, AxErr>>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Selection {
     primary: (isize, isize),
-    confirmed_single: bool,
+    listed: Listed,
+}
+
+/// What `AXSelectedTextRanges` says about the primary range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Listed {
+    /// It is the only range.
+    Single,
+    Unsupported,
+    /// Safari's answer for an attribute it does not have. A native editor may be hiding ranges.
+    NoValue,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -760,15 +781,13 @@ impl Details {
         // A singular-only native editor can hide disjoint ranges. Keep the primary
         // range for observation, but require a matching list to write or verify.
         let primary = (start, length);
-        let confirmed_single = match ranges {
-            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => false,
-            Ok(array) if element::as_single_range(array)? == primary => true,
+        let listed = match ranges {
+            Err(AxErr::ATTRIBUTE_UNSUPPORTED) => Listed::Unsupported,
+            Err(AxErr::NO_VALUE) => Listed::NoValue,
+            Ok(array) if element::as_single_range(array)? == primary => Listed::Single,
             _ => return None,
         };
-        Some(Selection {
-            primary,
-            confirmed_single,
-        })
+        Some(Selection { primary, listed })
     }
 
     fn text_protection(&self) -> Result<TextProtection, AxErr> {
@@ -830,7 +849,7 @@ fn read_detail(
 enum PageSelection {
     /// Not a web page.
     Native,
-    /// The page's selection, which is one range at most, so a missing
+    /// The page's own selection. A page has one range at most, so a missing
     /// `AXSelectedTextRanges` hides nothing.
     Matches,
     /// The selected words are not the ones at that range of the value. Chromium counts the breaks
@@ -933,7 +952,7 @@ mod tests {
             detail.selection(None),
             Some(Selection {
                 primary: (1, 2),
-                confirmed_single: true,
+                listed: Listed::Single,
             })
         );
         for plural in [
@@ -943,7 +962,6 @@ mod tests {
             Ok(array(&[])),
             Ok(array(&[cf_string("wrong type").into()])),
             Ok(span(1, 2)),
-            Err(AxErr::NO_VALUE),
             Err(AxErr::FAILURE),
             Err(AxErr::NOT_IMPLEMENTED),
             Err(AxErr::ACTION_UNSUPPORTED),
@@ -952,14 +970,19 @@ mod tests {
             detail.0[3] = plural;
             assert_eq!(detail.selection(None), None);
         }
-        detail.0[3] = absent.clone();
-        assert_eq!(
-            detail.selection(None),
-            Some(Selection {
-                primary: (1, 2),
-                confirmed_single: false,
-            })
-        );
+        for (answer, listed) in [
+            (AxErr::ATTRIBUTE_UNSUPPORTED, Listed::Unsupported),
+            (AxErr::NO_VALUE, Listed::NoValue),
+        ] {
+            detail.0[3] = Err(answer);
+            assert_eq!(
+                detail.selection(None),
+                Some(Selection {
+                    primary: (1, 2),
+                    listed,
+                })
+            );
+        }
         detail.0[4] = Ok(cf_string("wrong type").into());
         assert_eq!(detail.selection(None), None);
         detail.0[4] = absent;
