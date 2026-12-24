@@ -426,6 +426,10 @@ pub(crate) fn execute(
     }
 }
 
+/// How long a text control may take to report a new value. Safari answers in a few
+/// milliseconds, but blocks for longer while it first loads the emoji font.
+const VALUE_SETTLE: Duration = Duration::from_millis(500);
+
 fn set_value(
     element: &AxElement,
     value: &str,
@@ -446,7 +450,7 @@ fn set_value(
             Err(error) if error.is_unsupported() => true,
             Err(error) => return Err(read_error(error, "AXSubrole")),
         };
-        if !safe_subrole || !super::unprotected_element(element)? {
+        if !super::unprotected_element(element)? || !safe_subrole {
             return Err(super::target::stale(
                 "editor protection changed or is unverified",
             ));
@@ -507,7 +511,7 @@ fn set_value(
     if text {
         // AppKit can acknowledge a setter without calling it. Recheck the
         // same editor and only wait while it still reports the old string.
-        let until = Instant::now() + super::scroll::SETTLE;
+        let until = Instant::now() + VALUE_SETTLE;
         let previous = get(2).and_then(|v| v.downcast_ref::<CFString>());
         let expired = || guard.is_abandoned() || Instant::now() >= until;
         let verify_editor = || {

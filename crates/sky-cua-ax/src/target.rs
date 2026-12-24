@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{ActionName, ActionRequest, ElementNode};
 
-use super::element::{AxElement, as_string, cf_string};
+use super::element::AxElement;
 use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Inventory, Scope, descends_from, inspect, optional_element};
 use super::scroll::{Rect, frame, same_frame};
@@ -196,15 +196,7 @@ impl KeyboardRecipient {
         if let Some((scope, target)) = observed {
             scope.check_recipient(&focus, target, guard)?;
         }
-        let secure = match focus.copy_attribute(&cf_string("AXSubrole")) {
-            Ok(value) => {
-                let role = as_string(&value).ok_or_else(|| stale("invalid focused subrole"))?;
-                super::vocab::is_secure(Some(&role))
-            }
-            Err(error) if error.is_unsupported() => false,
-            Err(error) => return Err(super::tree::ax_error(error, "keyboard recipient")),
-        };
-        if secure || !super::unprotected_element(&focus)? {
+        if !super::unprotected_element(&focus)? {
             return Err(BackendError::new(
                 BackendErrorCode::ActionUnsupportedForEnvironment,
                 "Cannot verify that the keyboard recipient is unprotected.",

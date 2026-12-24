@@ -462,7 +462,14 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
         for item in edit.items where item !== select && item !== end && item !== start { edit.removeItem(item) }
         if select.menu == nil { edit.addItem(select) }
         if start.menu == nil { edit.addItem(start) }
-        editors[2].setAccessibilitySubrole(nil)
+        if editors[2].accessibilitySubrole() == .secureTextField {
+            // The service keeps refusing an element that was a password field.
+            let fresh = Editor(frame: editors[2].frame)
+            fresh.label = editors[2].label
+            fresh.effects = editors[2].effects
+            editors[2].superview!.replaceSubview(editors[2], with: fresh)
+            editors[2] = fresh
+        }
         editors[2].redirectOnLine = false
         editors[2].protectOnLine = false
         if editors[2].isAccessibilityProtectedContent() {
