@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
 use sky_cua_platform::model::{ActionName, ActionRequest, ElementNode};
 
-use super::element::{AxElement, as_string, cf_string};
+use super::element::AxElement;
 use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Inventory, Scope, descends_from, inspect, optional_element};
 use super::scroll::{Rect, frame, same_frame};
