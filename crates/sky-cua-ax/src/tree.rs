@@ -875,10 +875,12 @@ fn selects(text: &str, (start, length): (isize, isize), selected: &str) -> bool 
     let (Ok(start), Ok(length)) = (usize::try_from(start), usize::try_from(length)) else {
         return false;
     };
-    text.encode_utf16()
-        .skip(start)
-        .take(length)
-        .eq(selected.encode_utf16())
+    selected.encode_utf16().count() == length
+        && text
+            .encode_utf16()
+            .skip(start)
+            .take(length)
+            .eq(selected.encode_utf16())
 }
 
 fn settable(
