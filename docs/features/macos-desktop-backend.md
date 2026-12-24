@@ -738,6 +738,14 @@ in that list matching `AXSelectedTextRange` at observation, before the write
 and during verification. Losing that evidence after the write returns
 `SKY_CUA_ACTION_OUTCOME_UNKNOWN`. Observe again before deciding what to do.
 
+Safari does not have `AXSelectedTextRanges`. A page has one selection at most,
+so a web editor offers `select_text` without that list. A browser can also
+count a range differently from the text it reports: Chromium leaves out the
+breaks between paragraphs of rich text, then reads back the range it was given.
+For a web editor, the selected words must match the words at that range.
+Otherwise the observation shows no selection and `select_text` is withheld. An
+insertion point selects no words, so it cannot be checked this way.
+
 An abort before dispatch prevents input. After dispatch, cancellation can
 interrupt a sequence between complete key pairs or release a drag early.
 Cancelling an installed REPL cell terminates its kernel. The daemon watches

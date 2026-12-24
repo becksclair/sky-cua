@@ -635,15 +635,21 @@ pub(super) fn read_element(
                     }
                 }
             };
-            if selection.is_some_and(|s| s.confirmed_single)
+            if let Some(selection) = selection
                 && attrs.enabled == Some(true)
                 && attrs.focused == Some(true)
                 && attrs.protection.is_unprotected()
                 && !vocab::is_secure(attrs.subrole.as_deref())
             {
-                stats.round_trips += 1;
-                attrs.selection_settable =
-                    settable(element, &cf_string("AXSelectedTextRange"), deadline)? == Some(true);
+                let page = page_selection(element, &attrs, selection.primary, deadline, stats)?;
+                if page == PageSelection::Elsewhere {
+                    attrs.selected_text_range = None;
+                } else if selection.confirmed_single || page == PageSelection::Matches {
+                    stats.round_trips += 1;
+                    attrs.selection_settable =
+                        settable(element, &cf_string("AXSelectedTextRange"), deadline)?
+                            == Some(true);
+                }
             }
         }
         vocab::ValueKind::Range => {
@@ -751,7 +757,7 @@ impl Details {
         if end > limit {
             return None;
         }
-        // A singular-only editor can hide disjoint ranges. Keep the primary
+        // A singular-only native editor can hide disjoint ranges. Keep the primary
         // range for observation, but require a matching list to write or verify.
         let primary = (start, length);
         let confirmed_single = match ranges {
@@ -817,6 +823,62 @@ fn read_detail(
         }
         Err(_) => Ok(Details(Vec::new())),
     }
+}
+
+/// What a browser reports about the selection of a focused editor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PageSelection {
+    /// Not a web page.
+    Native,
+    /// The page's selection, which is one range at most, so a missing
+    /// `AXSelectedTextRanges` hides nothing.
+    Matches,
+    /// The selected words are not the ones at that range of the value. Chromium counts the breaks
+    /// between paragraphs in one and not in the other, and reads back the range it was given.
+    Elsewhere,
+}
+
+fn page_selection(
+    element: &AxElement,
+    attrs: &RawAttrs,
+    range: (isize, isize),
+    deadline: Instant,
+    stats: &mut WalkStats,
+) -> Result<PageSelection, AxErr> {
+    let mut read = |name: &str| {
+        within(deadline)?;
+        stats.round_trips += 1;
+        match element.copy_attribute(&cf_string(name)) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.is_timeout() => Err(error),
+            Err(_) => Ok(None),
+        }
+    };
+    // Only browser engines describe their selection with text markers.
+    if read("AXSelectedTextMarkerRange")?.is_none() {
+        return Ok(PageSelection::Native);
+    }
+    if range.1 == 0 {
+        return Ok(PageSelection::Matches);
+    }
+    let selected = read("AXSelectedText")?.as_deref().and_then(as_string);
+    Ok(match (&attrs.value, selected) {
+        (Some(RawValue::Text(text)), Some(selected)) if selects(text, range, &selected) => {
+            PageSelection::Matches
+        }
+        _ => PageSelection::Elsewhere,
+    })
+}
+
+/// Whether the UTF-16 range of `text` holds exactly `selected`.
+fn selects(text: &str, (start, length): (isize, isize), selected: &str) -> bool {
+    let (Ok(start), Ok(length)) = (usize::try_from(start), usize::try_from(length)) else {
+        return false;
+    };
+    text.encode_utf16()
+        .skip(start)
+        .take(length)
+        .eq(selected.encode_utf16())
 }
 
 fn settable(
@@ -902,6 +964,20 @@ mod tests {
         assert_eq!(detail.selection(None), None);
         detail.0.truncate(3);
         assert_eq!(detail.selection(None), None);
+    }
+
+    #[test]
+    fn a_page_selection_counts_only_with_the_words_at_its_range() {
+        let text = "First 🎉 line\nSecond Window";
+        assert!(selects(text, (21, 6), "Window"));
+        assert!(selects(text, (6, 7), "🎉 line"));
+        assert!(selects(text, (6, 9), "🎉 line\nS"));
+        // What Chromium selects there when it skips the paragraph break.
+        assert!(!selects(text, (21, 6), "indow "));
+        assert!(!selects(text, (21, 6), "indow"));
+        assert!(!selects(text, (21, 6), ""));
+        assert!(!selects(text, (23, 6), "ndow"));
+        assert!(!selects(text, (-1, 1), "F"));
     }
 
     #[test]
