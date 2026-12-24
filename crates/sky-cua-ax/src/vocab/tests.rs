@@ -254,6 +254,19 @@ fn secure_fields_suppress_content_and_never_advertise_set_value() {
 }
 
 #[test]
+fn a_protected_element_gives_no_text_whatever_its_role() {
+    for role in [None, Some("AXStaticText"), Some("AXGroup")] {
+        let mut shown = attrs("AXTextField");
+        shown.role = role.map(str::to_string);
+        shown.protection = crate::ProtectionState::Protected;
+        shown.value = Some(RawValue::Text("hunter2".to_string()));
+        let node = draft(&shown, None);
+        assert_eq!((node.name, node.value), (None, None), "{role:?}");
+        assert!(node.text.is_none_or(|text| text.content.is_none()));
+    }
+}
+
+#[test]
 fn unknown_protection_distinguishes_flag_from_password_while_suppressing_content() {
     let mut unknown = attrs("AXTextArea");
     unknown.protection = crate::ProtectionState::Unknown;

@@ -467,11 +467,14 @@ path.
 A page can show a password by turning its field into an ordinary text field.
 WebKit then drops `AXSecureTextField`, and nothing else in Accessibility tells
 that field from any other. It is still the same Accessibility element, so the
-service remembers every element it has seen as protected and keeps treating it
-as protected: observation withholds its text, and typing, keys and `set_value`
-are refused. The memory covers the 4,096 most recent fields and ends with the
-service process. A field that already showed its text when the service first saw
-it reads as ordinary text, and so does a page that swaps in a different element.
+service remembers every element that any read has reported as
+`AXSecureTextField` and keeps treating it as protected: observation withholds
+its text, and typing, keys and `set_value` are refused. The memory holds the
+4,096 fields read most recently and ends with the service process. A field that
+already showed its text when the service first saw it reads as ordinary text,
+and so does a page that swaps in a different element. `AXContainsProtectedContent`
+is not remembered, because an application that clears it says that the text is
+no longer protected.
 
 In observation, confirmed protected elements (`AXSecureTextField` or
 `AXContainsProtectedContent == true`) carry `state_flags` `"password"`, while
