@@ -202,11 +202,13 @@ def _correct_selected_word(
         label,
         f"""
         shot = await sky.get_app_state({{target: {{pid:{pid}, window_id:'{window_id}'}}, request_id: 'check'}});
-        const field = shot.appshot.semantic_projection.elements.find(
-          e => e.name === {json.dumps(name)} && e.semantic_actions.includes('select_text'));
-        show(field ? await sky.select_text({{observation: shot.observation,
-          element_index: field.element_index, offset: {offset}, length: {len(word)}}})
-          .catch(e => ({{code: e.code, message: e.message}})) : {{code: 'not offered'}});
+        {{
+          const field = shot.appshot.semantic_projection.elements.find(
+            e => e.name === {json.dumps(name)} && e.semantic_actions.includes('select_text'));
+          show(field ? await sky.select_text({{observation: shot.observation,
+            element_index: field.element_index, offset: {offset}, length: {len(word)}}})
+            .catch(e => ({{code: e.code, message: e.message}})) : {{code: 'not offered'}});
+        }}
         """,
     )
     assert result.get("success") is True, (label, result)
