@@ -644,7 +644,7 @@ pub(super) fn read_element(
                 && !vocab::is_secure(attrs.subrole.as_deref())
             {
                 let settable_range =
-                    match page_selection(element, &attrs, selection.primary, deadline, stats)? {
+                    match page_selection(element, &attrs, selection.primary, deadline, stats) {
                         PageSelection::Native => selection.listed == Listed::Single,
                         PageSelection::Matches => {
                             attrs.selected_text_range = Some(selection.primary);
@@ -863,30 +863,27 @@ fn page_selection(
     range: (isize, isize),
     deadline: Instant,
     stats: &mut WalkStats,
-) -> Result<PageSelection, AxErr> {
+) -> PageSelection {
     let mut read = |name: &str| {
         within(deadline)?;
         stats.round_trips += 1;
-        match element.copy_attribute(&cf_string(name)) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.is_timeout() => Err(error),
-            Err(_) => Ok(None),
-        }
+        element.copy_attribute(&cf_string(name))
     };
-    // Only browser engines describe their selection with text markers.
-    if read("AXSelectedTextMarkerRange")?.is_none() {
-        return Ok(PageSelection::Native);
+    // Only browser engines describe their selection with text markers. These reads are optional, so
+    // an app that is slow to answer loses the selection, not the rest of its window.
+    match read("AXSelectedTextMarkerRange") {
+        Ok(_) if range.1 == 0 => return PageSelection::Matches,
+        Ok(_) => {}
+        Err(error) if error.is_timeout() => return PageSelection::Elsewhere,
+        Err(_) => return PageSelection::Native,
     }
-    if range.1 == 0 {
-        return Ok(PageSelection::Matches);
-    }
-    let selected = read("AXSelectedText")?.as_deref().and_then(as_string);
-    Ok(match (&attrs.value, selected) {
+    let selected = read("AXSelectedText").ok().as_deref().and_then(as_string);
+    match (&attrs.value, selected) {
         (Some(RawValue::Text(text)), Some(selected)) if selects(text, range, &selected) => {
             PageSelection::Matches
         }
         _ => PageSelection::Elsewhere,
-    })
+    }
 }
 
 /// Whether the UTF-16 range of `text` holds exactly `selected`.
