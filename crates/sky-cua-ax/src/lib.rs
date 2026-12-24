@@ -156,9 +156,14 @@ fn read_secure_subrole(element: &AxElement) -> Result<Option<bool>, BackendError
     }
 }
 
-/// The element's protection. A field once seen as protected stays protected.
+/// The element's protection. A field once seen as a secure field stays protected.
 pub(crate) fn element_protection(element: &AxElement) -> Result<ProtectionState, BackendError> {
-    Ok(protected::settle(element, live_protection(element)?))
+    let live = live_protection(element)?;
+    Ok(if protected::was_secure(element) {
+        ProtectionState::Protected
+    } else {
+        live
+    })
 }
 
 /// Reads an element's live protection status, consulting `AXUIElementCopyAttributeNames`

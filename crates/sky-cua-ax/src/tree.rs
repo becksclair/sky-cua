@@ -598,6 +598,10 @@ pub(super) fn read_element(
         attrs.role.is_none() || (children_capped && children.len() < MAX_CHILDREN_PER_NODE);
     let children_capped = children_capped && children.len() == MAX_CHILDREN_PER_NODE;
 
+    // Holds even if this read could not establish what the element is.
+    if super::protected::was_secure(element) {
+        attrs.protection = crate::ProtectionState::Protected;
+    }
     let role = attrs.role.clone().unwrap_or_default();
     match vocab::value_kind(&role, attrs.subrole.as_deref()) {
         vocab::ValueKind::Text => {
@@ -606,7 +610,9 @@ pub(super) fn read_element(
             let selection = detail.selection(attrs.value.as_ref());
             attrs.selected_text_range = selection.map(|s| s.primary);
             attrs.placeholder = detail.get(1).and_then(as_string);
-            let reported = if vocab::is_secure(attrs.subrole.as_deref()) {
+            attrs.protection = if attrs.protection == crate::ProtectionState::Protected
+                || vocab::is_secure(attrs.subrole.as_deref())
+            {
                 crate::ProtectionState::Protected
             } else if unreadable(Slot::Subrole) {
                 crate::ProtectionState::Unknown
@@ -629,7 +635,6 @@ pub(super) fn read_element(
                     }
                 }
             };
-            attrs.protection = super::protected::settle(element, reported);
             if selection.is_some_and(|s| s.confirmed_single)
                 && attrs.enabled == Some(true)
                 && attrs.focused == Some(true)

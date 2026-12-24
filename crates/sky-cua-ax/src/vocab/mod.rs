@@ -515,6 +515,7 @@ fn name_for(attrs: &RawAttrs) -> (Option<String>, NameSource) {
         return (Some(description), NameSource::Description);
     }
     if attrs.role.as_deref() == Some("AXStaticText")
+        && !protected(attrs)
         && let Some(RawValue::Text(text)) = &attrs.value
         && !text.trim().is_empty()
     {

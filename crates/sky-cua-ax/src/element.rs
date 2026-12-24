@@ -14,6 +14,8 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
 
+use super::protected;
+
 /// An AX error code as returned by the C API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AxErr(pub i32);
@@ -166,7 +168,9 @@ impl AxElement {
             self.0
                 .copy_attribute_value(attribute, NonNull::from(&mut value))
         })?;
-        retained(value).ok_or(AxErr::NO_VALUE)
+        let value = retained(value).ok_or(AxErr::NO_VALUE)?;
+        protected::note(self, attribute, &value);
+        Ok(value)
     }
 
     pub(crate) fn copy_parameterized_attribute(
@@ -209,7 +213,13 @@ impl AxElement {
         // SAFETY: a non-null +1 CFArray of CFTypes.
         let array: CFRetained<CFArray<CFType>> =
             unsafe { CFRetained::from_raw(array.cast::<CFArray<CFType>>()) };
-        Ok(array.iter().map(decode_slot).collect())
+        let slots: Vec<_> = array.iter().map(decode_slot).collect();
+        for (attribute, slot) in attributes.iter().zip(&slots) {
+            if let Ok(value) = slot {
+                protected::note(self, &attribute, value);
+            }
+        }
+        Ok(slots)
     }
 
     /// The deepest element of this application at a desktop point.
