@@ -9,7 +9,7 @@ use super::element::AxElement;
 use super::lane::{JobGuard, LaneContext};
 use super::ownership::{Inventory, Scope, descends_from, inspect, optional_element};
 use super::scroll::{Rect, frame, same_frame};
-use super::{AxRuntime, ProtectionState, window};
+use super::{AxRuntime, window};
 use crate::input::TextCheck;
 use crate::types::MacWindow;
 use crate::{permissions, windows};
@@ -196,19 +196,10 @@ impl KeyboardRecipient {
         if let Some((scope, target)) = observed {
             scope.check_recipient(&focus, target, guard)?;
         }
-        let refusal = match super::element_protection(&focus)? {
-            ProtectionState::Unprotected => None,
-            ProtectionState::Protected => Some(
-                "The keyboard recipient is a password field or other protected text. Showing its text does not change that. No input sent.",
-            ),
-            ProtectionState::Unknown => {
-                Some("Cannot verify that the keyboard recipient is unprotected.")
-            }
-        };
-        if let Some(message) = refusal {
+        if !super::unprotected_element(&focus)? {
             return Err(BackendError::new(
                 BackendErrorCode::ActionUnsupportedForEnvironment,
-                message,
+                "Cannot verify that the keyboard recipient is unprotected.",
             ));
         }
         // Reading attributes can run app code and change the first responder.
