@@ -464,6 +464,15 @@ and are refused. Covered WebKit editors remain refused in `background_only`
 mode because they sit inside `AXWebArea` rather than a native AppKit responder
 path.
 
+A page can show a password by turning its field into an ordinary text field.
+WebKit then drops `AXSecureTextField`, and nothing else in Accessibility tells
+that field from any other. It is still the same Accessibility element, so the
+service remembers every element it has seen as protected and keeps treating it
+as protected: observation withholds its text, and typing, keys and `set_value`
+are refused. The memory covers the 4,096 most recent fields and ends with the
+service process. A field that already showed its text when the service first saw
+it reads as ordinary text, and so does a page that swaps in a different element.
+
 In observation, confirmed protected elements (`AXSecureTextField` or
 `AXContainsProtectedContent == true`) carry `state_flags` `"password"`, while
 elements whose protection cannot be verified (for example, `kAXErrorNoValue`

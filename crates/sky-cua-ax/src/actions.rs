@@ -446,7 +446,7 @@ fn set_value(
             Err(error) if error.is_unsupported() => true,
             Err(error) => return Err(read_error(error, "AXSubrole")),
         };
-        if !safe_subrole || !super::unprotected_element(element)? {
+        if !super::unprotected_element(element)? || !safe_subrole {
             return Err(super::target::stale(
                 "editor protection changed or is unverified",
             ));

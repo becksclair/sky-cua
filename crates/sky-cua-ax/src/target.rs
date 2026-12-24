@@ -196,18 +196,19 @@ impl KeyboardRecipient {
         if let Some((scope, target)) = observed {
             scope.check_recipient(&focus, target, guard)?;
         }
-        let secure = match focus.copy_attribute(&cf_string("AXSubrole")) {
-            Ok(value) => {
-                let role = as_string(&value).ok_or_else(|| stale("invalid focused subrole"))?;
-                super::vocab::is_secure(Some(&role))
+        let refusal = match super::element_protection(&focus)? {
+            ProtectionState::Unprotected => None,
+            ProtectionState::Protected => Some(
+                "The keyboard recipient is a password field or other protected text. Showing its text does not change that. No input sent.",
+            ),
+            ProtectionState::Unknown => {
+                Some("Cannot verify that the keyboard recipient is unprotected.")
             }
-            Err(error) if error.is_unsupported() => false,
-            Err(error) => return Err(super::tree::ax_error(error, "keyboard recipient")),
         };
-        if secure || !super::unprotected_element(&focus)? {
+        if let Some(message) = refusal {
             return Err(BackendError::new(
                 BackendErrorCode::ActionUnsupportedForEnvironment,
-                "Cannot verify that the keyboard recipient is unprotected.",
+                message,
             ));
         }
         // Reading attributes can run app code and change the first responder.

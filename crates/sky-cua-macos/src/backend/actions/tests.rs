@@ -50,7 +50,7 @@ async fn live_protected_recipient() {
     assert_eq!(err.code, "ActionUnsupportedForEnvironment");
     assert_eq!(
         err.message,
-        "Cannot verify that the keyboard recipient is unprotected."
+        "The keyboard recipient is a password field or other protected text. Showing its text does not change that. No input sent."
     );
     assert_eq!(windows::front_process_pid(), Some(pid));
 }

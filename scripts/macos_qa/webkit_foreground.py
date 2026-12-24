@@ -162,6 +162,28 @@ def _dispatch(
     return res
 
 
+def _refuse_shown_password(
+    desktop: Desktop, cell: Cell, caller: str, window_id: int, pid: int, label: str
+) -> None:
+    """The page shows the password, so macOS reports an ordinary text field."""
+    field = control(desktop.observe(window_id), "text", "Password input")
+    assert "password" in field["state_flags"], field
+    assert field.get("value") is None, field
+    assert field["text"]["content_suppressed"] is True, field
+    for op, args in (("type_text", {"text": "Z"}), ("press_key", {"key": "cmd+a"})):
+        _dispatch(
+            desktop,
+            cell,
+            caller,
+            window_id,
+            pid,
+            f"{label}-{caller}-pw-shown-{op}",
+            op,
+            args,
+            expected_error="ActionUnsupportedForEnvironment",
+        )
+
+
 def _verify_observation(desktop: Desktop, window_id: int, label_prefix: str) -> None:
     shot = desktop.observe(window_id)
     (EVIDENCE / f"{label_prefix}-observe.json").write_text(json.dumps(shot, indent=2))
@@ -395,6 +417,10 @@ def _run_wkwebview(bin_path: str, url: str, desktop: Desktop, cell: Cell, report
             # Password toggled hidden -> visible -> hidden
             js_cmd("pw_visible")
             _wait_focus(bin_path, pid, "Password input", secure=False)
+            _refuse_shown_password(desktop, cell, caller, window_id, pid, "wk")
+            dom = js_cmd("read")
+            assert (dom["pw"]["type"], dom["pw"]["value"]) == ("text", "s3cr3t"), dom
+            report.record(f"wkwebview-{caller}-password-shown-refused", "PASS")
             js_cmd("pw_rehidden")
             pw_re_ax = _wait_focus(bin_path, pid, "Password input", secure=True)
             assert pw_re_ax["secureEventInput"] is True, pw_re_ax
@@ -636,6 +662,10 @@ def _run_safari(
 
             js_cmd("pw_visible")
             _wait_focus(bin_path, pid, "Password input", secure=False)
+            _refuse_shown_password(desktop, cell, caller, window_id, pid, "safari")
+            dom = js_cmd("read")
+            assert (dom["pw"]["type"], dom["pw"]["value"]) == ("text", "s3cr3t"), dom
+            report.record(f"safari-{caller}-password-shown-refused", "PASS")
             js_cmd("pw_rehidden")
             _wait_focus(bin_path, pid, "Password input", secure=True)
             for op, args in (("type_text", {"text": "Z"}), ("press_key", {"key": "cmd+a"})):
