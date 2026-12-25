@@ -39,7 +39,9 @@ from _cua_node_tree import (
     _tree_hash,
 )
 from assemble_cua_node import (
+    LOCKED_MACOS_SDK,
     _assert_producer_sources,
+    _compile_launcher,
     _compose,
     _producer_commit,
     _recover_publication,
@@ -1228,3 +1230,17 @@ def test_embedded_dependencies_match_build_inputs_and_license_bytes(
     write_build()
     with pytest.raises(AssemblyError, match="host bundle does not match"):
         _host_bundle_inventory(tmp_path)
+
+
+@pytest.mark.skipif(not DARWIN, reason="needs the macOS linker")
+def test_launcher_does_not_depend_on_the_installed_sdk(tmp_path: Path) -> None:
+    (tmp_path / "bin").mkdir()
+    _compile_launcher(tmp_path)
+    build = subprocess.run(
+        ["otool", "-l", str(tmp_path / "bin" / "node_repl")],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert f"sdk {LOCKED_MACOS_SDK}" in build
+    assert "minos 14.0" in build
