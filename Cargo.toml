@@ -99,7 +99,7 @@ ashpd = { version = "0.13.10", default-features = false, features = ["tokio", "s
 atspi = { version = "0.30.0", default-features = false, features = ["tokio", "proxies", "wrappers"] }
 atspi-connection = { version = "0.14.0", default-features = false, features = ["wrappers"] }
 base64 = "0.23.1"
-hmac = "0.12.1"
+hmac = "0.13.0"
 futures-util = "0.3.31"
 getrandom = "0.4.2"
 calloop = "0.14.4"
