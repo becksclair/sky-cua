@@ -284,7 +284,7 @@ pub(crate) enum Executed {
 /// `mutating` before its final guard check, so the two cannot both miss each
 /// other: either the write is skipped, or the caller sees `mutating` and
 /// reports an unknown outcome instead of repeating the action physically.
-fn begin_write(mutating: &AtomicBool, guard: &JobGuard<'_>) -> Result<(), BackendError> {
+pub(super) fn begin_write(mutating: &AtomicBool, guard: &JobGuard<'_>) -> Result<(), BackendError> {
     guard.begin_write()?;
     mutating.store(true, Ordering::SeqCst);
     guard.ensure_wanted()

@@ -143,7 +143,9 @@ pub use phone_features::{
     PhoneVideoProfile,
 };
 mod mac_effect;
+mod mac_menu;
 pub use mac_effect::{MacEffect, MacEffectOutcome, MacEffectReceipt};
+pub use mac_menu::{MacMenu, MacMenuCommand};
 pub use sequence::{
     LinuxSequence, MacSequence, MacSequenceDispatch, MacSequenceEvidence, MacSequenceReceipt,
     MacSequenceStep, MacSequenceStop,
@@ -156,8 +158,8 @@ pub use service::{
     CuaBackendResponse, CuaCancelStatus, CuaCancellation, CuaMouseButton, CuaRequestContext,
     CuaScreenshot, CuaScrollDirection, LINUX_BROWSER_URL_V1, LINUX_EFFECT_V1, LINUX_SEQUENCE_V1,
     LINUX_WINDOW_STATE_V1, MAC_BACKGROUND_ONLY_V1, MAC_COMPACT_MAP_V1, MAC_CUA_CAPABILITIES,
-    MAC_EFFECT_V1, MAC_OPERATOR_SESSION_V1, MacControlAction, MacDragDestination, MacOperation,
-    MacWindowTarget, ServiceRequest, ServiceResponse, SessionPresenceAction,
+    MAC_EFFECT_V1, MAC_MENU_V1, MAC_OPERATOR_SESSION_V1, MacControlAction, MacDragDestination,
+    MacOperation, MacWindowTarget, ServiceRequest, ServiceResponse, SessionPresenceAction,
     browser_control_mode_capability, browser_control_mode_from_capabilities,
     cua_service_capabilities, cua_service_capabilities_for_backends,
     cua_service_capabilities_for_input_backend,

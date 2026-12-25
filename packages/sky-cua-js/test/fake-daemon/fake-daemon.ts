@@ -192,6 +192,14 @@ function defaultResponse(request: TransportRequest): TransportResponse {
         update: { kind: "reset" },
         ax_round_trips: 1
       };
+    case "mac_menu":
+      return {
+        type: "mac_menu",
+        session_id: request.context.session_id,
+        turn_id: request.context.turn_id,
+        snapshot_id: request.snapshot_id,
+        menu: { menu_id: "menu", focused: true, complete: true, commands: [] }
+      };
     case "mac_operator_session":
       return {
         type: "mac_operator_session",

@@ -145,6 +145,14 @@ impl<H: Clone> RefStore<H> {
             .map(|read| (read.handles.clone(), read.stamps.clone()))
     }
 
+    /// The handles of the first read of `pid` that started after `generation`.
+    pub(super) fn first_after(&self, pid: i32, generation: u64) -> &[H] {
+        self.reads
+            .iter()
+            .find(|read| read.pid == pid && read.generation > generation)
+            .map_or(&[], |read| &read.handles)
+    }
+
     pub(super) fn remove(&mut self, pid: i32, generation: u64) {
         self.reads
             .retain(|read| read.pid != pid || read.generation != generation);

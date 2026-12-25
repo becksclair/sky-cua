@@ -71,6 +71,7 @@ function actionResponse(
         | "cancel_turn"
         | "mac_appshot"
         | "mac_compact_map"
+        | "mac_menu"
         | "mac_operator_session"
         | "mac_guidance"
         | "mac_action"

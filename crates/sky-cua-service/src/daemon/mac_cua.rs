@@ -265,6 +265,74 @@ impl ServiceDaemon {
         }
     }
 
+    pub(super) async fn handle_mac_menu(
+        &self,
+        context: CuaRequestContext,
+        window: MacWindowTarget,
+        snapshot_id: String,
+        cancellation: CuaCancellation,
+    ) -> ServiceResponse {
+        if !self.backend.supports_mac_cua() {
+            return unsupported(&context);
+        }
+        let refuse =
+            |code, message: &str| cua_error_response(code, message, Some(&context), Some("never"));
+        if let Err(message) = context.validate() {
+            return refuse("SKY_CUA_INVALID_CONTEXT", message);
+        }
+        let (turn, _lane) = match self.enter_turn(&context, cancellation).await {
+            Ok(active) => active,
+            Err(error) => return *error,
+        };
+        let deadline = turn
+            .deadline
+            .min(tokio::time::Instant::now() + self.desktop_request_deadline);
+        let snapshot = {
+            let snapshots = self.snapshots.lock().await;
+            owned_snapshot(
+                &snapshots,
+                &context.session_id,
+                context.appshot_id.as_deref(),
+                &window,
+                &snapshot_id,
+            )
+            // A press needs the newest observation, so a list for another is no use.
+            .and_then(|snapshot| {
+                snapshots
+                    .is_latest(&snapshot_id)
+                    .then(|| snapshot.clone())
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::SnapshotStale,
+                            "obtain the latest macOS AppShot",
+                        )
+                    })
+            })
+        };
+        let read = async { self.backend.mac_menu(&snapshot?, &window).await };
+        let menu = tokio::select! {
+            biased;
+            () = turn.cancellation.cancelled() => {
+                return refuse("SKY_CUA_TURN_CANCELLED", "menu request cancelled");
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return refuse("SKY_CUA_DEADLINE_EXCEEDED", "menu request deadline expired");
+            }
+            result = read => result,
+        };
+        match menu {
+            Ok(menu) => ServiceResponse::MacMenu {
+                session_id: context.session_id.clone(),
+                turn_id: context.turn_id.clone(),
+                snapshot_id,
+                menu,
+            },
+            Err(error) => {
+                cua_error_response(error.code, error.message, Some(&context), Some("never"))
+            }
+        }
+    }
+
     /// Called only with the desktop lane held. A newer capture while queued
     /// invalidates this action even when both windows belong to the same PID.
     pub(super) async fn dispatch_cua(

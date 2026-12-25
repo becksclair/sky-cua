@@ -731,6 +731,33 @@ inside the desktop queue. The service supplies the original pixel transform
 and Accessibility references. All JS operations, including keys and AX edits,
 require the observed window frame to stay current.
 
+**Menu commands.** Socket clients that find `mac.menu.v1` in
+`health.capabilities` can list and press the commands of an app's menu bar.
+The MCP tools and the JavaScript package do not offer this.
+
+- `mac_menu` takes `context`, `window` and `snapshot_id` from the session's
+  newest observation. It reads the menu bar through Accessibility without
+  opening a menu, sending input or changing focus. Each command has its `path`
+  of titles, `enabled`, and any `mark` and `shortcut`. The Apple menu is left
+  out, because its commands belong to the system.
+- `focused: false` means that the window did not have the keyboard. Enabled
+  states and marks can then describe another window of the app.
+  `complete: false` means that the app did not answer in time for every menu.
+- The `press_menu` operation of `mac_action` takes the `menu_id` and the
+  position of a listed command. It follows the same action fence as other input
+  and brings the window to the front first, because menu commands act on the
+  focused window. A `background_only` press is refused.
+- Before it presses, the service checks that the item still has the listed
+  titles and mark and is enabled. If a title or mark changed, as with a command
+  that switches something on or off, it returns `SnapshotStale` and presses
+  nothing. List the commands again.
+- Secure input, a held modifier key or a protected field with the keyboard
+  refuses the press, as it does for keys.
+
+The reply means that the app accepted the command. An app runs it a little
+later: TextEdit took 220 to 620 ms. A command that opens a dialog does not hold
+the reply back. Observe again to see the effect.
+
 An editor can expose its primary range while hiding additional selections.
 The observation still shows that primary range when the editor lacks
 `AXSelectedTextRanges`. JavaScript `select_text` requires exactly one range

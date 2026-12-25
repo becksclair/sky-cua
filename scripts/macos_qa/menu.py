@@ -263,8 +263,158 @@ def case(desktop: Desktop, route: str, title: str, what: str, then: str = "") ->
             cursor_under_menu(during, target, pid, result["agent_cursor"]["native_point"])
 
 
+def menu_commands(desktop: Desktop) -> None:
+    """List the menu bar behind an observed window and press what was listed."""
+    socket = Path(desktop.env["SKY_CUA_SERVICE_SOCKET_PATH"])
+    label = "menu-commands"
+    log = EVIDENCE / f"{label}.log"
+    report: list[Payload] = []
+    with ExitStack() as stack:
+        pid = stack.enter_context(process(label, [FIXTURE, "Menu", str(CONTROL)]))
+        wait_for(lambda: sum("created" in e for e in lines(log)) == 3, "menu windows")
+        target = next(e["window"] for e in lines(log) if e.get("created") == "Target")
+        cover = stack.enter_context(process(label + "-cover", [FIXTURE, "Cover", str(CONTROL)]))
+        wait_for(lambda: any(w["pid"] == cover for w in sample()["windows"]), "cover")
+        window = {"window_id": str(target), "pid": pid}
+
+        def request(kind: str, turn: str, shot: Payload | None = None, **fields: object) -> Payload:
+            context = {"session_id": "menu", "turn_id": turn}
+            if shot:
+                context["appshot_id"] = shot["appshot_id"]
+                fields |= {"window": window, "snapshot_id": shot["action_snapshot"]["snapshot_id"]}
+            return rpc(socket, kind, context=context, **fields)
+
+        def look(turn: str) -> Payload:
+            reply = request("mac_appshot", turn, request_id=turn, target=window)
+            return reply["result"]["appshot"]
+
+        def listed(shot: Payload, turn: str) -> Payload:
+            reply = request("mac_menu", turn, shot)
+            assert reply["type"] == "mac_menu", reply
+            return reply["menu"]
+
+        def press(turn: str, menu: Payload, name: str, **fields: object) -> Payload:
+            """Press by the position in `menu` on a new observation, and log the effects."""
+            command = next(i for i, c in enumerate(menu["commands"]) if c["path"][-1] == name)
+            shot = look(turn + "-look")
+            count = len(lines(log))
+            started = time.time()
+            reply = request(
+                "mac_action",
+                turn,
+                shot,
+                operation={
+                    "kind": "press_menu",
+                    "menu_id": menu["menu_id"],
+                    "command": command,
+                },
+                **fields,
+            )
+            returned_ms = round((time.time() - started) * 1000)
+            time.sleep(0.5)
+            effects = [e for e in lines(log)[count:] if "effect" in e]
+            report.append(
+                {"turn": turn, "returned_ms": returned_ms, "reply": reply, "effects": effects}
+            )
+            save(label, report)
+            print(f"{label}-{turn}: returned {returned_ms} ms, effects {effects}", flush=True)
+            return {**reply, "effects": [(e["effect"], e["window"]) for e in effects]}
+
+        command("Cover", "cover")
+        wait_for(lambda: sample()["front"] == cover, "cover activation")
+        menu = listed(look("covered"), "list-covered")
+        shown = {
+            " > ".join(c["path"]): {k: v for k, v in c.items() if k != "path"}
+            for c in menu["commands"]
+        }
+        report.append({"covered": menu})
+        assert sample()["front"] == cover, "Listing a menu moved the focus"
+        assert not menu["focused"] and menu["complete"], menu
+        assert shown == {
+            "OverlayFixture > About": {"enabled": True},
+            "Tools > Make Narrow": {"enabled": True},
+            "Tools > Grid": {"enabled": True, "mark": "✓", "shortcut": "Cmd+G"},
+            "Tools > Ask…": {"enabled": True},
+            "Tools > Locked": {"enabled": False},
+            "Tools > Sizes > Small": {"enabled": True},
+        }, shown
+
+        strict = press("background", menu, "Small", background_only=True)
+        assert strict["code"] == "SKY_CUA_BACKGROUND_ONLY_UNAVAILABLE", strict
+        assert not strict["effects"] and sample()["front"] == cover, strict
+        locked = press("locked", menu, "Locked")
+        assert locked["code"] == "ActionUnsupportedForEnvironment", locked
+        assert not locked["effects"], locked
+
+        command("Cover", "cover")
+        wait_for(lambda: sample()["front"] == cover, "cover activation")
+        small = press("small", menu, "Small")
+        assert small["outcome"]["success"] and sample()["front"] == pid, small
+        assert small["effects"] == [("Small", target)], small
+
+        # The item changes its title, so the same position now means the opposite.
+        toggle = press("toggle", menu, "Make Narrow")
+        assert toggle["effects"] == [("Make Narrow", target)], toggle
+        again = press("toggle-again", menu, "Make Narrow")
+        assert again["code"] == "SnapshotStale" and not again["effects"], again
+        assert again["message"] == "macOS menu changed; list its commands again", again
+        fresh = listed(look("fresh"), "list-fresh")
+        assert fresh["focused"], fresh
+        wide = press("toggle-back", fresh, "Make Wide")
+        assert wide["effects"] == [("Make Wide", target)], wide
+
+        # Pressing a marked item turns it off, so the same press again would turn it on.
+        grid = press("mark", fresh, "Grid")
+        assert grid["effects"] == [("Grid", target)], grid
+        marked = press("mark-again", fresh, "Grid")
+        assert marked["code"] == "SnapshotStale" and not marked["effects"], marked
+        fresh = listed(look("unmarked"), "list-unmarked")
+
+        # Paste could reach a password prompt that Accessibility does not mark as one.
+        command("Menu", "Target secure")
+        secure = press("secure-input", fresh, "Small")
+        command("Menu", "Target insecure")
+        assert secure["code"] == "ActionUnsupportedForEnvironment", secure
+        assert not secure["effects"], secure
+
+        # A click on an open context menu lands in the window it was opened from.
+        def click(turn: str, name: str, button: str, shot: Payload) -> Payload:
+            elements = shot["semantic_projection"]["elements"]
+            rect = next(e for e in elements if e["name"] == name)["bounds"]
+            at = {"x": rect["x"] + rect["width"] / 2, "y": rect["y"] + rect["height"] / 2}
+            # The menu opens below the pointer, so this lies in its first item.
+            if turn == "context-unseen":
+                at = {"x": at["x"] + 20, "y": at["y"] + 16}
+            return request(
+                "mac_action",
+                turn + "-click",
+                shot,
+                operation={"kind": "click", **at, "mouse_button": button, "click_count": 1},
+            )
+
+        shot = look("context")
+        opened = click("context-open", "Count", "right", shot)
+        assert opened["outcome"]["success"], opened
+        time.sleep(0.5)
+        count = len(lines(log))
+        unseen = click("context-unseen", "Count", "left", shot)
+        assert unseen["code"] == "ActionRequiresPhysicalInput", unseen
+        picked = click("context-pick", "Tag", "left", look("context-shown"))
+        time.sleep(0.5)
+        effects = [(e["effect"], e["window"]) for e in lines(log)[count:] if "effect" in e]
+        report.append({"context": [opened, unseen, picked], "effects": effects})
+        save(label, report)
+        assert picked.get("outcome", {}).get("success"), picked
+        assert effects == [("Tag", target)], effects
+
+        # The action has not returned, so only its effect is certain.
+        modal = press("modal", fresh, "Ask…")
+        assert modal["effects"] == [("Ask…", target)], modal
+
+
 def run_menu() -> None:
     with process("menu-watch", [FIXTURE, "watch", str(WATCH)]), daemon() as desktop:
+        menu_commands(desktop)
         for title, route, controls in (
             ("Target", "self", ("count", "menu", "popup")),
             ("Target", "press", ("count", "menu", "popup")),

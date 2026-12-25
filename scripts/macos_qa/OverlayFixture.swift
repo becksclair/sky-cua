@@ -9,6 +9,7 @@
 // Each window process takes commands from <control>/<role>.
 // OverlayFixture pixels <directory> compares the two pairs of cursor crops.
 import AppKit
+import Carbon
 
 let args = CommandLine.arguments
 guard ProcessInfo.processInfo.environment["SKY_BOX"] == "1", args.count == 3 else { exit(2) }
@@ -144,9 +145,41 @@ if role == "Menu" {
                 menu.popUp(positioning: nil, at: NSPoint(x: -10, y: -10), in: sender)
             }
         }
+        @objc func command(_ sender: NSMenuItem) {
+            log(["effect": sender.title, "window": app.keyWindow?.windowNumber ?? 0])
+            if sender.title.hasPrefix("Make") {
+                sender.title = sender.title == "Make Narrow" ? "Make Wide" : "Make Narrow"
+            }
+            if sender.title == "Grid" { sender.state = sender.state == .on ? .off : .on }
+            if sender.title == "Ask…" {
+                // A modal panel keeps the action from returning.
+                let end = Timer(timeInterval: 2.5, repeats: false) { _ in app.stopModal() }
+                RunLoop.main.add(end, forMode: .common)
+                let alert = NSAlert()
+                alert.messageText = "Synthetic question"
+                alert.runModal()
+            }
+        }
     }
 
     let actions = Actions()
+    let bar = NSMenu()
+    func submenu(_ title: String, in menu: NSMenu, _ items: [String]) -> NSMenu {
+        let below = NSMenu(title: title)
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = below
+        for item in items {
+            below.addItem(withTitle: item, action: #selector(Actions.command), keyEquivalent: "").target = actions
+        }
+        return below
+    }
+    _ = submenu("OverlayFixture", in: bar, ["About"])
+    let tools = submenu("Tools", in: bar, ["Make Narrow", "Grid", "Ask…"])
+    tools.item(withTitle: "Grid")!.state = .on
+    tools.item(withTitle: "Grid")!.keyEquivalent = "g"
+    tools.addItem(.separator())
+    tools.addItem(withTitle: "Locked", action: nil, keyEquivalent: "")
+    _ = submenu("Sizes", in: tools, ["Small"])
+    app.mainMenu = bar
     NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: nil,
                                            queue: nil) { note in
         let text = note.object as! NSTextView
@@ -160,6 +193,9 @@ if role == "Menu" {
         let content = window.contentView!
         let count = NSButton(title: "Count", target: actions, action: #selector(Actions.count))
         count.frame = NSRect(x: 60, y: 60, width: 120, height: 40)
+        let context = NSMenu(title: "Context")
+        context.addItem(withTitle: "Tag", action: #selector(Actions.command), keyEquivalent: "").target = actions
+        count.menu = context
         let menu = NSButton(title: "Show menu", target: actions, action: #selector(Actions.menu))
         menu.frame = NSRect(x: 220, y: 60, width: 120, height: 40)
         let popup = NSPopUpButton(frame: NSRect(x: 380, y: 60, width: 120, height: 40), pullsDown: false)
@@ -193,6 +229,7 @@ if role == "Menu" {
     NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
         let menu = note.object as! NSMenu
         log(["tracking": true])
+        if menu.title == "Context" { return }
         let dismiss = Timer(timeInterval: 1.5, repeats: false) { _ in menu.cancelTracking() }
         RunLoop.main.add(dismiss, forMode: .common)
     }
@@ -216,6 +253,8 @@ if role == "Menu" {
         case "edge":
             let screen = window.screen!.visibleFrame
             window.setFrameTopLeftPoint(NSPoint(x: screen.minX, y: screen.maxY))
+        case "secure": EnableSecureEventInput()
+        case "insecure": DisableSecureEventInput()
         case "count": buttons[0].performClick(nil)
         case "menu": buttons[1].performClick(nil)
         case "popup": buttons[2].performClick(nil)

@@ -94,7 +94,15 @@ pub(super) async fn prepare(
         focus::captured_window_frame(request).filter(|_| point.is_some()),
     )? {
         FocusNeed::AlreadyFocused(window) => {
-            return foreground(ax, window, &inventory, input, Vec::new()).await;
+            return foreground(
+                ax,
+                window,
+                &inventory,
+                request.snapshot_id.as_deref(),
+                input,
+                Vec::new(),
+            )
+            .await;
         }
         FocusNeed::Activate(window) => window,
     };
@@ -182,9 +190,16 @@ pub(super) async fn prepare(
     let attempt = focus::focus_window(ax, order, window, windows_front_to_back).await;
     let diagnostics = focus::physical_input_focus_result(window_id, attempt)
         .map_err(|error| with_process_route_reason(error, &unavailable))?;
-    let mut delivery = foreground(ax, window, &inventory, input, diagnostics)
-        .await
-        .map_err(|error| with_process_route_reason(error, &unavailable))?;
+    let mut delivery = foreground(
+        ax,
+        window,
+        &inventory,
+        request.snapshot_id.as_deref(),
+        input,
+        diagnostics,
+    )
+    .await
+    .map_err(|error| with_process_route_reason(error, &unavailable))?;
     delivery.diagnostics.insert(0, unavailable);
     Ok(delivery)
 }
@@ -195,6 +210,7 @@ async fn foreground(
     ax: &AxRuntime,
     window: &MacWindow,
     inventory: &ax::Inventory,
+    snapshot: Option<&str>,
     input: &PhysicalInput,
     diagnostics: Vec<DiagnosticEntry>,
 ) -> Result<Delivery, BackendError> {
@@ -208,7 +224,9 @@ async fn foreground(
             &refreshed
         };
         let window = focus::pointer_recipient(window, &current.rows)?;
-        let hit = ax.window_receives_pointer(window, current, point).await?;
+        let hit = ax
+            .window_receives_pointer(window, current, snapshot, point)
+            .await?;
         if !hit {
             return Err(BackendError::new(
                 BackendErrorCode::ActionRequiresPhysicalInput,

@@ -207,11 +207,13 @@ fn belongs_to(under: &AxElement, window: &AxElement) -> bool {
 
 /// Check the system-wide hit, including panels above the normal window layer.
 /// An application-scoped hit test would see through another app's cover.
+/// `observed` tells whether the caller has seen an element.
 pub(crate) fn receives_pointer(
     guard: &JobGuard<'_>,
     scope: &super::ownership::Scope,
     bounds: &RectF,
     point: (f64, f64),
+    observed: impl FnOnce(&AxElement) -> bool,
 ) -> Result<bool, BackendError> {
     guard.ensure_wanted()?;
     let under = AxElement::system_wide()
@@ -223,7 +225,15 @@ pub(crate) fn receives_pointer(
             contains(&child.surface.bounds, point)
                 && super::ownership::descends_from(&under, &child.element, guard)?
         }
-        None => contains(bounds, point) && belongs_to(&under, &scope.root),
+        // An item of an open context menu names no window. Only its parents
+        // lead to one. A menu that opened since would take a click meant for
+        // what it hides.
+        None => {
+            contains(bounds, point)
+                && (belongs_to(&under, &scope.root)
+                    || observed(&under)
+                        && super::ownership::descends_from(&under, &scope.root, guard)?)
+        }
     })
 }
 

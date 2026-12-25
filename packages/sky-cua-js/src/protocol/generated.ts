@@ -195,6 +195,7 @@ export type MacOperation =
   | { kind: "press"; element_index: number }
   | { kind: "perform_action"; element_index: number; action: "show_menu" | "pick" | "increment" | "decrement" }
   | { kind: "select_text"; element_index: number; offset: number; length: number }
+  | { kind: "press_menu"; menu_id: string; command: number }
   | { kind: "activate_window" }
   | { kind: "click"; x: number; y: number; mouse_button?: "left" | "right" | "l" | "r"; click_count?: number }
   | { kind: "drag_between"; from_x: number; from_y: number; destination: MacWindowTarget & { appshot_id: string; snapshot_id: string }; to_x: number; to_y: number }
@@ -227,6 +228,35 @@ export type MacActionRequest = {
   effect?: MacEffect;
   background_only?: boolean;
   post_action_sleep_ms: number;
+};
+
+export type MacMenuCommand = {
+  path: string[];
+  enabled: boolean;
+  mark?: string;
+  shortcut?: string;
+};
+
+export type MacMenu = {
+  menu_id: string;
+  focused: boolean;
+  complete: boolean;
+  commands: MacMenuCommand[];
+};
+
+export type MacMenuRequest = {
+  type: "mac_menu";
+  context: RequestContext & { appshot_id: string };
+  window: MacWindowTarget;
+  snapshot_id: string;
+};
+
+export type MacMenuResponse = {
+  type: "mac_menu";
+  session_id: string;
+  turn_id: string;
+  snapshot_id: string;
+  menu: MacMenu;
 };
 
 export type MacAppShotRequest = {
@@ -742,6 +772,7 @@ export type ServiceRequest =
   | { type: "list_windows" }
   | MacAppShotRequest
   | MacCompactMapRequest
+  | MacMenuRequest
   | MacOperatorSessionRequest
   | MacGuidanceRequest
   | MacActionRequest
@@ -977,6 +1008,7 @@ export type ServiceResponse =
   | { type: "list_windows"; windows: MacWindow[]; diagnostics: WindowActionDiagnostic[] }
   | { type: "mac_action"; session_id: string; turn_id: string; snapshot_id: string; outcome: WindowActionOutcome; effect?: MacEffectReceipt }
   | MacCompactMapResponse
+  | MacMenuResponse
   | MacOperatorSessionResponse
   | MacGuidanceResponse
   | HealthResponse
@@ -1008,6 +1040,7 @@ export const REQUEST_IDEMPOTENCY: Readonly<Record<
   list_windows: "idempotent_read",
   mac_appshot: "idempotent_read",
   mac_compact_map: "idempotent_read",
+  mac_menu: "idempotent_read",
   mac_operator_session: "non_idempotent_mutation",
   mac_guidance: "non_idempotent_mutation",
   mac_action: "non_idempotent_mutation",
@@ -2220,6 +2253,7 @@ export const SERVICE_PROTOCOL = {
       "list_windows": "idempotent_read",
       "mac_appshot": "idempotent_read",
       "mac_compact_map": "idempotent_read",
+      "mac_menu": "idempotent_read",
       "mac_operator_session": "non_idempotent_mutation",
       "mac_guidance": "non_idempotent_mutation",
       "mac_action": "non_idempotent_mutation",
@@ -2306,6 +2340,7 @@ export const SERVICE_PROTOCOL = {
       "mac.drag",
       "mac.drag_between.v1",
       "mac.effect.v1",
+      "mac.menu.v1",
       "mac.move",
       "mac.operator_session.v1",
       "mac.perform_action",
@@ -2596,6 +2631,38 @@ export const SERVICE_PROTOCOL = {
           "element_index": 1,
           "offset": 2,
           "length": 3
+        },
+        "post_action_sleep_ms": 0
+      },
+      "menu": {
+        "type": "mac_menu",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state"
+      },
+      "press_menu": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "press_menu",
+          "menu_id": "menu",
+          "command": 3
         },
         "post_action_sleep_ms": 0
       },

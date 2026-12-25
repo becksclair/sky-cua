@@ -215,6 +215,27 @@ async fn dispatch(
             .indexed_action(&snapshot, window_id, index, action)
             .await;
     }
+    if let MacOperation::PressMenu { menu_id, command } = &operation {
+        if background_only {
+            return Err(ax::background_unavailable(
+                "A menu command acts on the focused window",
+            ));
+        }
+        // Without this an expired list would still move the focus.
+        backend.ax.listed_command(menu_id, app, *command)?;
+        crate::input::check_keyboard()?;
+        // A menu command goes to the focused window of its application.
+        let front = match bring_forward(backend, &snapshot, app.pid, window_id, true).await? {
+            Some(report) => focus::physical_input_focus_result(window_id, Ok(report))?,
+            None => Vec::new(),
+        };
+        let mut outcome = backend
+            .ax
+            .press_menu(&snapshot.snapshot_id, window_id, menu_id, *command)
+            .await?;
+        outcome.diagnostics.splice(0..0, front);
+        return Ok(outcome);
+    }
     if background_only {
         if matches!(operation, MacOperation::ActivateWindow {}) {
             return Err(ax::background_unavailable(
@@ -234,29 +255,15 @@ async fn dispatch(
         return backend.background_action(&request).await;
     }
     if matches!(operation, MacOperation::ActivateWindow {}) {
-        let inventory = backend.ax.windows().await;
-        let window = inventory
-            .rows
-            .iter()
-            .find(|w| w.window_id == window_id && Some(w.pid as u32) == app.pid)
+        let report = bring_forward(backend, &snapshot, app.pid, window_id, false)
+            .await?
+            .filter(|report| report.focused)
             .ok_or_else(|| {
                 BackendError::new(
-                    BackendErrorCode::SnapshotStale,
-                    "activation target changed owner or disappeared",
+                    BackendErrorCode::CuaActionOutcomeUnknown,
+                    "macOS did not confirm focus after activation",
                 )
             })?;
-        backend
-            .ax
-            .validate_activation(&snapshot.snapshot_id, window_id)
-            .await?;
-        let report =
-            focus::focus_window(&backend.ax, &backend.order, window, &inventory.rows).await?;
-        if !report.focused {
-            return Err(BackendError::new(
-                BackendErrorCode::CuaActionOutcomeUnknown,
-                "macOS did not confirm focus after activation",
-            ));
-        }
         let mut outcome = actions::success("macOS confirmed the requested window has focus.");
         outcome.diagnostics = report.diagnostics();
         return Ok(outcome);
@@ -285,6 +292,38 @@ async fn dispatch(
             });
     }
     backend.execute_action(request).await
+}
+
+/// Asks macOS to focus the observed window and reports whether it did. A window
+/// that already has the focus is left alone when `keep` is set.
+async fn bring_forward(
+    backend: &MacosDesktopBackend,
+    snapshot: &AppStateSnapshot,
+    pid: Option<u32>,
+    window_id: u32,
+    keep: bool,
+) -> Result<Option<focus::FocusReport>, BackendError> {
+    let inventory = backend.ax.windows().await;
+    let window = inventory
+        .rows
+        .iter()
+        .find(|w| w.window_id == window_id && Some(w.pid as u32) == pid)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::SnapshotStale,
+                "activation target changed owner or disappeared",
+            )
+        })?;
+    if keep && window.focused {
+        return Ok(None);
+    }
+    backend
+        .ax
+        .validate_activation(&snapshot.snapshot_id, window_id)
+        .await?;
+    focus::focus_window(&backend.ax, &backend.order, window, &inventory.rows)
+        .await
+        .map(Some)
 }
 
 // Resolve strict image coordinates against the original AppShot. Ordinary
@@ -380,6 +419,11 @@ pub(super) fn window_action(
         | MacOperation::SelectText { .. } => {
             return Err(invalid(
                 "indexed actions require the Accessibility dispatcher",
+            ));
+        }
+        MacOperation::PressMenu { .. } => {
+            return Err(invalid(
+                "menu commands require the Accessibility dispatcher",
             ));
         }
         MacOperation::DragBetween { .. } => return Err(invalid("missing paired observations")),
