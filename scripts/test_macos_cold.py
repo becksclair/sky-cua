@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from macos_qa.cold import verify_coverage, verify_covered, verify_undisturbed
+from macos_qa.cold import at_rest, verify_coverage, verify_covered, verify_undisturbed
 
 COVER, TARGET = 9, 7
 
@@ -40,6 +40,16 @@ def test_cover_must_hold_from_before_the_first_window() -> None:
     for exposed in (raised, outside, uncovered, moved):
         with pytest.raises(AssertionError, match="exposed"):
             verify_covered(exposed, COVER, TARGET)
+
+
+def test_a_window_that_is_still_opening_is_not_at_rest() -> None:
+    opening = tick(0)
+    opening["windows"][1]["bounds"]["Width"] = 298
+    still = [tick(0.1 * at) for at in range(1, 8)]
+    assert not at_rest([], TARGET)
+    assert not at_rest([tick(0.1 * at, None) for at in range(8)], TARGET)
+    assert not at_rest([opening, *still[:5]], TARGET)
+    assert at_rest([opening, *still], TARGET)
 
 
 def test_only_the_expected_press_may_change_anything() -> None:
