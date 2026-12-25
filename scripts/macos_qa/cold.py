@@ -25,6 +25,8 @@ SETTLE = 2.4
 WATCH = 2.5
 # The cover samples every few milliseconds. A longer silence could hide a change.
 MAX_GAP = 0.25
+# macOS animates a new window for a moment after its page has loaded.
+AT_REST = 0.5
 
 
 def focus_cover(cover: int) -> None:
@@ -65,6 +67,17 @@ def cover_trace(engine: str) -> tuple[list[Payload], list[Payload]]:
 
 def rows(tick: Payload, *pids: int) -> list[Payload]:
     return [w for w in tick["windows"] if w["pid"] in pids]
+
+
+def at_rest(trace: list[Payload], target: int) -> bool:
+    """Whether every sample of the last AT_REST seconds shows the target's windows alike."""
+    if not trace or trace[-1]["time"] - trace[0]["time"] < AT_REST:
+        return False
+    since = trace[-1]["time"] - AT_REST
+    latest = rows(trace[-1], target)
+    return bool(latest) and all(
+        rows(tick, target) == latest for tick in trace if tick["time"] >= since
+    )
 
 
 def verify_covered(trace: list[Payload], cover: int, target: int) -> Payload:
@@ -190,6 +203,7 @@ def cold_engine(report: Results, desktop: Desktop, engine: str) -> None:
     with cold_cover(engine) as cover, engine_app(engine, "cold.html", loaded) as pid:
         try:
             focus_cover(cover)
+            wait_for(lambda: at_rest(cover_trace(engine)[0], pid), "windows still opening")
             began = time.time()
             window = desktop.window(pid, "SkyTarget ")
             shot: Payload = {}
