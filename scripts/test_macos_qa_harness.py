@@ -27,6 +27,7 @@ TOOLS = {
     "xcrun": """
 [[ "$*" != *--version* ]] || { echo "${FAKE_TOOLCHAIN:-one}"; exit; }
 [[ "$*" != *--show-sdk* ]] || { echo sdk; exit; }
+[[ ${SDKROOT:-} == sdk ]] || { echo "compiled against another SDK" >&2; exit 1; }
 out=${*: -1}
 echo "compile $(basename "$out")" >>calls.log
 if [[ -n ${FAKE_PARALLEL:-} ]]; then

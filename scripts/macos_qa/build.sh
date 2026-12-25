@@ -159,6 +159,10 @@ put() { # source, staged path
     cp -c "$1" "$stage/$2"
 }
 
+# On its own, xcrun can pick a newer Command Line Tools SDK that the selected Xcode
+# cannot use. Everything below compiles against the SDK of that Xcode.
+SDKROOT=${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}
+export SDKROOT
 toolchain=$(xcrun swiftc --version 2>&1 && xcrun clang --version && xcrun --show-sdk-build-version)
 
 # Compiles "$@" to $cache/$name unless its sources, flags and toolchain are unchanged.
