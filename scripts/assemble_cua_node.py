@@ -66,6 +66,9 @@ from _cua_node_tree import (
 )
 from _plugin_bundle import REPO_ROOT, remove_path
 
+# The SDK version recorded in the locked `bin/node_repl`.
+LOCKED_MACOS_SDK = "27.2"
+
 
 def _rebuild_first_party_outputs() -> dict[str, object]:
     for command in FIRST_PARTY_BUILD_COMMANDS:
@@ -177,6 +180,9 @@ def _compile_launcher(root: Path) -> None:
                 "arm64",
                 "-mmacosx-version-min=14.0",
                 "-Wl,-adhoc_codesign",
+                # Otherwise the linker records the installed SDK, and an update of the
+                # Command Line Tools changes the file's hash.
+                f"-Wl,-platform_version,macos,14.0,{LOCKED_MACOS_SDK}",
                 "-o",
                 str(destination),
                 str(REPO_ROOT / "runtime/cua-node/native/node_repl_darwin.c"),
