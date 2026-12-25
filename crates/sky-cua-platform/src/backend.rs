@@ -292,6 +292,18 @@ pub trait DesktopBackend: Send + Sync {
             "macOS compact control maps are unavailable on this backend",
         ))
     }
+    /// Lists the menu commands of the application behind an observed window.
+    /// Opens no menu, moves no focus and sends no input.
+    async fn mac_menu(
+        &self,
+        _snapshot: &AppStateSnapshot,
+        _window: &crate::model::MacWindowTarget,
+    ) -> Result<crate::model::MacMenu, BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "menu commands are unavailable on this backend",
+        ))
+    }
     async fn execute_sequence_step(
         &self,
         _dispatch: crate::model::MacSequenceDispatch<'_>,

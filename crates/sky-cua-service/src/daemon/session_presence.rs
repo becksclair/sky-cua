@@ -320,6 +320,7 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         | ServiceRequest::Doctor
         | ServiceRequest::AgentCursorStatus
         | ServiceRequest::MacCompactMap { .. }
+        | ServiceRequest::MacMenu { .. }
         // Guide-only marks never wake a display or take an inhibitor.
         | ServiceRequest::MacGuidance { .. }
         | ServiceRequest::PhoneDirectCreateEnrollment

@@ -644,6 +644,14 @@ impl ServiceDaemon {
                 )
                 .await
             }
+            ServiceRequest::MacMenu {
+                context,
+                window,
+                snapshot_id,
+            } => {
+                self.handle_mac_menu(context, window, snapshot_id, peer.unwrap_or_default())
+                    .await
+            }
             ServiceRequest::MacGuidance { context, action } => {
                 self.handle_mac_guidance(context, *action, peer).await
             }

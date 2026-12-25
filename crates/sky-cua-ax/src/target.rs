@@ -1,5 +1,6 @@
 //! Bind an action to the exact window and transient surfaces in its observation.
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode, DiagnosticBuilder};
@@ -21,6 +22,8 @@ pub(super) struct Observation {
     pub(super) window: MacWindow,
     pub(super) scope: Scope,
     pub(super) shortcut: super::shortcut::Snapshot,
+    /// The observation's own tree read is the first one after this.
+    pub(super) before_read: u64,
 }
 
 fn missing_observation(accessibility: bool) -> BackendError {
@@ -255,6 +258,7 @@ impl AxRuntime {
             window: window.clone(),
             scope: scope.clone(),
             shortcut,
+            before_read: self.inner.generation.load(Ordering::Relaxed),
         });
         if recent.len() > super::refs::READS_TOTAL {
             recent.pop_front();
@@ -328,6 +332,7 @@ impl AxRuntime {
                         &observed.scope,
                         &observed.window.bounds,
                         at,
+                        |_| false,
                     )? {
                         return Err(stale("drag point is outside the observed AX window"));
                     }

@@ -59,7 +59,11 @@ test("all negotiated Mac methods send the frozen Rust frames and preserve exact 
   await client.select_text({ ...observed, element_index: 1, offset: 2, length: 3 });
   const verified = await client.press({ ...observed, element_index: 1, effect: SERVICE_PROTOCOL.mac.requests.checked_press.effect });
   expect(verified.effect).toEqual(SERVICE_PROTOCOL.mac.receipt);
-  expect(macService.daemon.requests).toEqual([{ type: "health" }, ...Object.values(SERVICE_PROTOCOL.mac.requests)]);
+  // This client offers no menu commands. Rust checks those two frames.
+  const { menu, press_menu, ...frames } = SERVICE_PROTOCOL.mac.requests;
+  expect(menu.type).toBe("mac_menu");
+  expect(press_menu.operation.kind).toBe("press_menu");
+  expect(macService.daemon.requests).toEqual([{ type: "health" }, ...Object.values(frames)]);
   await client.perform_secondary_action({ ...observed, x: 5, y: 6 });
   const last = macService.daemon.requests.at(-1);
   expect(last?.type === "mac_action" && last.operation).toEqual({ kind: "click", x: 5, y: 6, mouse_button: "right" });

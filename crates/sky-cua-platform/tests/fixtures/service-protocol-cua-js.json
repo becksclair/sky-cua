@@ -1008,6 +1008,7 @@
       "list_windows": "idempotent_read",
       "mac_appshot": "idempotent_read",
       "mac_compact_map": "idempotent_read",
+      "mac_menu": "idempotent_read",
       "mac_operator_session": "non_idempotent_mutation",
       "mac_guidance": "non_idempotent_mutation",
       "mac_action": "non_idempotent_mutation",
@@ -1094,6 +1095,7 @@
       "mac.drag",
       "mac.drag_between.v1",
       "mac.effect.v1",
+      "mac.menu.v1",
       "mac.move",
       "mac.operator_session.v1",
       "mac.perform_action",
@@ -1384,6 +1386,38 @@
           "element_index": 1,
           "offset": 2,
           "length": 3
+        },
+        "post_action_sleep_ms": 0
+      },
+      "menu": {
+        "type": "mac_menu",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state"
+      },
+      "press_menu": {
+        "type": "mac_action",
+        "context": {
+          "session_id": "s",
+          "turn_id": "t",
+          "appshot_id": "opaque"
+        },
+        "window": {
+          "window_id": "34",
+          "pid": 77
+        },
+        "snapshot_id": "state",
+        "operation": {
+          "kind": "press_menu",
+          "menu_id": "menu",
+          "command": 3
         },
         "post_action_sleep_ms": 0
       },

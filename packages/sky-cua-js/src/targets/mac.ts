@@ -165,7 +165,9 @@ export type MacGuidanceHandle = {
   close(input?: MacGuidanceWaitInput, options?: MacOptions): Promise<MacGuidanceResult>;
 };
 
-type Kind = MacOperation["kind"];
+// Menu commands are for socket callers. This facade has no `mac_menu` to list them.
+type Operation = Exclude<MacOperation, { kind: "press_menu" }>;
+type Kind = Operation["kind"];
 type Input<K extends Kind> = { observation: MacObservation; background_only?: boolean } &
   (K extends "press" | "perform_action" ? { effect?: MacEffect } : {}) & Omit<Extract<MacOperation, { kind: K }>, "kind">;
 type Action<K extends Kind> = (input: Input<K>, options?: MacOptions) => Promise<WindowActionOutcome & { effect?: MacEffectReceipt }>;
@@ -238,7 +240,7 @@ function checkedEffect(value: unknown): MacEffect {
   throw invalidArgument("Choose an exact window_title, value or selected effect with a bounded expectation.");
 }
 
-function checkedOperation(kind: Kind, value: Record<string, unknown>): MacOperation {
+function checkedOperation(kind: Kind, value: Record<string, unknown>): Operation {
   const only = (...fields: string[]) => assertKeys(value, ["observation", "background_only", ...fields], kind);
   const point = () => ({ x: coordinate(value.x, "x"), y: coordinate(value.y, "y") });
   const required = (name: string) => {

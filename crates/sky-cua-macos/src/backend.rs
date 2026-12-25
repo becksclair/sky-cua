@@ -917,6 +917,17 @@ impl DesktopBackend for MacosDesktopBackend {
         Ok((resolved_target, pull.update, pull.ax_round_trips))
     }
 
+    async fn mac_menu(
+        &self,
+        snapshot: &AppStateSnapshot,
+        window: &sky_cua_platform::model::MacWindowTarget,
+    ) -> Result<sky_cua_platform::model::MacMenu, BackendError> {
+        let id = window.window_id.parse().map_err(|_| {
+            BackendError::new(BackendErrorCode::InvalidRequest, "invalid macOS window_id")
+        })?;
+        self.ax.menu(&snapshot.snapshot_id, id).await
+    }
+
     async fn execute_sequence_step(
         &self,
         dispatch: sky_cua_platform::model::MacSequenceDispatch<'_>,

@@ -27,6 +27,8 @@ pub const APPSHOT_CAPTURE_CAPABILITY_V1: &str = "appshot_capture.v1";
 pub const MAC_EFFECT_V1: &str = "mac.effect.v1";
 pub const MAC_BACKGROUND_ONLY_V1: &str = "mac.background_only.v1";
 pub const MAC_COMPACT_MAP_V1: &str = "mac.compact_map.v1";
+/// Lists an observed application's menu commands and presses one of them.
+pub const MAC_MENU_V1: &str = "mac.menu.v1";
 pub const MAC_OPERATOR_SESSION_V1: &str = "mac.operator_session.v1";
 pub const LINUX_BROWSER_URL_V1: &str = "linux.browser_url.v1";
 pub const LINUX_EFFECT_V1: &str = "linux.effect.v1";
@@ -46,6 +48,7 @@ pub const MAC_CUA_CAPABILITIES: &[&str] = &[
     "mac.drag",
     "mac.drag_between.v1",
     MAC_EFFECT_V1,
+    MAC_MENU_V1,
     "mac.move",
     MAC_OPERATOR_SESSION_V1,
     "mac.perform_action",
@@ -486,6 +489,11 @@ pub enum MacOperation {
         offset: u32,
         length: u32,
     },
+    /// A command listed by `mac_menu`, by its position in that list.
+    PressMenu {
+        menu_id: String,
+        command: usize,
+    },
     DragBetween {
         from_x: f64,
         from_y: f64,
@@ -625,6 +633,13 @@ pub enum ServiceRequest {
         frontmost: bool,
         #[serde(default)]
         options: super::MacCompactMapOptions,
+    },
+    /// The menu commands of the observed window's application (`mac.menu.v1`).
+    /// It opens no menu and sends no input.
+    MacMenu {
+        context: CuaRequestContext,
+        window: MacWindowTarget,
+        snapshot_id: String,
     },
     #[serde(rename = "mac_operator_session")]
     MacOperatorSession {
@@ -876,6 +891,7 @@ impl ServiceRequest {
             | Self::AppShotCapture { .. }
             | Self::MacAppShot { .. }
             | Self::MacCompactMap { .. }
+            | Self::MacMenu { .. }
             | Self::AgentCursorStatus
             | Self::SetAgentCursor { .. }
             | Self::HideAgentCursor { .. }
@@ -931,6 +947,12 @@ pub enum ServiceResponse {
         window: MacWindowTarget,
         update: Box<super::CompactContextUpdate>,
         ax_round_trips: usize,
+    },
+    MacMenu {
+        session_id: String,
+        turn_id: String,
+        snapshot_id: String,
+        menu: super::MacMenu,
     },
     #[serde(rename = "mac_operator_session")]
     MacOperatorSession {
@@ -2354,7 +2376,11 @@ mod tests {
         assert_eq!(words["reuse"], json!(["revalidate", "read_only"]));
         for (name, value) in fixture["mac"]["requests"].as_object().unwrap() {
             let request: ServiceRequest = serde_json::from_value(value.clone()).expect(name);
-            assert_eq!(request.is_idempotent(), name == "capture" || name == "list");
+            assert_eq!(
+                request.is_idempotent(),
+                ["capture", "list", "menu"].contains(&name.as_str()),
+                "{name}"
+            );
             assert_eq!(serde_json::to_value(request).unwrap(), *value);
         }
         assert_eq!(fixture["protocol"]["version"], CUA_SERVICE_PROTOCOL_VERSION);

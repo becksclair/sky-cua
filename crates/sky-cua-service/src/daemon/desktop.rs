@@ -90,6 +90,7 @@ impl ServiceDaemon {
             ServiceRequest::Health => unreachable!("health bypasses the desktop request lane"),
             ServiceRequest::MacAppShot { .. }
             | ServiceRequest::MacCompactMap { .. }
+            | ServiceRequest::MacMenu { .. }
             | ServiceRequest::MacOperatorSession { .. }
             | ServiceRequest::MacGuidance { .. }
             | ServiceRequest::MacSequence { .. }

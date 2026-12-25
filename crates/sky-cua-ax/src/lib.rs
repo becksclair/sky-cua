@@ -21,6 +21,7 @@ mod fence;
 mod gesture;
 mod identity;
 mod lane;
+mod menu;
 mod observer;
 mod ownership;
 mod protected;
@@ -269,6 +270,7 @@ struct Inner {
     lanes: Lanes,
     refs: Mutex<RefStore<AxElement>>,
     observations: Mutex<std::collections::VecDeque<target::Observation>>,
+    menus: Mutex<std::collections::VecDeque<menu::ObservedMenu>>,
     generation: AtomicU64,
     /// Processes that accepted the Chromium activation write.
     activation_attempted: Mutex<chromium::ActivationAttempts>,
@@ -471,11 +473,13 @@ impl AxRuntime {
             .await
     }
 
-    /// Whether a physical pointer event at `point` would hit exactly `window`.
+    /// Whether a physical pointer event at `point` would hit exactly `window`,
+    /// or a context menu of it that `snapshot` shows.
     pub async fn window_receives_pointer(
         &self,
         window: &MacWindow,
         inventory: &Inventory,
+        snapshot: Option<&str>,
         point: (f64, f64),
     ) -> Result<bool, BackendError> {
         let Some(scope) = inventory.scopes.get(&window.window_id) else {
@@ -483,10 +487,21 @@ impl AxRuntime {
         };
         let scope = scope.clone();
         let bounds = window.bounds.clone();
+        let read = self
+            .observed_window(snapshot, window.window_id)
+            .map(|observed| (observed.window.pid, observed.before_read));
+        let inner = Arc::clone(&self.inner);
         self.inner
             .lanes
             .run(window.pid, KEY_WINDOW_WAIT, move |_, guard| {
-                window::receives_pointer(guard, &scope, &bounds, point)
+                window::receives_pointer(guard, &scope, &bounds, point, |element| {
+                    read.is_ok_and(|(pid, before)| {
+                        inner
+                            .refs
+                            .lock()
+                            .is_ok_and(|refs| refs.first_after(pid, before).contains(element))
+                    })
+                })
             })
             .await
     }
@@ -530,6 +545,9 @@ impl AxRuntime {
         }
         if let Ok(mut observations) = self.inner.observations.lock() {
             observations.clear();
+        }
+        if let Ok(mut menus) = self.inner.menus.lock() {
+            menus.clear();
         }
         self.inner.lanes.clear();
     }

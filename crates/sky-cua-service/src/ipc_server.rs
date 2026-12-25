@@ -492,6 +492,7 @@ where
                 request @ (ServiceRequest::MacAction { .. }
                 | ServiceRequest::MacAppShot { .. }
                 | ServiceRequest::MacCompactMap { .. }
+                | ServiceRequest::MacMenu { .. }
                 | ServiceRequest::MacOperatorSession { .. }
                 | ServiceRequest::MacGuidance { .. }
                 | ServiceRequest::LinuxAction { .. }
@@ -506,7 +507,8 @@ where
                         effect: Some(_),
                         ..
                     } | ServiceRequest::MacAction {
-                        operation: sky_cua_platform::model::MacOperation::Press { .. },
+                        operation: sky_cua_platform::model::MacOperation::Press { .. }
+                            | sky_cua_platform::model::MacOperation::PressMenu { .. },
                         ..
                     } | ServiceRequest::MacAction {
                         operation: sky_cua_platform::model::MacOperation::DragBetween { .. },

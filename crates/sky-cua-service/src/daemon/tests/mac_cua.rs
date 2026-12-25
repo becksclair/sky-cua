@@ -60,6 +60,25 @@ impl DesktopBackend for WindowBackend {
         true
     }
 
+    async fn mac_menu(
+        &self,
+        snapshot: &AppStateSnapshot,
+        window: &MacWindowTarget,
+    ) -> Result<sky_cua_platform::model::MacMenu, BackendError> {
+        assert_eq!(window.window_id, "34");
+        Ok(sky_cua_platform::model::MacMenu {
+            menu_id: format!("menu-{}", snapshot.snapshot_id),
+            focused: true,
+            complete: true,
+            commands: vec![sky_cua_platform::model::MacMenuCommand {
+                path: vec!["File".into(), "Export as PDF…".into()],
+                enabled: true,
+                mark: None,
+                shortcut: None,
+            }],
+        })
+    }
+
     async fn mac_compact_map(
         &self,
         session_id: &str,
@@ -881,6 +900,57 @@ async fn mac_compact_map_advertises_capability_validates_inputs_and_stays_read_o
     assert!(map.surface_signals.has_active_menu);
     assert_eq!(map.controls[1].layer, ControlLayer::Menu);
     assert_eq!(map.controls[1].label.as_deref(), Some("Delete"));
+
+    std::fs::remove_dir_all(backend.dir).unwrap();
+}
+
+#[tokio::test]
+async fn mac_menu_reads_only_the_menus_of_an_owned_current_observation() {
+    let backend = WindowBackend::new();
+    let daemon = backend.daemon();
+    let act = observe(&daemon).await;
+    let mut frame = json!({
+        "type":"mac_menu", "context":act["context"], "window":act["window"],
+        "snapshot_id":act["snapshot_id"],
+    });
+    let read = request(&frame);
+    assert!(read.is_idempotent());
+    assert!(!super::super::session_presence::request_should_hold_presence(&read));
+    let ServiceResponse::MacMenu {
+        snapshot_id, menu, ..
+    } = daemon.handle(read).await
+    else {
+        panic!("expected MacMenu response");
+    };
+    assert_eq!(json!(snapshot_id), act["snapshot_id"]);
+    assert_eq!(menu.commands[0].path, ["File", "Export as PDF…"]);
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+
+    // Reading the menus does not use up the observation the press needs.
+    let mut press = act.clone();
+    press["context"]["turn_id"] = json!("press");
+    press["operation"] = json!({"kind":"press_menu","menu_id":menu.menu_id,"command":0});
+    assert!(!request(&press).is_idempotent());
+    let ServiceResponse::MacAction { outcome, .. } = daemon.handle(request(&press)).await else {
+        panic!("expected MacAction response");
+    };
+    assert!(outcome.success);
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
+
+    for (at, value) in [
+        ("/context/session_id", json!("theirs")),
+        ("/context/appshot_id", json!("other")),
+        ("/window/pid", json!(43)),
+        ("/snapshot_id", json!("other")),
+    ] {
+        let mut foreign = frame.clone();
+        foreign["context"]["turn_id"] = json!("foreign");
+        *foreign.pointer_mut(at).unwrap() = value;
+        refusal(daemon.handle(request(&foreign)).await, "SnapshotStale");
+    }
+    observe(&daemon).await;
+    frame["context"]["turn_id"] = json!("late");
+    refusal(daemon.handle(request(&frame)).await, "SnapshotStale");
 
     std::fs::remove_dir_all(backend.dir).unwrap();
 }
