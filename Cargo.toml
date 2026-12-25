@@ -95,7 +95,7 @@ authors = ["Rebecca Clair"]
 [workspace.dependencies]
 anyhow = "1.0.100"
 async-trait = "0.1.89"
-ashpd = { version = "0.13.10", default-features = false, features = ["tokio", "screencast", "screenshot", "remote_desktop"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screencast", "screenshot", "remote_desktop"] }
 atspi = { version = "0.30.0", default-features = false, features = ["tokio", "proxies", "wrappers"] }
 atspi-connection = { version = "0.14.0", default-features = false, features = ["wrappers"] }
 base64 = "0.23.1"
