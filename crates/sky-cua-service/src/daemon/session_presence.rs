@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use sky_cua_platform::model::SessionPresenceStatus;
+use sky_cua_platform::model::{CUA_SERVICE_MAX_DEADLINE_MS, SessionPresenceStatus};
 
 use super::phone::phone_request_is_write;
 use super::*;
@@ -61,32 +61,60 @@ impl ServiceDaemon {
         }
     }
 
-    /// Wakes a sleeping display before a request that looks at it or acts on it.
-    /// Otherwise the answer would be a black picture that looks like a valid one,
-    /// so this does not depend on the presence hold. Only a request for a picture
-    /// fails when the display stays asleep.
+    /// Wakes the display before a request that looks at it or acts on it by
+    /// sight, and refuses the request when the display stays asleep. Otherwise
+    /// the answer would be a black picture that looks like a valid one, so this
+    /// does not depend on the presence hold.
     pub(super) async fn wake_displays_for_request(
         &self,
         request: &ServiceRequest,
+        peer: Option<&CuaCancellation>,
     ) -> Result<(), Box<ServiceResponse>> {
-        let Some(needs_picture) = display_use(request) else {
+        if !needs_display(request) {
             return Ok(());
+        }
+        let context = request_context(request);
+        if context.is_some_and(|context| context.validate().is_err()) {
+            // The handler refuses it.
+            return Ok(());
+        }
+        let limit = context.map_or(CUA_SERVICE_MAX_DEADLINE_MS, CuaRequestContext::deadline_ms);
+        let peer = peer.cloned().unwrap_or_default();
+
+        let woke = tokio::select! {
+            woke = self.backend.wake_displays() => woke,
+            // The handler reports the cancellation in its own way.
+            () = peer.cancelled() => return Ok(()),
+            () = tokio::time::sleep(Duration::from_millis(limit.into())) => {
+                return Err(Box::new(cua_error_response(
+                    "SKY_CUA_DEADLINE_EXCEEDED",
+                    "the deadline elapsed while the display was waking up",
+                    context,
+                    Some("never"),
+                )));
+            }
         };
-        match self.backend.wake_displays().await {
-            Ok(true) => debug!("woke a sleeping display"),
-            Ok(false) => {}
+        match woke {
+            Ok(woke) => {
+                if woke {
+                    debug!("woke a sleeping display");
+                }
+                Ok(())
+            }
             Err(error) => {
                 warn!(
                     code = error.code,
                     message = error.message,
                     "display wake failed"
                 );
-                if needs_picture {
-                    return Err(Box::new(error_response(error.code, error.message)));
-                }
+                Err(Box::new(cua_error_response(
+                    error.code,
+                    error.message,
+                    context,
+                    None,
+                )))
             }
         }
-        Ok(())
     }
 
     /// An explicit ensure defines the hold until it is released, so automatic
@@ -370,34 +398,47 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
     }
 }
 
-/// Whether a request looks at the desktop or acts on it, and if so, whether its
-/// answer rests on a picture of the display. Background work never wakes one.
-fn display_use(request: &ServiceRequest) -> Option<bool> {
+/// Whether a request looks at the desktop or sends input to it. Background work
+/// does neither, nor does a launch or a sequence, which presses named controls.
+fn needs_display(request: &ServiceRequest) -> bool {
     match request {
-        ServiceRequest::GetScreenshot { .. }
+        ServiceRequest::AppShotCapture { .. }
+        | ServiceRequest::Click { .. }
+        | ServiceRequest::Drag { .. }
+        | ServiceRequest::ExecuteAction { .. }
+        | ServiceRequest::GetScreenshot { .. }
+        | ServiceRequest::LinuxAction { .. }
+        | ServiceRequest::Move { .. }
+        | ServiceRequest::PressKey { .. }
         | ServiceRequest::Screenshot { .. }
-        | ServiceRequest::AppShotCapture { .. } => Some(true),
+        | ServiceRequest::Scroll { .. }
+        | ServiceRequest::TypeText { .. } => true,
         ServiceRequest::GetAppState { capture_screen, .. }
         | ServiceRequest::GetAppStateForWindow { capture_screen, .. } => {
-            (*capture_screen != CaptureScreenMode::Never).then_some(true)
+            *capture_screen != CaptureScreenMode::Never
         }
-        ServiceRequest::LinuxSequence { plan, .. } => (!plan.background_only).then_some(true),
         ServiceRequest::ActivateWindow {
             background_only, ..
         }
         | ServiceRequest::McpAction {
             background_only, ..
-        } => (!background_only).then_some(false),
-        ServiceRequest::Click { .. }
-        | ServiceRequest::Drag { .. }
-        | ServiceRequest::ExecuteAction { .. }
-        | ServiceRequest::LaunchApplication { .. }
-        | ServiceRequest::LaunchInstalledApplication { .. }
-        | ServiceRequest::LinuxAction { .. }
-        | ServiceRequest::Move { .. }
-        | ServiceRequest::PressKey { .. }
-        | ServiceRequest::Scroll { .. }
-        | ServiceRequest::TypeText { .. } => Some(false),
+        } => !background_only,
+        _ => false,
+    }
+}
+
+/// The context of a request that [`needs_display`], if it has one.
+fn request_context(request: &ServiceRequest) -> Option<&CuaRequestContext> {
+    match request {
+        ServiceRequest::Click { context, .. }
+        | ServiceRequest::Drag { context, .. }
+        | ServiceRequest::Move { context, .. }
+        | ServiceRequest::PressKey { context, .. }
+        | ServiceRequest::Scroll { context, .. }
+        | ServiceRequest::TypeText { context, .. } => Some(context),
+        ServiceRequest::ActivateWindow { context, .. }
+        | ServiceRequest::GetScreenshot { context, .. }
+        | ServiceRequest::LinuxAction { context, .. } => context.as_ref(),
         _ => None,
     }
 }

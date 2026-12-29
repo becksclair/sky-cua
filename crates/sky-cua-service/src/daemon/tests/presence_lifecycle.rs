@@ -23,6 +23,8 @@ struct PresenceLifecycleBackend {
     list_apps_release: Arc<Notify>,
     wakes: Arc<AtomicUsize>,
     stays_asleep: Arc<AtomicBool>,
+    park_wake: Arc<AtomicBool>,
+    wake_started: Arc<Notify>,
 }
 
 impl PresenceLifecycleBackend {
@@ -117,6 +119,10 @@ impl DesktopBackend for PresenceLifecycleBackend {
 
     async fn wake_displays(&self) -> Result<bool, BackendError> {
         self.wakes.fetch_add(1, Ordering::SeqCst);
+        if self.park_wake.load(Ordering::SeqCst) {
+            self.wake_started.notify_one();
+            std::future::pending::<()>().await;
+        }
         if self.stays_asleep.load(Ordering::SeqCst) {
             return Err(BackendError::new(
                 BackendErrorCode::CaptureFrameBlank,
@@ -236,8 +242,27 @@ async fn desktop_requests_wake_the_display_without_a_presence_hold() {
     assert!(backend.ensures().is_empty());
 }
 
+fn screenshot_with(deadline_ms: u32) -> ServiceRequest {
+    ServiceRequest::GetScreenshot {
+        context: Some(CuaRequestContext {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            appshot_id: None,
+            deadline_ms: Some(deadline_ms),
+        }),
+        mouse_size_px: None,
+    }
+}
+
+fn error_code(response: &ServiceResponse) -> &str {
+    match response {
+        ServiceResponse::Error { code, .. } => code,
+        _ => "",
+    }
+}
+
 #[tokio::test]
-async fn a_display_that_stays_asleep_fails_only_what_needs_its_picture() {
+async fn a_display_that_stays_asleep_refuses_what_needs_it() {
     let backend = PresenceLifecycleBackend::default();
     let daemon = presence_daemon(&backend, false);
     let click =
@@ -250,10 +275,7 @@ async fn a_display_that_stays_asleep_fails_only_what_needs_its_picture() {
             capture_screen: CaptureScreenMode::Always,
         })
         .await;
-    assert!(
-        matches!(&look, ServiceResponse::Error { code, .. } if code == "CaptureFrameBlank"),
-        "{look:?}"
-    );
+    assert_eq!(error_code(&look), "CaptureFrameBlank");
 
     let act = daemon
         .handle(ServiceRequest::McpAction {
@@ -261,10 +283,58 @@ async fn a_display_that_stays_asleep_fails_only_what_needs_its_picture() {
             background_only: false,
         })
         .await;
+    assert_eq!(error_code(&act), "CaptureFrameBlank");
+
+    let in_a_turn = daemon.handle(screenshot_with(30_000)).await;
     assert!(
-        !matches!(&act, ServiceResponse::Error { code, .. } if code == "CaptureFrameBlank"),
-        "{act:?}"
+        matches!(
+            &in_a_turn,
+            ServiceResponse::Error { code, session_id: Some(session), turn_id: Some(turn), .. }
+                if code == "CaptureFrameBlank" && session == "session" && turn == "turn"
+        ),
+        "{in_a_turn:?}"
     );
+
+    let list = daemon.handle(ServiceRequest::ListApps).await;
+    assert_ne!(error_code(&list), "CaptureFrameBlank");
+}
+
+#[tokio::test(start_paused = true)]
+async fn waking_a_display_ends_at_the_deadline_of_the_request() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+    backend.park_wake.store(true, Ordering::SeqCst);
+
+    let response = daemon.handle(screenshot_with(1_000)).await;
+
+    assert_eq!(error_code(&response), "SKY_CUA_DEADLINE_EXCEEDED");
+}
+
+#[tokio::test]
+async fn a_cancelled_request_does_not_wait_for_the_display() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+    backend.park_wake.store(true, Ordering::SeqCst);
+    let peer = CuaCancellation::new();
+
+    let request = daemon.handle_with_peer(screenshot_with(30_000), Some(peer.clone()));
+    let cancel = async {
+        backend.wake_started.notified().await;
+        peer.cancel();
+    };
+    let (response, ()) = tokio::join!(request, cancel);
+
+    assert_ne!(error_code(&response), "SKY_CUA_DEADLINE_EXCEEDED");
+}
+
+#[tokio::test]
+async fn an_invalid_request_wakes_nothing() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+
+    daemon.handle(screenshot_with(0)).await;
+
+    assert_eq!(backend.wakes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

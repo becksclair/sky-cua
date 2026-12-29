@@ -7,9 +7,11 @@
 
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
+use tokio::task::JoinError;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{wl_callback, wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
@@ -20,6 +22,7 @@ use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_powe
     self, ZwlrOutputPowerV1,
 };
 
+use crate::env_probe::session_is_wayland;
 use crate::session_presence::simulate_user_activity;
 
 /// How long the compositor may take to tell the state of its outputs.
@@ -27,33 +30,64 @@ const STATE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long it may take to report every output on after the request.
 const WAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Turns sleeping outputs on and returns once the compositor reports them on.
-/// `Ok(false)` means there was nothing to wake, or no way to know. An error
-/// means that an output is asleep and stayed asleep.
+/// How long the desktop may take to restart its idle timers.
+const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Turns the outputs on if all of them are asleep, and returns once the
+/// compositor reports them on. While one is on, the others are off because
+/// someone wants them off, so they stay that way. `Ok(false)` means there was
+/// nothing to wake, or no way to know. An error means that every output is
+/// asleep and stayed asleep.
 pub(crate) async fn wake_displays() -> Result<bool, BackendError> {
-    let woke = tokio::task::spawn_blocking(|| match Connection::connect_to_env() {
+    // On its own task, so that a request that stops waiting cannot leave the
+    // outputs on without the idle timer that turns them off again.
+    tokio::spawn(async {
+        let woke = tokio::task::spawn_blocking(wake_session_outputs)
+            .await
+            .map_err(check_failed)?;
+        if !matches!(woke, Ok(false)) {
+            restart_idle_timers().await;
+        }
+        woke
+    })
+    .await
+    .map_err(check_failed)?
+}
+
+fn wake_session_outputs() -> Result<bool, BackendError> {
+    // Requests that arrive together wake the outputs once.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if !session_is_wayland() {
+        return Ok(false);
+    }
+    match Connection::connect_to_env() {
         Ok(connection) => wake_outputs(&connection, STATE_TIMEOUT, WAKE_TIMEOUT),
         Err(error) => {
             tracing::debug!(%error, "no Wayland compositor to ask for its outputs");
             Ok(false)
         }
-    })
-    .await
-    .map_err(|error| {
-        BackendError::new(
-            BackendErrorCode::Internal,
-            format!("the check for a sleeping display failed: {error}"),
-        )
-    })??;
+    }
+}
 
-    if woke {
-        // The compositor's idle timer already fired. Without new activity it
-        // would never fire again and the output would stay on for good.
-        if let Err(error) = simulate_user_activity().await {
+/// The compositor's idle timer already fired. Without new activity it would
+/// never fire again and the outputs would stay on for good.
+async fn restart_idle_timers() {
+    match tokio::time::timeout(ACTIVITY_TIMEOUT, simulate_user_activity()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
             tracing::debug!(message = error.message, "idle timers were not restarted");
         }
+        Err(_) => tracing::debug!("the desktop did not restart its idle timers in time"),
     }
-    Ok(woke)
+}
+
+fn check_failed(error: JoinError) -> BackendError {
+    BackendError::new(
+        BackendErrorCode::Internal,
+        format!("the check for a sleeping display failed: {error}"),
+    )
 }
 
 fn wake_outputs(
@@ -78,22 +112,26 @@ fn wake_outputs(
         }) {
             tracing::debug!(
                 error,
-                "the compositor did not tell the state of its outputs"
+                "the compositor did not tell the state of all its outputs"
             );
-            return Ok(false);
+            break;
         }
     }
 
-    if !outputs.any_asleep() {
+    // An output that has not told its state does not count as asleep.
+    if !outputs.all_asleep() {
         return Ok(false);
     }
     outputs.turn_on();
     let deadline = Instant::now() + wake_timeout;
-    dispatch_until(&mut queue, &mut outputs, deadline, |outputs| {
+    if let Err(reason) = dispatch_until(&mut queue, &mut outputs, deadline, |outputs| {
         !outputs.any_asleep()
-    })
-    .map_err(still_asleep)?;
-    Ok(true)
+    }) && outputs.all_asleep()
+    {
+        return Err(still_asleep(reason));
+    }
+    // Nothing is left when every output went away or refused to be controlled.
+    Ok(!outputs.found.is_empty())
 }
 
 fn still_asleep(reason: String) -> BackendError {
@@ -134,11 +172,18 @@ fn dispatch_until(
         // Rounded up, so that a last fraction of a millisecond does not spin.
         let wait = i32::try_from(remaining.as_millis() + 1).unwrap_or(i32::MAX);
         // SAFETY: `poll` points to one valid pollfd, whose descriptor `guard` keeps open.
-        if unsafe { libc::poll(&raw mut poll, 1, wait) } > 0 {
-            match guard.read() {
+        match unsafe { libc::poll(&raw mut poll, 1, wait) } {
+            0 => {}
+            1.. => match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.to_string()),
+            },
+            _ => {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != ErrorKind::Interrupted {
+                    return Err(error.to_string());
+                }
             }
         }
     }
@@ -154,6 +199,8 @@ struct Outputs {
 }
 
 struct Output {
+    /// Its name in the registry.
+    name: u32,
     output: wl_output::WlOutput,
     power: Option<Power>,
     is_asleep: bool,
@@ -166,15 +213,29 @@ enum Power {
 
 impl Outputs {
     fn watch(&mut self, handle: &QueueHandle<Self>) {
-        for (index, found) in self.found.iter_mut().enumerate() {
+        for found in &mut self.found {
             found.power = if let Some(kwin) = &self.kwin {
-                Some(Power::Kwin(kwin.get(&found.output, handle, index)))
+                Some(Power::Kwin(kwin.get(&found.output, handle, found.name)))
             } else {
                 self.wlr
                     .as_ref()
-                    .map(|wlr| Power::Wlr(wlr.get_output_power(&found.output, handle, index)))
+                    .map(|wlr| Power::Wlr(wlr.get_output_power(&found.output, handle, found.name)))
             };
         }
+    }
+
+    fn report(&mut self, name: u32, is_asleep: bool) {
+        if let Some(output) = self.found.iter_mut().find(|output| output.name == name) {
+            output.is_asleep = is_asleep;
+        }
+    }
+
+    fn forget(&mut self, name: u32) {
+        self.found.retain(|output| output.name != name);
+    }
+
+    fn all_asleep(&self) -> bool {
+        !self.found.is_empty() && self.found.iter().all(|output| output.is_asleep)
     }
 
     fn any_asleep(&self) -> bool {
@@ -182,7 +243,7 @@ impl Outputs {
     }
 
     fn turn_on(&self) {
-        for output in self.found.iter().filter(|output| output.is_asleep) {
+        for output in &self.found {
             match &output.power {
                 Some(Power::Kwin(power)) => power.set(org_kde_kwin_dpms::Mode::On.into()),
                 Some(Power::Wlr(power)) => power.set_mode(zwlr_output_power_v1::Mode::On),
@@ -201,14 +262,16 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Outputs {
         _: &Connection,
         handle: &QueueHandle<Self>,
     ) {
-        let wl_registry::Event::Global {
-            name, interface, ..
-        } = event
-        else {
-            return;
+        let (name, interface) = match event {
+            wl_registry::Event::Global {
+                name, interface, ..
+            } => (name, interface),
+            wl_registry::Event::GlobalRemove { name } => return outputs.forget(name),
+            _ => return,
         };
         if interface == wl_output::WlOutput::interface().name {
             outputs.found.push(Output {
+                name,
                 output: registry.bind(name, 1, handle, ()),
                 power: None,
                 is_asleep: false,
@@ -234,33 +297,39 @@ impl Dispatch<wl_callback::WlCallback, u32> for Outputs {
     }
 }
 
-impl Dispatch<OrgKdeKwinDpms, usize> for Outputs {
+impl Dispatch<OrgKdeKwinDpms, u32> for Outputs {
     fn event(
         outputs: &mut Self,
         _: &OrgKdeKwinDpms,
         event: org_kde_kwin_dpms::Event,
-        index: &usize,
+        name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         // An output without DPMS support reports that it is on.
         if let org_kde_kwin_dpms::Event::Mode { mode } = event {
-            outputs.found[*index].is_asleep = mode != u32::from(org_kde_kwin_dpms::Mode::On);
+            outputs.report(*name, mode != u32::from(org_kde_kwin_dpms::Mode::On));
         }
     }
 }
 
-impl Dispatch<ZwlrOutputPowerV1, usize> for Outputs {
+impl Dispatch<ZwlrOutputPowerV1, u32> for Outputs {
     fn event(
         outputs: &mut Self,
         _: &ZwlrOutputPowerV1,
         event: zwlr_output_power_v1::Event,
-        index: &usize,
+        name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_output_power_v1::Event::Mode { mode } = event {
-            outputs.found[*index].is_asleep = mode == WEnum::Value(zwlr_output_power_v1::Mode::Off);
+        match event {
+            zwlr_output_power_v1::Event::Mode { mode } => {
+                let is_asleep = mode == WEnum::Value(zwlr_output_power_v1::Mode::Off);
+                outputs.report(*name, is_asleep);
+            }
+            // Its power can no longer be read or set.
+            zwlr_output_power_v1::Event::Failed => outputs.forget(*name),
+            _ => {}
         }
     }
 }

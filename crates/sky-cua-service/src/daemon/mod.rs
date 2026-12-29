@@ -540,7 +540,10 @@ impl ServiceDaemon {
         self.sessions.touch().await;
         let _presence_activity = self.track_session_presence_activity(&request);
         self.ensure_session_presence_for_request(&request).await;
-        if let Err(response) = self.wake_displays_for_request(&request).await {
+        if let Err(response) = self
+            .wake_displays_for_request(&request, peer.as_ref())
+            .await
+        {
             return *response;
         }
         match request {
