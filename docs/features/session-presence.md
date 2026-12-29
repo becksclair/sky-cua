@@ -204,8 +204,8 @@ After a wake the daemon reports user activity through
 `org.freedesktop.ScreenSaver`. On a desktop that ties its idle timer to that
 service, as KDE does, the timer starts over and the display goes back to sleep on
 the owner's own schedule. If every output stays asleep, the request fails with
-`CaptureFrameBlank`. The wait counts against the deadline of the request, and a
-cancelled request does not wait for it.
+`CaptureFrameBlank`. The wait ends at the deadline of the request or when the
+request is cancelled.
 
 ## Source paths
 

@@ -314,17 +314,25 @@ async fn waking_a_display_ends_at_the_deadline_of_the_request() {
 async fn a_cancelled_request_does_not_wait_for_the_display() {
     let backend = PresenceLifecycleBackend::default();
     let daemon = presence_daemon(&backend, false);
+    let click =
+        authorized_action_request(&daemon, ActionName::Click, json!({"x": 1, "y": 2})).await;
+    let act = || ServiceRequest::McpAction {
+        request: Box::new(click.clone()),
+        background_only: false,
+    };
     backend.park_wake.store(true, Ordering::SeqCst);
     let peer = CuaCancellation::new();
 
-    let request = daemon.handle_with_peer(screenshot_with(30_000), Some(peer.clone()));
+    let request = daemon.handle_with_peer(act(), Some(peer.clone()));
     let cancel = async {
         backend.wake_started.notified().await;
         peer.cancel();
     };
     let (response, ()) = tokio::join!(request, cancel);
+    assert_eq!(error_code(&response), "Cancelled", "{response:?}");
 
-    assert_ne!(error_code(&response), "SKY_CUA_DEADLINE_EXCEEDED");
+    daemon.handle_with_peer(act(), Some(peer)).await;
+    assert_eq!(backend.wakes.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

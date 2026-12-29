@@ -7,10 +7,10 @@
 
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
+use tokio::sync::Mutex;
 use tokio::task::JoinError;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{wl_callback, wl_output, wl_registry};
@@ -22,7 +22,7 @@ use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_powe
     self, ZwlrOutputPowerV1,
 };
 
-use crate::env_probe::session_is_wayland;
+use crate::env_probe::non_empty_env;
 use crate::session_presence::simulate_user_activity;
 
 /// How long the compositor may take to tell the state of its outputs.
@@ -39,9 +39,20 @@ const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(2);
 /// nothing to wake, or no way to know. An error means that every output is
 /// asleep and stayed asleep.
 pub(crate) async fn wake_displays() -> Result<bool, BackendError> {
-    // On its own task, so that a request that stops waiting cannot leave the
+    // `WAYLAND_DISPLAY` can be the owner's, inherited by work on an X11 display.
+    if names_x11(non_empty_env("XDG_SESSION_TYPE").as_deref()) {
+        return Ok(false);
+    }
+
+    // Requests that arrive together wake the outputs once. One that stops
+    // waiting for its turn is gone.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+    let turn = ONE_AT_A_TIME.lock().await;
+
+    // On its own task, so that a request that stops waiting now cannot leave the
     // outputs on without the idle timer that turns them off again.
-    tokio::spawn(async {
+    tokio::spawn(async move {
+        let _turn = turn;
         let woke = tokio::task::spawn_blocking(wake_session_outputs)
             .await
             .map_err(check_failed)?;
@@ -54,14 +65,11 @@ pub(crate) async fn wake_displays() -> Result<bool, BackendError> {
     .map_err(check_failed)?
 }
 
-fn wake_session_outputs() -> Result<bool, BackendError> {
-    // Requests that arrive together wake the outputs once.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+fn names_x11(session_type: Option<&str>) -> bool {
+    session_type.is_some_and(|value| value.eq_ignore_ascii_case("x11"))
+}
 
-    if !session_is_wayland() {
-        return Ok(false);
-    }
+fn wake_session_outputs() -> Result<bool, BackendError> {
     match Connection::connect_to_env() {
         Ok(connection) => wake_outputs(&connection, STATE_TIMEOUT, WAKE_TIMEOUT),
         Err(error) => {

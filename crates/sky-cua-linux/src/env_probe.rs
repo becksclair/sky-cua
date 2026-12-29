@@ -127,24 +127,6 @@ fn non_empty_var(env: &Env, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Whether the desktop in use is a Wayland one. `WAYLAND_DISPLAY` alone does not
-/// say so: work on an X11 display can inherit it from the owner's session.
-pub(crate) fn session_is_wayland() -> bool {
-    let session_type = non_empty_env("XDG_SESSION_TYPE");
-    // The probe starts a process, and only an X11 session depends on it.
-    let x11_server_available = session_type
-        .as_deref()
-        .is_some_and(|value| value.eq_ignore_ascii_case("x11"))
-        && x11::windowing::x11_server_running();
-    infer_session_kind(
-        session_type.as_deref(),
-        non_empty_env("DISPLAY").is_some(),
-        non_empty_env("WAYLAND_DISPLAY").is_some(),
-        None,
-        x11_server_available,
-    ) == SessionKind::Wayland
-}
-
 fn infer_session_kind(
     xdg_session_type: Option<&str>,
     has_display: bool,
@@ -443,12 +425,6 @@ mod tests {
     fn explicit_x11_session_beats_host_wayland_compositor() {
         let session_kind =
             infer_session_kind(Some("x11"), true, false, Some("kde-kwin-wayland"), true);
-        assert_eq!(session_kind, SessionKind::X11);
-    }
-
-    #[test]
-    fn explicit_x11_session_beats_an_inherited_wayland_display() {
-        let session_kind = infer_session_kind(Some("x11"), true, true, None, true);
         assert_eq!(session_kind, SessionKind::X11);
     }
 

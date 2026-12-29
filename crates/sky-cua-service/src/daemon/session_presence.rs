@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use sky_cua_platform::model::{CUA_SERVICE_MAX_DEADLINE_MS, SessionPresenceStatus};
+use sky_cua_platform::model::SessionPresenceStatus;
 
 use super::phone::phone_request_is_write;
 use super::*;
@@ -78,14 +78,17 @@ impl ServiceDaemon {
             // The handler refuses it.
             return Ok(());
         }
-        let limit = context.map_or(CUA_SERVICE_MAX_DEADLINE_MS, CuaRequestContext::deadline_ms);
+        let limit = context.map_or(self.desktop_request_deadline, |context| {
+            Duration::from_millis(context.deadline_ms().into())
+        });
         let peer = peer.cloned().unwrap_or_default();
 
         let woke = tokio::select! {
-            woke = self.backend.wake_displays() => woke,
+            biased;
             // The handler reports the cancellation in its own way.
             () = peer.cancelled() => return Ok(()),
-            () = tokio::time::sleep(Duration::from_millis(limit.into())) => {
+            woke = self.backend.wake_displays() => woke,
+            () = tokio::time::sleep(limit) => {
                 return Err(Box::new(cua_error_response(
                     "SKY_CUA_DEADLINE_EXCEEDED",
                     "the deadline elapsed while the display was waking up",

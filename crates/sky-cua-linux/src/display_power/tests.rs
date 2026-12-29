@@ -190,6 +190,15 @@ fn reports_an_output_that_stays_asleep() {
 }
 
 #[test]
+fn only_a_session_that_names_x11_is_left_alone() {
+    assert!(names_x11(Some("x11")));
+    assert!(names_x11(Some("X11")));
+    for other in [Some("wayland"), Some("tty"), None] {
+        assert!(!names_x11(other), "{other:?}");
+    }
+}
+
+#[test]
 fn knows_nothing_without_a_power_protocol() {
     let (result, _) = wake(Protocol::Neither, Compositor::with(&[true]), PLENTY);
 
