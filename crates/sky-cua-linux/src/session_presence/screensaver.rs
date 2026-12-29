@@ -77,6 +77,21 @@ pub async fn uninhibit(inhibitor: &LockInhibitor) -> Result<(), BackendError> {
     Ok(())
 }
 
+/// Counts as input to the compositor's idle timers, which start over.
+pub async fn simulate_user_activity() -> Result<(), BackendError> {
+    let connection = session_connection().await?;
+    screensaver_proxy(&connection)
+        .await?
+        .call("SimulateUserActivity", &())
+        .await
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorCode::ServiceUnavailable,
+                format!("failed to report activity to {SCREENSAVER_DEST}: {error}"),
+            )
+        })
+}
+
 async fn screensaver_proxy(connection: &zbus::Connection) -> Result<Proxy<'_>, BackendError> {
     Proxy::new(
         connection,

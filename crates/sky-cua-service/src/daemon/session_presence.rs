@@ -61,6 +61,34 @@ impl ServiceDaemon {
         }
     }
 
+    /// Wakes a sleeping display before a request that looks at it or acts on it.
+    /// Otherwise the answer would be a black picture that looks like a valid one,
+    /// so this does not depend on the presence hold. Only a request for a picture
+    /// fails when the display stays asleep.
+    pub(super) async fn wake_displays_for_request(
+        &self,
+        request: &ServiceRequest,
+    ) -> Result<(), Box<ServiceResponse>> {
+        let Some(needs_picture) = display_use(request) else {
+            return Ok(());
+        };
+        match self.backend.wake_displays().await {
+            Ok(true) => debug!("woke a sleeping display"),
+            Ok(false) => {}
+            Err(error) => {
+                warn!(
+                    code = error.code,
+                    message = error.message,
+                    "display wake failed"
+                );
+                if needs_picture {
+                    return Err(Box::new(error_response(error.code, error.message)));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// An explicit ensure defines the hold until it is released, so automatic
     /// acquisition does not widen or retry it.
     pub(super) async fn ensure_explicit_session_presence(
@@ -339,6 +367,38 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         // observe, screenshot, capability/companion queries) does not.
         ServiceRequest::Phone { request, .. } => phone_request_is_write(request),
         _ => true,
+    }
+}
+
+/// Whether a request looks at the desktop or acts on it, and if so, whether its
+/// answer rests on a picture of the display. Background work never wakes one.
+fn display_use(request: &ServiceRequest) -> Option<bool> {
+    match request {
+        ServiceRequest::GetScreenshot { .. }
+        | ServiceRequest::Screenshot { .. }
+        | ServiceRequest::AppShotCapture { .. } => Some(true),
+        ServiceRequest::GetAppState { capture_screen, .. }
+        | ServiceRequest::GetAppStateForWindow { capture_screen, .. } => {
+            (*capture_screen != CaptureScreenMode::Never).then_some(true)
+        }
+        ServiceRequest::LinuxSequence { plan, .. } => (!plan.background_only).then_some(true),
+        ServiceRequest::ActivateWindow {
+            background_only, ..
+        }
+        | ServiceRequest::McpAction {
+            background_only, ..
+        } => (!background_only).then_some(false),
+        ServiceRequest::Click { .. }
+        | ServiceRequest::Drag { .. }
+        | ServiceRequest::ExecuteAction { .. }
+        | ServiceRequest::LaunchApplication { .. }
+        | ServiceRequest::LaunchInstalledApplication { .. }
+        | ServiceRequest::LinuxAction { .. }
+        | ServiceRequest::Move { .. }
+        | ServiceRequest::PressKey { .. }
+        | ServiceRequest::Scroll { .. }
+        | ServiceRequest::TypeText { .. } => Some(false),
+        _ => None,
     }
 }
 

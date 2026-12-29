@@ -21,6 +21,8 @@ struct PresenceLifecycleBackend {
     park_list_apps: Arc<AtomicBool>,
     list_apps_started: Arc<Notify>,
     list_apps_release: Arc<Notify>,
+    wakes: Arc<AtomicUsize>,
+    stays_asleep: Arc<AtomicBool>,
 }
 
 impl PresenceLifecycleBackend {
@@ -112,6 +114,17 @@ impl DesktopBackend for PresenceLifecycleBackend {
     async fn session_presence_status(&self) -> SessionPresenceStatus {
         self.status("status")
     }
+
+    async fn wake_displays(&self) -> Result<bool, BackendError> {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+        if self.stays_asleep.load(Ordering::SeqCst) {
+            return Err(BackendError::new(
+                BackendErrorCode::CaptureFrameBlank,
+                "the display is asleep",
+            ));
+        }
+        Ok(true)
+    }
 }
 
 fn enabled_config(unlock: bool) -> SessionPresenceConfig {
@@ -187,6 +200,71 @@ async fn background_only_actions_do_not_acquire_or_extend_a_presence_hold() {
         })
         .await;
     assert_eq!(backend.ensures().len(), 1);
+}
+
+#[tokio::test]
+async fn desktop_requests_wake_the_display_without_a_presence_hold() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = daemon_with_backend_and_presence_config(
+        Box::new(backend.clone()),
+        SessionPresenceConfig::disabled(),
+    );
+    let click =
+        authorized_action_request(&daemon, ActionName::Click, json!({"x": 1, "y": 2})).await;
+    let look = |capture_screen| ServiceRequest::GetAppState {
+        selector: None,
+        capture_screen,
+    };
+    let act = |background_only| ServiceRequest::McpAction {
+        request: Box::new(click.clone()),
+        background_only,
+    };
+
+    for (request, wakes) in [
+        (look(CaptureScreenMode::Always), 1),
+        (act(false), 1),
+        (look(CaptureScreenMode::Never), 0),
+        (act(true), 0),
+        (ServiceRequest::ListApps, 0),
+        (ServiceRequest::Health, 0),
+    ] {
+        let before = backend.wakes.load(Ordering::SeqCst);
+        daemon.handle(request.clone()).await;
+        let woke = backend.wakes.load(Ordering::SeqCst) - before;
+        assert_eq!(woke, wakes, "{request:?}");
+    }
+    assert!(backend.ensures().is_empty());
+}
+
+#[tokio::test]
+async fn a_display_that_stays_asleep_fails_only_what_needs_its_picture() {
+    let backend = PresenceLifecycleBackend::default();
+    let daemon = presence_daemon(&backend, false);
+    let click =
+        authorized_action_request(&daemon, ActionName::Click, json!({"x": 1, "y": 2})).await;
+    backend.stays_asleep.store(true, Ordering::SeqCst);
+
+    let look = daemon
+        .handle(ServiceRequest::GetAppState {
+            selector: None,
+            capture_screen: CaptureScreenMode::Always,
+        })
+        .await;
+    assert!(
+        matches!(&look, ServiceResponse::Error { code, .. } if code == "CaptureFrameBlank"),
+        "{look:?}"
+    );
+
+    let act = daemon
+        .handle(ServiceRequest::McpAction {
+            request: Box::new(click),
+            background_only: false,
+        })
+        .await;
+    assert!(
+        !matches!(&act, ServiceResponse::Error { code, .. } if code == "CaptureFrameBlank"),
+        "{act:?}"
+    );
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ use sky_cua_platform::model::{
     browser_control_mode_capability,
 };
 use sky_cua_platform::{DESKTOP_LAUNCH_ENV_KEYS, Env};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::action_router::route_action;
 use crate::approval_store::ApprovalStore;
@@ -540,6 +540,9 @@ impl ServiceDaemon {
         self.sessions.touch().await;
         let _presence_activity = self.track_session_presence_activity(&request);
         self.ensure_session_presence_for_request(&request).await;
+        if let Err(response) = self.wake_displays_for_request(&request).await {
+            return *response;
+        }
         match request {
             ServiceRequest::Health => {
                 let mut capabilities = if self.backend.supports_mac_cua() {
