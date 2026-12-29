@@ -969,6 +969,10 @@ impl DesktopBackend for LinuxDesktopBackend {
         self.session_presence.status().await
     }
 
+    async fn wake_displays(&self) -> Result<bool, BackendError> {
+        crate::display_power::wake_displays().await
+    }
+
     async fn reset_desktop_session_state(&self) {
         // Dropping the cached AT-SPI connection is synchronous (closes the
         // socket, no D-Bus round trip), so it cannot itself hang.

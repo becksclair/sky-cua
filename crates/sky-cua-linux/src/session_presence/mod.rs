@@ -1,6 +1,8 @@
 mod logind;
 mod screensaver;
 
+pub(crate) use screensaver::simulate_user_activity;
+
 use std::sync::Arc;
 
 use sky_cua_platform::diagnostics::BackendError;

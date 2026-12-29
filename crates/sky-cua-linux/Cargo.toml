@@ -24,9 +24,15 @@ sky-cua-input-helper = { path = "../sky-cua-input-helper" }
 sky-cua-platform = { path = "../sky-cua-platform" }
 tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
+wayland-client.workspace = true
+wayland-protocols-plasma.workspace = true
+wayland-protocols-wlr.workspace = true
 xkbcommon.workspace = true
 zbus.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 sky-cua-platform = { path = "../sky-cua-platform", features = ["test-support"] }
+wayland-protocols-plasma = { workspace = true, features = ["server"] }
+wayland-protocols-wlr = { workspace = true, features = ["server"] }
+wayland-server.workspace = true

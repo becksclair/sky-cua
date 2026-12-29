@@ -184,6 +184,29 @@ Linux `doctor` derives readiness from the structured report:
 `inhibit_suspend` is ok, and `can_unlock_session` is true when both `unlock`
 and `lock_state_readable` are ok.
 
+### Sleeping displays
+
+A display that the desktop put to sleep still answers a capture, with a picture
+that is all black. Before a request that looks at the Linux desktop or sends
+input to it, the daemon asks the compositor for the power state of its outputs.
+If all of them are asleep, it turns them on and continues once the compositor
+reports them on. While one output is on, the others stay as they are, because
+someone turned them off. This does not depend on `SKY_CUA_PRESENCE_ENABLED`.
+`background_only` work, sequences, launches, listing requests, browser work and
+phone work never wake a display.
+
+- KWin: `org_kde_kwin_dpms_manager`.
+- Compositors with `zwlr_output_power_manager_v1`: that protocol.
+- X11 sessions and other compositors tell nothing, so nothing is done. Work on
+  an X11 display leaves the outputs of an inherited `WAYLAND_DISPLAY` alone.
+
+After a wake the daemon reports user activity through
+`org.freedesktop.ScreenSaver`. On a desktop that ties its idle timer to that
+service, as KDE does, the timer starts over and the display goes back to sleep on
+the owner's own schedule. If every output stays asleep, the request fails with
+`CaptureFrameBlank`. The wait ends at the deadline of the request or when the
+request is cancelled.
+
 ## Source paths
 
 - `crates/sky-cua-platform/src/model.rs` and
@@ -192,6 +215,7 @@ and `lock_state_readable` are ok.
 - `crates/sky-cua-platform/src/backend.rs` - default unsupported trait methods
 - `crates/sky-cua-linux/src/session_presence/` - Linux logind and ScreenSaver
   manager
+- `crates/sky-cua-linux/src/display_power.rs` - state and wake of the outputs
 - `crates/sky-cua-linux/src/backend.rs` and
   `crates/sky-cua-linux/src/doctor.rs` - Linux backend delegation and doctor
   readiness

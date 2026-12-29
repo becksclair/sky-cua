@@ -61,6 +61,65 @@ impl ServiceDaemon {
         }
     }
 
+    /// Wakes the display before a request that looks at it or acts on it by
+    /// sight, and refuses the request when the display stays asleep. Otherwise
+    /// the answer would be a black picture that looks like a valid one, so this
+    /// does not depend on the presence hold.
+    pub(super) async fn wake_displays_for_request(
+        &self,
+        request: &ServiceRequest,
+        peer: Option<&CuaCancellation>,
+    ) -> Result<(), Box<ServiceResponse>> {
+        if !needs_display(request) {
+            return Ok(());
+        }
+        let context = request_context(request);
+        if context.is_some_and(|context| context.validate().is_err()) {
+            // The handler refuses it.
+            return Ok(());
+        }
+        let limit = context.map_or(self.desktop_request_deadline, |context| {
+            Duration::from_millis(context.deadline_ms().into())
+        });
+        let peer = peer.cloned().unwrap_or_default();
+
+        let woke = tokio::select! {
+            biased;
+            // The handler reports the cancellation in its own way.
+            () = peer.cancelled() => return Ok(()),
+            woke = self.backend.wake_displays() => woke,
+            () = tokio::time::sleep(limit) => {
+                return Err(Box::new(cua_error_response(
+                    "SKY_CUA_DEADLINE_EXCEEDED",
+                    "the deadline elapsed while the display was waking up",
+                    context,
+                    Some("never"),
+                )));
+            }
+        };
+        match woke {
+            Ok(woke) => {
+                if woke {
+                    debug!("woke a sleeping display");
+                }
+                Ok(())
+            }
+            Err(error) => {
+                warn!(
+                    code = error.code,
+                    message = error.message,
+                    "display wake failed"
+                );
+                Err(Box::new(cua_error_response(
+                    error.code,
+                    error.message,
+                    context,
+                    None,
+                )))
+            }
+        }
+    }
+
     /// An explicit ensure defines the hold until it is released, so automatic
     /// acquisition does not widen or retry it.
     pub(super) async fn ensure_explicit_session_presence(
@@ -339,6 +398,51 @@ pub(super) fn request_should_hold_presence(request: &ServiceRequest) -> bool {
         // observe, screenshot, capability/companion queries) does not.
         ServiceRequest::Phone { request, .. } => phone_request_is_write(request),
         _ => true,
+    }
+}
+
+/// Whether a request looks at the desktop or sends input to it. Background work
+/// does neither, nor does a launch or a sequence, which presses named controls.
+fn needs_display(request: &ServiceRequest) -> bool {
+    match request {
+        ServiceRequest::AppShotCapture { .. }
+        | ServiceRequest::Click { .. }
+        | ServiceRequest::Drag { .. }
+        | ServiceRequest::ExecuteAction { .. }
+        | ServiceRequest::GetScreenshot { .. }
+        | ServiceRequest::LinuxAction { .. }
+        | ServiceRequest::Move { .. }
+        | ServiceRequest::PressKey { .. }
+        | ServiceRequest::Screenshot { .. }
+        | ServiceRequest::Scroll { .. }
+        | ServiceRequest::TypeText { .. } => true,
+        ServiceRequest::GetAppState { capture_screen, .. }
+        | ServiceRequest::GetAppStateForWindow { capture_screen, .. } => {
+            *capture_screen != CaptureScreenMode::Never
+        }
+        ServiceRequest::ActivateWindow {
+            background_only, ..
+        }
+        | ServiceRequest::McpAction {
+            background_only, ..
+        } => !background_only,
+        _ => false,
+    }
+}
+
+/// The context of a request that [`needs_display`], if it has one.
+fn request_context(request: &ServiceRequest) -> Option<&CuaRequestContext> {
+    match request {
+        ServiceRequest::Click { context, .. }
+        | ServiceRequest::Drag { context, .. }
+        | ServiceRequest::Move { context, .. }
+        | ServiceRequest::PressKey { context, .. }
+        | ServiceRequest::Scroll { context, .. }
+        | ServiceRequest::TypeText { context, .. } => Some(context),
+        ServiceRequest::ActivateWindow { context, .. }
+        | ServiceRequest::GetScreenshot { context, .. }
+        | ServiceRequest::LinuxAction { context, .. } => context.as_ref(),
+        _ => None,
     }
 }
 

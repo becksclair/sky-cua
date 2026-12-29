@@ -361,6 +361,14 @@ pub trait DesktopBackend: Send + Sync {
         SessionPresenceStatus::unsupported("none")
     }
 
+    /// Turn on displays that went to sleep, so that a capture shows the screen
+    /// and not a black picture. `Ok(true)` means that this woke one, `Ok(false)`
+    /// that there was nothing to wake or no way to know. An error means that a
+    /// display is asleep and stayed asleep.
+    async fn wake_displays(&self) -> Result<bool, BackendError> {
+        Ok(false)
+    }
+
     /// Drop cached live desktop-session handles (the AT-SPI connection, the
     /// portal RemoteDesktop/ScreenCast session) after a desktop request was
     /// abandoned server-side for exceeding its deadline. Persisted portal
