@@ -16,7 +16,7 @@ Sky reads the entry from the application folders of the user's systemd
 manager, the user's own folder first. The service's own `HOME` and
 `XDG_DATA_HOME` don't matter. Some apps install a second entry outside the menu,
 such as `com.brave.Browser.nightly`. It counts as the one in the menu with the
-same `Name`.
+same `Name` and `Icon`.
 
 If a window already reports the entry's name, or else its `StartupWMClass`, Sky
 returns that window's PID with `reused_running_instance: true` and starts

@@ -25,6 +25,7 @@ struct DesktopEntry {
     /// The file's name without `.desktop`, which a Wayland window reports too.
     id: String,
     name: String,
+    icon: Option<String>,
     window_class: Option<String>,
     command: Vec<String>,
     directory: Option<String>,
@@ -228,14 +229,15 @@ fn others_named(class: &str, id: &str, dirs: &[PathBuf]) -> Vec<String> {
 
 /// An entry left out of the menu can be a second name of one that is in it,
 /// such as com.brave.Browser for brave-browser. Windows report the one in the
-/// menu.
+/// menu. Different applications can share a generic name such as Fonts, but not
+/// the icon too.
 fn menu_entry(entry: DesktopEntry, dirs: &[PathBuf]) -> DesktopEntry {
-    if entry.in_menu {
+    if entry.in_menu || entry.icon.is_none() {
         return entry;
     }
     let mut same_name = menu_entries(dirs)
         .into_iter()
-        .filter(|other| other.name == entry.name);
+        .filter(|other| other.name == entry.name && other.icon == entry.icon);
     match (same_name.next(), same_name.next()) {
         (Some(only), None) => only,
         _ => entry,
@@ -326,12 +328,14 @@ fn parse_entry(id: &str, path: &Path, text: &str) -> Result<DesktopEntry, Backen
         return Err(unusable(id, "it runs inside a terminal"));
     }
     let name = field("Name").map_or(id, String::as_str).to_string();
+    let icon = field("Icon").cloned();
     let command = field("Exec")
-        .and_then(|exec| command_line(exec, &name, field("Icon").map(String::as_str), path))
+        .and_then(|exec| command_line(exec, &name, icon.as_deref(), path))
         .ok_or_else(|| unusable(id, "it has no usable Exec line"))?;
     Ok(DesktopEntry {
         id: id.to_string(),
         name,
+        icon,
         window_class: field("StartupWMClass").cloned(),
         command,
         directory: field("Path").cloned(),
@@ -714,12 +718,16 @@ mod tests {
     fn a_second_name_outside_the_menu_means_the_entry_in_it() {
         let dir = TestDir::new("installed-app-aliases");
         for (file, text) in [
-            ("demo-browser", "Name=Demo\nExec=demo"),
+            ("demo-browser", "Name=Demo\nIcon=demo\nExec=demo"),
             (
                 "com.demo.Browser",
-                "Name=Demo\nExec=demo-bin\nNoDisplay=true",
+                "Name=Demo\nIcon=demo\nExec=demo-bin\nNoDisplay=true",
             ),
-            ("demo-links", "Name=Demo Links\nExec=demo\nNoDisplay=true"),
+            (
+                "demo-settings",
+                "Name=Demo\nIcon=settings\nExec=settings\nNoDisplay=true",
+            ),
+            ("demo-links", "Name=Demo\nExec=demo\nNoDisplay=true"),
         ] {
             std::fs::write(
                 dir.join(format!("{file}.desktop")),
@@ -731,6 +739,7 @@ mod tests {
         for (given, id) in [
             ("demo-browser", "demo-browser"),
             ("com.demo.Browser", "demo-browser"),
+            ("demo-settings", "demo-settings"),
             ("demo-links", "demo-links"),
         ] {
             let entry = menu_entry(find_entry(given, &dirs).unwrap(), &dirs);
