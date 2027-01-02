@@ -126,6 +126,64 @@ pub async fn discover_app_windows(
     discover_all_windows(environment, true).await
 }
 
+/// Every open window, minimized ones too, for a caller that starts an
+/// application only when it has none. An empty desktop is an answer here, and
+/// a compositor that did not answer is an error, even when XWayland did.
+pub(crate) async fn discover_open_windows(
+    environment: &EnvironmentInfo,
+) -> Result<Vec<LinuxWindowInfo>, BackendError> {
+    let mut answers = Vec::new();
+    for backend in BACKEND_ORDER {
+        if !backend_can_list_in_environment(*backend, environment) {
+            continue;
+        }
+        let listed = match backend {
+            BackendKind::Kwin => kwin::discover_windows_and_minimized(environment)
+                .await
+                .map(|windows| windows.into_iter().map(linux_window_from_kwin).collect()),
+            BackendKind::X11 if !windowing::x11_window_query_available() => Err(BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "no X server and xprop to ask",
+            )),
+            _ => list_windows_for(*backend, environment).await,
+        };
+        answers.push((*backend, listed));
+    }
+    let mut windows = complete_listing(&environment.session_kind, answers)?;
+    finalize_window_list(&mut windows, false);
+    Ok(windows)
+}
+
+/// On Wayland the X server knows only its own windows, so the compositor has to
+/// answer.
+fn complete_listing(
+    session: &SessionKind,
+    answers: Vec<(BackendKind, Result<Vec<LinuxWindowInfo>, BackendError>)>,
+) -> Result<Vec<LinuxWindowInfo>, BackendError> {
+    let mut is_complete = false;
+    let mut windows = Vec::new();
+    let mut errors = Vec::new();
+    for (backend, listed) in answers {
+        match listed {
+            Ok(listed) => {
+                is_complete |= *session == SessionKind::X11 || backend != BackendKind::X11;
+                windows.extend(listed);
+            }
+            Err(error) => errors.push(format!("{} failed: {error}", backend.failure_label())),
+        }
+    }
+    if is_complete {
+        return Ok(windows);
+    }
+    if errors.is_empty() {
+        errors.push("this compositor has no window list Sky can read".to_string());
+    }
+    Err(BackendError::new(
+        BackendErrorCode::ActionUnsupportedForEnvironment,
+        format!("open windows could not be listed: {}", errors.join("; ")),
+    ))
+}
+
 /// One backend listing, served from the request memo when `reuse` is set and
 /// this request already listed the backend. Only successful listings are
 /// memoized, so a failed backend is retried by the next pass.
@@ -524,7 +582,7 @@ fn linux_window_from_kwin(window: KWinWindowInfo) -> LinuxWindowInfo {
         display_intersections: Vec::new(),
         workspace: window.workspace,
         focused: window.app.is_focused_candidate,
-        hidden: false,
+        hidden: window.minimized,
         client_type: Some("wayland".to_string()),
         backend: KWIN_BACKEND.to_string(),
         terminal: None,
@@ -785,6 +843,55 @@ mod tests {
             wayland_display: Some("wayland-0".to_string()),
             displays: Vec::new(),
         }
+    }
+
+    #[test]
+    fn open_windows_need_the_compositors_own_answer() {
+        let failed = || Err(BackendError::new(BackendErrorCode::Internal, "no answer"));
+        let one = |backend: &str| Ok(vec![linux_window(backend, "1")]);
+        let listed = |session, answers| {
+            complete_listing(&session, answers)
+                .map(|windows| windows.len())
+                .ok()
+        };
+        let complete = |answers| listed(SessionKind::Wayland, answers);
+
+        assert_eq!(complete(vec![(BackendKind::Kwin, Ok(vec![]))]), Some(0));
+        assert_eq!(
+            complete(vec![
+                (BackendKind::Kwin, failed()),
+                (BackendKind::X11, one("x11"))
+            ]),
+            None
+        );
+        assert_eq!(
+            complete(vec![
+                (BackendKind::Kwin, one("kwin")),
+                (BackendKind::X11, failed())
+            ]),
+            Some(1)
+        );
+        assert_eq!(
+            complete(vec![
+                (BackendKind::GnomeExtension, failed()),
+                (BackendKind::GnomeIntrospect, one("gnome"))
+            ]),
+            Some(1)
+        );
+        // An unknown Wayland compositor with XWayland.
+        assert_eq!(complete(vec![(BackendKind::X11, one("x11"))]), None);
+
+        let complete = |answers| listed(SessionKind::X11, answers);
+        assert_eq!(complete(vec![(BackendKind::X11, one("x11"))]), Some(1));
+        assert_eq!(complete(vec![(BackendKind::X11, failed())]), None);
+        // KWin's own list needs Wayland, so Plasma on X11 answers by X11 alone.
+        assert_eq!(
+            complete(vec![
+                (BackendKind::Kwin, failed()),
+                (BackendKind::X11, one("x11"))
+            ]),
+            Some(1)
+        );
     }
 
     #[test]

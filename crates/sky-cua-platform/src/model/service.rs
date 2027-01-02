@@ -751,8 +751,9 @@ pub enum ServiceRequest {
         #[serde(default)]
         args: Vec<String>,
     },
-    /// Launch or reuse one installed macOS application identified by its
-    /// bundle identifier. Accepts no command line or arguments.
+    /// Launch or reuse one installed application, identified on macOS by its
+    /// bundle identifier and on Linux by the name of its desktop entry.
+    /// Accepts no command line or arguments.
     LaunchInstalledApplication {
         bundle_id: String,
     },

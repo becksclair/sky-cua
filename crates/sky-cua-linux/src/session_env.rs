@@ -3,13 +3,15 @@ use std::{
     env,
     ffi::OsString,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 use sky_cua_platform::{
     CLIENT_CLEARED_SESSION_ENV_KEYS_ENV, CLIENT_SESSION_ENV_REPAIRS_ENV, DESKTOP_LAUNCH_ENV_KEYS,
     Env, GRAPHICAL_SESSION_ENV_KEYS,
     model::{DoctorSessionEnvRepair, DoctorSessionEnvReport},
+    process::{RunError, run_with_timeout},
     x11_display_number,
 };
 const DEFAULT_PATH_DIRS: &[&str] = &[
@@ -265,6 +267,11 @@ fn hydrate_desktop_env_from_map(
     changes
 }
 
+/// Whether this process serves the private isolated desktop.
+pub(crate) fn is_isolated_desktop(env: &Env) -> bool {
+    is_isolated_sandbox(&client_cleared_graphical_keys(env), env)
+}
+
 fn is_isolated_sandbox(blocked_keys: &HashSet<String>, env: &Env) -> bool {
     // Isolated xpra sandbox: build_spawn_env sets XDG_SESSION_TYPE=x11,
     // WAYLAND_DISPLAY removed (blocked), DISPLAY=:N, QT_QPA_PLATFORM=xcb and
@@ -322,12 +329,18 @@ fn is_env_value_live(key: &str, value: &str, x11_socket_root: &Path, env: &Env) 
     }
 }
 
-fn systemd_user_environment(
+/// A bus that does not answer would otherwise hold up every desktop request.
+fn ask(command: &mut Command) -> Result<Output, RunError> {
+    run_with_timeout(
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()),
+        Duration::from_secs(5),
+    )
+}
+
+pub(crate) fn systemd_user_environment(
     report: &mut DoctorSessionEnvReport,
 ) -> Option<HashMap<String, String>> {
-    let output = Command::new(systemctl_path())
-        .args(["--user", "show-environment"])
-        .output();
+    let output = ask(Command::new(systemctl_path()).args(["--user", "show-environment"]));
     match output {
         Ok(output) if output.status.success() => Some(parse_systemd_environment(&output.stdout)),
         Ok(output) => {
@@ -418,9 +431,7 @@ fn active_session_environments() -> Vec<HashMap<String, String>> {
 }
 
 fn loginctl_session_leaders() -> Vec<u32> {
-    let output = Command::new("loginctl")
-        .args(["list-sessions", "--no-legend"])
-        .output();
+    let output = ask(Command::new("loginctl").args(["list-sessions", "--no-legend"]));
     let Ok(output) = output else {
         return Vec::new();
     };
@@ -442,9 +453,14 @@ fn loginctl_session_leaders() -> Vec<u32> {
             continue;
         }
         // Fetch per-session details to confirm graphical.
-        let detail = Command::new("loginctl")
-            .args(["show-session", session_id, "-p", "Type", "-p", "Display"])
-            .output();
+        let detail = ask(Command::new("loginctl").args([
+            "show-session",
+            session_id,
+            "-p",
+            "Type",
+            "-p",
+            "Display",
+        ]));
         if let Ok(detail) = detail
             && detail.status.success()
         {

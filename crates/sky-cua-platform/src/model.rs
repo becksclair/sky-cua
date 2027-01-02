@@ -1440,6 +1440,10 @@ pub struct LaunchedApplication {
     /// new process.
     #[serde(default)]
     pub reused_running_instance: bool,
+    /// The application ID its windows report, when that can differ from the
+    /// requested one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_app_id: Option<String>,
 }
 
 /// Validates a macOS bundle identifier selector: reverse-DNS segments of

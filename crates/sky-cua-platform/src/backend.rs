@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use crate::Env;
 use crate::diagnostics::{BackendError, BackendErrorCode};
 use crate::local_control::{Interruption, LocalControl, OnInterrupt};
 use crate::model::{
@@ -143,17 +144,28 @@ pub trait DesktopBackend: Send + Sync {
             "application launch is only available on Linux backends",
         ))
     }
-    /// Launch, or reuse the single running instance of, the one installed
-    /// application registered for `bundle_id`, and return its own process id.
-    /// Never accepts a command line. Backends without a native application
-    /// registry return an unsupported error.
+    /// Refuse an installed application before anything is launched: macOS needs
+    /// the machine-level opt-in and a bundle identifier.
+    fn check_installed_application(&self, id: &str, env: &Env) -> Result<(), BackendError> {
+        crate::config::resolved_macos_app_launch_with_env(env).map_err(|message| BackendError {
+            code: "MacosAppLaunchDisabled",
+            message,
+        })?;
+        crate::model::validate_bundle_identifier(id)
+            .map_err(|message| BackendError::new(BackendErrorCode::InvalidRequest, message))
+    }
+    /// Launch, or reuse the running instance of, the one installed application
+    /// registered for `bundle_id`, and return its own process id. On Linux the
+    /// identifier is the name of its desktop entry. Never accepts a command
+    /// line. Backends without a native application registry return an
+    /// unsupported error.
     async fn launch_installed_application(
         &self,
         _bundle_id: &str,
     ) -> Result<LaunchedApplication, BackendError> {
         Err(BackendError::new(
             BackendErrorCode::ActionUnsupportedForEnvironment,
-            "launching an installed application by bundle identifier is only available on macOS",
+            "launching an installed application is only available on macOS and Linux",
         ))
     }
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, BackendError> {
