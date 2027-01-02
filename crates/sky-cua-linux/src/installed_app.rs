@@ -28,6 +28,7 @@ struct DesktopEntry {
     window_class: Option<String>,
     command: Vec<String>,
     directory: Option<String>,
+    in_menu: bool,
 }
 
 /// Accepts one file name, with or without `.desktop`, and never a path.
@@ -85,7 +86,7 @@ where
         ));
     };
     let dirs = application_dirs(&session);
-    let entry = find_entry(id, &dirs)?;
+    let entry = menu_entry(find_entry(id, &dirs)?, &dirs);
     let windows = own_windows(
         &entry,
         within(STEP_WAIT, "the window list", list_windows()).await??,
@@ -210,36 +211,54 @@ fn open_window(
     with_pid(windows).ok_or_else(|| unclear("its open window reports no process"))
 }
 
-/// The other entries in the menu whose windows report `class`. An entry left
-/// out of the menu is an alias or a link handler of one that is in it.
+/// The other entries in the menu whose windows report `class`.
 fn others_named(class: &str, id: &str, dirs: &[PathBuf]) -> Vec<String> {
-    let mut seen = HashSet::from([id.to_string()]);
-    let mut others = Vec::new();
-    for file in dirs.iter().flat_map(std::fs::read_dir).flatten().flatten() {
-        let name = file.file_name().to_string_lossy().into_owned();
-        let Some(other) = name.strip_suffix(".desktop") else {
-            continue;
-        };
-        if !seen.insert(other.to_string()) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(file.path()) else {
-            continue;
-        };
-        let fields = entry_fields(&text);
-        let is_true = |key: &str| fields.get(key).is_some_and(|value| value == "true");
-        if !is_true("NoDisplay")
-            && !is_true("Hidden")
-            && (names(class, other)
-                || fields
-                    .get("StartupWMClass")
-                    .is_some_and(|own| names(class, own)))
-        {
-            others.push(other.to_string());
-        }
-    }
+    let mut others = menu_entries(dirs)
+        .into_iter()
+        .filter(|other| {
+            let own_class = other.window_class.as_deref();
+            other.id != id
+                && (names(class, &other.id) || own_class.is_some_and(|own| names(class, own)))
+        })
+        .map(|other| other.id)
+        .collect::<Vec<_>>();
     others.sort();
     others
+}
+
+/// An entry left out of the menu can be a second name of one that is in it,
+/// such as com.brave.Browser for brave-browser. Windows report the one in the
+/// menu.
+fn menu_entry(entry: DesktopEntry, dirs: &[PathBuf]) -> DesktopEntry {
+    if entry.in_menu {
+        return entry;
+    }
+    let mut same_name = menu_entries(dirs)
+        .into_iter()
+        .filter(|other| other.name == entry.name);
+    match (same_name.next(), same_name.next()) {
+        (Some(only), None) => only,
+        _ => entry,
+    }
+}
+
+fn menu_entries(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
+    let mut seen = HashSet::new();
+    dirs.iter()
+        .flat_map(std::fs::read_dir)
+        .flatten()
+        .flatten()
+        .filter_map(|file| {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix(".desktop")?;
+            if !seen.insert(id.to_string()) {
+                return None;
+            }
+            let text = std::fs::read_to_string(file.path()).ok()?;
+            parse_entry(id, &file.path(), &text).ok()
+        })
+        .filter(|entry| entry.in_menu)
+        .collect()
 }
 
 /// The folders the desktop session itself reads, since this process can have
@@ -316,6 +335,7 @@ fn parse_entry(id: &str, path: &Path, text: &str) -> Result<DesktopEntry, Backen
         window_class: field("StartupWMClass").cloned(),
         command,
         directory: field("Path").cloned(),
+        in_menu: !is_true("NoDisplay"),
     })
 }
 
@@ -688,6 +708,34 @@ mod tests {
         assert_eq!(unclear.code, "ApplicationAmbiguous");
         assert!(unclear.message.contains("demo-two"), "{unclear}");
         assert_eq!(found("demo-one").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_second_name_outside_the_menu_means_the_entry_in_it() {
+        let dir = TestDir::new("installed-app-aliases");
+        for (file, text) in [
+            ("demo-browser", "Name=Demo\nExec=demo"),
+            (
+                "com.demo.Browser",
+                "Name=Demo\nExec=demo-bin\nNoDisplay=true",
+            ),
+            ("demo-links", "Name=Demo Links\nExec=demo\nNoDisplay=true"),
+        ] {
+            std::fs::write(
+                dir.join(format!("{file}.desktop")),
+                format!("[Desktop Entry]\n{text}\n"),
+            )
+            .unwrap();
+        }
+        let dirs = [dir.to_path_buf()];
+        for (given, id) in [
+            ("demo-browser", "demo-browser"),
+            ("com.demo.Browser", "demo-browser"),
+            ("demo-links", "demo-links"),
+        ] {
+            let entry = menu_entry(find_entry(given, &dirs).unwrap(), &dirs);
+            assert_eq!(entry.id, id, "{given}");
+        }
     }
 
     #[test]
