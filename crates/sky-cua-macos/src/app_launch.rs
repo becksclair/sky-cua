@@ -45,6 +45,7 @@ pub(crate) async fn launch_installed_application(
             return Ok(LaunchedApplication {
                 pid: *pid,
                 reused_running_instance: true,
+                window_app_id: None,
             });
         }
         pids => {
@@ -82,6 +83,7 @@ pub(crate) async fn launch_installed_application(
     Ok(LaunchedApplication {
         pid,
         reused_running_instance: false,
+        window_app_id: None,
     })
 }
 

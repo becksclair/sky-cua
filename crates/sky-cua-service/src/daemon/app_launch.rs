@@ -1,7 +1,8 @@
-//! Shared-session application launch by bundle identifier
+//! Shared-session launch of an installed application
 //! (`LaunchInstalledApplication`).
 //!
-//! The daemon enforces the machine-level opt-in on every request, takes the
+//! The daemon asks the backend on every request whether it may launch the
+//! application (macOS has a machine-level opt-in), takes the
 //! desktop lane with a bounded wait, launches or reuses exactly one instance
 //! through the backend, then waits a bounded time for one stable window owned
 //! by the returned pid. The destination AppShot of that exact window is
@@ -11,7 +12,7 @@
 //! launch result and explains why no destination was attached; nothing is
 //! ever relaunched and no other window is substituted.
 
-use sky_cua_platform::model::{AppShotEnvelope, validate_bundle_identifier};
+use sky_cua_platform::model::AppShotEnvelope;
 
 use super::appshot::PreparedAppShot;
 use super::*;
@@ -59,13 +60,11 @@ impl ServiceDaemon {
         &self,
         bundle_id: String,
     ) -> ServiceResponse {
-        if let Err(message) =
-            sky_cua_platform::config::resolved_macos_app_launch_with_env(&self.env)
+        if let Err(error) = self
+            .backend
+            .check_installed_application(&bundle_id, &self.env)
         {
-            return error_response("MacosAppLaunchDisabled", message);
-        }
-        if let Err(message) = validate_bundle_identifier(&bundle_id) {
-            return error_response(BackendErrorCode::InvalidRequest.as_str(), message);
+            return error_response(error.code, error.message);
         }
         let Ok(_desktop_lane) =
             tokio::time::timeout(LAUNCH_LANE_WAIT, self.desktop_lane.lock()).await
@@ -80,10 +79,11 @@ impl ServiceDaemon {
             );
         };
         // An opt-out that arrived while this request waited for the lane wins.
-        if let Err(message) =
-            sky_cua_platform::config::resolved_macos_app_launch_with_env(&self.env)
+        if let Err(error) = self
+            .backend
+            .check_installed_application(&bundle_id, &self.env)
         {
-            return error_response("MacosAppLaunchDisabled", message);
+            return error_response(error.code, error.message);
         }
         debug!(bundle_id, "handling launch_installed_application request");
         let launched = match self.backend.launch_installed_application(&bundle_id).await {
@@ -91,6 +91,7 @@ impl ServiceDaemon {
             Err(error) => return error_response(error.code, error.message),
         };
         let pid = launched.pid;
+        let app_id = launched.window_app_id.unwrap_or(bundle_id);
 
         let mut diagnostics = Vec::new();
         let candidate = match self.await_unique_launch_window(pid).await {
@@ -98,7 +99,7 @@ impl ServiceDaemon {
                 if window
                     .app_id
                     .as_deref()
-                    .is_some_and(|app_id| !app_id.eq_ignore_ascii_case(&bundle_id)) =>
+                    .is_some_and(|reported| !reported.eq_ignore_ascii_case(&app_id)) =>
             {
                 // Refuse before capturing another application's window.
                 diagnostics.push(destination_unavailable(
@@ -141,7 +142,7 @@ impl ServiceDaemon {
         let destination_appshot = match candidate {
             Some((window, prepared)) => {
                 match self
-                    .verify_launch_capture(&prepared, &window, &bundle_id, pid, closing)
+                    .verify_launch_capture(&prepared, &window, &app_id, pid, closing)
                     .await
                 {
                     Ok(()) => self.publish_destination_appshot(prepared).await,

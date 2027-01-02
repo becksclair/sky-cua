@@ -16,6 +16,7 @@ const LAUNCHED_PID: u32 = 42;
 struct LaunchBackend {
     inner: FakeBackend,
     launch: Result<(u32, bool), (&'static str, &'static str)>,
+    window_app_id: Option<&'static str>,
     launches: Arc<AtomicUsize>,
     listings: Arc<AtomicUsize>,
     captures: Arc<AtomicUsize>,
@@ -53,6 +54,7 @@ impl DesktopBackend for LaunchBackend {
                 Ok(sky_cua_platform::model::LaunchedApplication {
                     pid,
                     reused_running_instance,
+                    window_app_id: self.window_app_id.map(Into::into),
                 })
             }
             Err((code, message)) => Err(BackendError {
@@ -160,6 +162,7 @@ impl Launch {
                     recorded_action: None,
                 },
                 launch: Ok((LAUNCHED_PID, false)),
+                window_app_id: None,
                 launches: Arc::new(AtomicUsize::new(0)),
                 listings: Arc::new(AtomicUsize::new(0)),
                 captures: Arc::new(AtomicUsize::new(0)),
@@ -416,6 +419,16 @@ async fn a_capture_of_another_application_is_discarded() {
     assert_eq!(result.pid, LAUNCHED_PID);
     assert!(result.appshot.is_none());
     assert_eq!(unavailable_reason(&result.diagnostics), "identity_mismatch");
+}
+
+#[tokio::test]
+async fn windows_may_report_the_id_the_backend_found_instead_of_the_requested_one() {
+    let mut fixture = Launch::new("launch-window-id");
+    fixture.backend.window_app_id = Some(BUNDLE_ID);
+    let result = launched(fixture.run("requested.entry").await);
+
+    assert_eq!(result.pid, LAUNCHED_PID);
+    assert!(result.appshot.is_some());
 }
 
 #[tokio::test]

@@ -265,6 +265,11 @@ fn hydrate_desktop_env_from_map(
     changes
 }
 
+/// Whether this process serves the private isolated desktop.
+pub(crate) fn is_isolated_desktop(env: &Env) -> bool {
+    is_isolated_sandbox(&client_cleared_graphical_keys(env), env)
+}
+
 fn is_isolated_sandbox(blocked_keys: &HashSet<String>, env: &Env) -> bool {
     // Isolated xpra sandbox: build_spawn_env sets XDG_SESSION_TYPE=x11,
     // WAYLAND_DISPLAY removed (blocked), DISPLAY=:N, QT_QPA_PLATFORM=xcb and
@@ -322,7 +327,7 @@ fn is_env_value_live(key: &str, value: &str, x11_socket_root: &Path, env: &Env) 
     }
 }
 
-fn systemd_user_environment(
+pub(crate) fn systemd_user_environment(
     report: &mut DoctorSessionEnvReport,
 ) -> Option<HashMap<String, String>> {
     let output = Command::new(systemctl_path())

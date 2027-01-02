@@ -12,6 +12,7 @@ pub(crate) mod displays;
 pub mod doctor;
 pub mod env_probe;
 pub mod focus;
+pub(crate) mod installed_app;
 pub mod kwin;
 pub mod kwin_script;
 pub mod portal;

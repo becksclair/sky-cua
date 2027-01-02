@@ -109,7 +109,26 @@ impl DesktopBackend for LinuxDesktopBackend {
         Ok(sky_cua_platform::model::LaunchedApplication {
             pid,
             reused_running_instance: false,
+            window_app_id: None,
         })
+    }
+
+    fn check_installed_application(
+        &self,
+        id: &str,
+        _env: &sky_cua_platform::Env,
+    ) -> Result<(), BackendError> {
+        crate::installed_app::validate_desktop_id(id)
+    }
+
+    async fn launch_installed_application(
+        &self,
+        id: &str,
+    ) -> Result<sky_cua_platform::model::LaunchedApplication, BackendError> {
+        crate::installed_app::open(id, &sky_cua_platform::Env::process(), || {
+            self.list_windows()
+        })
+        .await
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, BackendError> {
