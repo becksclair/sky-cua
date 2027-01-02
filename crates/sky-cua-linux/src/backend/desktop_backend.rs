@@ -125,10 +125,22 @@ impl DesktopBackend for LinuxDesktopBackend {
         &self,
         id: &str,
     ) -> Result<sky_cua_platform::model::LaunchedApplication, BackendError> {
-        crate::installed_app::open(id, &sky_cua_platform::Env::process(), || {
-            self.list_windows()
+        let environment = self.probe_environment().await?;
+        require_supported_environment(&environment)?;
+        let opened = crate::installed_app::open(id, &sky_cua_platform::Env::process(), || {
+            linux_windowing::discover_open_windows(&environment)
         })
-        .await
+        .await?;
+        if opened.window.hidden
+            && let Err(error) = linux_windowing::activate_window(&opened.window).await
+        {
+            warn!(%error, id, "could not bring back the application's hidden window");
+        }
+        Ok(sky_cua_platform::model::LaunchedApplication {
+            pid: opened.pid,
+            reused_running_instance: opened.reused,
+            window_app_id: opened.window.app_id,
+        })
     }
 
     async fn list_apps(&self) -> Result<Vec<AppInfo>, BackendError> {

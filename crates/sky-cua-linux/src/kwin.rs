@@ -17,6 +17,7 @@ pub struct KWinWindowInfo {
     pub app: AppInfo,
     pub bounds: Option<RectF>,
     pub workspace: Option<i32>,
+    pub minimized: bool,
 }
 
 pub fn kwin_window_query_available(environment: &EnvironmentInfo) -> bool {
@@ -130,6 +131,22 @@ pub async fn discover_windows(
     if !kwin_window_query_available(environment) {
         return Ok(Vec::new());
     }
+    let mut windows = discover_windows_and_minimized(environment).await?;
+    windows.retain(|window| !window.minimized);
+    Ok(windows)
+}
+
+/// Unlike [`discover_windows`], also lists minimized windows, and fails when
+/// KWin cannot be asked.
+pub(crate) async fn discover_windows_and_minimized(
+    environment: &EnvironmentInfo,
+) -> Result<Vec<KWinWindowInfo>, BackendError> {
+    if !kwin_window_query_available(environment) {
+        return Err(BackendError::new(
+            BackendErrorCode::ActionUnsupportedForEnvironment,
+            "KWin does not answer window queries",
+        ));
+    }
 
     // Active-window readback is best-effort: a wedged scripting seam must not
     // take window listing down with it.
@@ -201,7 +218,9 @@ pub async fn query_active_window(
     let Some(uuid) = kwin_script::active_window_uuid().await? else {
         return Ok(None);
     };
-    let mut window = run_blocking(move || query_window_by_uuid(&uuid)).await?;
+    let mut window = run_blocking(move || query_window_by_uuid(&uuid))
+        .await?
+        .filter(|window| !window.minimized);
     if let Some(window) = window.as_mut() {
         window.app.is_focused_candidate = true;
     }
@@ -430,10 +449,6 @@ fn parse_window_info(output: &str, focused: bool) -> Option<KWinWindowInfo> {
     if values.is_empty() {
         return None;
     }
-    if parse_bool(values.get("minimized")).unwrap_or(false) {
-        return None;
-    }
-
     let uuid = values.get("uuid").cloned();
     let desktop_file_stem = values
         .get("desktopFile")
@@ -507,6 +522,7 @@ fn parse_window_info(output: &str, focused: bool) -> Option<KWinWindowInfo> {
         },
         bounds,
         workspace,
+        minimized: parse_bool(values.get("minimized")).unwrap_or(false),
     })
 }
 
@@ -736,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_minimized_window() {
+    fn marks_a_minimized_window() {
         let parsed = parse_window_info(
             "caption: Hidden\n\
              minimized: true\n\
@@ -746,7 +762,7 @@ mod tests {
              y: 0\n",
             false,
         );
-        assert!(parsed.is_none());
+        assert!(parsed.expect("parsed window").minimized);
     }
 
     #[test]

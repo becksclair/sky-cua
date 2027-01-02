@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sky_cua_platform::diagnostics::{BackendError, BackendErrorCode};
-use sky_cua_platform::model::{LaunchedApplication, WindowInfo};
+use sky_cua_platform::model::DoctorSessionEnvReport;
 use sky_cua_platform::{Env, GRAPHICAL_SESSION_ENV_KEYS, new_snapshot_id};
 
 use crate::session_env::{is_isolated_desktop, systemd_user_environment};
+use crate::windowing::LinuxWindowInfo;
 
+/// Longer than any single answer takes on a busy computer.
+const STEP_WAIT: Duration = Duration::from_secs(5);
 const WINDOW_WAIT: Duration = Duration::from_secs(20);
 const WINDOW_POLL: Duration = Duration::from_millis(250);
 
@@ -29,12 +32,11 @@ struct DesktopEntry {
 
 /// Accepts one file name, with or without `.desktop`, and never a path.
 pub(crate) fn validate_desktop_id(value: &str) -> Result<(), BackendError> {
-    let id = stem(value);
-    if !id.is_empty()
+    if !value.is_empty()
         && value.len() <= 255
-        && !id.starts_with(['.', '-'])
-        && !id.contains(['/', '\\'])
-        && !id.chars().any(char::is_control)
+        && !value.starts_with(['.', '-'])
+        && !value.contains(['/', '\\'])
+        && !value.chars().any(char::is_control)
     {
         return Ok(());
     }
@@ -47,15 +49,23 @@ pub(crate) fn validate_desktop_id(value: &str) -> Result<(), BackendError> {
     ))
 }
 
-/// Returns the running application's window owner, or starts the application
-/// once and waits for its first window.
+/// The application's window, and whether it was open before the request.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OpenedApp {
+    pub(crate) window: LinuxWindowInfo,
+    pub(crate) pid: u32,
+    pub(crate) reused: bool,
+}
+
+/// Returns the application's open window, or starts the application once and
+/// waits for its first one.
 pub(crate) async fn open<F>(
     id: &str,
     env: &Env,
     list_windows: impl Fn() -> F,
-) -> Result<LaunchedApplication, BackendError>
+) -> Result<OpenedApp, BackendError>
 where
-    F: Future<Output = Result<Vec<WindowInfo>, BackendError>>,
+    F: Future<Output = Result<Vec<LinuxWindowInfo>, BackendError>>,
 {
     if is_isolated_desktop(env) {
         return Err(BackendError::new(
@@ -63,69 +73,94 @@ where
             "the isolated desktop opens applications by command with desktop_launch_app",
         ));
     }
-    let Some(session) = systemd_user_environment(&mut Default::default()) else {
+    let asked = tokio::task::spawn_blocking(|| {
+        systemd_user_environment(&mut DoctorSessionEnvReport::default())
+    });
+    let Some(session) = within(STEP_WAIT, "the systemd user manager", asked)
+        .await?
+        .ok()
+        .flatten()
+    else {
         return Err(BackendError::new(
             BackendErrorCode::ActionUnsupportedForEnvironment,
             "opening an installed application needs the user's systemd manager",
         ));
     };
-    let entry = find_entry(stem(id), &application_dirs(&session))?;
-    if let Some(open) = owner(&entry, &list_windows().await?, true) {
-        return Ok(open);
+    let entry = find_entry(id, &application_dirs(&session))?;
+    let windows = within(STEP_WAIT, "the window list", list_windows()).await??;
+    if let Some((window, pid)) = owner(&entry, windows) {
+        return Ok(OpenedApp {
+            window,
+            pid,
+            reused: true,
+        });
     }
 
     start(&entry, &session, env).await?;
     let deadline = Instant::now() + WINDOW_WAIT;
-    loop {
-        // One failed listing says nothing about the application, which has started.
-        if let Ok(windows) = list_windows().await
-            && let Some(opened) = owner(&entry, &windows, false)
-        {
-            return Ok(opened);
-        }
-        if Instant::now() >= deadline {
-            return Err(BackendError {
-                code: "ApplicationWindowMissing",
-                message: format!(
-                    "{} was started but showed no window of its own within {} s; \
-                     list the windows before starting it again",
-                    entry.id,
-                    WINDOW_WAIT.as_secs()
-                ),
-            });
+    let mut unlisted = None;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match within(left, "the window list", list_windows()).await {
+            Ok(Ok(windows)) => {
+                unlisted = None;
+                if let Some((window, pid)) = owner(&entry, windows) {
+                    return Ok(OpenedApp {
+                        window,
+                        pid,
+                        reused: false,
+                    });
+                }
+            }
+            Ok(Err(error)) | Err(error) => unlisted = Some(error.message),
         }
         tokio::time::sleep(WINDOW_POLL).await;
     }
+    let reason = unlisted.map_or_else(
+        || "showed no window of its own".to_string(),
+        |error| format!("its window could not be looked for ({error})"),
+    );
+    Err(BackendError {
+        code: "ApplicationWindowMissing",
+        message: format!(
+            "{} was started, but {reason} within {} s; \
+             list the windows before starting it again",
+            entry.id,
+            WINDOW_WAIT.as_secs()
+        ),
+    })
 }
 
-fn stem(id: &str) -> &str {
-    id.strip_suffix(".desktop").unwrap_or(id)
+/// A silent session bus must not hold up the desktop's other requests.
+async fn within<T>(
+    limit: Duration,
+    what: &str,
+    answer: impl Future<Output = T>,
+) -> Result<T, BackendError> {
+    tokio::time::timeout(limit, answer).await.map_err(|_| {
+        BackendError::new(
+            BackendErrorCode::Internal,
+            format!("{what} did not answer within {} s", limit.as_secs_f32()),
+        )
+    })
 }
 
-fn owner(
-    entry: &DesktopEntry,
-    windows: &[WindowInfo],
-    reused: bool,
-) -> Option<LaunchedApplication> {
+fn owner(entry: &DesktopEntry, windows: Vec<LinuxWindowInfo>) -> Option<(LinuxWindowInfo, u32)> {
     let is_entry = |reported: &Option<String>| {
-        reported.as_deref().map(stem).is_some_and(|reported| {
-            reported.eq_ignore_ascii_case(&entry.id)
-                || entry
-                    .window_class
-                    .as_deref()
-                    .is_some_and(|class| reported.eq_ignore_ascii_case(class))
+        reported.as_deref().is_some_and(|reported| {
+            [Some(&entry.id), entry.window_class.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|own| {
+                    reported.eq_ignore_ascii_case(own)
+                        || reported.eq_ignore_ascii_case(&format!("{own}.desktop"))
+                })
         })
     };
     windows
-        .iter()
+        .into_iter()
         .filter(|window| is_entry(&window.app_id) || is_entry(&window.wm_class))
-        .filter_map(|window| Some((window, window.pid?)))
+        .filter_map(|window| window.pid.map(|pid| (window, pid)))
         .max_by_key(|(window, _)| (window.focused, !window.hidden))
-        .map(|(window, pid)| LaunchedApplication {
-            pid,
-            reused_running_instance: reused,
-            window_app_id: window.app_id.clone(),
-        })
 }
 
 /// The folders the desktop session itself reads, since this process can have
@@ -142,22 +177,28 @@ fn application_dirs(session: &HashMap<String, String>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The first folder that has the entry decides, as it does for a menu.
-fn find_entry(id: &str, dirs: &[PathBuf]) -> Result<DesktopEntry, BackendError> {
-    for dir in dirs {
-        let path = dir.join(format!("{id}.desktop"));
-        match std::fs::read_to_string(&path) {
-            Ok(text) => return parse_entry(id, &path, &text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(unusable(
-                    id,
-                    &format!("{} cannot be read: {error}", path.display()),
-                ));
+/// The first folder that has the entry decides, as it does for a menu. Some
+/// names end in `.desktop` themselves, so the name counts as given first.
+fn find_entry(given: &str, dirs: &[PathBuf]) -> Result<DesktopEntry, BackendError> {
+    for id in [Some(given), given.strip_suffix(".desktop")]
+        .into_iter()
+        .flatten()
+    {
+        for dir in dirs {
+            let path = dir.join(format!("{id}.desktop"));
+            match std::fs::read_to_string(&path) {
+                Ok(text) => return parse_entry(id, &path, &text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(unusable(
+                        id,
+                        &format!("{} cannot be read: {error}", path.display()),
+                    ));
+                }
             }
         }
     }
-    Err(not_found(id))
+    Err(not_found(given))
 }
 
 fn parse_entry(id: &str, path: &Path, text: &str) -> Result<DesktopEntry, BackendError> {
@@ -270,9 +311,15 @@ async fn start(
         code: "ApplicationLaunchFailed",
         message: format!("{} could not be started: {reason}", entry.id),
     };
-    let output = run
-        .output()
+    let output = within(STEP_WAIT, "systemd-run", run.output())
         .await
+        .map_err(|error| BackendError {
+            code: "ApplicationLaunchUncertain",
+            message: format!(
+                "{}; {} may still start, so list the windows before starting it again",
+                error.message, entry.id
+            ),
+        })?
         .map_err(|error| failed(&error.to_string()))?;
     if output.status.success() {
         return Ok(());
@@ -359,8 +406,8 @@ mod tests {
         .command
     }
 
-    fn window(app_id: &str, pid: Option<u32>) -> WindowInfo {
-        WindowInfo {
+    fn window(app_id: &str, pid: Option<u32>) -> LinuxWindowInfo {
+        LinuxWindowInfo {
             window_id: format!("kwin:{app_id}"),
             title: None,
             app_id: Some(app_id.to_string()),
@@ -375,6 +422,7 @@ mod tests {
             client_type: None,
             backend: "test".to_string(),
             terminal: None,
+            terminal_target_sessions: Vec::new(),
         }
     }
 
@@ -481,24 +529,48 @@ mod tests {
     }
 
     #[test]
+    fn a_name_may_itself_end_in_desktop() {
+        let dir = TestDir::new("installed-app-names");
+        for (file, program) in [
+            ("org.chat.desktop.desktop", "chat"),
+            ("org.calc.desktop", "calc"),
+        ] {
+            std::fs::write(dir.join(file), format!("[Desktop Entry]\nExec={program}\n")).unwrap();
+        }
+        let dirs = [dir.to_path_buf()];
+        for (given, id) in [
+            ("org.chat.desktop", "org.chat.desktop"),
+            ("org.calc", "org.calc"),
+            ("org.calc.desktop", "org.calc"),
+        ] {
+            let entry = find_entry(given, &dirs).unwrap();
+            assert_eq!(entry.id, id, "{given}");
+            for reported in [id.to_string(), format!("{id}.desktop")] {
+                assert!(owner(&entry, vec![window(&reported, Some(1))]).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn an_open_window_is_recognized_by_entry_name_or_window_class() {
         let entry = entry("[Desktop Entry]\nExec=demo\nStartupWMClass=Demo-Window\n").unwrap();
+        let found = |windows| owner(&entry, windows).map(|(_, pid)| pid);
         for app_id in ["demo-app", "Demo-App.desktop", "demo-window"] {
-            let found = owner(
-                &entry,
-                &[window("other", Some(1)), window(app_id, Some(2))],
-                true,
-            );
-            assert_eq!(found.map(|found| found.pid), Some(2), "{app_id}");
+            let windows = vec![window("other", Some(1)), window(app_id, Some(2))];
+            assert_eq!(found(windows), Some(2), "{app_id}");
         }
-        let similar = [window("demo-app-beta", Some(3)), window("demo-app", None)];
-        assert_eq!(owner(&entry, &similar, true), None);
+        assert_eq!(
+            found(vec![
+                window("demo-app-beta", Some(3)),
+                window("demo-app", None)
+            ]),
+            None
+        );
 
         let mut hidden = window("demo-app", Some(4));
         hidden.hidden = true;
-        let found = owner(&entry, &[window("demo-app", Some(5)), hidden], true).unwrap();
-        assert_eq!(found.pid, 5);
-        assert_eq!(found.window_app_id.as_deref(), Some("demo-app"));
+        assert_eq!(found(vec![hidden.clone()]), Some(4));
+        assert_eq!(found(vec![window("demo-app", Some(5)), hidden]), Some(5));
     }
 
     #[test]

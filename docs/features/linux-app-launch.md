@@ -18,8 +18,10 @@ manager, the user's own folder first. The service's own `HOME` and
 
 If a window already reports the entry's name or its `StartupWMClass`, Sky
 returns that window's PID with `reused_running_instance: true` and starts
-nothing. A focused window wins over a visible one, a visible one over a hidden
-one.
+nothing. A focused window wins over a visible one, a visible one over a minimized
+one. If the app has only minimized windows, Sky brings one back. If the
+compositor doesn't list its windows, Sky starts nothing, since the app may be
+open already.
 
 ## How it starts
 
@@ -39,4 +41,5 @@ AppShot.
 | `ApplicationNotFound` | No application folder has the entry, or it is hidden |
 | `ApplicationUnsupported` | The entry is a link, needs a terminal or has no usable `Exec` |
 | `ApplicationLaunchFailed` | systemd could not run the program |
+| `ApplicationLaunchUncertain` | systemd did not confirm the start in time |
 | `ApplicationWindowMissing` | The app started, but no window of its own appeared in time |
