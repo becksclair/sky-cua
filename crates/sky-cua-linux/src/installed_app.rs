@@ -4,7 +4,7 @@
 //! session's own environment and none of this process's limits, and it goes on
 //! running when this process or its caller ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use crate::session_env::{is_isolated_desktop, systemd_user_environment};
 use crate::windowing::LinuxWindowInfo;
 
 /// Longer than any single answer takes on a busy computer.
-const STEP_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const STEP_WAIT: Duration = Duration::from_secs(5);
 const WINDOW_WAIT: Duration = Duration::from_secs(20);
 const WINDOW_POLL: Duration = Duration::from_millis(250);
 
@@ -73,22 +73,25 @@ where
             "the isolated desktop opens applications by command with desktop_launch_app",
         ));
     }
-    let asked = tokio::task::spawn_blocking(|| {
+    let Some(session) = tokio::task::spawn_blocking(|| {
         systemd_user_environment(&mut DoctorSessionEnvReport::default())
-    });
-    let Some(session) = within(STEP_WAIT, "the systemd user manager", asked)
-        .await?
-        .ok()
-        .flatten()
-    else {
+    })
+    .await
+    .ok()
+    .flatten() else {
         return Err(BackendError::new(
             BackendErrorCode::ActionUnsupportedForEnvironment,
             "opening an installed application needs the user's systemd manager",
         ));
     };
-    let entry = find_entry(id, &application_dirs(&session))?;
-    let windows = within(STEP_WAIT, "the window list", list_windows()).await??;
-    if let Some((window, pid)) = owner(&entry, windows) {
+    let dirs = application_dirs(&session);
+    let entry = find_entry(id, &dirs)?;
+    let windows = own_windows(
+        &entry,
+        within(STEP_WAIT, "the window list", list_windows()).await??,
+    );
+    if !windows.is_empty() {
+        let (window, pid) = open_window(&entry, windows, &dirs)?;
         return Ok(OpenedApp {
             window,
             pid,
@@ -103,7 +106,9 @@ where
         match within(left, "the window list", list_windows()).await {
             Ok(Ok(windows)) => {
                 unlisted = None;
-                if let Some((window, pid)) = owner(&entry, windows) {
+                // None was open before, so a name shared with another
+                // application means this one now.
+                if let Some((window, pid)) = with_pid(own_windows(&entry, windows)) {
                     return Ok(OpenedApp {
                         window,
                         pid,
@@ -131,7 +136,7 @@ where
 }
 
 /// A silent session bus must not hold up the desktop's other requests.
-async fn within<T>(
+pub(crate) async fn within<T>(
     limit: Duration,
     what: &str,
     answer: impl Future<Output = T>,
@@ -144,23 +149,97 @@ async fn within<T>(
     })
 }
 
-fn owner(entry: &DesktopEntry, windows: Vec<LinuxWindowInfo>) -> Option<(LinuxWindowInfo, u32)> {
-    let is_entry = |reported: &Option<String>| {
-        reported.as_deref().is_some_and(|reported| {
-            [Some(&entry.id), entry.window_class.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|own| {
-                    reported.eq_ignore_ascii_case(own)
-                        || reported.eq_ignore_ascii_case(&format!("{own}.desktop"))
-                })
-        })
-    };
+fn names(reported: &str, own: &str) -> bool {
+    reported.eq_ignore_ascii_case(own) || reported.eq_ignore_ascii_case(&format!("{own}.desktop"))
+}
+
+fn reports(window: &LinuxWindowInfo, own: &str) -> bool {
+    [&window.app_id, &window.wm_class]
+        .into_iter()
+        .flatten()
+        .any(|reported| names(reported, own))
+}
+
+/// The windows that report the entry's own name, or its window class if none
+/// does.
+fn own_windows(entry: &DesktopEntry, windows: Vec<LinuxWindowInfo>) -> Vec<LinuxWindowInfo> {
+    let (by_id, others): (Vec<_>, Vec<_>) = windows
+        .into_iter()
+        .partition(|window| reports(window, &entry.id));
+    match &entry.window_class {
+        Some(class) if by_id.is_empty() => others
+            .into_iter()
+            .filter(|window| reports(window, class))
+            .collect(),
+        _ => by_id,
+    }
+}
+
+fn with_pid(windows: Vec<LinuxWindowInfo>) -> Option<(LinuxWindowInfo, u32)> {
     windows
         .into_iter()
-        .filter(|window| is_entry(&window.app_id) || is_entry(&window.wm_class))
         .filter_map(|window| window.pid.map(|pid| (window, pid)))
         .max_by_key(|(window, _)| (window.focused, !window.hidden))
+}
+
+/// The application's window among those open before the request, unless the
+/// desktop leaves open whose it is.
+fn open_window(
+    entry: &DesktopEntry,
+    windows: Vec<LinuxWindowInfo>,
+    dirs: &[PathBuf],
+) -> Result<(LinuxWindowInfo, u32), BackendError> {
+    let unclear = |reason: &str| BackendError {
+        code: "ApplicationAmbiguous",
+        message: format!(
+            "{} may be open already, because {reason}; list the windows and use that one",
+            entry.id
+        ),
+    };
+    if let Some(class) = &entry.window_class
+        && !windows.iter().any(|window| reports(window, &entry.id))
+    {
+        let rivals = others_named(class, &entry.id, dirs);
+        if !rivals.is_empty() {
+            return Err(unclear(&format!(
+                "an open window reports {class}, a name shared with {}",
+                rivals.join(", ")
+            )));
+        }
+    }
+    with_pid(windows).ok_or_else(|| unclear("its open window reports no process"))
+}
+
+/// The other entries in the menu whose windows report `class`. An entry left
+/// out of the menu is an alias or a link handler of one that is in it.
+fn others_named(class: &str, id: &str, dirs: &[PathBuf]) -> Vec<String> {
+    let mut seen = HashSet::from([id.to_string()]);
+    let mut others = Vec::new();
+    for file in dirs.iter().flat_map(std::fs::read_dir).flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let Some(other) = name.strip_suffix(".desktop") else {
+            continue;
+        };
+        if !seen.insert(other.to_string()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file.path()) else {
+            continue;
+        };
+        let fields = entry_fields(&text);
+        let is_true = |key: &str| fields.get(key).is_some_and(|value| value == "true");
+        if !is_true("NoDisplay")
+            && !is_true("Hidden")
+            && (names(class, other)
+                || fields
+                    .get("StartupWMClass")
+                    .is_some_and(|own| names(class, own)))
+        {
+            others.push(other.to_string());
+        }
+    }
+    others.sort();
+    others
 }
 
 /// The folders the desktop session itself reads, since this process can have
@@ -201,9 +280,8 @@ fn find_entry(given: &str, dirs: &[PathBuf]) -> Result<DesktopEntry, BackendErro
     Err(not_found(given))
 }
 
-fn parse_entry(id: &str, path: &Path, text: &str) -> Result<DesktopEntry, BackendError> {
-    let fields = text
-        .lines()
+fn entry_fields(text: &str) -> HashMap<&str, String> {
+    text.lines()
         .map(str::trim)
         .skip_while(|line| *line != "[Desktop Entry]")
         .skip(1)
@@ -211,7 +289,11 @@ fn parse_entry(id: &str, path: &Path, text: &str) -> Result<DesktopEntry, Backen
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.trim(), unescape(value.trim())))
-        .collect::<HashMap<_, _>>();
+        .collect()
+}
+
+fn parse_entry(id: &str, path: &Path, text: &str) -> Result<DesktopEntry, BackendError> {
+    let fields = entry_fields(text);
     let field = |key: &str| fields.get(key).filter(|value| !value.is_empty());
     let is_true = |key: &str| field(key).is_some_and(|value| value == "true");
 
@@ -546,7 +628,10 @@ mod tests {
             let entry = find_entry(given, &dirs).unwrap();
             assert_eq!(entry.id, id, "{given}");
             for reported in [id.to_string(), format!("{id}.desktop")] {
-                assert!(owner(&entry, vec![window(&reported, Some(1))]).is_some());
+                assert_eq!(
+                    own_windows(&entry, vec![window(&reported, Some(1))]).len(),
+                    1
+                );
             }
         }
     }
@@ -554,23 +639,55 @@ mod tests {
     #[test]
     fn an_open_window_is_recognized_by_entry_name_or_window_class() {
         let entry = entry("[Desktop Entry]\nExec=demo\nStartupWMClass=Demo-Window\n").unwrap();
-        let found = |windows| owner(&entry, windows).map(|(_, pid)| pid);
+        let found =
+            |windows| open_window(&entry, own_windows(&entry, windows), &[]).map(|(_, pid)| pid);
         for app_id in ["demo-app", "Demo-App.desktop", "demo-window"] {
             let windows = vec![window("other", Some(1)), window(app_id, Some(2))];
-            assert_eq!(found(windows), Some(2), "{app_id}");
+            assert_eq!(found(windows).unwrap(), 2, "{app_id}");
         }
-        assert_eq!(
-            found(vec![
-                window("demo-app-beta", Some(3)),
-                window("demo-app", None)
-            ]),
-            None
-        );
+        assert!(own_windows(&entry, vec![window("demo-app-beta", Some(3))]).is_empty());
 
         let mut hidden = window("demo-app", Some(4));
         hidden.hidden = true;
-        assert_eq!(found(vec![hidden.clone()]), Some(4));
-        assert_eq!(found(vec![window("demo-app", Some(5)), hidden]), Some(5));
+        assert_eq!(found(vec![hidden.clone()]).unwrap(), 4);
+        assert_eq!(found(vec![window("demo-app", Some(5)), hidden]).unwrap(), 5);
+
+        // A focused window of the same class is not preferred to the exact name.
+        let mut focused = window("demo-window", Some(6));
+        focused.focused = true;
+        assert_eq!(
+            found(vec![focused, window("demo-app", Some(7))]).unwrap(),
+            7
+        );
+
+        assert_eq!(
+            found(vec![window("demo-app", None)]).unwrap_err().code,
+            "ApplicationAmbiguous"
+        );
+    }
+
+    #[test]
+    fn a_window_class_two_menu_entries_share_does_not_say_whose_window_it_is() {
+        let dir = TestDir::new("installed-app-classes");
+        let write = |file: &str, extra: &str| {
+            let text = format!("[Desktop Entry]\nExec=demo\nStartupWMClass=Demo\n{extra}\n");
+            std::fs::write(dir.join(file), text).unwrap();
+        };
+        let dirs = [dir.to_path_buf()];
+        write("demo-one.desktop", "");
+        write("demo-links.desktop", "NoDisplay=true");
+        let found = |app_id: &str| {
+            let entry = find_entry("demo-one", &dirs).unwrap();
+            let windows = own_windows(&entry, vec![window(app_id, Some(1))]);
+            open_window(&entry, windows, &dirs).map(|(_, pid)| pid)
+        };
+        assert_eq!(found("demo").unwrap(), 1);
+
+        write("demo-two.desktop", "");
+        let unclear = found("demo").unwrap_err();
+        assert_eq!(unclear.code, "ApplicationAmbiguous");
+        assert!(unclear.message.contains("demo-two"), "{unclear}");
+        assert_eq!(found("demo-one").unwrap(), 1);
     }
 
     #[test]

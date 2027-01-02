@@ -16,12 +16,14 @@ Sky reads the entry from the application folders of the user's systemd
 manager, the user's own folder first. The service's own `HOME` and
 `XDG_DATA_HOME` don't matter.
 
-If a window already reports the entry's name or its `StartupWMClass`, Sky
+If a window already reports the entry's name, or else its `StartupWMClass`, Sky
 returns that window's PID with `reused_running_instance: true` and starts
-nothing. A focused window wins over a visible one, a visible one over a minimized
+nothing. When only the class matches and another app in the menu uses the same
+one, or the open window has no PID, Sky can't tell whose it is. It then returns
+`ApplicationAmbiguous` and starts nothing. A focused window wins over a visible one, a visible one over a minimized
 one. If the app has only minimized windows, Sky brings one back. If the
 compositor doesn't list its windows, Sky starts nothing, since the app may be
-open already.
+open already. On Wayland a list from XWayland alone isn't enough.
 
 ## How it starts
 
@@ -40,6 +42,7 @@ AppShot.
 | `InvalidRequest` | The name is a path, empty or malformed |
 | `ApplicationNotFound` | No application folder has the entry, or it is hidden |
 | `ApplicationUnsupported` | The entry is a link, needs a terminal or has no usable `Exec` |
+| `ApplicationAmbiguous` | An open window may be this app's, and nothing was started |
 | `ApplicationLaunchFailed` | systemd could not run the program |
 | `ApplicationLaunchUncertain` | systemd did not confirm the start in time |
 | `ApplicationWindowMissing` | The app started, but no window of its own appeared in time |

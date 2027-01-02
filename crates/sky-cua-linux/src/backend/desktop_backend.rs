@@ -3,6 +3,7 @@ use super::elements::{
     selector_or_window_summary, window_summary,
 };
 use super::*;
+use crate::{installed_app, kwin};
 
 #[async_trait::async_trait]
 impl DesktopBackend for LinuxDesktopBackend {
@@ -118,7 +119,7 @@ impl DesktopBackend for LinuxDesktopBackend {
         id: &str,
         _env: &sky_cua_platform::Env,
     ) -> Result<(), BackendError> {
-        crate::installed_app::validate_desktop_id(id)
+        installed_app::validate_desktop_id(id)
     }
 
     async fn launch_installed_application(
@@ -127,14 +128,27 @@ impl DesktopBackend for LinuxDesktopBackend {
     ) -> Result<sky_cua_platform::model::LaunchedApplication, BackendError> {
         let environment = self.probe_environment().await?;
         require_supported_environment(&environment)?;
-        let opened = crate::installed_app::open(id, &sky_cua_platform::Env::process(), || {
-            linux_windowing::discover_open_windows(&environment)
+        // Some window backends wait for a command, which only a limit outside
+        // the runtime's workers can cut short.
+        let runtime = tokio::runtime::Handle::current();
+        let opened = installed_app::open(id, &sky_cua_platform::Env::process(), || {
+            let (runtime, environment) = (runtime.clone(), environment.clone());
+            kwin::run_blocking(move || {
+                runtime.block_on(linux_windowing::discover_open_windows(&environment))
+            })
         })
         .await?;
-        if opened.window.hidden
-            && let Err(error) = linux_windowing::activate_window(&opened.window).await
-        {
-            warn!(%error, id, "could not bring back the application's hidden window");
+        if opened.window.hidden {
+            let window = opened.window.clone();
+            let shown = kwin::run_blocking(move || {
+                runtime.block_on(linux_windowing::activate_window(&window))
+            });
+            if let Err(error) = installed_app::within(installed_app::STEP_WAIT, "the window", shown)
+                .await
+                .flatten()
+            {
+                warn!(%error, id, "could not bring back the application's hidden window");
+            }
         }
         Ok(sky_cua_platform::model::LaunchedApplication {
             pid: opened.pid,

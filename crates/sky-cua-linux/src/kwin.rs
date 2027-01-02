@@ -194,13 +194,13 @@ fn discover_windows_blocking(
     Ok(windows)
 }
 
-async fn run_blocking<T: Send + 'static>(
+pub(crate) async fn run_blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, BackendError> + Send + 'static,
 ) -> Result<T, BackendError> {
     tokio::task::spawn_blocking(work).await.map_err(|error| {
         BackendError::new(
             BackendErrorCode::Internal,
-            format!("KWin blocking task failed: {error}"),
+            format!("window request failed: {error}"),
         )
     })?
 }

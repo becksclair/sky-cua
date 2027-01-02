@@ -141,28 +141,32 @@ pub(crate) async fn discover_open_windows(
             BackendKind::Kwin => kwin::discover_windows_and_minimized(environment)
                 .await
                 .map(|windows| windows.into_iter().map(linux_window_from_kwin).collect()),
+            BackendKind::X11 if !windowing::x11_window_query_available() => Err(BackendError::new(
+                BackendErrorCode::ActionUnsupportedForEnvironment,
+                "no X server and xprop to ask",
+            )),
             _ => list_windows_for(*backend, environment).await,
         };
         answers.push((*backend, listed));
     }
-    let mut windows = complete_listing(answers)?;
+    let mut windows = complete_listing(&environment.session_kind, answers)?;
     finalize_window_list(&mut windows, false);
     Ok(windows)
 }
 
+/// On Wayland the X server knows only its own windows, so the compositor has to
+/// answer.
 fn complete_listing(
+    session: &SessionKind,
     answers: Vec<(BackendKind, Result<Vec<LinuxWindowInfo>, BackendError>)>,
 ) -> Result<Vec<LinuxWindowInfo>, BackendError> {
-    let has_compositor = answers
-        .iter()
-        .any(|(backend, _)| *backend != BackendKind::X11);
     let mut is_complete = false;
     let mut windows = Vec::new();
     let mut errors = Vec::new();
     for (backend, listed) in answers {
         match listed {
             Ok(listed) => {
-                is_complete |= !has_compositor || backend != BackendKind::X11;
+                is_complete |= *session == SessionKind::X11 || backend != BackendKind::X11;
                 windows.extend(listed);
             }
             Err(error) => errors.push(format!("{} failed: {error}", backend.failure_label())),
@@ -170,6 +174,9 @@ fn complete_listing(
     }
     if is_complete {
         return Ok(windows);
+    }
+    if errors.is_empty() {
+        errors.push("this compositor has no window list Sky can read".to_string());
     }
     Err(BackendError::new(
         BackendErrorCode::ActionUnsupportedForEnvironment,
@@ -842,7 +849,12 @@ mod tests {
     fn open_windows_need_the_compositors_own_answer() {
         let failed = || Err(BackendError::new(BackendErrorCode::Internal, "no answer"));
         let one = |backend: &str| Ok(vec![linux_window(backend, "1")]);
-        let complete = |answers| complete_listing(answers).map(|windows| windows.len()).ok();
+        let listed = |session, answers| {
+            complete_listing(&session, answers)
+                .map(|windows| windows.len())
+                .ok()
+        };
+        let complete = |answers| listed(SessionKind::Wayland, answers);
 
         assert_eq!(complete(vec![(BackendKind::Kwin, Ok(vec![]))]), Some(0));
         assert_eq!(
@@ -866,8 +878,20 @@ mod tests {
             ]),
             Some(1)
         );
+        // An unknown Wayland compositor with XWayland.
+        assert_eq!(complete(vec![(BackendKind::X11, one("x11"))]), None);
+
+        let complete = |answers| listed(SessionKind::X11, answers);
         assert_eq!(complete(vec![(BackendKind::X11, one("x11"))]), Some(1));
         assert_eq!(complete(vec![(BackendKind::X11, failed())]), None);
+        // KWin's own list needs Wayland, so Plasma on X11 answers by X11 alone.
+        assert_eq!(
+            complete(vec![
+                (BackendKind::Kwin, failed()),
+                (BackendKind::X11, one("x11"))
+            ]),
+            Some(1)
+        );
     }
 
     #[test]
